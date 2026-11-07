@@ -42,8 +42,20 @@ public class NotificationHelper {
             String message,
             int notificationId
     ) {
+        showNotification(context, title, message, notificationId, null);
+    }
+
+    @SuppressLint("MissingPermission")
+    public static void showNotification(
+            Context context,
+            String title,
+            String message,
+            int notificationId,
+            String route
+    ) {
         Intent intent = new Intent(context, MainActivity.class);
         intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if (route != null) intent.putExtra("notification_route", route);
 
         PendingIntent pendingIntent = PendingIntent.getActivity(
                 context,

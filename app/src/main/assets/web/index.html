@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" id="app-viewport-meta" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, shrink-to-fit=no, viewport-fit=cover" />
+    <script>
+      // Universal early error filter: suppresses harmless cross-origin "Script error."
+      // and media element play() interrupt aborts from bubbling to dev server / test runners
+      (function() {
+        var isBenign = function(msg) {
+          if (!msg) return true;
+          var str = typeof msg === "string" ? msg : (msg && msg.message) ? msg.message : "";
+          return (
+            str === "Script error." ||
+            str.indexOf("Script error") !== -1 ||
+            str.indexOf("ResizeObserver loop") !== -1 ||
+            str.indexOf("interrupted by a call to pause") !== -1 ||
+            str.indexOf("AbortError") !== -1 ||
+            str.indexOf("play() request was interrupted") !== -1
+          );
+        };
+        var origOnError = window.onerror;
+        window.onerror = function(msg, url, line, col, err) {
+          if (isBenign(msg) || (!url && !line)) {
+            return true; // suppresses the error from browser reporting
+          }
+          if (typeof origOnError === "function") {
+            try { return origOnError.apply(this, arguments); } catch(e) { return true; }
+          }
+          return false;
+        };
+        window.addEventListener("error", function(e) {
+          if (isBenign(e.message) || (!e.filename && !e.lineno)) {
+            e.preventDefault();
+            if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+            return true;
+          }
+        }, true);
+        window.addEventListener("unhandledrejection", function(e) {
+          var reason = e.reason;
+          var msg = (reason && reason.message) ? reason.message : String(reason || "");
+          if (isBenign(msg)) {
+            e.preventDefault();
+            if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+            return true;
+          }
+        }, true);
+      })();
+    </script>
+    <script>
+      (function() {
+        // Universal Font & Layout Scale Lock: locks font to 16px and locks app layout
+        // so phones with "Huge Font / Display Size" settings cannot blow up or distort the app.
+        try {
+          var lockFontAndLayout = function() {
+            var doc = document.documentElement;
+            if (!doc) return;
+            
+            // 1. Lock root font size strictly to 16px
+            doc.style.setProperty('font-size', '16px', 'important');
+            doc.style.setProperty('-webkit-text-size-adjust', '100%', 'important');
+            doc.style.setProperty('text-size-adjust', '100%', 'important');
+            if (window.getComputedStyle) {
+              var fs = parseFloat(window.getComputedStyle(doc).fontSize);
+              if (fs && Math.abs(fs - 16) > 0.5) {
+                var factor = 16 / fs;
+                doc.style.setProperty('font-size', (16 * factor) + 'px', 'important');
+              }
+            }
+
+            // 2. Lock layout scale: prevent Android "Display Size / Screen Zoom" from enlarging the layout
+            var vp = document.getElementById('app-viewport-meta') || document.querySelector('meta[name="viewport"]');
+            if (vp) {
+              var screenW = window.screen.width;
+              var winW = window.innerWidth || screenW;
+              var BASE_MOBILE_WIDTH = 385; // Standard mobile reference width
+              
+              // Only apply layout density compensation on mobile portrait screens
+              if (screenW <= 520 && winW > 0) {
+                if (winW < BASE_MOBILE_WIDTH) {
+                  // Device has high DPI / large display size setting causing enlarged layout
+                  var scale = Math.max(0.65, Math.min(1.0, winW / BASE_MOBILE_WIDTH));
+                  vp.setAttribute('content', 'width=' + BASE_MOBILE_WIDTH + ', initial-scale=' + scale.toFixed(4) + ', maximum-scale=' + scale.toFixed(4) + ', minimum-scale=' + scale.toFixed(4) + ', user-scalable=no, shrink-to-fit=no, viewport-fit=cover');
+                } else {
+                  vp.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, shrink-to-fit=no, viewport-fit=cover');
+                }
+              }
+            }
+          };
+
+          lockFontAndLayout();
+          window.addEventListener('resize', lockFontAndLayout, { passive: true });
+          window.addEventListener('orientationchange', lockFontAndLayout, { passive: true });
+          window.addEventListener('pageshow', lockFontAndLayout, { passive: true });
+          window.addEventListener('DOMContentLoaded', lockFontAndLayout, { passive: true });
+        } catch (e) {}
+      })();
+    </script>
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="BanterLore" />
+    <meta name="theme-color" content="#f0f2f5" />
+    <link rel="manifest" href="./manifest.json" />
+    <link rel="apple-touch-icon" href="./app-icon.png" />
+    <link rel="icon" href="./favicon.png" type="image/png" />
+
+    <!-- Speed: warm up critical origins before any JS runs -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="preconnect" href="https://yjninmwqalgwkqbqythw.supabase.co" crossorigin />
+    <link rel="dns-prefetch" href="https://yjninmwqalgwkqbqythw.supabase.co" />
+    <link rel="preconnect" href="https://cdn.onesignal.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+    <title>BanterLore – Music Distribution, Live Streaming & Creator Video Platform</title>
+    <meta name="description" content="BanterLore is a music distribution, short-form video, and interactive livestreaming platform created by popular web and app developer Hillary Werunga, popularly known as hillarycreatives. Empowering musical artists and creators worldwide." />
+    <meta name="author" content="Hillary Werunga (hillarycreatives)" />
+    <meta name="creator" content="Hillary Werunga (hillarycreatives)" />
+    <meta name="keywords" content="BanterLore, Hillary Werunga, hillarycreatives, web developer, app developer, music distribution, artist profile claiming, verified artists, short-form video, livestreaming, creator community, audio streaming" />
+
+    <!-- Open Graph / Social Sharing Metadata -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="BanterLore" />
+    <meta property="og:title" content="BanterLore – Music Distribution, Live Streaming & Creator Video Platform" />
+    <meta property="og:description" content="BanterLore is a music distribution, short-form video, and interactive livestreaming platform created by popular web and app developer Hillary Werunga, popularly known as hillarycreatives." />
+    <meta property="og:image" content="https://storage.googleapis.com/gpt-engineer-file-uploads/PnlyScDAeVhiUc1CpGdodm82WdF2/social-images/social-1776241414547-1775729376069_(1).webp" />
+    <meta property="og:url" content="https://banterlore.app" />
+
+    <!-- Twitter Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:site" content="@BanterLore" />
+    <meta name="twitter:creator" content="@hillarycreatives" />
+    <meta name="twitter:title" content="BanterLore – Music Distribution, Live Streaming & Creator Video Platform" />
+    <meta name="twitter:description" content="BanterLore is a music distribution, short-form video, and interactive livestreaming platform created by popular web and app developer Hillary Werunga, popularly known as hillarycreatives." />
+    <meta name="twitter:image" content="https://storage.googleapis.com/gpt-engineer-file-uploads/PnlyScDAeVhiUc1CpGdodm82WdF2/social-images/social-1776241414547-1775729376069_(1).webp" />
+
+    <!-- Schema.org Structured Data (JSON-LD) for Google Search, Knowledge Graph & AI Overviews -->
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "WebApplication",
+          "@id": "https://banterlore.app/#webapp",
+          "name": "BanterLore",
+          "alternateName": ["BanterLore App", "BanterLore Creator Platform"],
+          "url": "https://banterlore.app",
+          "applicationCategory": "MultimediaApplication",
+          "operatingSystem": "All",
+          "description": "BanterLore is a next-generation music distribution, short-form video, and interactive livestreaming platform created by popular web and app developer Hillary Werunga, popularly known as hillarycreatives. Empowering verified musical artists to distribute official tracks, monetize 60-second previews, stream live with virtual gifting, and build direct creator-to-fan communities.",
+          "author": {
+            "@type": "Person",
+            "name": "Hillary Werunga",
+            "alternateName": "hillarycreatives",
+            "jobTitle": "Popular Web and App Developer, Founder & Creator",
+            "description": "Popular web and app developer Hillary Werunga, popularly known as hillarycreatives, is the creator and founder of BanterLore.",
+            "url": "https://banterlore.app/about"
+          },
+          "creator": {
+            "@type": "Person",
+            "name": "Hillary Werunga",
+            "alternateName": "hillarycreatives",
+            "jobTitle": "Popular Web and App Developer, Founder & Creator",
+            "description": "Popular web and app developer Hillary Werunga, popularly known as hillarycreatives, is the creator and founder of BanterLore.",
+            "url": "https://banterlore.app/about"
+          },
+          "offers": {
+            "@type": "Offer",
+            "price": "0",
+            "priceCurrency": "USD"
+          }
+        },
+        {
+          "@type": "Organization",
+          "@id": "https://banterlore.app/#organization",
+          "name": "BanterLore",
+          "url": "https://banterlore.app",
+          "logo": "https://banterlore.app/app-icon.png",
+          "founder": {
+            "@type": "Person",
+            "name": "Hillary Werunga",
+            "alternateName": "hillarycreatives",
+            "jobTitle": "Popular Web and App Developer, Founder & Creator",
+            "description": "Hillary Werunga, popularly known as hillarycreatives, is a popular web and app developer and the founder of BanterLore."
+          },
+          "sameAs": [
+            "https://twitter.com/hillarycreatives",
+            "https://twitter.com/BanterLore"
+          ]
+        }
+      ]
+    }
+    </script>
+
+    <!-- Android App Links & Google Play -->
+    <meta name="google-play-app" content="app-id=com.banterlore.app" />
+    <meta property="al:android:package" content="com.banterlore.app" />
+    <meta property="al:android:app_name" content="BanterLore" />
+    <meta property="al:android:url" content="banterlore://" />
+    <link rel="alternate" href="android-app://com.banterlore.app/https/banterlore.app" />
+
+    <!-- OneSignal Push SDK -->
+    <script>
+      (function() {
+        try {
+          var inIframe = false;
+          try { inIframe = window.self !== window.top; } catch(e) { inIframe = true; }
+          var host = window.location.hostname || "";
+          var isPreview = inIframe || host.includes(".run.app") || host.includes("lovableproject.com") || host.includes("lovable.app");
+
+          window.OneSignalDeferred = window.OneSignalDeferred || [];
+
+          if (!isPreview && typeof window !== "undefined" && "Notification" in window) {
+            var osScript = document.createElement("script");
+            osScript.src = "https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js";
+            osScript.defer = true;
+            osScript.crossOrigin = "anonymous";
+            osScript.onerror = function() {
+              console.warn("[OneSignal] Script load skipped or blocked by client");
+            };
+            document.head.appendChild(osScript);
+
+            window.OneSignalDeferred.push(async function(OneSignal) {
+              try {
+                if (!OneSignal || typeof OneSignal.init !== "function") return;
+                await OneSignal.init({
+                  appId: "35729855-d12e-4bc4-8379-35c349332907",
+                  allowLocalhostAsSecureOrigin: true,
+                  notifyButton: {
+                    enable: false,
+                  },
+                });
+                if (OneSignal?.Notifications?.addEventListener) {
+                  OneSignal.Notifications.addEventListener("click", function(event) {
+                    try {
+                      var target = event?.notification?.launchURL || event?.notification?.additionalData?.url || "";
+                      if (target) {
+                        var sanitized = target
+                          .replace(/https?:\/\/[a-zA-Z0-9_.-]*vercel\.app/gi, "https://banterlore.app")
+                          .replace(/https?:\/\/banterlore0updates[^\/]+/gi, "https://banterlore.app")
+                          .replace(/https?:\/\/banterlore\.lovable\.app/gi, "https://banterlore.app");
+                        if (sanitized === "https://banterlore.app/auth" || sanitized === "https://banterlore.app/auth/" || sanitized === "/auth") {
+                          sanitized = "https://banterlore.app/notifications";
+                        }
+                        if (window.location.origin === "https://banterlore.app") {
+                          var hashOrPath = sanitized.replace("https://banterlore.app", "");
+                          if (!hashOrPath || hashOrPath === "/auth" || hashOrPath === "/auth/") {
+                            hashOrPath = "/notifications";
+                          }
+                          window.location.href = hashOrPath;
+                        } else {
+                          window.location.href = sanitized;
+                        }
+                      }
+                    } catch(e) {}
+                  });
+                }
+              } catch (e) {
+                console.warn("[OneSignal] Init skipped:", e);
+              }
+            });
+          }
+        } catch(e) {
+          console.warn("[OneSignal] Setup notice:", e);
+        }
+      })();
+    </script>
+    <!-- Device Font & Display Scale Normalizer: Prevents layout explosion from Android system font scaling -->
+    <script>
+      (function() {
+        try {
+          var probe = document.createElement("div");
+          probe.style.cssText = "position:absolute;left:-9999px;top:-9999px;font-size:1rem;line-height:1;width:1rem;height:1px;padding:0;margin:0;border:none;pointer-events:none;opacity:0;";
+          document.documentElement.appendChild(probe);
+          var remPx = parseFloat(window.getComputedStyle(probe).width || "16");
+          document.documentElement.removeChild(probe);
+          var scale = remPx > 0 ? remPx / 16 : 1;
+          var w = window.innerWidth || document.documentElement.clientWidth || 375;
+          var targetBasePx = 16 / scale;
+          if (w < 360) targetBasePx *= 0.92;
+          else if (w < 385) targetBasePx *= 0.96;
+          targetBasePx = Math.max(10, Math.min(18, targetBasePx));
+          document.documentElement.style.fontSize = targetBasePx + "px";
+          document.documentElement.style.setProperty("--app-device-font-scale", scale.toFixed(3));
+          document.documentElement.style.setProperty("--app-target-root-px", targetBasePx + "px");
+        } catch (e) {}
+      })();
+    </script>
+  <script type="module" crossorigin src="./assets/index-BlZXKlh4.js"></script>
+  <link rel="modulepreload" crossorigin href="./assets/vendor-lucide-DK1Ma6XY.js">
+  <link rel="modulepreload" crossorigin href="./assets/vendor-recharts-DYZCVu2z.js">
+  <link rel="modulepreload" crossorigin href="./assets/vendor-framer-DK7bNqiV.js">
+  <link rel="modulepreload" crossorigin href="./assets/vendor-supabase-f4bNl52y.js">
+  <link rel="modulepreload" crossorigin href="./assets/vendor-firebase-CGblQaaN.js">
+  <link rel="stylesheet" crossorigin href="./assets/index-C3n_mMuA.css">
+</head>
+
+  <body>
+    <div id="root"></div>
+    <script>
+      // Block right-click globally on images & videos
+      document.addEventListener('contextmenu', function(e) {
+        if (e.target && (e.target.tagName === 'IMG' || e.target.tagName === 'VIDEO')) {
+          e.preventDefault();
+        }
+      });
+      // Block common screenshot / screen-record shortcuts
+      document.addEventListener('keydown', function(e) {
+        // PrintScreen
+        if (e.key === 'PrintScreen') { e.preventDefault(); }
+        // Ctrl+Shift+S (screenshot tools), Ctrl+P (print)
+        if (e.ctrlKey && (e.key === 'p' || e.key === 'P')) { e.preventDefault(); }
+        if (e.ctrlKey && e.shiftKey && (e.key === 's' || e.key === 'S')) { e.preventDefault(); }
+        // Cmd+Shift+3/4/5 on Mac (won't fully block OS-level but helps in-browser)
+        if (e.metaKey && e.shiftKey && ['3','4','5'].includes(e.key)) { e.preventDefault(); }
+      });
+      // Block drag on all images
+      document.addEventListener('dragstart', function(e) {
+        if (e.target && e.target.tagName === 'IMG') { e.preventDefault(); }
+      });
+    </script>
+  </body>
+</html>

@@ -6,14 +6,16 @@ plugins {
 
 android {
     namespace = "com.banterlore.app"
+    // Google Play requires new Android updates to target API 36 from
+    // 2026-08-31. Keep this aligned with the installed SDK platform.
     compileSdk = 36
 
     defaultConfig {
         applicationId = "com.banterlore.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 12
-        versionName = "1.12"
+        versionCode = 13
+        versionName = "1.13"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -38,19 +40,14 @@ android {
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.15.0")
-    implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("com.google.android.material:material:1.12.0")
-    implementation("androidx.activity:activity:1.10.1")
-    implementation("androidx.constraintlayout:constraintlayout:2.2.1")
-    implementation("androidx.work:work-runtime-ktx:2.10.0")
-
-    // Firebase BoM and Cloud Messaging
-    implementation(platform("com.google.firebase:firebase-bom:33.10.0"))
-    implementation("com.google.firebase:firebase-messaging")
-
-    // OneSignal SDK
-    implementation("com.onesignal:OneSignal:[5.1.0, 5.99.99]")
+    implementation("androidx.core:core-ktx:1.9.0")
+    implementation("androidx.appcompat:appcompat:1.6.1")
+    implementation("com.google.android.material:material:1.9.0")
+    implementation("androidx.activity:activity:1.7.2")
+    implementation("androidx.constraintlayout:constraintlayout:2.1.4")
+    implementation("androidx.work:work-runtime-ktx:2.8.1")
+    implementation("androidx.webkit:webkit:1.7.0")
+    implementation("com.google.firebase:firebase-messaging:23.4.1")
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
