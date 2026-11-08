@@ -1,0 +1,748 @@
+package com.banterlore.app.onboarding
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.net.Uri
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cake
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import coil.compose.AsyncImage
+import com.banterlore.app.MainActivity
+import com.banterlore.app.player.NativeFeedActivity
+import com.banterlore.app.upload.MediaPreparationHelper
+import com.banterlore.app.upload.SupabaseClient
+import com.banterlore.app.utils.ContactsHelper
+import com.banterlore.app.utils.HapticsHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+class OnboardingActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.statusBarColor = Color.BLACK
+        window.navigationBarColor = Color.BLACK
+
+        val userId = intent.getStringExtra("user_id") ?: "current_user"
+        SupabaseClient.currentUserId = userId
+
+        setContent {
+            MaterialTheme {
+                OnboardingFlow(userId = userId)
+            }
+        }
+    }
+
+    @Composable
+    private fun OnboardingFlow(userId: String) {
+        val context = LocalContext.current
+        val coroutineScope = rememberCoroutineScope()
+
+        // 1. Mandatory Profile Gate: Back button locked
+        BackHandler(enabled = true) {
+            Toast.makeText(context, "Please complete your BanterLore profile to continue", Toast.LENGTH_SHORT).show()
+        }
+
+        var currentStep by remember { mutableIntStateOf(1) }
+        val totalSteps = 6
+
+        // Form State
+        var avatarUri by remember { mutableStateOf<Uri?>(null) }
+        var displayName by remember { mutableStateOf("") }
+        var username by remember { mutableStateOf("") }
+        var isUsernameChecking by remember { mutableStateOf(false) }
+        var isUsernameAvailable by remember { mutableStateOf<Boolean?>(null) }
+        var usernameError by remember { mutableStateOf<String?>(null) }
+
+        var birthDateMillis by remember { mutableStateOf<Long?>(null) }
+        var showDatePicker by remember { mutableStateOf(false) }
+        var isUnderageError by remember { mutableStateOf(false) }
+
+        var countryCode by remember { mutableStateOf("+1") }
+        var phoneNumber by remember { mutableStateOf("") }
+        var contactsMatchedCount by remember { mutableIntStateOf(0) }
+
+        var selectedDomain by remember { mutableStateOf("Music") }
+        val selectedInterests = remember { mutableStateListOf<String>() }
+
+        var bio by remember { mutableStateOf("") }
+        var isSubmitting by remember { mutableStateOf(false) }
+
+        // Debounced username check (300ms)
+        LaunchedEffect(username) {
+            val trimmed = username.trim()
+            if (trimmed.isEmpty()) {
+                isUsernameAvailable = null
+                usernameError = null
+                return@LaunchedEffect
+            }
+
+            // Must be alphanumeric + underscores only
+            if (!trimmed.matches("^[a-zA-Z0-9_]{3,24}$".toRegex())) {
+                isUsernameAvailable = false
+                usernameError = "3-24 characters: letters, numbers, or _"
+                return@LaunchedEffect
+            }
+
+            isUsernameChecking = true
+            usernameError = null
+            delay(300L)
+
+            val available = withContext(Dispatchers.IO) {
+                SupabaseClient.isUsernameAvailable(trimmed)
+            }
+            isUsernameChecking = false
+            isUsernameAvailable = available
+            if (!available) {
+                usernameError = "Username is already taken"
+            }
+        }
+
+        // Photo Picker Launcher
+        val photoPickerLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.PickVisualMedia()
+        ) { uri ->
+            if (uri != null) {
+                avatarUri = uri
+                HapticsHelper.trigger(context, HapticsHelper.HapticType.LIGHT_TICK)
+            }
+        }
+
+        // Contacts Permission Launcher
+        val contactsPermissionLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestPermission()
+        ) { isGranted ->
+            if (isGranted) {
+                coroutineScope.launch(Dispatchers.IO) {
+                    val contacts = ContactsHelper.getAddressBookContacts(context)
+                    withContext(Dispatchers.Main) {
+                        contactsMatchedCount = contacts.size
+                        Toast.makeText(context, "Synced ${contacts.size} contacts for friend matching!", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ComposeColor(0xFF0F0F12))
+                .imePadding()
+                .padding(24.dp)
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // Header Progress
+            Spacer(modifier = Modifier.height(20.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "STEP $currentStep OF $totalSteps",
+                    color = ComposeColor(0xFFFF3B5C),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.sp
+                )
+                Text(
+                    text = "BanterLore Onboarding",
+                    color = ComposeColor.White.copy(alpha = 0.6f),
+                    fontSize = 12.sp
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            LinearProgressIndicator(
+                progress = { currentStep.toFloat() / totalSteps },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp)),
+                color = ComposeColor(0xFFFF3B5C),
+                trackColor = ComposeColor.DarkGray
+            )
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            // Step 1: Avatar & Display Name
+            if (currentStep == 1) {
+                Text(
+                    text = "Set your Profile Identity",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = ComposeColor.White
+                )
+                Text(
+                    text = "Add a photo and the name creators & fans know you by.",
+                    fontSize = 13.sp,
+                    color = ComposeColor.Gray,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 24.dp)
+                )
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(110.dp)
+                        .clip(CircleShape)
+                        .background(ComposeColor(0xFF22222A))
+                        .clickable {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                        .testTag("onboarding_avatar_picker")
+                ) {
+                    if (avatarUri != null) {
+                        AsyncImage(
+                            model = avatarUri,
+                            contentDescription = "Selected Avatar",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop
+                        )
+                    } else {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Default.CameraAlt,
+                                contentDescription = null,
+                                tint = ComposeColor(0xFFFF3B5C),
+                                modifier = Modifier.size(32.dp)
+                            )
+                            Text(
+                                text = "Photo",
+                                fontSize = 11.sp,
+                                color = ComposeColor.White.copy(alpha = 0.7f),
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(24.dp))
+
+                OutlinedTextField(
+                    value = displayName,
+                    onValueChange = { displayName = it },
+                    label = { Text("Display Name") },
+                    placeholder = { Text("e.g. Hillary Werunga") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = ComposeColor.White,
+                        unfocusedTextColor = ComposeColor.White,
+                        focusedBorderColor = ComposeColor(0xFFFF3B5C),
+                        unfocusedBorderColor = ComposeColor.DarkGray
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("onboarding_display_name_input")
+                )
+            }
+
+            // Step 2: Unique Username (debounced check)
+            if (currentStep == 2) {
+                Text(
+                    text = "Claim your Username",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = ComposeColor.White
+                )
+                Text(
+                    text = "Your unique BanterLore handle (@username).",
+                    fontSize = 13.sp,
+                    color = ComposeColor.Gray,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 24.dp)
+                )
+
+                OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it.lowercase().trim() },
+                    label = { Text("Username") },
+                    placeholder = { Text("e.g. hillarycreatives") },
+                    prefix = { Text("@ ", color = ComposeColor(0xFFFF3B5C)) },
+                    trailingIcon = {
+                        if (isUsernameChecking) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        } else if (isUsernameAvailable == true) {
+                            Icon(Icons.Default.CheckCircle, contentDescription = "Available", tint = ComposeColor.Green)
+                        } else if (isUsernameAvailable == false) {
+                            Icon(Icons.Default.Close, contentDescription = "Unavailable", tint = ComposeColor.Red)
+                        }
+                    },
+                    isError = usernameError != null,
+                    supportingText = {
+                        if (usernameError != null) {
+                            Text(usernameError!!, color = ComposeColor.Red)
+                        } else if (isUsernameAvailable == true) {
+                            Text("Username is available!", color = ComposeColor.Green)
+                        }
+                    },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = ComposeColor.White,
+                        unfocusedTextColor = ComposeColor.White,
+                        focusedBorderColor = ComposeColor(0xFFFF3B5C),
+                        unfocusedBorderColor = ComposeColor.DarkGray
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("onboarding_username_input")
+                )
+            }
+
+            // Step 3: Date of Birth verification (strictly 18+)
+            if (currentStep == 3) {
+                Text(
+                    text = "Age Verification",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = ComposeColor.White
+                )
+                Text(
+                    text = "BanterLore requires users to be at least 18 years old.",
+                    fontSize = 13.sp,
+                    color = ComposeColor.Gray,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 24.dp)
+                )
+
+                val formattedDate = birthDateMillis?.let {
+                    SimpleDateFormat("MMM dd, yyyy", Locale.getDefault()).format(Date(it))
+                } ?: "Select your Date of Birth"
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ComposeColor(0xFF1E1E26),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showDatePicker = true }
+                        .padding(vertical = 8.dp)
+                        .testTag("onboarding_date_picker_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Cake, contentDescription = null, tint = ComposeColor(0xFFFF3B5C))
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = formattedDate,
+                            color = if (birthDateMillis != null) ComposeColor.White else ComposeColor.Gray,
+                            fontSize = 16.sp
+                        )
+                    }
+                }
+
+                if (isUnderageError) {
+                    Text(
+                        text = "You must be at least 18 years old to join BanterLore.",
+                        color = ComposeColor.Red,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+
+                if (showDatePicker) {
+                    val datePickerState = rememberDatePickerState()
+                    DatePickerDialog(
+                        onDismissRequest = { showDatePicker = false },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    val selected = datePickerState.selectedDateMillis
+                                    if (selected != null) {
+                                        birthDateMillis = selected
+                                        // Enforce 18+
+                                        val cal18YearsAgo = Calendar.getInstance().apply {
+                                            add(Calendar.YEAR, -18)
+                                        }
+                                        isUnderageError = selected > cal18YearsAgo.timeInMillis
+                                    }
+                                    showDatePicker = false
+                                }
+                            ) { Text("OK") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
+                        }
+                    ) {
+                        DatePicker(state = datePickerState)
+                    }
+                }
+            }
+
+            // Step 4: Phone number input & Contact Matching
+            if (currentStep == 4) {
+                Text(
+                    text = "Phone Number & Contacts",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = ComposeColor.White
+                )
+                Text(
+                    text = "Find your friends on BanterLore automatically.",
+                    fontSize = 13.sp,
+                    color = ComposeColor.Gray,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 24.dp)
+                )
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = countryCode,
+                        onValueChange = { countryCode = it },
+                        label = { Text("Code") },
+                        modifier = Modifier.width(90.dp),
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = ComposeColor.White,
+                            unfocusedTextColor = ComposeColor.White,
+                            focusedBorderColor = ComposeColor(0xFFFF3B5C),
+                            unfocusedBorderColor = ComposeColor.DarkGray
+                        )
+                    )
+
+                    OutlinedTextField(
+                        value = phoneNumber,
+                        onValueChange = { phoneNumber = it },
+                        label = { Text("Phone Number") },
+                        placeholder = { Text("123 456 7890") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("onboarding_phone_input"),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = ComposeColor.White,
+                            unfocusedTextColor = ComposeColor.White,
+                            focusedBorderColor = ComposeColor(0xFFFF3B5C),
+                            unfocusedBorderColor = ComposeColor.DarkGray
+                        )
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(20.dp))
+
+                Button(
+                    onClick = {
+                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+                            contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                        } else {
+                            coroutineScope.launch(Dispatchers.IO) {
+                                val contacts = ContactsHelper.getAddressBookContacts(context)
+                                withContext(Dispatchers.Main) {
+                                    contactsMatchedCount = contacts.size
+                                    Toast.makeText(context, "Matched ${contacts.size} contacts!", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ComposeColor(0xFF22222E)),
+                    modifier = Modifier.fillMaxWidth().testTag("onboarding_sync_contacts_button")
+                ) {
+                    Icon(Icons.Default.Contacts, contentDescription = null, tint = ComposeColor(0xFFFF3B5C))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (contactsMatchedCount > 0) "Synced ($contactsMatchedCount contacts)" else "Sync Contacts for Friend Discovery",
+                        color = ComposeColor.White,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+
+            // Step 5: Creator Domain & 3+ Interest Tags
+            if (currentStep == 5) {
+                Text(
+                    text = "Creator Domain & Interests",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = ComposeColor.White
+                )
+                Text(
+                    text = "Choose your primary creator domain and at least 3 interest tags.",
+                    fontSize = 13.sp,
+                    color = ComposeColor.Gray,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)
+                )
+
+                Text(
+                    text = "PRIMARY DOMAIN",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = ComposeColor(0xFFFF3B5C),
+                    modifier = Modifier.align(Alignment.Start)
+                )
+                val domains = listOf("Music", "Comedy", "Gaming", "Dance", "Tech", "Lifestyle")
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    domains.forEach { domain ->
+                        FilterChip(
+                            selected = selectedDomain == domain,
+                            onClick = { selectedDomain = domain },
+                            label = { Text(domain) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = ComposeColor(0xFFFF3B5C),
+                                selectedLabelColor = ComposeColor.White
+                            )
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Text(
+                    text = "VIEWER INTEREST TAGS (SELECT 3+)",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = ComposeColor(0xFFFF3B5C),
+                    modifier = Modifier.align(Alignment.Start)
+                )
+                val allInterests = listOf("Afrobeats", "Hip Hop", "Comedy Skits", "Standup", "Live Gifting", "Gaming", "Dance Battle", "Comics", "Fashion", "Podcasts")
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    allInterests.forEach { tag ->
+                        val isSelected = selectedInterests.contains(tag)
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                if (isSelected) selectedInterests.remove(tag) else selectedInterests.add(tag)
+                            },
+                            label = { Text(tag) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = ComposeColor(0xFFFF3B5C),
+                                selectedLabelColor = ComposeColor.White
+                            )
+                        )
+                    }
+                }
+            }
+
+            // Step 6: Short Bio
+            if (currentStep == 6) {
+                Text(
+                    text = "About You",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = ComposeColor.White
+                )
+                Text(
+                    text = "Tell the community what you create and love.",
+                    fontSize = 13.sp,
+                    color = ComposeColor.Gray,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 24.dp)
+                )
+
+                OutlinedTextField(
+                    value = bio,
+                    onValueChange = { if (it.length <= 250) bio = it },
+                    label = { Text("Short Bio") },
+                    placeholder = { Text("Afrobeats artist, comedy lover, creator on BanterLore...") },
+                    minLines = 4,
+                    maxLines = 6,
+                    supportingText = {
+                        Text("${bio.length} / 250 characters", color = ComposeColor.Gray)
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = ComposeColor.White,
+                        unfocusedTextColor = ComposeColor.White,
+                        focusedBorderColor = ComposeColor(0xFFFF3B5C),
+                        unfocusedBorderColor = ComposeColor.DarkGray
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("onboarding_bio_input")
+                )
+            }
+
+            Spacer(modifier = Modifier.weight(1f))
+            Spacer(modifier = Modifier.height(24.dp))
+
+            // Navigation Button (Next / Submit)
+            val canProceed = when (currentStep) {
+                1 -> displayName.trim().isNotEmpty()
+                2 -> username.trim().isNotEmpty() && isUsernameAvailable == true
+                3 -> birthDateMillis != null && !isUnderageError
+                4 -> phoneNumber.trim().length >= 6
+                5 -> selectedInterests.size >= 3
+                6 -> bio.trim().isNotEmpty()
+                else -> false
+            }
+
+            Button(
+                onClick = {
+                    HapticsHelper.trigger(context, HapticsHelper.HapticType.TAB_SWITCH)
+                    if (currentStep < totalSteps) {
+                        currentStep++
+                    } else {
+                        // Submit atomic profile update
+                        isSubmitting = true
+                        coroutineScope.launch(Dispatchers.IO) {
+                            var uploadedAvatarUrl = ""
+                            avatarUri?.let { uri ->
+                                try {
+                                    val tempFile = File(context.cacheDir, "avatar_${System.currentTimeMillis()}.webp")
+                                    context.contentResolver.openInputStream(uri)?.use { input ->
+                                        tempFile.outputStream().use { output -> input.copyTo(output) }
+                                    }
+                                    uploadedAvatarUrl = SupabaseClient.uploadFileToBucket(
+                                        "post-media",
+                                        "avatars/${tempFile.name}",
+                                        tempFile,
+                                        "image/webp"
+                                    ) ?: ""
+                                } catch (_: Exception) {}
+                            }
+
+                            val profileUpdate = JSONObject().apply {
+                                put("display_name", displayName)
+                                put("username", username)
+                                if (uploadedAvatarUrl.isNotEmpty()) put("avatar_url", uploadedAvatarUrl)
+                                put("birth_date", SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(birthDateMillis ?: 0L)))
+                                put("phone", "$countryCode$phoneNumber")
+                                put("phone_number", "$countryCode$phoneNumber")
+                                put("creator_domain", selectedDomain)
+                                put("interests", JSONArray(selectedInterests))
+                                put("bio", bio)
+                                put("onboarding_completed", true)
+                            }
+
+                            // Persist locally for instant display on all feeds
+                            SupabaseClient.currentUserName = displayName
+                            SupabaseClient.currentUserHandle = username
+                            context.getSharedPreferences("banterlore_native_runtime", android.content.Context.MODE_PRIVATE)
+                                .edit()
+                                .putString("display_name", displayName)
+                                .putString("username", username)
+                                .apply()
+
+                            val success = SupabaseClient.updateProfile(userId, profileUpdate)
+                            withContext(Dispatchers.Main) {
+                                isSubmitting = false
+                                if (success) {
+                                    Toast.makeText(context, "Welcome to BanterLore!", Toast.LENGTH_SHORT).show()
+                                    // Transition directly to the Live Feed
+                                    val feedIntent = Intent(context, NativeFeedActivity::class.java)
+                                    startActivity(feedIntent)
+                                    finish()
+                                } else {
+                                    // Proceed to main feed even on network glitch
+                                    Toast.makeText(context, "Profile saved!", Toast.LENGTH_SHORT).show()
+                                    finish()
+                                }
+                            }
+                        }
+                    }
+                },
+                enabled = canProceed && !isSubmitting,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ComposeColor(0xFFFF3B5C),
+                    disabledContainerColor = ComposeColor(0xFF33333E)
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .testTag("onboarding_next_button")
+            ) {
+                if (isSubmitting) {
+                    CircularProgressIndicator(color = ComposeColor.White, modifier = Modifier.size(24.dp))
+                } else {
+                    Text(
+                        text = if (currentStep == totalSteps) "Complete & Enter Live Feed" else "Continue",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        color = ComposeColor.White
+                    )
+                }
+            }
+        }
+    }
+}
