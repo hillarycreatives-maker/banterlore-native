@@ -154,12 +154,12 @@ class VideoPreloadManager(private val context: Context) {
     }
 
     fun releaseAll() {
-        for (job in activePreloadJobs.values) {
+        for ((_, job) in activePreloadJobs) {
             job.cancel()
         }
         activePreloadJobs.clear()
 
-        for (player in playerPool.values) {
+        for ((_, player) in playerPool) {
             player.stop()
             player.release()
         }

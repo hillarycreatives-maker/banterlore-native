@@ -359,9 +359,8 @@ class OnboardingActivity : ComponentActivity() {
                     },
                     isError = usernameError != null,
                     supportingText = {
-                        val errorMsg = usernameError
-                        if (errorMsg != null) {
-                            Text(errorMsg, color = ComposeColor.Red)
+                        if (usernameError != null) {
+                            Text(usernameError!!, color = ComposeColor.Red)
                         } else if (isUsernameAvailable == true) {
                             Text("Username is available!", color = ComposeColor.Green)
                         }

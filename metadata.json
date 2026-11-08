@@ -1,6 +1,6 @@
 {
   "name": "BanterLore",
-  "description": "Music distribution, live streaming & creator video platform",
+  "description": "BanterLore music distribution, live streaming, and creator video platform",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
