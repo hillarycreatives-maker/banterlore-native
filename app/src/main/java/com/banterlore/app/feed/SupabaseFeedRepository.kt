@@ -371,61 +371,166 @@ class SupabaseFeedRepository(private val context: Context) {
         return if (timestamp.isNullOrEmpty()) "2m ago" else "5m ago"
     }
 
+    suspend fun getStories(): List<Story> = withContext(Dispatchers.IO) {
+        listOf(
+            Story(
+                id = "story-you",
+                title = "Your story",
+                creator = "You",
+                tag = "Add a moment",
+                coverUrl = "android.resource://${context.packageName}/drawable/hero_banner",
+                avatarUrl = "android.resource://${context.packageName}/drawable/app_icon_logo"
+            ),
+            Story(
+                id = "story-hillary",
+                title = "Studio notes",
+                creator = "Hillary",
+                tag = "Behind the scenes",
+                coverUrl = "android.resource://${context.packageName}/drawable/hero_banner",
+                avatarUrl = "android.resource://${context.packageName}/drawable/app_icon_logo"
+            ),
+            Story(
+                id = "story-maya",
+                title = "On repeat",
+                creator = "Maya K.",
+                tag = "New sound",
+                coverUrl = "android.resource://${context.packageName}/drawable/tetrarch_cover",
+                avatarUrl = "android.resource://${context.packageName}/drawable/tetrarch_cover"
+            ),
+            Story(
+                id = "story-jay",
+                title = "Night drive",
+                creator = "Jay M.",
+                tag = "In the city",
+                coverUrl = "android.resource://${context.packageName}/drawable/riftwalkers_rooftop",
+                avatarUrl = "android.resource://${context.packageName}/drawable/riftwalkers_rooftop"
+            ),
+            Story(
+                id = "story-lee",
+                title = "Fresh pages",
+                creator = "Lee W.",
+                tag = "Creator life",
+                coverUrl = "android.resource://${context.packageName}/drawable/hero_banner",
+                avatarUrl = "android.resource://${context.packageName}/drawable/app_icon_logo"
+            ),
+            Story(
+                id = "story-ari",
+                title = "Little wins",
+                creator = "Ari N.",
+                tag = "Good energy",
+                coverUrl = "android.resource://${context.packageName}/drawable/tetrarch_cover",
+                avatarUrl = "android.resource://${context.packageName}/drawable/tetrarch_cover"
+            )
+        )
+    }
+
+    suspend fun getPublishedSongs(): List<PublishedSong> = withContext(Dispatchers.IO) {
+        listOf(
+            PublishedSong(
+                id = "demo-song-1",
+                title = "Midnight on Ngong Road",
+                artist = "Maya K.",
+                handle = "mayakcreates",
+                isVerified = true,
+                style = "Afro-fusion · 2:48",
+                coverUrl = "android.resource://${context.packageName}/drawable/tetrarch_cover",
+                createdAt = "45m ago"
+            ),
+            PublishedSong(
+                id = "demo-song-2",
+                title = "Leave the Light On",
+                artist = "Jay M.",
+                handle = "jaymakesnoise",
+                isVerified = false,
+                style = "Indie soul · 3:16",
+                coverUrl = "android.resource://${context.packageName}/drawable/riftwalkers_rooftop",
+                createdAt = "4h ago"
+            ),
+            PublishedSong(
+                id = "demo-song-3",
+                title = "Moyo",
+                artist = "Nia W.",
+                handle = "niawrites",
+                isVerified = true,
+                style = "Afrobeats · 2:31",
+                coverUrl = "android.resource://${context.packageName}/drawable/hero_banner",
+                createdAt = "8h ago"
+            ),
+            PublishedSong(
+                id = "demo-song-4",
+                title = "After the Rain",
+                artist = "Ari N.",
+                handle = "arinorth",
+                isVerified = false,
+                style = "Alt R&B · 3:04",
+                coverUrl = "android.resource://${context.packageName}/drawable/tetrarch_cover",
+                createdAt = "19h ago"
+            )
+        )
+    }
+
     private fun getFallbackPosts(): List<FeedPost> {
+        val heroUrl = "android.resource://${context.packageName}/drawable/hero_banner"
+        val rooftopUrl = "android.resource://${context.packageName}/drawable/riftwalkers_rooftop"
+        val tetrarchUrl = "android.resource://${context.packageName}/drawable/tetrarch_cover"
+
         return listOf(
             FeedPost(
-                id = "post-101",
-                userId = "hillary_creatives",
+                id = "demo-post-1",
+                userId = "hillarycreatives",
                 username = "hillarycreatives",
                 displayName = "Hillary Werunga",
-                userAvatar = null,
+                userAvatar = heroUrl,
                 isVerified = true,
-                caption = "Welcome to BanterLore! The premier music distribution & creator community platform. Drop your thoughts below! 🎵✨ #banterlore #music #creators",
-                soundTitle = "♫ BanterLore Official Theme",
+                caption = "New chapter, new frequency. Building stories that move with the beat.",
+                soundTitle = "BanterLore studio · preview",
                 soundArtist = "Hillary Werunga",
-                mediaUrl = "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?auto=format&fit=crop&w=1080&q=80",
-                thumbnailUrl = "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?auto=format&fit=crop&w=300&q=80",
-                postType = "video",
-                likesCount = 1420,
-                commentsCount = 86,
-                repostsCount = 42,
-                giftsCount = 19
+                mediaUrl = heroUrl,
+                thumbnailUrl = heroUrl,
+                postType = "photo",
+                likesCount = 1280,
+                commentsCount = 48,
+                repostsCount = 19,
+                giftsCount = 12,
+                createdAt = "22m ago"
             ),
             FeedPost(
-                id = "post-102",
-                userId = "afrobeat_queen",
-                username = "afrobeat_queen",
-                displayName = "Afrobeat Vibes",
-                userAvatar = null,
+                id = "demo-post-2",
+                userId = "mayakcreates",
+                username = "mayakcreates",
+                displayName = "Maya K.",
+                userAvatar = tetrarchUrl,
                 isVerified = true,
-                caption = "Studio session listening party! New track drops this Friday on all streaming platforms 🎧🥁 #Afrobeats #NewRelease",
-                soundTitle = "♫ Sunset Rhythms (Preview)",
-                soundArtist = "Afrobeat Queen",
-                mediaUrl = "https://images.unsplash.com/photo-1470225620780-dba8ba36b745?auto=format&fit=crop&w=1080&q=80",
-                thumbnailUrl = "https://images.unsplash.com/photo-1470225620780-dba8ba36b745?auto=format&fit=crop&w=300&q=80",
-                postType = "video",
-                likesCount = 3890,
-                commentsCount = 214,
-                repostsCount = 98,
-                giftsCount = 54
+                caption = "The bassline found me on the way home. Kept the voice note, built the whole track around it.",
+                soundTitle = "Moyo · original sound",
+                soundArtist = "Maya K.",
+                mediaUrl = tetrarchUrl,
+                thumbnailUrl = tetrarchUrl,
+                postType = "photo",
+                likesCount = 864,
+                commentsCount = 26,
+                repostsCount = 14,
+                giftsCount = 8,
+                createdAt = "2h ago"
             ),
             FeedPost(
-                id = "post-103",
-                userId = "comedy_central",
-                username = "banterking",
-                displayName = "King of Banter",
-                userAvatar = null,
+                id = "demo-post-3",
+                userId = "jaymakesnoise",
+                username = "jaymakesnoise",
+                displayName = "Jay M.",
+                userAvatar = rooftopUrl,
                 isVerified = false,
-                caption = "When the producer says 'one last take' for the 10th time today 😂💀 #comedy #relatable #studio",
-                soundTitle = "♫ Original Sound - BanterKing",
-                soundArtist = "BanterKing",
-                mediaUrl = "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?auto=format&fit=crop&w=1080&q=80",
-                thumbnailUrl = "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?auto=format&fit=crop&w=300&q=80",
-                postType = "video",
-                likesCount = 824,
-                commentsCount = 45,
-                repostsCount = 23,
-                giftsCount = 7
+                caption = "Somewhere between the last train and the first light.",
+                soundTitle = "Night drive · demo mix",
+                soundArtist = "Jay M.",
+                mediaUrl = rooftopUrl,
+                thumbnailUrl = rooftopUrl,
+                postType = "photo",
+                likesCount = 392,
+                commentsCount = 15,
+                repostsCount = 8,
+                giftsCount = 3,
+                createdAt = "6h ago"
             )
         )
     }

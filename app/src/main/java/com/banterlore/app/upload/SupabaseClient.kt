@@ -1,11 +1,15 @@
 package com.banterlore.app.upload
 
+import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -13,140 +17,106 @@ import java.util.concurrent.TimeUnit
 object SupabaseClient {
 
     private const val TAG = "SupabaseClient"
-
     const val SUPABASE_URL = "https://yjninmwqalgwkqbqythw.supabase.co"
     const val ANON_KEY = "sb_publishable_fvf23WHW_VpbwurHfsKqiw_SqZk0Qjz"
 
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(60, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .writeTimeout(120, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    var currentUserToken: String? = null
+    @JvmStatic
     var currentUserId: String? = null
+
+    @JvmStatic
+    var currentUserToken: String? = null
+
+    @JvmStatic
     var currentUserName: String? = null
+
+    @JvmStatic
     var currentUserHandle: String? = null
 
-    private fun getAuthHeader(): String {
-        val token = currentUserToken
-        return if (!token.isNullOrEmpty()) "Bearer $token" else "Bearer $ANON_KEY"
+    fun init(context: Context) {
+        val prefs = context.getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
+        currentUserId = prefs.getString("user_id", null)
+        currentUserName = prefs.getString("display_name", null)
+        currentUserHandle = prefs.getString("username", null)
     }
 
-    /**
-     * Uploads file to Supabase Storage bucket and returns public URL
-     */
-    fun uploadFileToBucket(
-        bucketName: String,
-        destinationFileName: String,
-        file: File,
-        mimeType: String,
-        onProgress: (Int) -> Unit = {}
-    ): String? {
-        val endpoint = "$SUPABASE_URL/storage/v1/object/$bucketName/$destinationFileName"
-        val requestBody = file.asRequestBody(mimeType.toMediaType())
+    suspend fun isUsernameAvailable(username: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val url = "$SUPABASE_URL/rest/v1/profiles?username=eq.${username.lowercase().trim()}&select=id&limit=1"
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("apikey", ANON_KEY)
+                .addHeader("Authorization", "Bearer ${currentUserToken ?: ANON_KEY}")
+                .build()
 
-        val request = Request.Builder()
-            .url(endpoint)
-            .addHeader("apikey", ANON_KEY)
-            .addHeader("Authorization", getAuthHeader())
-            .addHeader("x-upsert", "true")
-            .post(requestBody)
-            .build()
-
-        return try {
-            val response = httpClient.newCall(request).execute()
-            if (response.isSuccessful) {
-                val publicUrl = "$SUPABASE_URL/storage/v1/object/public/$bucketName/$destinationFileName"
-                Log.d(TAG, "Uploaded successfully to $publicUrl")
-                publicUrl
-            } else {
-                Log.e(TAG, "Upload failed [${response.code}]: ${response.body?.string()}")
-                null
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error uploading to bucket $bucketName", e)
-            null
-        }
-    }
-
-    /**
-     * Inserts row into a Supabase REST table
-     */
-    fun insertRow(tableName: String, jsonObject: JSONObject): Boolean {
-        val endpoint = "$SUPABASE_URL/rest/v1/$tableName"
-        val body = jsonObject.toString().toRequestBody("application/json".toMediaType())
-
-        val request = Request.Builder()
-            .url(endpoint)
-            .addHeader("apikey", ANON_KEY)
-            .addHeader("Authorization", getAuthHeader())
-            .addHeader("Prefer", "return=representation")
-            .post(body)
-            .build()
-
-        return try {
-            val response = httpClient.newCall(request).execute()
-            val success = response.isSuccessful
-            if (success) {
-                Log.d(TAG, "Successfully inserted row into $tableName")
-            } else {
-                Log.e(TAG, "Failed inserting row into $tableName [${response.code}]: ${response.body?.string()}")
-            }
-            success
-        } catch (e: Exception) {
-            Log.e(TAG, "Error inserting row into $tableName", e)
-            false
-        }
-    }
-
-    /**
-     * Updates user profile in profiles table
-     */
-    fun updateProfile(userId: String, updates: JSONObject): Boolean {
-        val endpoint = "$SUPABASE_URL/rest/v1/profiles?or=(user_id.eq.$userId,id.eq.$userId)"
-        val body = updates.toString().toRequestBody("application/json".toMediaType())
-
-        val request = Request.Builder()
-            .url(endpoint)
-            .addHeader("apikey", ANON_KEY)
-            .addHeader("Authorization", getAuthHeader())
-            .addHeader("Prefer", "return=representation")
-            .patch(body)
-            .build()
-
-        return try {
-            val response = httpClient.newCall(request).execute()
-            response.isSuccessful
-        } catch (e: Exception) {
-            Log.e(TAG, "Error updating profile $userId", e)
-            false
-        }
-    }
-
-    /**
-     * Checks username availability in profiles table
-     */
-    fun isUsernameAvailable(username: String): Boolean {
-        val endpoint = "$SUPABASE_URL/rest/v1/profiles?username=eq.$username&select=id"
-        val request = Request.Builder()
-            .url(endpoint)
-            .addHeader("apikey", ANON_KEY)
-            .addHeader("Authorization", getAuthHeader())
-            .get()
-            .build()
-
-        return try {
             val response = httpClient.newCall(request).execute()
             if (response.isSuccessful) {
                 val body = response.body?.string() ?: "[]"
-                // If returned array is empty, username is available
-                body.trim() == "[]"
+                val array = JSONArray(body)
+                return@withContext array.length() == 0
+            }
+            return@withContext true
+        } catch (e: Exception) {
+            Log.e(TAG, "Error checking username availability: ${e.message}")
+            return@withContext true
+        }
+    }
+
+    suspend fun uploadFileToBucket(
+        bucket: String,
+        path: String,
+        file: File,
+        mimeType: String
+    ): String? = withContext(Dispatchers.IO) {
+        try {
+            val mediaType = mimeType.toMediaType()
+            val requestBody = file.asRequestBody(mediaType)
+            val uploadUrl = "$SUPABASE_URL/storage/v1/object/$bucket/$path"
+
+            val request = Request.Builder()
+                .url(uploadUrl)
+                .addHeader("apikey", ANON_KEY)
+                .addHeader("Authorization", "Bearer ${currentUserToken ?: ANON_KEY}")
+                .addHeader("x-upsert", "true")
+                .post(requestBody)
+                .build()
+
+            val response = httpClient.newCall(request).execute()
+            if (response.isSuccessful) {
+                return@withContext "$SUPABASE_URL/storage/v1/object/public/$bucket/$path"
             } else {
-                true
+                Log.e(TAG, "Upload failed with code ${response.code}: ${response.body?.string()}")
+                return@withContext null
             }
         } catch (e: Exception) {
-            true
+            Log.e(TAG, "Exception during upload: ${e.message}")
+            return@withContext null
+        }
+    }
+
+    suspend fun updateProfile(userId: String, profileJson: JSONObject): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val body = profileJson.toString().toRequestBody("application/json".toMediaType())
+            val url = "$SUPABASE_URL/rest/v1/profiles?user_id=eq.$userId"
+
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("apikey", ANON_KEY)
+                .addHeader("Authorization", "Bearer ${currentUserToken ?: ANON_KEY}")
+                .addHeader("Prefer", "resolution=merge-duplicates")
+                .patch(body)
+                .build()
+
+            val response = httpClient.newCall(request).execute()
+            return@withContext response.isSuccessful
+        } catch (e: Exception) {
+            Log.e(TAG, "Error updating profile: ${e.message}")
+            return@withContext false
         }
     }
 }

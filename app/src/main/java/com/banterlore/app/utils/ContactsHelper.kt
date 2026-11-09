@@ -2,58 +2,61 @@ package com.banterlore.app.utils
 
 import android.content.Context
 import android.provider.ContactsContract
-import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 
 object ContactsHelper {
 
-    private const val TAG = "ContactsHelper"
+    data class ContactItem(
+        val name: String,
+        val phoneNumber: String
+    )
 
-    data class ContactEntry(val name: String, val phoneNumber: String)
+    @JvmStatic
+    fun getAddressBookContacts(context: Context): List<ContactItem> {
+        val contactList = mutableListOf<ContactItem>()
+        val seenPhones = mutableSetOf<String>()
 
-    /**
-     * Reads contacts from ContactsContract to match address book contacts with registered BanterLore users.
-     */
-    fun getAddressBookContacts(context: Context): List<ContactEntry> {
-        val contacts = mutableListOf<ContactEntry>()
-        val contentResolver = context.contentResolver
-        val cursor = contentResolver.query(
-            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-            arrayOf(
-                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
-                ContactsContract.CommonDataKinds.Phone.NUMBER
-            ),
-            null,
-            null,
-            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC"
-        )
+        try {
+            val cursor = context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER
+                ),
+                null,
+                null,
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC"
+            )
 
-        cursor?.use {
-            val nameIndex = it.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
-            val numberIndex = it.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+            cursor?.use { c ->
+                val nameIdx = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                val numberIdx = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
 
-            while (it.moveToNext()) {
-                val name = if (nameIndex != -1) it.getString(nameIndex) ?: "" else ""
-                val rawNumber = if (numberIndex != -1) it.getString(numberIndex) ?: "" else ""
-                val cleanNumber = rawNumber.replace("[^0-9+]".toRegex(), "")
-                if (cleanNumber.isNotEmpty()) {
-                    contacts.add(ContactEntry(name, cleanNumber))
+                while (c.moveToNext()) {
+                    val name = if (nameIdx != -1) c.getString(nameIdx) ?: "Contact" else "Contact"
+                    val rawNumber = if (numberIdx != -1) c.getString(numberIdx) ?: "" else ""
+                    val cleanNumber = rawNumber.replace("[^0-9+]".toRegex(), "")
+
+                    if (cleanNumber.isNotEmpty() && !seenPhones.contains(cleanNumber)) {
+                        seenPhones.add(cleanNumber)
+                        contactList.add(ContactItem(name = name, phoneNumber = cleanNumber))
+                    }
                 }
             }
-        }
+        } catch (_: Exception) {}
 
-        Log.d(TAG, "Read ${contacts.size} contacts for BanterLore friend matching")
-        return contacts
+        return contactList
     }
 
-    fun contactsToJsonArray(contacts: List<ContactEntry>): JSONArray {
+    @JvmStatic
+    fun contactsToJsonArray(contacts: List<ContactItem>): JSONArray {
         val array = JSONArray()
-        for (c in contacts) {
-            array.put(JSONObject().apply {
-                put("name", c.name)
-                put("phone", c.phoneNumber)
-            })
+        for (item in contacts) {
+            val obj = JSONObject()
+            obj.put("name", item.name)
+            obj.put("phone", item.phoneNumber)
+            array.put(obj)
         }
         return array
     }

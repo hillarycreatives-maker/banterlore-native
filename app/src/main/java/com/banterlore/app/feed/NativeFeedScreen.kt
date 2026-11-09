@@ -1,11 +1,17 @@
 package com.banterlore.app.feed
 
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
@@ -13,11 +19,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -34,8 +42,12 @@ fun NativeFeedScreen(
     var posts by remember { mutableStateOf<List<FeedPost>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
 
+    var stories by remember { mutableStateOf<List<Story>>(emptyList()) }
+    var activeStory by remember { mutableStateOf<Story?>(null) }
+
     LaunchedEffect(Unit) {
         posts = repository.getFeedPosts()
+        stories = repository.getStories()
         isLoading = false
     }
 
@@ -47,7 +59,7 @@ fun NativeFeedScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(Color(0xFF121214))
             .testTag("native_feed_screen")
     ) {
         if (isLoading) {
@@ -55,7 +67,7 @@ fun NativeFeedScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
-                CircularProgressIndicator(color = Color(0xFFFE2C55))
+                CircularProgressIndicator(color = Color(0xFFEF3154))
             }
         } else if (posts.isEmpty()) {
             Box(
@@ -64,20 +76,28 @@ fun NativeFeedScreen(
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = "No feed posts available right now.",
-                        color = Color.White.copy(alpha = 0.7f),
-                        fontSize = 14.sp
+                        text = "The feed is taking a breath",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "There are no creator moments to show right now.",
+                        color = Color.White.copy(alpha = 0.7f),
+                        fontSize = 13.sp
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
                     Button(
                         onClick = {
                             coroutineScope.launch {
                                 isLoading = true
                                 posts = repository.getFeedPosts()
+                                stories = repository.getStories()
                                 isLoading = false
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFE2C55))
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF3154))
                     ) {
                         Text("Refresh Feed")
                     }
@@ -110,7 +130,6 @@ fun NativeFeedScreen(
                             },
                             repository = repository,
                             onSelectRecentPost = { recentPost ->
-                                // Immediately find or inject post and switch pager
                                 val existingIndex = posts.indexOfFirst { it.id == recentPost.id }
                                 if (existingIndex != -1) {
                                     coroutineScope.launch {
@@ -147,7 +166,7 @@ fun NativeFeedScreen(
             }
         }
 
-        // Top Navigation Header (Back + Feed Tabs)
+        // Top Navigation Header (Back + Stories Pill + Refresh)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -160,7 +179,7 @@ fun NativeFeedScreen(
                 onClick = onBack,
                 modifier = Modifier
                     .size(38.dp)
-                    .background(Color.Black.copy(alpha = 0.4f), androidx.compose.foundation.shape.CircleShape)
+                    .background(Color.Black.copy(alpha = 0.5f), androidx.compose.foundation.shape.CircleShape)
             ) {
                 Icon(
                     imageVector = Icons.Default.ArrowBack,
@@ -170,19 +189,59 @@ fun NativeFeedScreen(
                 )
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text(
-                    text = "Following",
-                    color = Color.White.copy(alpha = 0.6f),
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "For You",
-                    color = Color.White,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.ExtraBold
-                )
+            // Top Stories horizontal preview chip row
+            if (stories.isNotEmpty()) {
+                androidx.compose.foundation.lazy.LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 8.dp)
+                ) {
+                    items(stories.size) { idx ->
+                        val story = stories[idx]
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clickable { activeStory = story }
+                                .background(
+                                    color = Color(0xFF1C1C20).copy(alpha = 0.85f),
+                                    shape = RoundedCornerShape(16.dp)
+                                )
+                                .border(
+                                    width = 1.5.dp,
+                                    color = if (idx == 0) Color(0xFF33333A) else Color(0xFFEF3154),
+                                    shape = RoundedCornerShape(16.dp)
+                                )
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            AsyncImage(
+                                model = story.coverUrl,
+                                contentDescription = story.title,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape),
+                                contentScale = ContentScale.Crop
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = story.creator,
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text(
+                        text = "For You",
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
             }
 
             IconButton(
@@ -190,12 +249,13 @@ fun NativeFeedScreen(
                     coroutineScope.launch {
                         isLoading = true
                         posts = repository.getFeedPosts()
+                        stories = repository.getStories()
                         isLoading = false
                     }
                 },
                 modifier = Modifier
                     .size(38.dp)
-                    .background(Color.Black.copy(alpha = 0.4f), androidx.compose.foundation.shape.CircleShape)
+                    .background(Color.Black.copy(alpha = 0.5f), androidx.compose.foundation.shape.CircleShape)
             ) {
                 Icon(
                     imageVector = Icons.Default.Refresh,
@@ -203,6 +263,115 @@ fun NativeFeedScreen(
                     tint = Color.White,
                     modifier = Modifier.size(20.dp)
                 )
+            }
+        }
+
+        // Story Fullscreen Viewer Dialog
+        activeStory?.let { story ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+            ) {
+                AsyncImage(
+                    model = story.coverUrl,
+                    contentDescription = story.title,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.35f))
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        // Progress bar track
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .background(Color.White.copy(alpha = 0.35f), androidx.compose.foundation.shape.RoundedCornerShape(2.dp))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.72f)
+                                    .fillMaxHeight()
+                                    .background(Color.White, androidx.compose.foundation.shape.RoundedCornerShape(2.dp))
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text(
+                                    text = story.creator,
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = story.tag,
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    fontSize = 12.sp
+                                )
+                            }
+                            IconButton(
+                                onClick = { activeStory = null },
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .background(Color.Black.copy(alpha = 0.4f), androidx.compose.foundation.shape.CircleShape)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ArrowBack,
+                                    contentDescription = "Close story",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "A BANTERLORE MOMENT",
+                            color = Color(0xFFF4AE53),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.2.sp
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = story.title,
+                            color = Color.White,
+                            fontSize = 28.sp,
+                            fontWeight = FontWeight.Black,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(24.dp))
+                        Button(
+                            onClick = { activeStory = null },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.Black.copy(alpha = 0.4f)),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.4f)),
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
+                        ) {
+                            Text("Back to the feed", color = Color.White, fontSize = 13.sp)
+                        }
+                    }
+                }
             }
         }
     }

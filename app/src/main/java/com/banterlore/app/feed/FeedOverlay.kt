@@ -205,35 +205,14 @@ fun FeedOverlay(
         }
 
         // =========================================================================
-        // 2. GESTURE IMMUNITY CONTAINER (Bottom 22% container `data-lower-side`)
-        // All pointer inputs inside this lower zone consume click events and block swiping
-        // =========================================================================
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .fillMaxHeight(0.25f)
-                .pointerInput(Unit) {
-                    // Consume pointer down / touch events to shield swipe gestures
-                    awaitPointerEventScope {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            event.changes.forEach { it.consume() }
-                        }
-                    }
-                }
-                .testTag("data-lower-side")
-        )
-
-        // =========================================================================
         // 1. POST DESCRIPTION / CAPTION (Bottom-Left, above buttons)
         // Alignment: Alignment.BottomStart
-        // Padding: start = 14.dp, end = 76.dp, bottom = 54.dp
         // =========================================================================
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = 14.dp, end = 76.dp, bottom = 54.dp)
+                .navigationBarsPadding()
+                .padding(start = 14.dp, end = 76.dp, bottom = 58.dp)
                 .testTag("post_caption_container"),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -338,13 +317,12 @@ fun FeedOverlay(
         // =========================================================================
         // 2. HORIZONTAL ACTION BAR (Bottom-Left, under caption)
         // Alignment: Alignment.BottomStart
-        // Padding: start = 14.dp, bottom = 12.dp
-        // Layout: Horizontal Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically)
         // =========================================================================
         Row(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = 14.dp, bottom = 12.dp)
+                .navigationBarsPadding()
+                .padding(start = 14.dp, bottom = 14.dp)
                 .testTag("horizontal_action_bar"),
             horizontalArrangement = Arrangement.spacedBy(18.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -439,12 +417,11 @@ fun FeedOverlay(
         // =========================================================================
         // 3. VERTICAL RIGHT COLUMN (Bottom-Right)
         // Alignment: Alignment.BottomEnd
-        // Padding: end = 12.dp, bottom = 14.dp
-        // Layout: Vertical Column(verticalArrangement = Arrangement.spacedBy(16.dp), horizontalAlignment = Alignment.CenterHorizontally)
         // =========================================================================
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
                 .padding(end = 12.dp, bottom = 14.dp)
                 .testTag("vertical_right_column"),
             verticalArrangement = Arrangement.spacedBy(16.dp),

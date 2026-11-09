@@ -59,3 +59,28 @@ data class FloatingHeartParticle(
     val scale: Float,
     val rotation: Float
 )
+
+@Immutable
+data class Story(
+    val id: String,
+    val title: String,
+    val creator: String,
+    val tag: String,
+    val coverUrl: String,
+    val avatarUrl: String? = null
+)
+
+@Immutable
+data class PublishedSong(
+    val id: String,
+    val userId: String = "",
+    val title: String,
+    val artist: String,
+    val handle: String,
+    val avatarUrl: String? = null,
+    val isVerified: Boolean = false,
+    val style: String,
+    val coverUrl: String,
+    val audioUrl: String? = null,
+    val createdAt: String = ""
+)
