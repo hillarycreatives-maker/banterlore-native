@@ -3,9 +3,9 @@ package com.banterlore.app;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.text.TextUtils;
+import android.util.Log;
 
 import androidx.annotation.NonNull;
-import androidx.core.app.NotificationManagerCompat;
 
 import com.google.firebase.messaging.FirebaseMessagingService;
 import com.google.firebase.messaging.RemoteMessage;
@@ -13,11 +13,13 @@ import com.google.firebase.messaging.RemoteMessage;
 import java.util.Map;
 
 public class BanterLoreMessagingService extends FirebaseMessagingService {
+    private static final String TAG = "BanterLoreFCM";
     private static final String PREFS = "banterlore_native_runtime";
     private static final String TOKEN_KEY = "fcm_token";
 
     @Override
     public void onNewToken(@NonNull String token) {
+        Log.d(TAG, "New FCM Token received: " + token);
         getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit()
                 .putString(TOKEN_KEY, token)
@@ -26,16 +28,81 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
 
     @Override
     public void onMessageReceived(@NonNull RemoteMessage message) {
+        Log.d(TAG, "FCM message received from: " + message.getFrom());
+
         Map<String, String> data = message.getData();
-        String title = message.getNotification() != null && message.getNotification().getTitle() != null
-                ? message.getNotification().getTitle() : data.get("title");
-        String body = message.getNotification() != null && message.getNotification().getBody() != null
-                ? message.getNotification().getBody() : data.get("body");
-        if (TextUtils.isEmpty(title)) title = "BanterLore";
-        if (TextUtils.isEmpty(body)) body = "You have a new update.";
-        String route = data.get("url");
-        int id = Math.abs((title + body + System.currentTimeMillis()).hashCode());
-        NotificationHelper.showNotification(this, title, body, id, route);
+
+        // 1. Resolve Title
+        String title = null;
+        if (message.getNotification() != null && !TextUtils.isEmpty(message.getNotification().getTitle())) {
+            title = message.getNotification().getTitle();
+        } else if (data.containsKey("title") && !TextUtils.isEmpty(data.get("title"))) {
+            title = data.get("title");
+        }
+        if (TextUtils.isEmpty(title)) {
+            title = "BanterLore";
+        }
+
+        // 2. Resolve Body
+        String body = null;
+        if (message.getNotification() != null && !TextUtils.isEmpty(message.getNotification().getBody())) {
+            body = message.getNotification().getBody();
+        } else if (data.containsKey("body") && !TextUtils.isEmpty(data.get("body"))) {
+            body = data.get("body");
+        } else if (data.containsKey("message") && !TextUtils.isEmpty(data.get("message"))) {
+            body = data.get("message");
+        }
+        if (TextUtils.isEmpty(body)) {
+            body = "You have a new update.";
+        }
+
+        // 3. Resolve Deep-Link Route
+        String route = null;
+        if (data.containsKey("route") && !TextUtils.isEmpty(data.get("route"))) {
+            route = data.get("route");
+        } else if (data.containsKey("url") && !TextUtils.isEmpty(data.get("url"))) {
+            route = data.get("url");
+        } else if (data.containsKey("action_url") && !TextUtils.isEmpty(data.get("action_url"))) {
+            route = data.get("action_url");
+        } else if (data.containsKey("link") && !TextUtils.isEmpty(data.get("link"))) {
+            route = data.get("link");
+        }
+
+        // If route is still empty, construct from IDs
+        if (TextUtils.isEmpty(route)) {
+            String postId = data.get("post_id");
+            String songId = data.get("song_id");
+            String chatId = data.get("chat_id");
+            String senderId = data.get("sender_id");
+            String userId = data.get("user_id");
+
+            if (!TextUtils.isEmpty(postId)) {
+                route = "/post/" + postId;
+            } else if (!TextUtils.isEmpty(songId)) {
+                route = "/song/" + songId;
+            } else if (!TextUtils.isEmpty(chatId)) {
+                route = "/messages?chat=" + chatId;
+            } else if (!TextUtils.isEmpty(senderId)) {
+                route = "/messages?chat=" + senderId;
+            } else if (!TextUtils.isEmpty(userId)) {
+                route = "/user/" + userId;
+            } else {
+                route = "/notifications";
+            }
+        }
+
+        // 4. Resolve Type & Media Avatar
+        String type = data.get("type");
+        String imageUrl = data.get("image_url");
+        if (TextUtils.isEmpty(imageUrl)) {
+            imageUrl = data.get("avatar_url");
+        }
+        if (TextUtils.isEmpty(imageUrl) && message.getNotification() != null && message.getNotification().getImageUrl() != null) {
+            imageUrl = message.getNotification().getImageUrl().toString();
+        }
+
+        int notificationId = Math.abs((title + body + System.currentTimeMillis()).hashCode());
+        NotificationHelper.showNotification(this, title, body, notificationId, route, type, imageUrl);
     }
 
     public static String getStoredToken(Context context) {

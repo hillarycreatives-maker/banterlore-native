@@ -2,4 +2,7 @@
 <resources>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+    <color name="banterlore_primary">#FFE11D48</color>
+    <color name="banterlore_accent">#FFF43F5E</color>
+    <color name="banterlore_dark">#FF0B0F17</color>
 </resources>

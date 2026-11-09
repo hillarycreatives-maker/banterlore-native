@@ -359,5 +359,182 @@
         if (e.target && e.target.tagName === 'IMG') { e.preventDefault(); }
       });
     </script>
+
+    <!-- BanterLore Real-Time Push Notification & Deep-Link Router -->
+    <script>
+      (function() {
+        // 1. Deep Link Router for SPA
+        window.__banterLoreNavigate = function(route) {
+          if (!route) return;
+          try {
+            var cleanRoute = route;
+            if (cleanRoute.startsWith('http://') || cleanRoute.startsWith('https://')) {
+              var url = new URL(cleanRoute);
+              cleanRoute = url.pathname + url.search;
+            }
+            if (window.history && window.history.pushState) {
+              window.history.pushState({}, '', cleanRoute);
+              window.dispatchEvent(new PopStateEvent('popstate'));
+            } else {
+              window.location.href = cleanRoute;
+            }
+          } catch(e) {
+            try { window.location.href = cleanRoute; } catch(err) {}
+          }
+        };
+
+        window.addEventListener('banterlore:navigate', function(event) {
+          if (event && event.detail && event.detail.route) {
+            window.__banterLoreNavigate(event.detail.route);
+          }
+        });
+
+        // 2. Real-Time Push Notification Bridge
+        var notifiedIds = new Set();
+        var isListening = false;
+
+        function sanitizeActionUrl(url) {
+          if (!url) return '/notifications';
+          try {
+            if (url.startsWith('http://') || url.startsWith('https://')) {
+              var parsed = new URL(url);
+              return parsed.pathname + parsed.search;
+            }
+            return url;
+          } catch(e) {
+            return url;
+          }
+        }
+
+        function initNotificationListener() {
+          if (isListening || !window.AndroidBridge || typeof window.AndroidBridge.showPushNotification !== 'function') {
+            return;
+          }
+
+          var client = window.__banterLoreSupabase;
+          if (!client || !client.auth) {
+            setTimeout(initNotificationListener, 1000);
+            return;
+          }
+
+          client.auth.getSession().then(function(res) {
+            var user = res && res.data && res.data.session && res.data.session.user;
+            if (!user) {
+              client.auth.onAuthStateChange(function(evt, session) {
+                if (session && session.user) {
+                  setupChannels(session.user);
+                }
+              });
+              return;
+            }
+            setupChannels(user);
+          });
+        }
+
+        function setupChannels(user) {
+          if (isListening || !user || !user.id) return;
+          isListening = true;
+          var client = window.__banterLoreSupabase;
+          if (!client) return;
+
+          // Channel A: In-App Notifications (Likes, comments, shares, announcements, email-forwarded alerts)
+          try {
+            client.channel('rt-push-notifications-' + user.id)
+              .on('postgres_changes', {
+                event: 'INSERT',
+                schema: 'public',
+                table: 'user_notifications',
+                filter: 'user_id=eq.' + user.id
+              }, async function(payload) {
+                try {
+                  var row = payload.new;
+                  if (!row || !row.id || notifiedIds.has(row.id)) return;
+                  notifiedIds.add(row.id);
+
+                  var notifId = row.notification_id;
+                  var title = 'BanterLore Alert';
+                  var body = row.personalized_message || 'You have a new update on BanterLore.';
+                  var actionUrl = '/notifications';
+
+                  if (notifId) {
+                    var res = await client.from('notifications').select('title, message, action_url').eq('id', notifId).maybeSingle();
+                    if (res && res.data) {
+                      if (res.data.title) title = res.data.title;
+                      if (res.data.message && !row.personalized_message) body = res.data.message;
+                      if (res.data.action_url) actionUrl = sanitizeActionUrl(res.data.action_url);
+                    }
+                  }
+
+                  var lowerTitle = title.toLowerCase();
+                  var type = 'center';
+
+                  if (lowerTitle.includes('like') || lowerTitle.includes('react') || lowerTitle.includes('comment') ||
+                      lowerTitle.includes('repost') || lowerTitle.includes('share') || lowerTitle.includes('follow') ||
+                      actionUrl.includes('/post/') || actionUrl.includes('/song/')) {
+                    type = 'social';
+                  } else if (lowerTitle.includes('daily') || lowerTitle.includes('inspiration') || lowerTitle.includes('laugh')) {
+                    type = 'inspiration';
+                    if (actionUrl === '/notifications') actionUrl = '/';
+                  }
+
+                  window.AndroidBridge.showPushNotification(title, body, actionUrl, type, null);
+                } catch (err) {
+                  console.warn('[PushRouter] Error routing in-app notification:', err);
+                }
+              })
+              .subscribe();
+          } catch (e) {
+            console.warn('[PushRouter] Error subscribing to notifications:', e);
+          }
+
+          // Channel B: Direct & Group Messages
+          try {
+            client.channel('rt-push-messages-' + user.id)
+              .on('postgres_changes', {
+                event: 'INSERT',
+                schema: 'public',
+                table: 'direct_messages',
+                filter: 'receiver_id=eq.' + user.id
+              }, async function(payload) {
+                try {
+                  var msg = payload.new;
+                  if (!msg || !msg.id || notifiedIds.has('msg_' + msg.id)) return;
+                  notifiedIds.add('msg_' + msg.id);
+
+                  var senderId = msg.sender_id;
+                  var currentPath = window.location.pathname + window.location.search;
+                  var chatRoute = '/messages?chat=' + senderId;
+
+                  if (currentPath.includes(senderId)) return;
+
+                  var senderName = 'New Message';
+                  var avatarUrl = null;
+                  if (senderId) {
+                    var pRes = await client.from('profiles').select('display_name, username, avatar_url').eq('user_id', senderId).maybeSingle();
+                    if (pRes && pRes.data) {
+                      senderName = pRes.data.display_name || pRes.data.username || 'Friend';
+                      avatarUrl = pRes.data.avatar_url || null;
+                    }
+                  }
+
+                  var messageText = msg.content || msg.message || 'Sent you a message';
+                  window.AndroidBridge.showPushNotification(senderName, messageText, chatRoute, 'message', avatarUrl);
+                } catch (err) {
+                  console.warn('[PushRouter] Error routing message notification:', err);
+                }
+              })
+              .subscribe();
+          } catch (e) {
+            console.warn('[PushRouter] Error subscribing to messages:', e);
+          }
+        }
+
+        if (document.readyState === 'loading') {
+          document.addEventListener('DOMContentLoaded', initNotificationListener);
+        } else {
+          setTimeout(initNotificationListener, 500);
+        }
+      })();
+    </script>
   </body>
 </html>

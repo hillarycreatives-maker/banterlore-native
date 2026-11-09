@@ -50,6 +50,7 @@ public class MainActivity extends Activity {
     private WebView webView;
     private WebViewAssetLoader assetLoader;
     private String pendingAuthCallback;
+    private String pendingNotificationRoute;
     private ValueCallback<Uri[]> pendingFileCallback;
     private static final int FILE_PICKER_REQUEST = 4101;
     private static final int NOTIFICATION_PERMISSION_REQUEST = 4102;
@@ -122,7 +123,7 @@ public class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
         setContentView(webView);
-        NotificationHelper.createNotificationChannel(this);
+        NotificationHelper.createNotificationChannels(this);
         requestNativePermissions();
         webView.loadUrl("https://appassets.androidplatform.net/");
         handleAuthIntent(getIntent());
@@ -151,10 +152,41 @@ public class MainActivity extends Activity {
     private void deliverNotificationRoute(@Nullable Intent intent) {
         if (intent == null) return;
         String route = intent.getStringExtra("notification_route");
-        if (route == null || route.trim().isEmpty() || webView == null) return;
-        String safe = JSONObject.quote(route);
-        webView.evaluateJavascript("(function(){var p=" + safe + ";window.history.pushState({},'',p);window.dispatchEvent(new PopStateEvent('popstate'));})()", null);
+        if (route == null || route.trim().isEmpty()) {
+            Uri data = intent.getData();
+            if (data != null && "banterlore".equalsIgnoreCase(data.getScheme())) {
+                String r = data.getQueryParameter("route");
+                if (r != null && !r.trim().isEmpty()) {
+                    route = r;
+                }
+            }
+        }
+        if (route == null || route.trim().isEmpty()) return;
+
+        pendingNotificationRoute = route;
+        executeRouteNavigation(route);
         intent.removeExtra("notification_route");
+    }
+
+    public void executeRouteNavigation(String route) {
+        if (webView == null || route == null || route.trim().isEmpty()) return;
+        final String safe = JSONObject.quote(route.trim());
+        String js = "(function(){" +
+                "var p=" + safe + ";" +
+                "if(!p) return;" +
+                "try {" +
+                "  if(typeof window.__banterLoreNavigate === 'function') {" +
+                "    window.__banterLoreNavigate(p);" +
+                "  } else if(window.history && window.history.pushState) {" +
+                "    window.history.pushState({}, '', p);" +
+                "    window.dispatchEvent(new PopStateEvent('popstate'));" +
+                "  }" +
+                "  window.dispatchEvent(new CustomEvent('banterlore:navigate', {detail: {route: p}}));" +
+                "} catch(e) {" +
+                "  try { window.location.href = p; } catch(e2) {}" +
+                "}" +
+                "})();";
+        webView.evaluateJavascript(js, null);
     }
 
     @Override
@@ -268,6 +300,15 @@ public class MainActivity extends Activity {
             MainActivity activity = (MainActivity) view.getContext();
             activity.deliverPendingAuthCallback();
             activity.syncOnboardedNameWithWebClient(view);
+            if (activity.pendingNotificationRoute != null) {
+                final String routeToDeliver = activity.pendingNotificationRoute;
+                view.postDelayed(() -> {
+                    activity.executeRouteNavigation(routeToDeliver);
+                    if (activity.pendingNotificationRoute != null && activity.pendingNotificationRoute.equals(routeToDeliver)) {
+                        activity.pendingNotificationRoute = null;
+                    }
+                }, 400);
+            }
         }
     }
 
@@ -306,6 +347,19 @@ public class MainActivity extends Activity {
                     requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, NOTIFICATION_PERMISSION_REQUEST);
                 }
             });
+        }
+
+        @JavascriptInterface
+        public void showPushNotification(String title, String message, String route, String type, String imageUrl) {
+            runOnUiThread(() -> {
+                int id = Math.abs(((title != null ? title : "") + (message != null ? message : "") + System.currentTimeMillis()).hashCode());
+                NotificationHelper.showNotification(MainActivity.this, title, message, id, route, type, imageUrl);
+            });
+        }
+
+        @JavascriptInterface
+        public void showPushNotification(String title, String message, String route) {
+            showPushNotification(title, message, route, "center", null);
         }
 
         @JavascriptInterface
