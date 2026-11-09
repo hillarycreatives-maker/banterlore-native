@@ -45,20 +45,23 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- 2. Deep Link for Supabase Auth & Custom App Scheme -->
+            <!-- 2. Custom App Scheme (banterlore://...) for posts, profiles, media, and auth -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="banterlore" android:host="auth-callback" />
+                <data android:scheme="banterlore" />
             </intent-filter>
 
-            <!-- 3. Deep Link for Web Domain (App Links) -->
+            <!-- 3. Web Domain Deep Links (App Links for banterlore.app, www, and lovable domains) -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="banterlore.app" />
                 <data android:scheme="https" android:host="www.banterlore.app" />
+                <data android:scheme="https" android:host="banterlore.lovable.app" />
+                <data android:scheme="http" android:host="banterlore.app" />
                 <data android:scheme="http" android:host="www.banterlore.app" />
             </intent-filter>
 

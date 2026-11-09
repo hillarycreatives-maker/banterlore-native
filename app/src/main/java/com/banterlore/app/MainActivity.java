@@ -151,34 +151,134 @@ public class MainActivity extends Activity {
 
     private void deliverNotificationRoute(@Nullable Intent intent) {
         if (intent == null) return;
-        String route = intent.getStringExtra("notification_route");
-        if (route == null || route.trim().isEmpty()) {
-            Uri data = intent.getData();
-            if (data != null && "banterlore".equalsIgnoreCase(data.getScheme())) {
-                String r = data.getQueryParameter("route");
-                if (r != null && !r.trim().isEmpty()) {
-                    route = r;
-                }
-            }
-        }
+        String route = resolveDeepLinkRoute(intent);
         if (route == null || route.trim().isEmpty()) return;
 
         pendingNotificationRoute = route;
         executeRouteNavigation(route);
         intent.removeExtra("notification_route");
+        intent.removeExtra("route");
+        intent.removeExtra("url");
+    }
+
+    private String resolveDeepLinkRoute(@Nullable Intent intent) {
+        if (intent == null) return null;
+
+        // 1. Check explicit extras
+        String route = intent.getStringExtra("notification_route");
+        if (route == null || route.trim().isEmpty()) {
+            route = intent.getStringExtra("route");
+        }
+        if (route == null || route.trim().isEmpty()) {
+            route = intent.getStringExtra("url");
+        }
+        if (route != null && !route.trim().isEmpty()) {
+            return sanitizeRouteString(route);
+        }
+
+        // 2. Resolve URI data (from WhatsApp, external browser, or custom scheme)
+        Uri data = intent.getData();
+        if (data == null) return null;
+
+        String scheme = data.getScheme();
+        if (scheme == null) return null;
+
+        // Custom scheme: banterlore://...
+        if ("banterlore".equalsIgnoreCase(scheme)) {
+            String host = data.getHost();
+            if (host == null) host = "";
+
+            if ("open".equalsIgnoreCase(host)) {
+                String r = data.getQueryParameter("route");
+                if (r != null && !r.trim().isEmpty()) return sanitizeRouteString(r);
+            }
+            if ("post".equalsIgnoreCase(host)) {
+                String path = data.getPath();
+                return "/post" + (path != null ? path : "");
+            }
+            if ("user".equalsIgnoreCase(host) || "profile".equalsIgnoreCase(host)) {
+                String path = data.getPath();
+                return "/user" + (path != null ? path : "");
+            }
+            if ("song".equalsIgnoreCase(host) || "track".equalsIgnoreCase(host)) {
+                String path = data.getPath();
+                return "/song" + (path != null ? path : "");
+            }
+            if ("comic".equalsIgnoreCase(host)) {
+                String path = data.getPath();
+                return "/comic" + (path != null ? path : "");
+            }
+            if ("notifications".equalsIgnoreCase(host)) {
+                return "/notifications";
+            }
+            if ("messages".equalsIgnoreCase(host)) {
+                String path = data.getPath();
+                return "/messages" + (path != null ? path : "");
+            }
+            if ("auth-callback".equalsIgnoreCase(host) || "native-feed".equalsIgnoreCase(host)) {
+                return null;
+            }
+            String path = data.getPath();
+            return "/" + host + (path != null ? path : "");
+        }
+
+        // HTTP / HTTPS App Links (e.g. https://banterlore.app/post/xyz or https://www.banterlore.app/user/abc)
+        if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
+            String path = data.getPath();
+            if (path == null || path.isEmpty() || "/".equals(path)) {
+                return "/";
+            }
+            if (path.startsWith("/profile/")) {
+                path = "/user/" + path.substring("/profile/".length());
+            }
+            String query = data.getQuery();
+            if (query != null && !query.trim().isEmpty()) {
+                return path + "?" + query;
+            }
+            return path;
+        }
+
+        return null;
+    }
+
+    private static String sanitizeRouteString(String r) {
+        String trimmed = r.trim();
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            try {
+                Uri parsed = Uri.parse(trimmed);
+                String p = parsed.getPath();
+                if (p != null) {
+                    if (p.startsWith("/profile/")) p = "/user/" + p.substring("/profile/".length());
+                    String q = parsed.getQuery();
+                    return q != null && !q.isEmpty() ? p + "?" + q : p;
+                }
+            } catch (Exception ignored) {}
+        }
+        if (trimmed.startsWith("/profile/")) {
+            return "/user/" + trimmed.substring("/profile/".length());
+        }
+        if (trimmed.startsWith("/")) return trimmed;
+        return "/" + trimmed;
     }
 
     public void executeRouteNavigation(String route) {
         if (webView == null || route == null || route.trim().isEmpty()) return;
-        final String safe = JSONObject.quote(route.trim());
+        final String targetRoute = sanitizeRouteString(route);
+        final String safe = JSONObject.quote(targetRoute);
+
         String js = "(function(){" +
                 "var p=" + safe + ";" +
                 "if(!p) return;" +
                 "try {" +
+                "  var current = window.location.pathname + window.location.search;" +
+                "  if(current !== p) {" +
+                "    window.__banterLorePreviousRoute = current;" +
+                "    try { sessionStorage.setItem('banterlore_deep_link_origin', current); } catch(e0) {}" +
+                "  }" +
                 "  if(typeof window.__banterLoreNavigate === 'function') {" +
                 "    window.__banterLoreNavigate(p);" +
                 "  } else if(window.history && window.history.pushState) {" +
-                "    window.history.pushState({}, '', p);" +
+                "    window.history.pushState({deepLinked: true, previousRoute: current}, '', p);" +
                 "    window.dispatchEvent(new PopStateEvent('popstate'));" +
                 "  }" +
                 "  window.dispatchEvent(new CustomEvent('banterlore:navigate', {detail: {route: p}}));" +
@@ -253,8 +353,42 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (webView != null && webView.canGoBack()) webView.goBack();
-        else super.onBackPressed();
+        if (webView != null) {
+            webView.evaluateJavascript("(function(){" +
+                "try {" +
+                "  var cur = window.location.pathname;" +
+                "  if (cur !== '/' && cur !== '') {" +
+                "    var origin = window.__banterLorePreviousRoute || sessionStorage.getItem('banterlore_deep_link_origin');" +
+                "    if (origin && origin !== cur) {" +
+                "      window.__banterLorePreviousRoute = null;" +
+                "      sessionStorage.removeItem('banterlore_deep_link_origin');" +
+                "      window.history.pushState({}, '', origin);" +
+                "      window.dispatchEvent(new PopStateEvent('popstate'));" +
+                "      return true;" +
+                "    }" +
+                "    if (window.history.length > 1) {" +
+                "      window.history.back();" +
+                "      return true;" +
+                "    } else {" +
+                "      window.history.pushState({}, '', '/');" +
+                "      window.dispatchEvent(new PopStateEvent('popstate'));" +
+                "      return true;" +
+                "    }" +
+                "  }" +
+                "} catch(e) {}" +
+                "return false;" +
+            "})()", result -> {
+                if (!"true".equals(result)) {
+                    if (webView != null && webView.canGoBack()) {
+                        webView.goBack();
+                    } else {
+                        MainActivity.super.onBackPressed();
+                    }
+                }
+            });
+        } else {
+            super.onBackPressed();
+        }
     }
 
     @Override
@@ -576,6 +710,61 @@ public class MainActivity extends Activity {
                     mediaPaths,
                     false
             );
+        }
+
+        @JavascriptInterface
+        public String getStoredPushNotifications() {
+            return NotificationHelper.getStoredNotificationsJson(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void markPushNotificationRead(String id) {
+            NotificationHelper.markNotificationAsRead(MainActivity.this, id);
+        }
+
+        @JavascriptInterface
+        public void markAllPushNotificationsRead() {
+            NotificationHelper.markAllNotificationsAsRead(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void triggerFriendActivityNotification(String friendName, String action, String postId) {
+            String name = (friendName != null && !friendName.trim().isEmpty()) ? friendName.trim() : "A friend";
+            String title;
+            String message;
+            if ("like".equalsIgnoreCase(action)) {
+                title = name + " liked this post";
+                message = name + " liked a post on BanterLore. Check it out!";
+            } else {
+                title = name + " just shared a new post!";
+                message = name + " just posted new content. Check it out!";
+            }
+            int id = Math.abs((title + postId + System.currentTimeMillis()).hashCode());
+            NotificationHelper.showNotification(MainActivity.this, title, message, id, "/post/" + postId, "friend_activity", null);
+        }
+
+        @JavascriptInterface
+        public void triggerCollaborationNotification(String authorName, String role, String contentId, boolean isSong) {
+            String name = (authorName != null && !authorName.trim().isEmpty()) ? authorName.trim() : "A creator";
+            String route = isSong ? "/song/" + contentId : "/post/" + contentId;
+            boolean isCollab = "collab".equalsIgnoreCase(role) || "collaborator".equalsIgnoreCase(role);
+            String title = isCollab ? name + " added you as a collaborator" : name + " tagged you in a post";
+            String message = isCollab ? name + " invited you as a collaborator. Tap to view!" : name + " tagged you in their post. Check it out!";
+            int id = Math.abs((title + contentId + System.currentTimeMillis()).hashCode());
+            NotificationHelper.showNotification(MainActivity.this, title, message, id, route, "collaboration", null);
+        }
+
+        @JavascriptInterface
+        public void triggerContactRecommendationNotification(String contactName, String userId, String avatarUrl) {
+            String title = "Profile you may know from your contacts";
+            String message = contactName + " is on BanterLore. Tap to view profile.";
+            int id = Math.abs((userId + System.currentTimeMillis()).hashCode());
+            NotificationHelper.showNotification(MainActivity.this, title, message, id, "/user/" + userId, "contact_recommendation", avatarUrl);
+        }
+
+        @JavascriptInterface
+        public void scanContactRecommendations() {
+            com.banterlore.app.recommendations.ContactRecommendationManager.INSTANCE.scanAndRecommend(MainActivity.this);
         }
     }
 

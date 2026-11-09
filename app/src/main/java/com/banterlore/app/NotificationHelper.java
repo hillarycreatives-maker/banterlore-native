@@ -34,14 +34,21 @@ public class NotificationHelper {
 
     private static final String TAG = "NotificationHelper";
 
-    // 4 Organized Notification Channels
+    // Organized Notification Channels
     public static final String CHANNEL_MESSAGES = "banterlore_messages_channel";
     public static final String CHANNEL_SOCIAL = "banterlore_social_channel";
+    public static final String CHANNEL_FRIENDS = "banterlore_friends";
+    public static final String CHANNEL_COLLABORATIONS = "banterlore_collaborations";
+    public static final String CHANNEL_RECOMMENDATIONS = "banterlore_recommendations";
     public static final String CHANNEL_CENTER = "banterlore_center_channel";
     public static final String CHANNEL_INSPIRATION = "banterlore_inspiration_channel";
 
     // Legacy fallback channel ID
     private static final String CHANNEL_LEGACY = "banterlore_main_channel";
+
+    // Storage for Notification Center history
+    public static final String PREFS_NOTIFICATIONS = "banterlore_notifications_store";
+    public static final String KEY_STORED_NOTIFS = "stored_push_notifications";
 
     // BanterLore Signature Colors
     public static final int BRAND_COLOR_PRIMARY = 0xFFE11D48; // Crimson Rose
@@ -69,13 +76,41 @@ public class NotificationHelper {
             messagesChannel.setShowBadge(true);
             manager.createNotificationChannel(messagesChannel);
 
-            // 2. Social & Post Activity (Likes, comments, shares, reposts)
+            // 2. BanterLore Friends (High priority: friends/interacted creators posting or liking)
+            NotificationChannel friendsChannel = new NotificationChannel(
+                    CHANNEL_FRIENDS,
+                    "BanterLore Friends",
+                    NotificationManager.IMPORTANCE_HIGH
+            );
+            friendsChannel.setDescription("Alerts when friends and creators you interact with share new posts or like content");
+            friendsChannel.enableVibration(true);
+            friendsChannel.setVibrationPattern(new long[]{0, 180, 100, 220});
+            friendsChannel.enableLights(true);
+            friendsChannel.setLightColor(BRAND_COLOR_PRIMARY);
+            friendsChannel.setShowBadge(true);
+            manager.createNotificationChannel(friendsChannel);
+
+            // 3. Tags & Collaborations (High priority: tags, mentions, and collaborator invites)
+            NotificationChannel collabChannel = new NotificationChannel(
+                    CHANNEL_COLLABORATIONS,
+                    "Tags & Collaborations",
+                    NotificationManager.IMPORTANCE_HIGH
+            );
+            collabChannel.setDescription("Alerts when you are tagged or invited as a collaborator on posts and tracks");
+            collabChannel.enableVibration(true);
+            collabChannel.setVibrationPattern(new long[]{0, 200, 100, 250});
+            collabChannel.enableLights(true);
+            collabChannel.setLightColor(BRAND_COLOR_PRIMARY);
+            collabChannel.setShowBadge(true);
+            manager.createNotificationChannel(collabChannel);
+
+            // 4. Social & Post Activity (General likes, comments, shares, reposts)
             NotificationChannel socialChannel = new NotificationChannel(
                     CHANNEL_SOCIAL,
                     "Likes, Comments & Post Activity",
                     NotificationManager.IMPORTANCE_HIGH
             );
-            socialChannel.setDescription("Alerts when creators or friends like, comment, share, or repost your content");
+            socialChannel.setDescription("Alerts when creators like, comment, share, or repost your content");
             socialChannel.enableVibration(true);
             socialChannel.setVibrationPattern(new long[]{0, 150, 80, 180});
             socialChannel.enableLights(true);
@@ -83,7 +118,20 @@ public class NotificationHelper {
             socialChannel.setShowBadge(true);
             manager.createNotificationChannel(socialChannel);
 
-            // 3. BanterLore Notification Center & Announcements
+            // 5. Recommendations & Contacts (Suggestions, profiles you may know from contacts)
+            NotificationChannel recommendationsChannel = new NotificationChannel(
+                    CHANNEL_RECOMMENDATIONS,
+                    "Recommendations & Contacts",
+                    NotificationManager.IMPORTANCE_DEFAULT
+            );
+            recommendationsChannel.setDescription("Recommended posts, trending creators, and profiles you may know from contacts");
+            recommendationsChannel.enableVibration(true);
+            recommendationsChannel.enableLights(true);
+            recommendationsChannel.setLightColor(BRAND_COLOR_PRIMARY);
+            recommendationsChannel.setShowBadge(true);
+            manager.createNotificationChannel(recommendationsChannel);
+
+            // 6. BanterLore Notification Center & Announcements
             NotificationChannel centerChannel = new NotificationChannel(
                     CHANNEL_CENTER,
                     "Notification Center & Updates",
@@ -96,7 +144,7 @@ public class NotificationHelper {
             centerChannel.setShowBadge(true);
             manager.createNotificationChannel(centerChannel);
 
-            // 4. Daily Banter & Inspiration (Encouragement & jokes)
+            // 7. Daily Banter & Inspiration (Encouragement & jokes)
             NotificationChannel inspirationChannel = new NotificationChannel(
                     CHANNEL_INSPIRATION,
                     "Daily Banter & Inspiration",
@@ -116,6 +164,85 @@ public class NotificationHelper {
             );
             manager.createNotificationChannel(legacyChannel);
         }
+    }
+
+    public static synchronized void saveNotificationRecord(
+            Context context,
+            String id,
+            String title,
+            String message,
+            String route,
+            String type,
+            String channelId,
+            String imageUrl
+    ) {
+        try {
+            android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
+            String existingJson = prefs.getString(KEY_STORED_NOTIFS, "[]");
+            org.json.JSONArray array = new org.json.JSONArray(existingJson);
+
+            org.json.JSONObject item = new org.json.JSONObject();
+            String finalId = !TextUtils.isEmpty(id) ? id : "notif_" + System.currentTimeMillis() + "_" + (int)(Math.random() * 1000);
+            item.put("id", finalId);
+            item.put("title", title != null ? title : "BanterLore");
+            item.put("message", message != null ? message : "");
+            item.put("action_url", route != null ? route : "/notifications");
+            item.put("route", route != null ? route : "/notifications");
+            item.put("type", type != null ? type : "push");
+            item.put("channel", channelId != null ? channelId : CHANNEL_CENTER);
+            item.put("image_url", imageUrl != null ? imageUrl : "");
+            item.put("created_at", new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).format(new java.util.Date()));
+            item.put("is_read", false);
+
+            org.json.JSONArray updated = new org.json.JSONArray();
+            updated.put(item);
+            int maxItems = 60;
+            for (int i = 0; i < array.length() && updated.length() < maxItems; i++) {
+                org.json.JSONObject existing = array.getJSONObject(i);
+                if (!existing.optString("id").equals(finalId)) {
+                    updated.put(existing);
+                }
+            }
+            prefs.edit().putString(KEY_STORED_NOTIFS, updated.toString()).apply();
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to save notification record", e);
+        }
+    }
+
+    public static String getStoredNotificationsJson(Context context) {
+        try {
+            android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
+            return prefs.getString(KEY_STORED_NOTIFS, "[]");
+        } catch (Exception e) {
+            return "[]";
+        }
+    }
+
+    public static void markNotificationAsRead(Context context, String notifId) {
+        try {
+            android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
+            String existingJson = prefs.getString(KEY_STORED_NOTIFS, "[]");
+            org.json.JSONArray array = new org.json.JSONArray(existingJson);
+            for (int i = 0; i < array.length(); i++) {
+                org.json.JSONObject item = array.getJSONObject(i);
+                if (item.optString("id").equals(notifId)) {
+                    item.put("is_read", true);
+                }
+            }
+            prefs.edit().putString(KEY_STORED_NOTIFS, array.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
+    public static void markAllNotificationsAsRead(Context context) {
+        try {
+            android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
+            String existingJson = prefs.getString(KEY_STORED_NOTIFS, "[]");
+            org.json.JSONArray array = new org.json.JSONArray(existingJson);
+            for (int i = 0; i < array.length(); i++) {
+                array.getJSONObject(i).put("is_read", true);
+            }
+            prefs.edit().putString(KEY_STORED_NOTIFS, array.toString()).apply();
+        } catch (Exception ignored) {}
     }
 
     // Overload for backward compatibility
@@ -232,6 +359,9 @@ public class NotificationHelper {
                 .setDefaults(NotificationCompat.DEFAULT_ALL);
 
         NotificationManagerCompat.from(context).notify(notificationId, builder.build());
+
+        // Automatically store in Notification Center history so users can revisit anytime
+        saveNotificationRecord(context, "push_" + notificationId, title, message, route, channelId, channelId, null);
     }
 
     private static String determineChannel(String type, String title, String route) {
@@ -239,13 +369,38 @@ public class NotificationHelper {
         String titleLower = (title != null ? title : "").toLowerCase();
         String routeLower = (route != null ? route : "").toLowerCase();
 
+        // 1. Direct & Group Messages
         if (t.contains("message") || t.contains("chat") || t.contains("dm") || t.contains("group")
                 || routeLower.startsWith("/messages")) {
             return CHANNEL_MESSAGES;
         }
 
+        // 2. BanterLore Friends (Friends or interacted creators posting or liking)
+        if (t.contains("friend") || t.contains("interact")
+                || titleLower.contains("just shared") || titleLower.contains("just posted")
+                || titleLower.contains("new post") || titleLower.contains("friend")
+                || (titleLower.contains("liked") && (t.contains("friend") || routeLower.contains("post")))) {
+            return CHANNEL_FRIENDS;
+        }
+
+        // 3. Tags & Collaborations (Tags, mentions, collaborator invites on posts/songs)
+        if (t.contains("tag") || t.contains("collab") || t.contains("mention")
+                || titleLower.contains("tagged") || titleLower.contains("collaborat")
+                || titleLower.contains("invited you as") || titleLower.contains("added you as")) {
+            return CHANNEL_COLLABORATIONS;
+        }
+
+        // 4. Recommendations & Contacts (Profiles you may know from contacts, recommended posts)
+        if (t.contains("recommend") || t.contains("contact") || t.contains("suggest")
+                || titleLower.contains("contacts") || titleLower.contains("may know")
+                || titleLower.contains("profile you may know") || titleLower.contains("recommended for you")
+                || titleLower.contains("trending for you")) {
+            return CHANNEL_RECOMMENDATIONS;
+        }
+
+        // 5. Social & Post Activity (General likes, comments, reposts, follows)
         if (t.contains("like") || t.contains("comment") || t.contains("repost")
-                || t.contains("react") || t.contains("share") || t.contains("mention")
+                || t.contains("react") || t.contains("share")
                 || t.contains("follow") || t.contains("social")
                 || titleLower.contains("liked") || titleLower.contains("commented")
                 || titleLower.contains("reposted") || titleLower.contains("shared")
@@ -254,6 +409,7 @@ public class NotificationHelper {
             return CHANNEL_SOCIAL;
         }
 
+        // 6. Daily Banter & Inspiration
         if (t.contains("inspiration") || t.contains("daily") || t.contains("encourage")
                 || t.contains("joke") || titleLower.contains("laugh") || titleLower.contains("daily banter")) {
             return CHANNEL_INSPIRATION;
@@ -264,6 +420,9 @@ public class NotificationHelper {
 
     private static String determineSubText(String channelId, String type) {
         if (CHANNEL_MESSAGES.equals(channelId)) return "BanterLore • Messages";
+        if (CHANNEL_FRIENDS.equals(channelId)) return "BanterLore • Friends";
+        if (CHANNEL_COLLABORATIONS.equals(channelId)) return "BanterLore • Collaborations";
+        if (CHANNEL_RECOMMENDATIONS.equals(channelId)) return "BanterLore • You May Know";
         if (CHANNEL_SOCIAL.equals(channelId)) return "BanterLore • Activity";
         if (CHANNEL_INSPIRATION.equals(channelId)) return "BanterLore • Inspiration";
         return "BanterLore • Notification Center";
@@ -271,8 +430,12 @@ public class NotificationHelper {
 
     private static String determineCategory(String channelId) {
         if (CHANNEL_MESSAGES.equals(channelId)) return NotificationCompat.CATEGORY_MESSAGE;
-        if (CHANNEL_SOCIAL.equals(channelId)) return NotificationCompat.CATEGORY_SOCIAL;
-        if (CHANNEL_INSPIRATION.equals(channelId)) return NotificationCompat.CATEGORY_RECOMMENDATION;
+        if (CHANNEL_FRIENDS.equals(channelId) || CHANNEL_COLLABORATIONS.equals(channelId) || CHANNEL_SOCIAL.equals(channelId)) {
+            return NotificationCompat.CATEGORY_SOCIAL;
+        }
+        if (CHANNEL_RECOMMENDATIONS.equals(channelId) || CHANNEL_INSPIRATION.equals(channelId)) {
+            return NotificationCompat.CATEGORY_RECOMMENDATION;
+        }
         return NotificationCompat.CATEGORY_EVENT;
     }
 

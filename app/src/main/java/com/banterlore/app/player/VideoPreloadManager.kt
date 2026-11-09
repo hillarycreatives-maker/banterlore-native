@@ -20,6 +20,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
+import com.banterlore.app.cache.BanterLoreMediaCache
+
 @androidx.annotation.OptIn(UnstableApi::class)
 class VideoPreloadManager(private val context: Context) {
 
@@ -31,7 +33,7 @@ class VideoPreloadManager(private val context: Context) {
     }
 
     private val preloadScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val mediaCache: SimpleCache by lazy { BanterLoreApp.getMediaCache(BanterLoreApp.instance) }
+    private val mediaCache: SimpleCache by lazy { BanterLoreMediaCache.getSimpleCache(context.applicationContext) }
 
     private val httpDataSourceFactory = DefaultHttpDataSource.Factory()
         .setAllowCrossProtocolRedirects(true)
