@@ -72,6 +72,7 @@ public class MainActivity extends Activity {
         webView = new WebView(this);
         webView.setBackgroundColor(Color.parseColor("#f0f2f5"));
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onConsoleMessage(ConsoleMessage message) {
@@ -416,6 +417,50 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void playSong(String audioUrl, String title, String artist, String artworkUrl) {
             BanterLoreMediaPlaybackService.Companion.playSong(MainActivity.this, audioUrl, title, artist, artworkUrl);
+        }
+
+        @JavascriptInterface
+        public void preCacheMedia(String urlsJson, long bytesToPrecache) {
+            try {
+                if (urlsJson == null || urlsJson.isEmpty()) return;
+                org.json.JSONArray array = new org.json.JSONArray(urlsJson);
+                java.util.List<String> urls = new java.util.ArrayList<>();
+                for (int i = 0; i < array.length(); i++) {
+                    String u = array.optString(i, "");
+                    if (!u.isEmpty()) urls.add(u);
+                }
+                long bytes = bytesToPrecache > 0 ? bytesToPrecache : com.banterlore.app.cache.BanterLoreMediaCache.DEFAULT_PRECACHE_BYTES;
+                com.banterlore.app.cache.BanterLoreMediaCache.INSTANCE.preCacheMedia(MainActivity.this, urls, bytes);
+            } catch (Exception e) {
+                android.util.Log.e("BanterLoreBridge", "preCacheMedia error: " + e.getMessage());
+            }
+        }
+
+        @JavascriptInterface
+        public void preCacheNextPost(String url) {
+            if (url != null && !url.isEmpty()) {
+                java.util.List<String> list = java.util.Collections.singletonList(url);
+                com.banterlore.app.cache.BanterLoreMediaCache.INSTANCE.preCacheMedia(
+                        MainActivity.this,
+                        list,
+                        com.banterlore.app.cache.BanterLoreMediaCache.DEFAULT_PRECACHE_BYTES
+                );
+            }
+        }
+
+        @JavascriptInterface
+        public boolean isMediaCached(String url) {
+            if (url == null || url.isEmpty()) return false;
+            return com.banterlore.app.cache.BanterLoreMediaCache.INSTANCE.isCached(
+                    MainActivity.this,
+                    url,
+                    256 * 1024L
+            );
+        }
+
+        @JavascriptInterface
+        public void clearMediaCache() {
+            com.banterlore.app.cache.BanterLoreMediaCache.INSTANCE.clearCache(MainActivity.this);
         }
 
         @JavascriptInterface

@@ -56,6 +56,20 @@ fun NativeFeedScreen(
         pageCount = { posts.size.coerceAtLeast(1) }
     )
 
+    // Pre-cache the next 2 upcoming video/media posts in background for zero-buffer scroll
+    LaunchedEffect(pagerState.currentPage, posts) {
+        if (posts.isNotEmpty()) {
+            val nextPosts = posts.drop(pagerState.currentPage + 1).take(2)
+            val upcomingUrls = nextPosts.mapNotNull { post ->
+                val url = post.mediaUrl.ifEmpty { post.thumbnailUrl ?: "" }
+                url.takeIf { it.isNotEmpty() }
+            }
+            if (upcomingUrls.isNotEmpty()) {
+                com.banterlore.app.cache.BanterLoreMediaCache.preCacheMedia(context, upcomingUrls)
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()

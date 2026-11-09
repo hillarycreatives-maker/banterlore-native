@@ -16,7 +16,11 @@ class BanterLoreMediaPlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        val p = ExoPlayer.Builder(this).build()
+        val cacheFactory = com.banterlore.app.cache.BanterLoreMediaCache.getCacheDataSourceFactory(this)
+        val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(cacheFactory)
+        val p = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .build()
         player = p
         mediaSession = MediaSession.Builder(this, p).build()
     }
