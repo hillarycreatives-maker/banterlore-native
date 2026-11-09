@@ -86,13 +86,16 @@ class CameraActivity : ComponentActivity() {
 
     private var cameraEngine: CameraEngine? = null
     private var recordedOutputFile: File? = null
+    private var cameraContentShown = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
         val cameraGranted = permissions[Manifest.permission.CAMERA] == true
         val audioGranted = permissions[Manifest.permission.RECORD_AUDIO] == true
-        if (!cameraGranted || !audioGranted) {
+        if (cameraGranted && audioGranted) {
+            showCameraContent()
+        } else {
             Toast.makeText(this, "Camera & Audio permissions are required to record video", Toast.LENGTH_LONG).show()
             finish()
         }
@@ -104,7 +107,23 @@ class CameraActivity : ComponentActivity() {
         window.navigationBarColor = Color.BLACK
 
         checkAndRequestPermissions()
+    }
 
+    private fun checkAndRequestPermissions() {
+        val permissions = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            permissions.add(Manifest.permission.CAMERA)
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            permissions.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (permissions.isEmpty()) showCameraContent()
+        else permissionLauncher.launch(permissions.toTypedArray())
+    }
+
+    private fun showCameraContent() {
+        if (cameraContentShown || isFinishing) return
+        cameraContentShown = true
         setContent {
             MaterialTheme {
                 CameraScreen(
@@ -119,19 +138,6 @@ class CameraActivity : ComponentActivity() {
                     }
                 )
             }
-        }
-    }
-
-    private fun checkAndRequestPermissions() {
-        val permissions = mutableListOf<String>()
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            permissions.add(Manifest.permission.CAMERA)
-        }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            permissions.add(Manifest.permission.RECORD_AUDIO)
-        }
-        if (permissions.isNotEmpty()) {
-            permissionLauncher.launch(permissions.toTypedArray())
         }
     }
 

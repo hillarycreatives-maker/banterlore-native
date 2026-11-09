@@ -1,47 +1,9 @@
 <!doctype html>
 <html lang="en">
   <head>
+    <base href="/" />
     <meta charset="UTF-8" />
-    <meta name="color-scheme" content="light" />
     <meta name="viewport" id="app-viewport-meta" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, shrink-to-fit=no, viewport-fit=cover" />
-    <style>
-      :root, html, body, #root {
-        color-scheme: light !important;
-        background-color: #f0f2f5 !important;
-      }
-      html.dark, body.dark, .dark {
-        --background: 214 20% 95% !important;
-        --foreground: 0 0% 2% !important;
-        --card: 0 0% 100% !important;
-        --card-foreground: 0 0% 2% !important;
-        --popover: 0 0% 100% !important;
-        --popover-foreground: 0 0% 2% !important;
-        --muted: 210 20% 96% !important;
-        --muted-foreground: 220 9% 46% !important;
-        --border: 220 13% 91% !important;
-        --accent: 210 20% 96% !important;
-        --accent-foreground: 0 0% 2% !important;
-        background-color: #f0f2f5 !important;
-      }
-    </style>
-    <script>
-      (function() {
-        try {
-          localStorage.setItem("theme", "light");
-          if (document.documentElement) {
-            document.documentElement.classList.remove("dark");
-            document.documentElement.classList.add("light");
-          }
-          var obs = new MutationObserver(function() {
-            if (document.documentElement && document.documentElement.classList.contains("dark")) {
-              document.documentElement.classList.remove("dark");
-              document.documentElement.classList.add("light");
-            }
-          });
-          obs.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-        } catch(e) {}
-      })();
-    </script>
     <script>
       // Universal early error filter: suppresses harmless cross-origin "Script error."
       // and media element play() interrupt aborts from bubbling to dev server / test runners
@@ -86,63 +48,14 @@
         }, true);
       })();
     </script>
-    <script>
-      (function() {
-        // Universal Font & Layout Scale Lock: locks font to 16px and locks app layout
-        // so phones with "Huge Font / Display Size" settings cannot blow up or distort the app.
-        try {
-          var lockFontAndLayout = function() {
-            var doc = document.documentElement;
-            if (!doc) return;
-            
-            // 1. Lock root font size strictly to 16px
-            doc.style.setProperty('font-size', '16px', 'important');
-            doc.style.setProperty('-webkit-text-size-adjust', '100%', 'important');
-            doc.style.setProperty('text-size-adjust', '100%', 'important');
-            if (window.getComputedStyle) {
-              var fs = parseFloat(window.getComputedStyle(doc).fontSize);
-              if (fs && Math.abs(fs - 16) > 0.5) {
-                var factor = 16 / fs;
-                doc.style.setProperty('font-size', (16 * factor) + 'px', 'important');
-              }
-            }
-
-            // 2. Lock layout scale: prevent Android "Display Size / Screen Zoom" from enlarging the layout
-            var vp = document.getElementById('app-viewport-meta') || document.querySelector('meta[name="viewport"]');
-            if (vp) {
-              var screenW = window.screen.width;
-              var winW = window.innerWidth || screenW;
-              var BASE_MOBILE_WIDTH = 385; // Standard mobile reference width
-              
-              // Only apply layout density compensation on mobile portrait screens
-              if (screenW <= 520 && winW > 0) {
-                if (winW < BASE_MOBILE_WIDTH) {
-                  // Device has high DPI / large display size setting causing enlarged layout
-                  var scale = Math.max(0.65, Math.min(1.0, winW / BASE_MOBILE_WIDTH));
-                  vp.setAttribute('content', 'width=' + BASE_MOBILE_WIDTH + ', initial-scale=' + scale.toFixed(4) + ', maximum-scale=' + scale.toFixed(4) + ', minimum-scale=' + scale.toFixed(4) + ', user-scalable=no, shrink-to-fit=no, viewport-fit=cover');
-                } else {
-                  vp.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, shrink-to-fit=no, viewport-fit=cover');
-                }
-              }
-            }
-          };
-
-          lockFontAndLayout();
-          window.addEventListener('resize', lockFontAndLayout, { passive: true });
-          window.addEventListener('orientationchange', lockFontAndLayout, { passive: true });
-          window.addEventListener('pageshow', lockFontAndLayout, { passive: true });
-          window.addEventListener('DOMContentLoaded', lockFontAndLayout, { passive: true });
-        } catch (e) {}
-      })();
-    </script>
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="BanterLore" />
     <meta name="theme-color" content="#f0f2f5" />
-    <link rel="manifest" href="./manifest.json" />
-    <link rel="apple-touch-icon" href="./app-icon.png" />
-    <link rel="icon" href="./favicon.png" type="image/png" />
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="apple-touch-icon" href="/app-icon.png" />
+    <link rel="icon" href="/favicon.png" type="image/png" />
 
     <!-- Speed: warm up critical origins before any JS runs -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -305,34 +218,13 @@
         }
       })();
     </script>
-    <!-- Device Font & Display Scale Normalizer: Prevents layout explosion from Android system font scaling -->
-    <script>
-      (function() {
-        try {
-          var probe = document.createElement("div");
-          probe.style.cssText = "position:absolute;left:-9999px;top:-9999px;font-size:1rem;line-height:1;width:1rem;height:1px;padding:0;margin:0;border:none;pointer-events:none;opacity:0;";
-          document.documentElement.appendChild(probe);
-          var remPx = parseFloat(window.getComputedStyle(probe).width || "16");
-          document.documentElement.removeChild(probe);
-          var scale = remPx > 0 ? remPx / 16 : 1;
-          var w = window.innerWidth || document.documentElement.clientWidth || 375;
-          var targetBasePx = 16 / scale;
-          if (w < 360) targetBasePx *= 0.92;
-          else if (w < 385) targetBasePx *= 0.96;
-          targetBasePx = Math.max(10, Math.min(18, targetBasePx));
-          document.documentElement.style.fontSize = targetBasePx + "px";
-          document.documentElement.style.setProperty("--app-device-font-scale", scale.toFixed(3));
-          document.documentElement.style.setProperty("--app-target-root-px", targetBasePx + "px");
-        } catch (e) {}
-      })();
-    </script>
-  <script type="module" crossorigin src="./assets/index-BlZXKlh4.js"></script>
-  <link rel="modulepreload" crossorigin href="./assets/vendor-lucide-DK1Ma6XY.js">
-  <link rel="modulepreload" crossorigin href="./assets/vendor-recharts-DYZCVu2z.js">
-  <link rel="modulepreload" crossorigin href="./assets/vendor-framer-DK7bNqiV.js">
-  <link rel="modulepreload" crossorigin href="./assets/vendor-supabase-f4bNl52y.js">
-  <link rel="modulepreload" crossorigin href="./assets/vendor-firebase-CGblQaaN.js">
-  <link rel="stylesheet" crossorigin href="./assets/index-C3n_mMuA.css">
+  <script type="module" crossorigin src="/assets/index-CAI7-jzB.js"></script>
+  <link rel="modulepreload" crossorigin href="/assets/vendor-lucide-DK1Ma6XY.js">
+  <link rel="modulepreload" crossorigin href="/assets/vendor-recharts-lbH0Xll_.js">
+  <link rel="modulepreload" crossorigin href="/assets/vendor-framer-DK7bNqiV.js">
+  <link rel="modulepreload" crossorigin href="/assets/vendor-supabase-CVu7THZA.js">
+  <link rel="modulepreload" crossorigin href="/assets/vendor-firebase-CGblQaaN.js">
+  <link rel="stylesheet" crossorigin href="/assets/index-CXSeiMSN.css">
 </head>
 
   <body>

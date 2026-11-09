@@ -22,6 +22,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.ValueCallback;
+import android.webkit.PermissionRequest;
 
 import androidx.annotation.Nullable;
 import androidx.webkit.WebViewAssetLoader;
@@ -33,10 +34,12 @@ import com.banterlore.app.upload.MediaUploadService;
 import com.banterlore.app.upload.SupabaseClient;
 import com.banterlore.app.utils.ContactsHelper;
 import com.banterlore.app.utils.HapticsHelper;
+import com.google.firebase.messaging.FirebaseMessaging;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.List;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -50,10 +53,14 @@ public class MainActivity extends Activity {
     private WebView webView;
     private WebViewAssetLoader assetLoader;
     private String pendingAuthCallback;
+    private String pendingRoute;
+    private boolean pageReady;
+    private PermissionRequest pendingWebPermissionRequest;
     private ValueCallback<Uri[]> pendingFileCallback;
     private static final int FILE_PICKER_REQUEST = 4101;
     private static final int NOTIFICATION_PERMISSION_REQUEST = 4102;
     private static final int MEDIA_PERMISSION_REQUEST = 4103;
+    private static final String APP_ASSET_ORIGIN = "https://appassets.androidplatform.net";
 
     @SuppressLint({"SetJavaScriptEnabled", "JavascriptInterface"})
     @Override
@@ -92,6 +99,11 @@ public class MainActivity extends Activity {
                 }
                 return true;
             }
+
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                handleWebPermissionRequest(request);
+            }
         });
         webView.setWebViewClient(new LocalBundleClient(assetLoader));
         webView.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
@@ -122,38 +134,112 @@ public class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
         setContentView(webView);
         NotificationHelper.createNotificationChannel(this);
-        requestNativePermissions();
-        webView.loadUrl("https://appassets.androidplatform.net/");
-        handleAuthIntent(getIntent());
-        deliverNotificationRoute(getIntent());
+        String initialRoute = resolveIncomingIntent(getIntent());
+        webView.loadUrl(APP_ASSET_ORIGIN + (initialRoute == null ? "/" : initialRoute));
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        handleAuthIntent(intent);
-        deliverNotificationRoute(intent);
+        String route = resolveIncomingIntent(intent);
+        if (route != null) navigateToRoute(route);
     }
 
-    private void requestNativePermissions() {
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, NOTIFICATION_PERMISSION_REQUEST);
+    private String resolveIncomingIntent(@Nullable Intent intent) {
+        if (intent == null) return null;
+        Uri data = intent.getData();
+        if (data != null && "banterlore".equalsIgnoreCase(data.getScheme())
+                && "auth-callback".equalsIgnoreCase(data.getHost())) {
+            pendingAuthCallback = data.toString();
         }
-        if (Build.VERSION.SDK_INT >= 23) {
-            boolean camera = checkSelfPermission("android.permission.CAMERA") != PackageManager.PERMISSION_GRANTED;
-            boolean microphone = checkSelfPermission("android.permission.RECORD_AUDIO") != PackageManager.PERMISSION_GRANTED;
-            if (camera || microphone) requestPermissions(new String[]{"android.permission.CAMERA", "android.permission.RECORD_AUDIO"}, MEDIA_PERMISSION_REQUEST);
-        }
-    }
 
-    private void deliverNotificationRoute(@Nullable Intent intent) {
-        if (intent == null) return;
-        String route = intent.getStringExtra("notification_route");
-        if (route == null || route.trim().isEmpty() || webView == null) return;
-        String safe = JSONObject.quote(route);
-        webView.evaluateJavascript("(function(){var p=" + safe + ";window.history.pushState({},'',p);window.dispatchEvent(new PopStateEvent('popstate'));})()", null);
+        String route = DeepLinkRouter.routeFromIncomingUrl(intent.getStringExtra("notification_route"));
+        if (route == null && data != null) route = DeepLinkRouter.routeFromIncomingUrl(data.toString());
         intent.removeExtra("notification_route");
+        return route;
+    }
+
+    private void navigateToRoute(String route) {
+        if (webView == null || !pageReady) {
+            pendingRoute = route;
+            return;
+        }
+        String safe = JSONObject.quote(route);
+        webView.evaluateJavascript("(function(){var p=" + safe + ";if(window.location.pathname+window.location.search+window.location.hash===p)return;window.history.pushState({},'',p);window.dispatchEvent(new PopStateEvent('popstate'));})()", null);
+    }
+
+    private void deliverPendingRoute() {
+        if (pendingRoute == null || webView == null || !pageReady) return;
+        String route = pendingRoute;
+        pendingRoute = null;
+        navigateToRoute(route);
+    }
+
+    private void handleWebPermissionRequest(PermissionRequest request) {
+        if (request == null) return;
+        runOnUiThread(() -> {
+            Uri origin = request.getOrigin();
+            if (origin == null || !"appassets.androidplatform.net".equalsIgnoreCase(origin.getHost())) {
+                request.deny();
+                return;
+            }
+
+            List<String> requiredPermissions = new ArrayList<>();
+            boolean supported = true;
+            for (String resource : request.getResources()) {
+                if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)) {
+                    if (!requiredPermissions.contains("android.permission.CAMERA")) requiredPermissions.add("android.permission.CAMERA");
+                } else if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) {
+                    if (!requiredPermissions.contains("android.permission.RECORD_AUDIO")) requiredPermissions.add("android.permission.RECORD_AUDIO");
+                } else {
+                    supported = false;
+                }
+            }
+            if (!supported || requiredPermissions.isEmpty()) {
+                request.deny();
+                return;
+            }
+
+            ArrayList<String> missingPermissions = new ArrayList<>();
+            for (String permission : requiredPermissions) {
+                if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) missingPermissions.add(permission);
+            }
+            if (missingPermissions.isEmpty()) {
+                request.grant(request.getResources());
+                return;
+            }
+
+            if (pendingWebPermissionRequest != null) pendingWebPermissionRequest.deny();
+            pendingWebPermissionRequest = request;
+            requestPermissions(missingPermissions.toArray(new String[0]), MEDIA_PERMISSION_REQUEST);
+        });
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == NOTIFICATION_PERMISSION_REQUEST) {
+            dispatchNotificationPermissionResult(Build.VERSION.SDK_INT < 33
+                    || checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED);
+            return;
+        }
+        if (requestCode != MEDIA_PERMISSION_REQUEST || pendingWebPermissionRequest == null) return;
+
+        boolean granted = true;
+        for (String permission : permissions) {
+            if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) granted = false;
+        }
+        PermissionRequest request = pendingWebPermissionRequest;
+        pendingWebPermissionRequest = null;
+        if (granted) request.grant(request.getResources());
+        else request.deny();
+    }
+
+    private void dispatchNotificationPermissionResult(boolean granted) {
+        if (webView == null) return;
+        webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('banterlore:native-notification-permission',{detail:{granted:"
+                + granted + "}}))", null);
     }
 
     @Override
@@ -163,19 +249,6 @@ public class MainActivity extends Activity {
         Uri[] results = resultCode == RESULT_OK && data != null ? WebChromeClient.FileChooserParams.parseResult(resultCode, data) : null;
         pendingFileCallback.onReceiveValue(results);
         pendingFileCallback = null;
-    }
-
-    private void handleAuthIntent(@Nullable Intent intent) {
-        if (intent == null || intent.getData() == null) return;
-        Uri data = intent.getData();
-        if ("banterlore".equalsIgnoreCase(data.getScheme()) && "native-feed".equalsIgnoreCase(data.getHost())) {
-            Intent feedIntent = new Intent(this, com.banterlore.app.feed.NativeFeedActivity.class);
-            startActivity(feedIntent);
-            return;
-        }
-        if (!"banterlore".equalsIgnoreCase(data.getScheme()) || !"auth-callback".equalsIgnoreCase(data.getHost())) return;
-        pendingAuthCallback = data.toString();
-        deliverPendingAuthCallback();
     }
 
     private void deliverPendingAuthCallback() {
@@ -241,6 +314,10 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (pendingWebPermissionRequest != null) {
+            pendingWebPermissionRequest.deny();
+            pendingWebPermissionRequest = null;
+        }
         if (webView != null) {
             webView.loadUrl("about:blank");
             webView.destroy();
@@ -265,8 +342,10 @@ public class MainActivity extends Activity {
         public void onPageFinished(WebView view, String url) {
             super.onPageFinished(view, url);
             MainActivity activity = (MainActivity) view.getContext();
+            activity.pageReady = true;
             activity.deliverPendingAuthCallback();
             activity.syncOnboardedNameWithWebClient(view);
+            activity.deliverPendingRoute();
         }
     }
 
@@ -299,11 +378,29 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void getFcmTokenAsync(String userId) {
+            FirebaseMessaging.getInstance().getToken().addOnCompleteListener(task -> {
+                if (!task.isSuccessful() || task.getResult() == null) return;
+                String token = task.getResult();
+                getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
+                        .edit().putString("fcm_token", token).apply();
+                String safeToken = JSONObject.quote(token);
+                String safeUserId = JSONObject.quote(userId == null ? "" : userId);
+                runOnUiThread(() -> {
+                    if (webView == null) return;
+                    String script = "window.dispatchEvent(new CustomEvent('banterlore:native-fcm-token',{detail:{token:"
+                            + safeToken + ",userId:" + safeUserId + "}}))";
+                    webView.evaluateJavascript(script, null);
+                });
+            });
+        }
+
+        @JavascriptInterface
         public void requestNotificationPermission() {
             runOnUiThread(() -> {
-                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
-                    requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, NOTIFICATION_PERMISSION_REQUEST);
-                }
+                if (Build.VERSION.SDK_INT < 33 || checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED) {
+                    dispatchNotificationPermissionResult(true);
+                } else requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, NOTIFICATION_PERMISSION_REQUEST);
             });
         }
 
@@ -516,8 +613,18 @@ public class MainActivity extends Activity {
             if (lower.endsWith(".svg")) return "image/svg+xml";
             if (lower.endsWith(".png")) return "image/png";
             if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+            if (lower.endsWith(".gif")) return "image/gif";
+            if (lower.endsWith(".avif")) return "image/avif";
+            if (lower.endsWith(".ico")) return "image/x-icon";
             if (lower.endsWith(".webp")) return "image/webp";
-            if (lower.endsWith(".woff") || lower.endsWith(".woff2")) return "font/woff2";
+            if (lower.endsWith(".mp4") || lower.endsWith(".m4v")) return "video/mp4";
+            if (lower.endsWith(".webm")) return "video/webm";
+            if (lower.endsWith(".mp3")) return "audio/mpeg";
+            if (lower.endsWith(".m4a")) return "audio/mp4";
+            if (lower.endsWith(".wav")) return "audio/wav";
+            if (lower.endsWith(".ogg")) return "audio/ogg";
+            if (lower.endsWith(".woff2")) return "font/woff2";
+            if (lower.endsWith(".woff")) return "font/woff";
             return "application/octet-stream";
         }
     }
