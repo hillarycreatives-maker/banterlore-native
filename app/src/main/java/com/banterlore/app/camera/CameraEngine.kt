@@ -112,7 +112,9 @@ class CameraEngine(
             .setTargetVideoEncodingBitRate(4_000_000) // 4 Mbps target bitrate
             .build()
 
-        videoCapture = VideoCapture.withOutput(recorder)
+        videoCapture = VideoCapture.Builder(recorder)
+            .setMirrorMode(androidx.camera.core.MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
+            .build()
 
         try {
             camera = provider.bindToLifecycle(

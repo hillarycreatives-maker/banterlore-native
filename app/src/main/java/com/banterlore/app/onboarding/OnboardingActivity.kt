@@ -121,6 +121,11 @@ class OnboardingActivity : ComponentActivity() {
         }
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        Toast.makeText(this, "Please complete your BanterLore profile to continue", Toast.LENGTH_SHORT).show()
+    }
+
     @Composable
     private fun OnboardingFlow(userId: String) {
         val context = LocalContext.current
@@ -359,8 +364,9 @@ class OnboardingActivity : ComponentActivity() {
                     },
                     isError = usernameError != null,
                     supportingText = {
-                        if (usernameError != null) {
-                            Text(usernameError!!, color = ComposeColor.Red)
+                        val errorMsg = usernameError
+                        if (errorMsg != null) {
+                            Text(errorMsg, color = ComposeColor.Red)
                         } else if (isUsernameAvailable == true) {
                             Text("Username is available!", color = ComposeColor.Green)
                         }

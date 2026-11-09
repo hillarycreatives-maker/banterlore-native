@@ -10,6 +10,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import com.banterlore.app.upload.SupabaseClient
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -25,18 +26,43 @@ class SupabaseFeedRepository(private val context: Context) {
 
     // Current user device identity
     private val currentUserId: String by lazy {
-        val prefs = context.getSharedPreferences("banterlore_native_prefs", Context.MODE_PRIVATE)
+        val prefs = context.getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
         var id = prefs.getString("user_id", null)
-        if (id == null) {
+        if (id.isNullOrEmpty()) {
+            val fallbackPrefs = context.getSharedPreferences("banterlore_native_prefs", Context.MODE_PRIVATE)
+            id = fallbackPrefs.getString("user_id", null)
+        }
+        if (id.isNullOrEmpty()) {
             id = UUID.randomUUID().toString()
-            prefs.edit().putString("user_id", id).apply()
+            context.getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
+                .edit().putString("user_id", id).apply()
         }
         id
     }
 
+    private val currentDisplayName: String by lazy {
+        val prefs = context.getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
+        var name = prefs.getString("display_name", null)
+        if (name.isNullOrBlank() || name.equals("user", ignoreCase = true)) {
+            name = SupabaseClient.currentUserName
+        }
+        if (name.isNullOrBlank() || name.equals("user", ignoreCase = true)) {
+            val un = prefs.getString("username", null) ?: SupabaseClient.currentUserHandle
+            name = if (!un.isNullOrBlank() && !un.equals("user", ignoreCase = true)) un else "BanterLore Creator"
+        }
+        name
+    }
+
     private val currentUsername: String by lazy {
-        val prefs = context.getSharedPreferences("banterlore_native_prefs", Context.MODE_PRIVATE)
-        prefs.getString("username", "creator") ?: "creator"
+        val prefs = context.getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
+        var un = prefs.getString("username", null)
+        if (un.isNullOrBlank() || un.equals("user", ignoreCase = true)) {
+            un = SupabaseClient.currentUserHandle
+        }
+        if (un.isNullOrBlank() || un.equals("user", ignoreCase = true)) {
+            un = "creator"
+        }
+        un
     }
 
     suspend fun getFeedPosts(): List<FeedPost> = withContext(Dispatchers.IO) {
@@ -53,6 +79,45 @@ class SupabaseFeedRepository(private val context: Context) {
             if (response.isSuccessful) {
                 val body = response.body?.string() ?: "[]"
                 val jsonArray = JSONArray(body)
+
+                // Query profiles for user IDs so posts show real onboarded names instead of "user"
+                val userIds = mutableSetOf<String>()
+                for (i in 0 until jsonArray.length()) {
+                    val uid = jsonArray.getJSONObject(i).optString("user_id", "")
+                    if (uid.isNotEmpty() && uid != currentUserId) userIds.add(uid)
+                }
+
+                val profilesMap = mutableMapOf<String, Pair<String, String>>()
+                profilesMap[currentUserId] = Pair(currentDisplayName, currentUsername)
+
+                if (userIds.isNotEmpty()) {
+                    try {
+                        val idsFilter = userIds.joinToString(",")
+                        val profileUrl = "$supabaseUrl/rest/v1/profiles?id=in.($idsFilter)&select=id,username,display_name,avatar_url"
+                        val profReq = Request.Builder()
+                            .url(profileUrl)
+                            .addHeader("apikey", anonKey)
+                            .addHeader("Authorization", "Bearer $anonKey")
+                            .build()
+                        val profResp = client.newCall(profReq).execute()
+                        if (profResp.isSuccessful) {
+                            val profBody = profResp.body?.string() ?: "[]"
+                            val profArr = JSONArray(profBody)
+                            for (p in 0 until profArr.length()) {
+                                val po = profArr.getJSONObject(p)
+                                val pid = po.optString("id", "")
+                                val pUser = po.optString("username", "")
+                                val pName = po.optString("display_name", "")
+                                if (pid.isNotEmpty()) {
+                                    profilesMap[pid] = Pair(pName, pUser)
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.w("SupabaseFeed", "Profile lookup warning: ${e.message}")
+                    }
+                }
+
                 for (i in 0 until jsonArray.length()) {
                     val item = jsonArray.getJSONObject(i)
                     val id = item.optString("id")
@@ -65,17 +130,31 @@ class SupabaseFeedRepository(private val context: Context) {
                     val reposts = item.optInt("reposts_count", 0)
                     val createdAt = item.optString("created_at", "")
 
+                    val prof = profilesMap[userId]
+                    val dName = when {
+                        userId == currentUserId -> currentDisplayName
+                        prof != null && prof.first.isNotBlank() && !prof.first.equals("user", ignoreCase = true) -> prof.first
+                        prof != null && prof.second.isNotBlank() && !prof.second.equals("user", ignoreCase = true) -> prof.second
+                        else -> "BanterLore Artist"
+                    }
+                    val uName = when {
+                        userId == currentUserId -> currentUsername
+                        prof != null && prof.second.isNotBlank() && !prof.second.equals("user", ignoreCase = true) -> prof.second
+                        userId.length > 8 -> "creator_${userId.take(6)}"
+                        else -> "creator"
+                    }
+
                     posts.add(
                         FeedPost(
                             id = id,
                             userId = userId,
-                            username = if (userId.length > 8) userId.substring(0, 8) else "creator",
-                            displayName = "BanterLore Creator",
+                            username = uName,
+                            displayName = dName,
                             userAvatar = null,
                             isVerified = true,
                             caption = caption.ifEmpty { "Check out my new video on BanterLore! 🔥 #viral #music #fyp" },
                             soundTitle = "Original Sound",
-                            soundArtist = "BanterLore Verified",
+                            soundArtist = dName,
                             mediaUrl = mediaUrl,
                             thumbnailUrl = mediaUrl,
                             postType = postType,
@@ -154,7 +233,7 @@ class SupabaseFeedRepository(private val context: Context) {
             postId = postId,
             userId = currentUserId,
             username = currentUsername,
-            displayName = "You",
+            displayName = currentDisplayName,
             text = commentText,
             timeAgo = "just now",
             likesCount = 0,

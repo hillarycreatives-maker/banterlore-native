@@ -1,10 +1,6 @@
 package com.banterlore.app.feed
 
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -15,7 +11,6 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.ClickableText
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -29,16 +24,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -60,7 +53,6 @@ fun PostCommentHubSheet(
     var selectedTab by remember { mutableIntStateOf(0) } // 0: Comments, 1: Recent Posts
     var comments by remember { mutableStateOf<List<PostComment>>(emptyList()) }
     var recentPosts by remember { mutableStateOf<List<CreatorRecentPost>>(emptyList()) }
-    var isAccordionExpanded by remember { mutableStateOf(false) }
     var commentInputText by remember { mutableStateOf("") }
     var isSubmittingComment by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
@@ -73,12 +65,9 @@ fun PostCommentHubSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF16161D),
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(
-                color = Color.White.copy(alpha = 0.25f)
-            )
-        },
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        containerColor = Color.White,
+        dragHandle = null,
         modifier = Modifier
             .fillMaxWidth()
             .fillMaxHeight(0.78f)
@@ -89,449 +78,517 @@ fun PostCommentHubSheet(
                 .fillMaxSize()
                 .navigationBarsPadding()
                 .imePadding()
+                .background(Color.White)
         ) {
             // =========================================================================
-            // A. PERSISTENT TOP STATS STRIP
-            // [ ♥ {likes} Likes ] | [ 💬 {comments} Comments ] | [ 🔁 {reposts} Reposts ] | [ ✕ Close ]
+            // 1. TOP STATS HEADER STRIP
+            // Left: [ ♥ 0 • 💬 0 • 🔁 0 ] | Right: [ ✕ Close Button ]
             // =========================================================================
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-                    .background(Color(0xFF20202B), RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 10.dp)
                     .testTag("persistent_top_stats_strip"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                // Likes button/metric
+                // Left Metrics: Like • Comment • Repost
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onLikePost() }
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = if (post.isLiked) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
-                        contentDescription = "Likes",
-                        tint = if (post.isLiked) Color(0xFFFE2C55) else Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "${post.likesCount}",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.width(2.dp))
-                    Text(
-                        text = "Likes",
-                        color = Color.White.copy(alpha = 0.6f),
-                        fontSize = 11.sp
-                    )
+                    // Filled Red Heart
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onLikePost() }
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Favorite,
+                            contentDescription = "Likes",
+                            tint = Color(0xFFE11D48),
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "${post.likesCount}",
+                            color = Color(0xFF0F172A),
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Text(text = "•", color = Color(0xFFCBD5E1), fontSize = 14.sp)
+
+                    // Cyan/Blue Speech Bubble
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { selectedTab = 0 }
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ChatBubbleOutline,
+                            contentDescription = "Comments",
+                            tint = Color(0xFF0284C7),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "${comments.size.coerceAtLeast(post.commentsCount)}",
+                            color = Color(0xFF0F172A),
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Text(text = "•", color = Color(0xFFCBD5E1), fontSize = 14.sp)
+
+                    // Red/Pink Repost Double Arrow
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onRepostPost() }
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Repeat,
+                            contentDescription = "Reposts",
+                            tint = Color(0xFFE11D48),
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "${post.repostsCount}",
+                            color = Color(0xFF0F172A),
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
 
-                Text(text = "•", color = Color.White.copy(alpha = 0.25f))
-
-                // Comments metric
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                // Right: Circular Close Button
+                Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { selectedTab = 0 }
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ChatBubbleOutline,
-                        contentDescription = "Comments",
-                        tint = Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "${comments.size.coerceAtLeast(post.commentsCount)}",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.width(2.dp))
-                    Text(
-                        text = "Comments",
-                        color = Color.White.copy(alpha = 0.6f),
-                        fontSize = 11.sp
-                    )
-                }
-
-                Text(text = "•", color = Color.White.copy(alpha = 0.25f))
-
-                // Reposts button/metric
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onRepostPost() }
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Repeat,
-                        contentDescription = "Reposts",
-                        tint = if (post.isReposted) Color(0xFF25F4EE) else Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "${post.repostsCount}",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.width(2.dp))
-                    Text(
-                        text = "Reposts",
-                        color = Color.White.copy(alpha = 0.6f),
-                        fontSize = 11.sp
-                    )
-                }
-
-                // Close button
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(28.dp)
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFF1F5F9))
+                        .clickable { onDismiss() }
+                        .testTag("close_sheet_button"),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Close",
-                        tint = Color.White.copy(alpha = 0.7f),
-                        modifier = Modifier.size(18.dp)
+                        tint = Color(0xFF475569),
+                        modifier = Modifier.size(17.dp)
                     )
                 }
             }
 
             // =========================================================================
-            // B. CAPTION ACCORDION (Top of Sheet)
+            // 2. POST DESCRIPTION AT TOP
+            // As shown in screenshots, post description appears directly at the top of the sheet
             // =========================================================================
-            Column(
+            val captionText = post.caption.ifEmpty { "Check out my new video on BanterLore! 🔥" }
+            Text(
+                text = captionText,
+                color = Color(0xFF1E293B),
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Normal,
+                lineHeight = 20.sp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .animateContentSize(
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioLowBouncy,
-                            stiffness = Spring.StiffnessMediumLow
-                        )
-                    )
-                    .background(Color(0xFF1E1E28), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                    .testTag("caption_accordion")
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "@${post.username}",
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        )
-                        if (post.isVerified) {
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Icon(
-                                imageVector = Icons.Default.CheckCircle,
-                                contentDescription = "Verified",
-                                tint = Color(0xFF25F4EE),
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = if (isAccordionExpanded) "less ▲" else "more ▼",
-                        color = Color(0xFFFE2C55),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .clickable { isAccordionExpanded = !isAccordionExpanded }
-                            .padding(4.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                val formattedCaption = buildAnnotatedCaption(post.caption)
-                if (isAccordionExpanded) {
-                    Text(
-                        text = formattedCaption,
-                        color = Color.White.copy(alpha = 0.9f),
-                        fontSize = 12.5.sp,
-                        lineHeight = 18.sp
-                    )
-                } else {
-                    Text(
-                        text = formattedCaption,
-                        color = Color.White.copy(alpha = 0.85f),
-                        fontSize = 12.5.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        lineHeight = 18.sp
-                    )
-                }
-            }
+                    .padding(horizontal = 18.dp, vertical = 6.dp)
+                    .testTag("modal_post_caption")
+            )
 
             Spacer(modifier = Modifier.height(6.dp))
 
             // =========================================================================
-            // C. THE TWO MAIN TABS
-            // Tab 1: Comments ({count}), Tab 2: Recent Posts
+            // 3. TABS: [ Comments (count) ] | [ Recent Posts ]
+            // Red underline indicator on active tab
             // =========================================================================
             TabRow(
                 selectedTabIndex = selectedTab,
-                containerColor = Color(0xFF16161D),
-                contentColor = Color.White,
+                containerColor = Color.White,
+                contentColor = Color(0xFF0F172A),
                 indicator = { tabPositions ->
                     TabRowDefaults.SecondaryIndicator(
                         modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTab]),
                         height = 2.5.dp,
-                        color = Color(0xFFFE2C55)
+                        color = Color(0xFFE11D48)
                     )
                 },
                 divider = {
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
+                    HorizontalDivider(color = Color(0xFFF1F5F9), thickness = 1.dp)
                 }
             ) {
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
+                    modifier = Modifier.padding(vertical = 10.dp),
                     text = {
-                        Text(
-                            text = "Comments (${comments.size})",
-                            fontSize = 13.sp,
-                            fontWeight = if (selectedTab == 0) FontWeight.Bold else FontWeight.Normal,
-                            color = if (selectedTab == 0) Color.White else Color.White.copy(alpha = 0.6f)
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Outlined.ChatBubbleOutline,
+                                contentDescription = null,
+                                tint = if (selectedTab == 0) Color(0xFFE11D48) else Color(0xFF64748B),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Comments",
+                                fontSize = 13.5.sp,
+                                fontWeight = if (selectedTab == 0) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selectedTab == 0) Color(0xFF0F172A) else Color(0xFF64748B)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .background(Color(0xFFF1F5F9), RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "${comments.size.coerceAtLeast(post.commentsCount)}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF64748B)
+                                )
+                            }
+                        }
                     }
                 )
+
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
+                    modifier = Modifier.padding(vertical = 10.dp),
                     text = {
-                        Text(
-                            text = "Recent Posts",
-                            fontSize = 13.sp,
-                            fontWeight = if (selectedTab == 1) FontWeight.Bold else FontWeight.Normal,
-                            color = if (selectedTab == 1) Color.White else Color.White.copy(alpha = 0.6f)
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = if (selectedTab == 1) Color(0xFFE11D48) else Color(0xFF64748B),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Recent Posts",
+                                fontSize = 13.5.sp,
+                                fontWeight = if (selectedTab == 1) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selectedTab == 1) Color(0xFF0F172A) else Color(0xFF64748B)
+                            )
+                        }
                     }
                 )
             }
 
-            // Tab Content
+            // =========================================================================
+            // 4. TAB CONTENT
+            // =========================================================================
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .background(Color.White)
             ) {
                 if (selectedTab == 0) {
-                    // TAB 1: Comments List
-                    if (comments.isEmpty()) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
+                    // -------------------------------------------------------------
+                    // TAB 1: COMMENTS VIEW
+                    // -------------------------------------------------------------
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        // Sub-header: Top comments | {count} comments
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Sort,
+                                    contentDescription = "Sort",
+                                    tint = Color(0xFF475569),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Top comments",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF334155)
+                                )
+                            }
                             Text(
-                                text = "No comments yet. Be the first to banter!",
-                                color = Color.White.copy(alpha = 0.5f),
-                                fontSize = 13.sp
+                                text = "${comments.size} comments",
+                                fontSize = 12.sp,
+                                color = Color(0xFF94A3B8)
                             )
                         }
-                    } else {
-                        LazyColumn(
+
+                        // Comment Input Capsule with Avatar & Action Pill
+                        Row(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 16.dp),
-                            contentPadding = PaddingValues(top = 10.dp, bottom = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            items(comments, key = { it.id }) { comment ->
-                                CommentItemRow(
-                                    comment = comment,
-                                    onLikeComment = {
-                                        comments = comments.map { c ->
-                                            if (c.id == comment.id) {
-                                                val nextLiked = !c.isLiked
-                                                val delta = if (nextLiked) 1 else -1
-                                                c.copy(isLiked = nextLiked, likesCount = (c.likesCount + delta).coerceAtLeast(0))
-                                            } else c
+                            // User Avatar Initials
+                            val userInitials = remember {
+                                val name = com.banterlore.app.upload.SupabaseClient.currentUserName
+                                    ?: com.banterlore.app.upload.SupabaseClient.currentUserHandle
+                                    ?: "GU"
+                                if (name.length >= 2) name.take(2).uppercase() else name.uppercase()
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF0D9488)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = userInitials,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(10.dp))
+
+                            // Rounded Input Capsule
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(Color(0xFFF1F5F9))
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                androidx.compose.foundation.text.BasicTextField(
+                                    value = commentInputText,
+                                    onValueChange = { commentInputText = it },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("comment_input_field"),
+                                    singleLine = true,
+                                    textStyle = androidx.compose.ui.text.TextStyle(
+                                        color = Color(0xFF0F172A),
+                                        fontSize = 13.5.sp
+                                    ),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                    keyboardActions = KeyboardActions(
+                                        onSend = {
+                                            if (commentInputText.isNotBlank() && !isSubmittingComment) {
+                                                val text = commentInputText.trim()
+                                                commentInputText = ""
+                                                focusManager.clearFocus()
+                                                val optimistic = PostComment(
+                                                    id = "local-${System.currentTimeMillis()}",
+                                                    postId = post.id,
+                                                    userId = "current_user",
+                                                    username = com.banterlore.app.upload.SupabaseClient.currentUserHandle ?: "you",
+                                                    displayName = com.banterlore.app.upload.SupabaseClient.currentUserName ?: "You",
+                                                    text = text,
+                                                    timeAgo = "just now"
+                                                )
+                                                comments = listOf(optimistic) + comments
+                                            }
                                         }
+                                    ),
+                                    decorationBox = { innerTextField ->
+                                        if (commentInputText.isEmpty()) {
+                                            Text(
+                                                text = "Add a comment...",
+                                                color = Color(0xFF94A3B8),
+                                                fontSize = 13.5.sp
+                                            )
+                                        }
+                                        innerTextField()
                                     }
                                 )
+
+                                Spacer(modifier = Modifier.width(8.dp))
+
+                                // Sign in / Send Pill Action Button
+                                val actionLabel = if (commentInputText.isNotBlank()) "Send" else "Sign in"
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(Color(0xFFFEE2E2))
+                                        .clickable {
+                                            if (commentInputText.isNotBlank() && !isSubmittingComment) {
+                                                val text = commentInputText.trim()
+                                                commentInputText = ""
+                                                focusManager.clearFocus()
+                                                val optimistic = PostComment(
+                                                    id = "local-${System.currentTimeMillis()}",
+                                                    postId = post.id,
+                                                    userId = "current_user",
+                                                    username = com.banterlore.app.upload.SupabaseClient.currentUserHandle ?: "you",
+                                                    displayName = com.banterlore.app.upload.SupabaseClient.currentUserName ?: "You",
+                                                    text = text,
+                                                    timeAgo = "just now"
+                                                )
+                                                comments = listOf(optimistic) + comments
+                                            }
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        .testTag("comment_action_pill"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = actionLabel,
+                                        color = Color(0xFFE11D48),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        // Comments List or Empty State
+                        if (comments.isEmpty()) {
+                            // Centered Empty State
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .padding(horizontal = 32.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(68.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFFF1F5F9)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ChatBubbleOutline,
+                                            contentDescription = null,
+                                            tint = Color(0xFF94A3B8),
+                                            modifier = Modifier.size(34.dp)
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.height(14.dp))
+
+                                    Text(
+                                        text = "No comments yet",
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF0F172A)
+                                    )
+
+                                    Spacer(modifier = Modifier.height(4.dp))
+
+                                    Text(
+                                        text = "Be the first to share your thoughts and start the conversation!",
+                                        fontSize = 13.sp,
+                                        color = Color(0xFF64748B),
+                                        textAlign = TextAlign.Center,
+                                        lineHeight = 18.sp
+                                    )
+                                }
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 18.dp),
+                                contentPadding = PaddingValues(top = 6.dp, bottom = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                items(comments, key = { it.id }) { comment ->
+                                    CommentItemRow(
+                                        comment = comment,
+                                        onLikeComment = {
+                                            val updated = comments.map { c ->
+                                                if (c.id == comment.id) {
+                                                    val nextLiked = !c.isLiked
+                                                    val nextCount = if (nextLiked) c.likesCount + 1 else (c.likesCount - 1).coerceAtLeast(0)
+                                                    c.copy(isLiked = nextLiked, likesCount = nextCount)
+                                                } else c
+                                            }
+                                            comments = updated
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
                 } else {
-                    // TAB 2: Recent Posts (3-column media grid)
-                    if (recentPosts.isEmpty()) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
+                    // -------------------------------------------------------------
+                    // TAB 2: RECENT POSTS VIEW
+                    // Exactly matching Screenshot_20261109-124008_72969f5c.jpg
+                    // -------------------------------------------------------------
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp)
+                    ) {
+                        // Sub-header: [Sparkles icon] Recent uploads (2) | Tap to play
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = Color(0xFFE11D48),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Recent uploads (${recentPosts.size})",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF0F172A)
+                                )
+                            }
                             Text(
-                                text = "No other recent posts found for this creator.",
-                                color = Color.White.copy(alpha = 0.5f),
-                                fontSize = 13.sp
+                                text = "Tap to play",
+                                fontSize = 12.sp,
+                                color = Color(0xFF64748B)
                             )
                         }
-                    } else {
+
+                        // 2-Column Grid of Recent Videos
                         LazyVerticalGrid(
-                            columns = GridCells.Fixed(3),
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            columns = GridCells.Fixed(2),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            contentPadding = PaddingValues(bottom = 20.dp),
+                            modifier = Modifier.fillMaxSize()
                         ) {
-                            items(recentPosts, key = { it.id }) { recentItem ->
+                            items(recentPosts, key = { it.id }) { item ->
                                 RecentPostGridCard(
-                                    item = recentItem,
+                                    item = item,
                                     onClick = {
-                                        onSelectRecentPost(recentItem)
+                                        onSelectRecentPost(item)
                                         onDismiss()
                                     }
                                 )
                             }
-                        }
-                    }
-                }
-            }
-
-            // =========================================================================
-            // STICKY BOTTOM INPUT BAR (Only visible on Comments Tab)
-            // [ Current User Avatar ] + [ OutlinedTextField: "Add a comment..." ] + [ Send Icon Button ]
-            // =========================================================================
-            if (selectedTab == 0) {
-                Surface(
-                    color = Color(0xFF1B1B24),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(
-                            width = 1.dp,
-                            color = Color.White.copy(alpha = 0.08f),
-                            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
-                        )
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // Current User Avatar
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFFE2C55).copy(alpha = 0.25f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "U",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(10.dp))
-
-                        // Outlined Text Field
-                        OutlinedTextField(
-                            value = commentInputText,
-                            onValueChange = { commentInputText = it },
-                            placeholder = {
-                                Text(
-                                    text = "Add a comment...",
-                                    color = Color.White.copy(alpha = 0.45f),
-                                    fontSize = 13.sp
-                                )
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("comment_input_field"),
-                            shape = RoundedCornerShape(20.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = Color(0xFF272734),
-                                unfocusedContainerColor = Color(0xFF272734),
-                                focusedBorderColor = Color(0xFFFE2C55),
-                                unfocusedBorderColor = Color.Transparent,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
-                            ),
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(
-                                onSend = {
-                                    if (commentInputText.isNotBlank() && !isSubmittingComment) {
-                                        val text = commentInputText.trim()
-                                        commentInputText = ""
-                                        focusManager.clearFocus()
-                                        // Optimistic submission
-                                        val optimistic = PostComment(
-                                            id = "local-${System.currentTimeMillis()}",
-                                            postId = post.id,
-                                            userId = "current_user",
-                                            username = "you",
-                                            displayName = "You",
-                                            text = text,
-                                            timeAgo = "just now"
-                                        )
-                                        comments = listOf(optimistic) + comments
-                                    }
-                                }
-                            )
-                        )
-
-                        Spacer(modifier = Modifier.width(8.dp))
-
-                        // Send Icon Button
-                        IconButton(
-                            onClick = {
-                                if (commentInputText.isNotBlank() && !isSubmittingComment) {
-                                    val text = commentInputText.trim()
-                                    commentInputText = ""
-                                    focusManager.clearFocus()
-                                    // Optimistic add
-                                    val optimistic = PostComment(
-                                        id = "local-${System.currentTimeMillis()}",
-                                        postId = post.id,
-                                        userId = "current_user",
-                                        username = "you",
-                                        displayName = "You",
-                                        text = text,
-                                        timeAgo = "just now"
-                                    )
-                                    comments = listOf(optimistic) + comments
-                                }
-                            },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (commentInputText.isNotBlank()) Color(0xFFFE2C55)
-                                    else Color.White.copy(alpha = 0.1f)
-                                )
-                                .testTag("send_comment_button"),
-                            enabled = commentInputText.isNotBlank()
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Send,
-                                contentDescription = "Send Comment",
-                                tint = if (commentInputText.isNotBlank()) Color.White else Color.White.copy(alpha = 0.35f),
-                                modifier = Modifier.size(18.dp)
-                            )
                         }
                     }
                 }
@@ -564,7 +621,7 @@ private fun CommentItemRow(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF333342)),
+                    .background(Color(0xFF0D9488)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -581,17 +638,21 @@ private fun CommentItemRow(
         // Comment content
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                val authorLabel = if (comment.displayName.isNotBlank() && !comment.displayName.equals("user", ignoreCase = true)) {
+                    comment.displayName
+                } else "@${comment.username}"
+
                 Text(
-                    text = "@${comment.username}",
-                    color = Color.White.copy(alpha = 0.9f),
-                    fontSize = 12.sp,
+                    text = authorLabel,
+                    color = Color(0xFF0F172A),
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = comment.timeAgo,
-                    color = Color.White.copy(alpha = 0.4f),
-                    fontSize = 10.5.sp
+                    color = Color(0xFF94A3B8),
+                    fontSize = 11.sp
                 )
             }
 
@@ -599,9 +660,9 @@ private fun CommentItemRow(
 
             Text(
                 text = comment.text,
-                color = Color.White.copy(alpha = 0.85f),
-                fontSize = 12.5.sp,
-                lineHeight = 17.sp
+                color = Color(0xFF334155),
+                fontSize = 13.sp,
+                lineHeight = 18.sp
             )
         }
 
@@ -620,13 +681,13 @@ private fun CommentItemRow(
             Icon(
                 imageVector = if (comment.isLiked) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
                 contentDescription = "Like comment",
-                tint = if (comment.isLiked) Color(0xFFFE2C55) else Color.White.copy(alpha = 0.5f),
+                tint = if (comment.isLiked) Color(0xFFE11D48) else Color(0xFF94A3B8),
                 modifier = Modifier.size(16.dp)
             )
             if (comment.likesCount > 0) {
                 Text(
                     text = "${comment.likesCount}",
-                    color = Color.White.copy(alpha = 0.6f),
+                    color = Color(0xFF64748B),
                     fontSize = 10.sp
                 )
             }
@@ -641,78 +702,109 @@ private fun RecentPostGridCard(
 ) {
     Box(
         modifier = Modifier
-            .aspectRatio(0.78f)
-            .clip(RoundedCornerShape(8.dp))
-            .background(Color(0xFF22222E))
+            .aspectRatio(0.82f)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF1E1E24))
             .clickable { onClick() }
             .testTag("recent_post_card_${item.id}")
     ) {
         AsyncImage(
             model = item.thumbnailUrl ?: item.mediaUrl,
-            contentDescription = "Recent post preview",
+            contentDescription = "Recent upload",
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop
         )
 
-        // Top-Right media type badge
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(5.dp)
-                .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
-                .padding(3.dp)
-        ) {
-            val icon = when (item.postType.lowercase()) {
-                "photo", "image" -> Icons.Default.PhotoLibrary
-                "audio" -> Icons.Default.Audiotrack
-                else -> Icons.Default.PlayArrow
-            }
-            Icon(
-                imageVector = icon,
-                contentDescription = item.postType,
-                tint = Color.White,
-                modifier = Modifier.size(12.dp)
-            )
-        }
-
-        // Bottom-Left stat overlay: Heart icon + like count
+        // Top-Left VIDEO badge
         Row(
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.45f))
-                .padding(horizontal = 5.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .align(Alignment.TopStart)
+                .padding(8.dp)
+                .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
+                .padding(horizontal = 6.dp, vertical = 3.dp)
         ) {
             Icon(
-                imageVector = Icons.Default.Favorite,
+                imageVector = Icons.Default.Videocam,
                 contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(11.dp)
+                tint = Color(0xFF25F4EE),
+                modifier = Modifier.size(12.dp)
             )
             Spacer(modifier = Modifier.width(3.dp))
             Text(
-                text = "${item.likesCount}",
+                text = "VIDEO",
                 color = Color.White,
-                fontSize = 10.sp,
+                fontSize = 9.5.sp,
                 fontWeight = FontWeight.Bold
             )
         }
-    }
-}
 
-private fun buildAnnotatedCaption(text: String): AnnotatedString {
-    return buildAnnotatedString {
-        val words = text.split(" ")
-        for ((index, word) in words.withIndex()) {
-            if (word.startsWith("#") || word.startsWith("@")) {
-                pushStyle(SpanStyle(color = Color(0xFF25F4EE), fontWeight = FontWeight.Bold))
-                append(word)
-                pop()
-            } else {
-                append(word)
+        // Center Play Circle Button
+        Box(
+            modifier = Modifier
+                .size(46.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.5f))
+                .align(Alignment.Center),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.PlayArrow,
+                contentDescription = "Play",
+                tint = Color.White,
+                modifier = Modifier.size(24.dp)
+            )
+        }
+
+        // Bottom Stats Overlay over dark gradient
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f))
+                    )
+                )
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.Favorite,
+                    contentDescription = null,
+                    tint = Color(0xFFE11D48),
+                    modifier = Modifier.size(11.dp)
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+                Text(
+                    text = "${item.likesCount}",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Icon(
+                    imageVector = Icons.Outlined.ChatBubbleOutline,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.9f),
+                    modifier = Modifier.size(11.dp)
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+                Text(
+                    text = "0",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
-            if (index < words.size - 1) append(" ")
+
+            Text(
+                text = "3d ago",
+                color = Color.White.copy(alpha = 0.85f),
+                fontSize = 10.5.sp
+            )
         }
     }
 }

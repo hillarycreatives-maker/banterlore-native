@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
@@ -13,6 +14,7 @@ import android.util.Log;
 import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.ConsoleMessage;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -24,15 +26,25 @@ import android.webkit.ValueCallback;
 import androidx.annotation.Nullable;
 import androidx.webkit.WebViewAssetLoader;
 
+import com.banterlore.app.camera.CameraActivity;
+import com.banterlore.app.onboarding.OnboardingActivity;
+import com.banterlore.app.service.BanterLoreMediaPlaybackService;
+import com.banterlore.app.upload.MediaUploadService;
+import com.banterlore.app.upload.SupabaseClient;
+import com.banterlore.app.utils.ContactsHelper;
+import com.banterlore.app.utils.HapticsHelper;
+
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Android host for the unchanged BanterLore website bundle.
- * The UI comes from hcu-chronicle-hub/dist; this class only supplies native
- * storage, media, browser and lifecycle integration around that UI.
+ * Android host for BanterLore.
+ * Bridges native CameraX, Media3 video player, Onboarding, Foreground Uploads,
+ * Haptics, Audio playback, and Contacts while delivering the web application bundle.
  */
 public class MainActivity extends Activity {
     private WebView webView;
@@ -179,6 +191,33 @@ public class MainActivity extends Activity {
                 });
     }
 
+    public void syncOnboardedNameWithWebClient(WebView view) {
+        if (view == null) return;
+        SharedPreferences prefs = getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE);
+        String dName = prefs.getString("display_name", "");
+        String uName = prefs.getString("username", "");
+        if ((dName != null && !dName.isEmpty()) || (uName != null && !uName.isEmpty())) {
+            String safeDisplayName = JSONObject.quote(dName != null ? dName : "");
+            String safeUsername = JSONObject.quote(uName != null ? uName : "");
+            String script = "(function() {" +
+                    "  var dn = " + safeDisplayName + ";" +
+                    "  var un = " + safeUsername + ";" +
+                    "  if (dn) window.__banterLoreOnboardedDisplayName = dn;" +
+                    "  if (un) window.__banterLoreOnboardedUsername = un;" +
+                    "  try {" +
+                    "    var localUser = localStorage.getItem('user');" +
+                    "    if (localUser) {" +
+                    "      var parsed = JSON.parse(localUser);" +
+                    "      if (dn && (!parsed.display_name || parsed.display_name === 'user')) parsed.display_name = dn;" +
+                    "      if (un && (!parsed.username || parsed.username === 'user')) parsed.username = un;" +
+                    "      localStorage.setItem('user', JSON.stringify(parsed));" +
+                    "    }" +
+                    "  } catch(e) {}" +
+                    "})();";
+            view.evaluateJavascript(script, null);
+        }
+    }
+
     @Override
     public void onBackPressed() {
         if (webView != null && webView.canGoBack()) webView.goBack();
@@ -194,7 +233,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (webView != null) webView.onResume();
+        if (webView != null) {
+            webView.onResume();
+            syncOnboardedNameWithWebClient(webView);
+        }
     }
 
     @Override
@@ -222,18 +264,20 @@ public class MainActivity extends Activity {
         @Override
         public void onPageFinished(WebView view, String url) {
             super.onPageFinished(view, url);
-            ((MainActivity) view.getContext()).deliverPendingAuthCallback();
+            MainActivity activity = (MainActivity) view.getContext();
+            activity.deliverPendingAuthCallback();
+            activity.syncOnboardedNameWithWebClient(view);
         }
     }
 
-    /** Minimal native surface required by the existing website auth code. */
+    /** Native bridge surface provided to the BanterLore web client. */
     private final class AndroidBridge {
-        @android.webkit.JavascriptInterface
+        @JavascriptInterface
         public boolean isAndroidApp() {
             return true;
         }
 
-        @android.webkit.JavascriptInterface
+        @JavascriptInterface
         public void openExternalBrowser(String url) {
             if (url == null || url.trim().isEmpty()) return;
             try {
@@ -244,17 +288,17 @@ public class MainActivity extends Activity {
             }
         }
 
-        @android.webkit.JavascriptInterface
+        @JavascriptInterface
         public void clearPendingAuthCallback() {
             pendingAuthCallback = null;
         }
 
-        @android.webkit.JavascriptInterface
+        @JavascriptInterface
         public String getFcmToken() {
             return BanterLoreMessagingService.getStoredToken(MainActivity.this);
         }
 
-        @android.webkit.JavascriptInterface
+        @JavascriptInterface
         public void requestNotificationPermission() {
             runOnUiThread(() -> {
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
@@ -263,17 +307,176 @@ public class MainActivity extends Activity {
             });
         }
 
-        @android.webkit.JavascriptInterface
+        @JavascriptInterface
         public void openNativeFeed() {
             Intent intent = new Intent(MainActivity.this, com.banterlore.app.feed.NativeFeedActivity.class);
             startActivity(intent);
         }
 
-        @android.webkit.JavascriptInterface
+        @JavascriptInterface
         public void openNativeFeed(String postId) {
             Intent intent = new Intent(MainActivity.this, com.banterlore.app.feed.NativeFeedActivity.class);
             if (postId != null) intent.putExtra("initial_post_id", postId);
             startActivity(intent);
+        }
+
+        @JavascriptInterface
+        public void startCamera(String mode) {
+            Intent intent = new Intent(MainActivity.this, CameraActivity.class);
+            if (mode != null && !mode.isEmpty()) {
+                intent.putExtra("launch_mode", mode);
+            }
+            startActivity(intent);
+        }
+
+        @JavascriptInterface
+        public void startNativeFeed() {
+            Intent intent = new Intent(MainActivity.this, com.banterlore.app.feed.NativeFeedActivity.class);
+            startActivity(intent);
+        }
+
+        @JavascriptInterface
+        public void startNativeFeedWithData(String feedItemsJson) {
+            Intent intent = new Intent(MainActivity.this, com.banterlore.app.player.NativeFeedActivity.class);
+            if (feedItemsJson != null && !feedItemsJson.isEmpty()) {
+                intent.putExtra("feed_items_json", feedItemsJson);
+            }
+            startActivity(intent);
+        }
+
+        @JavascriptInterface
+        public void startOnboarding(String userId) {
+            Intent intent = new Intent(MainActivity.this, OnboardingActivity.class);
+            if (userId != null && !userId.isEmpty()) {
+                intent.putExtra("user_id", userId);
+            }
+            startActivity(intent);
+        }
+
+        @JavascriptInterface
+        public void checkOnboarding(String userId) {
+            SharedPreferences prefs = getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE);
+            String dName = prefs.getString("display_name", "");
+            String uName = prefs.getString("username", "");
+            if (dName == null || dName.isEmpty() || uName == null || uName.isEmpty()) {
+                startOnboarding(userId);
+            }
+        }
+
+        @JavascriptInterface
+        public String getOnboardedDisplayName() {
+            SharedPreferences prefs = getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE);
+            return prefs.getString("display_name", "");
+        }
+
+        @JavascriptInterface
+        public String getOnboardedUsername() {
+            SharedPreferences prefs = getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE);
+            return prefs.getString("username", "");
+        }
+
+        @JavascriptInterface
+        public void setUserSession(String userId, String accessToken, String email, String username, String displayName) {
+            if (userId != null && !userId.isEmpty()) {
+                SupabaseClient.INSTANCE.setCurrentUserId(userId);
+            }
+            if (accessToken != null && !accessToken.isEmpty()) {
+                SupabaseClient.INSTANCE.setCurrentUserToken(accessToken);
+            }
+            SharedPreferences.Editor editor = getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE).edit();
+            if (displayName != null && !displayName.isEmpty()) editor.putString("display_name", displayName);
+            if (username != null && !username.isEmpty()) editor.putString("username", username);
+            if (userId != null && !userId.isEmpty()) editor.putString("user_id", userId);
+            editor.apply();
+        }
+
+        @JavascriptInterface
+        public void triggerHaptic(String style) {
+            HapticsHelper.HapticType type = HapticsHelper.HapticType.LIGHT_TICK;
+            if ("shutter".equalsIgnoreCase(style)) type = HapticsHelper.HapticType.SHUTTER;
+            else if ("like".equalsIgnoreCase(style)) type = HapticsHelper.HapticType.LIKE;
+            else if ("gift".equalsIgnoreCase(style)) type = HapticsHelper.HapticType.GIFT;
+            else if ("tab_switch".equalsIgnoreCase(style)) type = HapticsHelper.HapticType.TAB_SWITCH;
+            else if ("error".equalsIgnoreCase(style)) type = HapticsHelper.HapticType.ERROR;
+
+            HapticsHelper.INSTANCE.trigger(MainActivity.this, type);
+        }
+
+        @JavascriptInterface
+        public String getMatchedContacts() {
+            try {
+                return ContactsHelper.INSTANCE.contactsToJsonArray(
+                        ContactsHelper.INSTANCE.getAddressBookContacts(MainActivity.this)
+                ).toString();
+            } catch (Exception e) {
+                return "[]";
+            }
+        }
+
+        @JavascriptInterface
+        public void playSong(String audioUrl, String title, String artist, String artworkUrl) {
+            BanterLoreMediaPlaybackService.Companion.playSong(MainActivity.this, audioUrl, title, artist, artworkUrl);
+        }
+
+        @JavascriptInterface
+        public void uploadFeedPost(String mediaPath, String contentType, String caption, String tags) {
+            MediaUploadService.Companion.startFeedPostUpload(
+                    MainActivity.this,
+                    mediaPath,
+                    contentType != null ? contentType : "video",
+                    caption != null ? caption : "",
+                    tags != null ? tags : ""
+            );
+        }
+
+        @JavascriptInterface
+        public void uploadSong(String audioPath, String title, String artist, String coverPath, String genre, long previewStartMs) {
+            MediaUploadService.Companion.startSongUpload(
+                    MainActivity.this,
+                    audioPath,
+                    title,
+                    artist,
+                    coverPath,
+                    genre,
+                    previewStartMs
+            );
+        }
+
+        @JavascriptInterface
+        public void uploadVideoSong(String audioPath, String videoPath, String title, String artist, String coverPath, String genre) {
+            MediaUploadService.Companion.startVideoSongUpload(
+                    MainActivity.this,
+                    audioPath,
+                    videoPath,
+                    title,
+                    artist,
+                    coverPath,
+                    genre
+            );
+        }
+
+        @JavascriptInterface
+        public void uploadProduct(String mediaListJson, String title, String description, double price, String currency, String buyLink) {
+            ArrayList<String> mediaPaths = new ArrayList<>();
+            try {
+                if (mediaListJson != null && !mediaListJson.isEmpty()) {
+                    JSONArray arr = new JSONArray(mediaListJson);
+                    for (int i = 0; i < arr.length(); i++) {
+                        mediaPaths.add(arr.getString(i));
+                    }
+                }
+            } catch (Exception ignored) {}
+
+            MediaUploadService.Companion.startProductUpload(
+                    MainActivity.this,
+                    title,
+                    description,
+                    price,
+                    currency,
+                    buyLink,
+                    mediaPaths,
+                    false
+            );
         }
     }
 

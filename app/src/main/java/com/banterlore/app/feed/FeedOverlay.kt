@@ -237,7 +237,7 @@ fun FeedOverlay(
                 .testTag("post_caption_container"),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            // Creator @username + Verified Badge
+            // Creator Name + @username + Verified Badge
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -245,13 +245,27 @@ fun FeedOverlay(
                     .clickable { onOpenProfile(post.userId) }
                     .padding(vertical = 2.dp)
             ) {
+                val displayNameToShow = when {
+                    post.displayName.isNotBlank() && !post.displayName.equals("user", ignoreCase = true) -> post.displayName
+                    post.username.isNotBlank() && !post.username.equals("user", ignoreCase = true) -> post.username
+                    else -> "BanterLore Creator"
+                }
                 Text(
-                    text = "@${post.username}",
+                    text = displayNameToShow,
                     color = Color.White,
-                    fontSize = 14.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.titleMedium
                 )
+                if (post.username.isNotBlank() && !post.username.equals("user", ignoreCase = true) && !post.username.equals(displayNameToShow, ignoreCase = true)) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (post.username.startsWith("@")) post.username else "@${post.username}",
+                        color = Color.White.copy(alpha = 0.8f),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Normal
+                    )
+                }
                 if (post.isVerified) {
                     Spacer(modifier = Modifier.width(4.dp))
                     Icon(
@@ -263,38 +277,39 @@ fun FeedOverlay(
                 }
             }
 
-            // Caption text clamped to 2 lines with "more" button
-            Row(verticalAlignment = Alignment.Bottom) {
-                if (isCaptionExpanded) {
-                    Text(
-                        text = post.caption,
-                        color = Color.White.copy(alpha = 0.95f),
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
-                        modifier = Modifier.clickable { isCaptionExpanded = false }
-                    )
-                } else {
-                    Text(
-                        text = post.caption,
-                        color = Color.White.copy(alpha = 0.95f),
-                        fontSize = 13.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        lineHeight = 18.sp,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (post.caption.length > 55) {
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "more",
-                            color = Color(0xFFFE2C55),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp,
-                            modifier = Modifier
-                                .clickable { isCommentSheetOpen = true }
-                                .padding(2.dp)
-                        )
+            // Caption text clamped to 2 lines with "more" button that opens comment/description modal
+            val isLongCaption = post.caption.length > 40 || post.caption.contains("\n")
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable {
+                        if (isLongCaption) {
+                            isCommentSheetOpen = true
+                        }
                     }
+                    .padding(vertical = 1.dp)
+            ) {
+                Text(
+                    text = post.caption,
+                    color = Color.White.copy(alpha = 0.95f),
+                    fontSize = 13.5.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 18.sp,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (isLongCaption) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "more",
+                        color = Color(0xFFFE2C55),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.5.sp,
+                        modifier = Modifier
+                            .clickable { isCommentSheetOpen = true }
+                            .padding(2.dp)
+                    )
                 }
             }
 
@@ -469,19 +484,36 @@ fun FeedOverlay(
                 }
             }
 
-            // b) 3-DOT MORE MENU
+            // b) OPTIONS BUTTON WITH 3 HORIZONTAL DOTS & LABEL
             Box {
-                IconButton(
-                    onClick = { isMoreMenuOpen = true },
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
-                        .size(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { isMoreMenuOpen = true }
+                        .padding(2.dp)
                         .testTag("more_menu_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.MoreVert,
-                        contentDescription = "More actions",
-                        tint = Color.White,
-                        modifier = Modifier.size(24.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.5f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreHoriz,
+                            contentDescription = "Options",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = "Options",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 }
 

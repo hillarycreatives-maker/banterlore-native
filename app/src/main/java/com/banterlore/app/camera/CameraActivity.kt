@@ -315,7 +315,7 @@ class CameraActivity : ComponentActivity() {
                                 cameraEngine?.startRecording(outputFile) { event ->
                                     if (event is VideoRecordEvent.Finalize) {
                                         isRecording = false
-                                        if (!event.hasError()) {
+                                        if (event.error == VideoRecordEvent.Finalize.ERROR_NONE) {
                                             onRecordingCompleted(outputFile)
                                         } else {
                                             Toast.makeText(context, "Recording failed: ${event.cause?.message}", Toast.LENGTH_SHORT).show()
