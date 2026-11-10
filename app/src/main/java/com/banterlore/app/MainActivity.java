@@ -16,6 +16,7 @@ import android.webkit.CookieManager;
 import android.webkit.ConsoleMessage;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -34,9 +35,13 @@ import com.banterlore.app.upload.SupabaseClient;
 import com.banterlore.app.utils.ContactsHelper;
 import com.banterlore.app.utils.HapticsHelper;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -67,13 +72,14 @@ public class MainActivity extends Activity {
         }
 
         assetLoader = new WebViewAssetLoader.Builder()
+                .setDomain("appassets.androidplatform.net")
+                .setHttpAllowed(true)
                 .addPathHandler("/", new RootSpaPathHandler(this))
                 .build();
 
         webView = new WebView(this);
         webView.setBackgroundColor(Color.parseColor("#f0f2f5"));
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onConsoleMessage(ConsoleMessage message) {
@@ -102,8 +108,9 @@ public class MainActivity extends Activity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
-        settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(false);
+        settings.setAllowFileAccess(true);
+        settings.setAllowContentAccess(true);
+        settings.setJavaScriptCanOpenWindowsAutomatically(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
@@ -425,12 +432,97 @@ public class MainActivity extends Activity {
 
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-            return loader.shouldInterceptRequest(request.getUrl());
+            Uri url = request.getUrl();
+            String path = url != null ? url.getPath() : "";
+
+            if ("OPTIONS".equalsIgnoreCase(request.getMethod())) {
+                Map<String, String> headers = new HashMap<>();
+                headers.put("Access-Control-Allow-Origin", "*");
+                headers.put("Access-Control-Allow-Methods", "GET, POST, OPTIONS, HEAD");
+                headers.put("Access-Control-Allow-Headers", "*");
+                return new WebResourceResponse("text/plain", "UTF-8", 200, "OK", headers, new ByteArrayInputStream(new byte[0]));
+            }
+
+            // Supply default platform economy parameters and exchange rates for missing backend tables
+            if (path != null) {
+                if (path.contains("platform_economy_settings")) {
+                    String json = "{\"coin_to_ksh\":2,\"gift_receiver_percent\":90,\"song_unlock_cost_coins\":0.25,\"song_owner_share_coins\":0.2,\"movie_creator_pool_percent\":90,\"withdrawal_fee_percent\":0,\"withdrawal_fee_flat_ksh\":0,\"withdrawal_mpesa_fee_percent\":0,\"withdrawal_bank_fee_percent\":0,\"withdrawal_paypal_fee_percent\":0}";
+                    String accept = request.getRequestHeaders() != null ? request.getRequestHeaders().get("Accept") : "";
+                    if (accept != null && !accept.contains("vnd.pgrst.object")) {
+                        json = "[" + json + "]";
+                    }
+                    Map<String, String> headers = new HashMap<>();
+                    headers.put("Content-Type", "application/json");
+                    headers.put("Access-Control-Allow-Origin", "*");
+                    headers.put("Access-Control-Allow-Methods", "GET, POST, OPTIONS, HEAD");
+                    headers.put("Access-Control-Allow-Headers", "*");
+                    return new WebResourceResponse("application/json", "UTF-8", 200, "OK", headers,
+                            new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));
+                }
+
+                if (path.contains("exchange_rates")) {
+                    String currency = url != null ? url.getQueryParameter("currency_code") : null;
+                    if (currency == null || currency.isEmpty()) currency = "USD";
+                    currency = currency.replace("eq.", "");
+                    double rate = "KES".equalsIgnoreCase(currency) ? 1.0 : 0.0077;
+                    String json = "{\"currency_code\":\"" + currency + "\",\"rate_per_ksh\":" + rate + "}";
+                    String accept = request.getRequestHeaders() != null ? request.getRequestHeaders().get("Accept") : "";
+                    if (accept != null && !accept.contains("vnd.pgrst.object")) {
+                        json = "[" + json + "]";
+                    }
+                    Map<String, String> headers = new HashMap<>();
+                    headers.put("Content-Type", "application/json");
+                    headers.put("Access-Control-Allow-Origin", "*");
+                    headers.put("Access-Control-Allow-Methods", "GET, POST, OPTIONS, HEAD");
+                    headers.put("Access-Control-Allow-Headers", "*");
+                    return new WebResourceResponse("application/json", "UTF-8", 200, "OK", headers,
+                            new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));
+                }
+
+                if (path.contains("exchange-rates")) {
+                    String json = "{\"success\":true,\"base\":\"KES\",\"rates\":{\"USD\":0.0077,\"EUR\":0.0071,\"GBP\":0.0061,\"KES\":1.0}}";
+                    Map<String, String> headers = new HashMap<>();
+                    headers.put("Content-Type", "application/json");
+                    headers.put("Access-Control-Allow-Origin", "*");
+                    headers.put("Access-Control-Allow-Methods", "GET, POST, OPTIONS, HEAD");
+                    headers.put("Access-Control-Allow-Headers", "*");
+                    return new WebResourceResponse("application/json", "UTF-8", 200, "OK", headers,
+                            new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));
+                }
+            }
+
+            WebResourceResponse response = loader.shouldInterceptRequest(request.getUrl());
+            if (response != null) {
+                Map<String, String> headers = response.getResponseHeaders();
+                if (headers == null) {
+                    headers = new HashMap<>();
+                } else {
+                    headers = new HashMap<>(headers);
+                }
+                headers.put("Access-Control-Allow-Origin", "*");
+                headers.put("Access-Control-Allow-Methods", "GET, POST, OPTIONS, HEAD");
+                headers.put("Access-Control-Allow-Headers", "*");
+                response.setResponseHeaders(headers);
+            }
+            return response;
+        }
+
+        @Override
+        public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+            super.onReceivedError(view, request, error);
+            Log.d("BanterLoreWeb", "Resource status on " + request.getUrl() + ": " + error.getDescription());
+        }
+
+        @Override
+        public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
+            super.onReceivedHttpError(view, request, errorResponse);
+            Log.d("BanterLoreWeb", "HTTP status on " + request.getUrl() + " status: " + errorResponse.getStatusCode());
         }
 
         @Override
         public void onPageFinished(WebView view, String url) {
             super.onPageFinished(view, url);
+            Log.d("BanterLoreWeb", "Page finished loading: " + url);
             MainActivity activity = (MainActivity) view.getContext();
             activity.deliverPendingAuthCallback();
             activity.syncOnboardedNameWithWebClient(view);
@@ -779,33 +871,62 @@ public class MainActivity extends Activity {
         @Override
         public WebResourceResponse handle(String path) {
             String clean = path == null ? "" : path;
+            int q = clean.indexOf('?');
+            if (q >= 0) clean = clean.substring(0, q);
+            int h = clean.indexOf('#');
+            if (h >= 0) clean = clean.substring(0, h);
             while (clean.startsWith("/")) clean = clean.substring(1);
             String assetPath = clean.isEmpty() ? "web/index.html" : "web/" + clean;
+
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Access-Control-Allow-Origin", "*");
+            headers.put("Access-Control-Allow-Methods", "GET, POST, OPTIONS, HEAD");
+            headers.put("Access-Control-Allow-Headers", "*");
+            headers.put("Cache-Control", "no-cache");
+
             try {
                 InputStream stream = context.getAssets().open(assetPath);
-                return new WebResourceResponse(mimeType(assetPath), "UTF-8", stream);
+                return new WebResourceResponse(mimeType(assetPath), "UTF-8", 200, "OK", headers, stream);
             } catch (IOException missingAsset) {
+                // If it has a file extension (.js, .css, .png, etc.), do NOT return index.html
+                // because a JS file containing HTML syntax crashes the JavaScript parser!
+                if (hasFileExtension(clean)) {
+                    byte[] notFoundBytes = ("Asset not found: " + clean).getBytes(StandardCharsets.UTF_8);
+                    return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", headers, new ByteArrayInputStream(notFoundBytes));
+                }
                 // BrowserRouter deep links are not physical files; serve the SPA shell.
                 try {
                     InputStream stream = context.getAssets().open("web/index.html");
-                    return new WebResourceResponse("text/html", "UTF-8", stream);
+                    return new WebResourceResponse("text/html", "UTF-8", 200, "OK", headers, stream);
                 } catch (IOException missingIndex) {
                     return null;
                 }
             }
         }
 
+        private static boolean hasFileExtension(String path) {
+            int lastSlash = path.lastIndexOf('/');
+            String filename = lastSlash >= 0 ? path.substring(lastSlash + 1) : path;
+            int lastDot = filename.lastIndexOf('.');
+            return lastDot > 0 && lastDot < filename.length() - 1;
+        }
+
         private static String mimeType(String path) {
             String lower = path.toLowerCase();
             if (lower.endsWith(".html")) return "text/html";
-            if (lower.endsWith(".js")) return "application/javascript";
+            if (lower.endsWith(".js") || lower.endsWith(".mjs")) return "application/javascript";
             if (lower.endsWith(".css")) return "text/css";
             if (lower.endsWith(".json")) return "application/json";
             if (lower.endsWith(".svg")) return "image/svg+xml";
             if (lower.endsWith(".png")) return "image/png";
             if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
             if (lower.endsWith(".webp")) return "image/webp";
-            if (lower.endsWith(".woff") || lower.endsWith(".woff2")) return "font/woff2";
+            if (lower.endsWith(".woff")) return "font/woff";
+            if (lower.endsWith(".woff2")) return "font/woff2";
+            if (lower.endsWith(".ttf")) return "font/ttf";
+            if (lower.endsWith(".otf")) return "font/otf";
+            if (lower.endsWith(".mp4")) return "video/mp4";
+            if (lower.endsWith(".mp3")) return "audio/mpeg";
             return "application/octet-stream";
         }
     }

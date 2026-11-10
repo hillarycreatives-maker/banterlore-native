@@ -60,20 +60,22 @@
         };
         var origOnError = window.onerror;
         window.onerror = function(msg, url, line, col, err) {
-          if (isBenign(msg) || (!url && !line)) {
-            return true; // suppresses the error from browser reporting
+          if (isBenign(msg)) {
+            return true; // suppresses benign noise
           }
+          console.error("[BanterLore Web Error]", msg, "@" + url + ":" + line);
           if (typeof origOnError === "function") {
             try { return origOnError.apply(this, arguments); } catch(e) { return true; }
           }
           return false;
         };
         window.addEventListener("error", function(e) {
-          if (isBenign(e.message) || (!e.filename && !e.lineno)) {
+          if (isBenign(e.message)) {
             e.preventDefault();
             if (e.stopImmediatePropagation) e.stopImmediatePropagation();
             return true;
           }
+          console.error("[BanterLore Web Error Event]", e.message, "@" + e.filename + ":" + e.lineno);
         }, true);
         window.addEventListener("unhandledrejection", function(e) {
           var reason = e.reason;
@@ -360,13 +362,13 @@
         };
       })();
     </script>
-  <script type="module" crossorigin src="./assets/index-BlZXKlh4.js"></script>
-  <link rel="modulepreload" crossorigin href="./assets/vendor-lucide-DK1Ma6XY.js">
-  <link rel="modulepreload" crossorigin href="./assets/vendor-recharts-DYZCVu2z.js">
-  <link rel="modulepreload" crossorigin href="./assets/vendor-framer-DK7bNqiV.js">
-  <link rel="modulepreload" crossorigin href="./assets/vendor-supabase-f4bNl52y.js">
-  <link rel="modulepreload" crossorigin href="./assets/vendor-firebase-CGblQaaN.js">
-  <link rel="stylesheet" crossorigin href="./assets/index-C3n_mMuA.css">
+  <script type="module" src="/assets/index-BlZXKlh4.js"></script>
+  <link rel="modulepreload" href="/assets/vendor-lucide-DK1Ma6XY.js">
+  <link rel="modulepreload" href="/assets/vendor-recharts-DYZCVu2z.js">
+  <link rel="modulepreload" href="/assets/vendor-framer-DK7bNqiV.js">
+  <link rel="modulepreload" href="/assets/vendor-supabase-f4bNl52y.js">
+  <link rel="modulepreload" href="/assets/vendor-firebase-CGblQaaN.js">
+  <link rel="stylesheet" href="/assets/index-C3n_mMuA.css">
 </head>
 
   <body>
