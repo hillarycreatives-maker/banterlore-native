@@ -1,6 +1,27 @@
 
 const InviteProgressBarGuestCard = ({ onClickAuth }) => {
   const [copied, setCopied] = l.useState(false);
+  const [showModal, setShowModal] = l.useState(false);
+  const [dismissed, setDismissed] = l.useState(() => {
+    try {
+      return localStorage.getItem("banterlore_invite_profile_dismissed") === "true";
+    } catch (_) { return false; }
+  });
+  const [systemStopped, setSystemStopped] = l.useState(() => {
+    try {
+      return localStorage.getItem("banterlore_invites_system_stopped") === "true";
+    } catch (_) { return false; }
+  });
+
+  l.useEffect(() => {
+    const onStopped = () => setSystemStopped(true);
+    window.addEventListener("banterlore:invites_system_stopped", onStopped);
+    return () => window.removeEventListener("banterlore:invites_system_stopped", onStopped);
+  }, []);
+
+  if (systemStopped) return null;
+  if (dismissed) return null;
+
   const inviteUrl = "https://banterlore.app/join";
 
   const handleCopy = async () => {
@@ -20,25 +41,46 @@ const InviteProgressBarGuestCard = ({ onClickAuth }) => {
     } catch (_) {}
   };
 
+  const handleDismiss = () => {
+    try {
+      localStorage.setItem("banterlore_invite_profile_dismissed", "true");
+    } catch (_) {}
+    setDismissed(true);
+  };
+
   return e.jsxDEV("div", {
-    className: "w-full mt-3 bg-[#1C1C20] border border-[#2D2D35] rounded-2xl p-4 shadow-xl text-white font-sans",
+    className: "w-full mt-3 bg-[#1C1C20] border border-[#2D2D35] rounded-2xl p-4 shadow-xl text-white font-sans relative",
     children: [
       e.jsxDEV("div", {
         className: "flex items-center justify-between pb-2.5 border-b border-[#2D2D35]",
         children: [
           e.jsxDEV("div", {
-            className: "flex items-center gap-2",
+            className: "flex items-center gap-2 min-w-0 pr-2",
             children: [
-              e.jsxDEV("span", { className: "text-[#EF3154] font-bold text-base", children: "★" }, void 0, false),
+              e.jsxDEV("span", { className: "text-[#EF3154] font-bold text-base shrink-0", children: "★" }, void 0, false),
               e.jsxDEV("div", {
+                className: "min-w-0",
                 children: [
-                  e.jsxDEV("h3", { className: "font-bold text-xs tracking-wide text-white", children: "Invite to Earn & Verify + 10 Free Coins" }, void 0, false),
-                  e.jsxDEV("p", { className: "text-[10px] text-[#F4AE53]", children: "Reach 10 invites for Official Verified Badge + 10 Free Coins (5 KSh)" }, void 0, false)
+                  e.jsxDEV("h3", { className: "font-bold text-xs tracking-wide text-white truncate", children: "Invite to Earn & Verify + 10 Free Coins" }, void 0, false),
+                  e.jsxDEV("p", { className: "text-[10px] text-[#F4AE53] truncate", children: "Reach 10 invites for Official Badge + 10 Free Coins (5 KSh)" }, void 0, false)
                 ]
               }, void 0, true)
             ]
           }, void 0, true),
-          e.jsxDEV("span", { className: "px-2 py-0.5 rounded-full bg-[#EF3154]/15 text-[#EF3154] border border-[#EF3154]/30 text-[10px] font-bold", children: "0 / 10" }, void 0, false)
+          e.jsxDEV("div", {
+            className: "flex items-center gap-2 shrink-0",
+            children: [
+              e.jsxDEV("span", { className: "px-2 py-0.5 rounded-full bg-[#EF3154]/15 text-[#EF3154] border border-[#EF3154]/30 text-[10px] font-bold", children: "0 / 10" }, void 0, false),
+              e.jsxDEV("button", {
+                type: "button",
+                onClick: handleDismiss,
+                title: "Remove from profile (still available in Menu)",
+                "aria-label": "Dismiss from profile",
+                className: "w-6 h-6 rounded-full bg-[#25252A] hover:bg-[#323238] text-[#8A8A93] hover:text-white flex items-center justify-center text-xs font-bold transition-colors cursor-pointer",
+                children: "✕"
+              }, void 0, false)
+            ]
+          }, void 0, true)
         ]
       }, void 0, true),
 
@@ -60,39 +102,26 @@ const InviteProgressBarGuestCard = ({ onClickAuth }) => {
             }, void 0, false)
           }, void 0, false),
 
-          e.jsxDEV("div", {
-            className: "mt-2 p-2.5 bg-[#121214] border border-[#2D2D35] rounded-xl flex flex-col gap-1.5 text-[11px] text-[#A1A1AA]",
+          e.jsxDEV("button", {
+            type: "button",
+            onClick: () => setShowModal(true),
+            className: "mt-2.5 w-full py-2 px-3 bg-[#121214] hover:bg-[#18181D] border border-[#2D2D35] rounded-xl flex items-center justify-between text-left text-xs transition-colors group cursor-pointer",
             children: [
               e.jsxDEV("div", {
-                className: "flex items-start gap-1.5",
+                className: "flex items-center gap-2",
                 children: [
-                  e.jsxDEV("span", { className: "text-[#F4AE53] font-bold", children: "🪙" }, void 0, false),
-                  e.jsxDEV("span", {
-                    className: "text-[#F4AE53]",
+                  e.jsxDEV("span", { className: "text-base", children: "🪙" }, void 0, false),
+                  e.jsxDEV("div", {
                     children: [
-                      e.jsxDEV("strong", { className: "text-white", children: "10 Free Coins (5 KSh Value): " }, void 0, false),
-                      "2 coins = 1 KSh. Use coins to unlock songs (0.50 KSh / 1 coin each), unlock video songs & tip creators!"
+                      e.jsxDEV("p", { className: "font-bold text-white text-[11px]", children: "How Coins & Verified Invites Work" }, void 0, false),
+                      e.jsxDEV("p", { className: "text-[10px] text-[#F4AE53]", children: "2 Coins = 1 KSh • 10 Free Song Unlocks & Gifts" }, void 0, false)
                     ]
                   }, void 0, true)
                 ]
               }, void 0, true),
-              e.jsxDEV("div", {
-                className: "flex items-start gap-1.5",
-                children: [
-                  e.jsxDEV("span", { className: "text-[#EF3154] font-bold", children: "•" }, void 0, false),
-                  e.jsxDEV("span", {
-                    children: [
-                      e.jsxDEV("strong", { className: "text-white", children: "Activation Rule: " }, void 0, false),
-                      "Invited friend must publish ",
-                      e.jsxDEV("strong", { className: "text-[#EF3154]", children: "at least 1 post" }, void 0, false),
-                      " to count as a verified invite."
-                    ]
-                  }, void 0, true)
-                ]
-              }, void 0, true),
-              e.jsxDEV("div", {
-                className: "text-[9px] text-[#71717A] pl-3",
-                children: "Protected by MediaDRM hardware fingerprinting. 1 invite per physical device."
+              e.jsxDEV("span", {
+                className: "px-2.5 py-1 bg-[#EF3154]/15 border border-[#EF3154]/30 text-[#EF3154] text-[11px] font-bold rounded-lg group-hover:bg-[#EF3154] group-hover:text-white transition-all shrink-0",
+                children: "Read More ➔"
               }, void 0, false)
             ]
           }, void 0, true)
@@ -112,7 +141,7 @@ const InviteProgressBarGuestCard = ({ onClickAuth }) => {
           e.jsxDEV("button", {
             type: "button",
             onClick: handleCopy,
-            className: "px-2.5 py-1 bg-[#25252A] hover:bg-[#323238] border border-[#3A3A42] text-[11px] font-semibold rounded-lg shrink-0",
+            className: "px-2.5 py-1 bg-[#25252A] hover:bg-[#323238] border border-[#3A3A42] text-[11px] font-semibold rounded-lg shrink-0 cursor-pointer",
             children: copied ? "Copied!" : "Copy Link"
           }, void 0, false)
         ]
@@ -123,9 +152,90 @@ const InviteProgressBarGuestCard = ({ onClickAuth }) => {
         children: e.jsxDEV("button", {
           type: "button",
           onClick: onClickAuth,
-          className: "w-full py-2 px-3 bg-[#25252A] hover:bg-[#323238] text-white font-bold text-xs rounded-xl border border-[#33333A]",
+          className: "w-full py-2 px-3 bg-[#25252A] hover:bg-[#323238] text-white font-bold text-xs rounded-xl border border-[#33333A] cursor-pointer",
           children: "Sign In to Unlock Verification Badge (10 Invites Needed)"
         }, void 0, false)
+      }, void 0, false),
+
+      showModal && e.jsxDEV("div", {
+        className: "fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in",
+        onClick: () => setShowModal(false),
+        children: e.jsxDEV("div", {
+          className: "bg-[#18181D] border border-[#2D2D35] rounded-2xl w-full max-w-sm p-5 shadow-2xl text-white font-sans max-h-[85vh] overflow-y-auto",
+          onClick: ev => ev.stopPropagation(),
+          children: [
+            e.jsxDEV("div", {
+              className: "flex items-center justify-between pb-3 border-b border-[#2D2D35]",
+              children: [
+                e.jsxDEV("div", {
+                  className: "flex items-center gap-2",
+                  children: [
+                    e.jsxDEV("span", { className: "text-xl", children: "🪙" }, void 0, false),
+                    e.jsxDEV("h3", { className: "font-bold text-sm text-white", children: "Coins & Invitation Rewards" }, void 0, false)
+                  ]
+                }, void 0, true),
+                e.jsxDEV("button", {
+                  type: "button",
+                  onClick: () => setShowModal(false),
+                  className: "w-7 h-7 rounded-full bg-[#25252A] hover:bg-[#323238] flex items-center justify-center text-xs text-[#8A8A93] hover:text-white transition-colors cursor-pointer",
+                  children: "✕"
+                }, void 0, false)
+              ]
+            }, void 0, true),
+
+            e.jsxDEV("div", {
+              className: "py-3 space-y-3 text-xs text-[#D1D1D6]",
+              children: [
+                e.jsxDEV("div", {
+                  className: "p-3 bg-[#121214] border border-[#2D2D35] rounded-xl space-y-1.5",
+                  children: [
+                    e.jsxDEV("p", { className: "font-bold text-[#F4AE53] text-xs flex items-center gap-1.5", children: ["💰 Coin Valuation: ", e.jsxDEV("span", { className: "text-white", children: "2 Coins = 1 KSh" }, void 0, false)] }, void 0, true),
+                    e.jsxDEV("p", { className: "text-[11px] leading-relaxed text-[#A1A1AA]", children: "Your 10 Free Coins equal 5 KSh in actual platform currency, credited upon signing in and reaching 10 verified invites." }, void 0, false)
+                  ]
+                }, void 0, true),
+
+                e.jsxDEV("div", {
+                  className: "p-3 bg-[#121214] border border-[#2D2D35] rounded-xl space-y-1.5",
+                  children: [
+                    e.jsxDEV("p", { className: "font-bold text-white text-xs", children: "🎵 How You Can Use Your Coins:" }, void 0, false),
+                    e.jsxDEV("ul", {
+                      className: "list-disc pl-4 space-y-1 text-[11px] text-[#A1A1AA]",
+                      children: [
+                        e.jsxDEV("li", { children: [e.jsxDEV("strong", { className: "text-white", children: "10 Free Song Unlocks: " }, void 0, false), "Every song costs only 1 coin (0.50 KSh each) — unlock 10 tracks for free!"] }, void 0, true),
+                        e.jsxDEV("li", { children: [e.jsxDEV("strong", { className: "text-white", children: "Unlock Video Songs: " }, void 0, false), "Stream full high-definition video songs."] }, void 0, true),
+                        e.jsxDEV("li", { children: [e.jsxDEV("strong", { className: "text-white", children: "Send Virtual Gifts: " }, void 0, false), "Tip creators and artists during streams and on posts."] }, void 0, true)
+                      ]
+                    }, void 0, false)
+                  ]
+                }, void 0, true),
+
+                e.jsxDEV("div", {
+                  className: "p-3 bg-[#EF3154]/10 border border-[#EF3154]/30 rounded-xl space-y-1.5",
+                  children: [
+                    e.jsxDEV("p", { className: "font-bold text-[#EF3154] text-xs", children: "⚡ Mandatory Activation Rule:" }, void 0, false),
+                    e.jsxDEV("p", { className: "text-[11px] leading-relaxed text-[#D1D1D6]", children: [
+                      "The invited person must join and publish ",
+                      e.jsxDEV("strong", { className: "text-white font-bold", children: "at least 1 post" }, void 0, false),
+                      " for it to count as a verified invite."
+                    ] }, void 0, true)
+                  ]
+                }, void 0, true),
+
+                e.jsxDEV("p", {
+                  className: "text-[10px] text-[#71717A] text-center pt-1",
+                  children: "🔒 Protected by MediaDRM hardware fingerprinting. 1 invite per physical Android device."
+                }, void 0, false)
+              ]
+            }, void 0, true),
+
+            e.jsxDEV("button", {
+              type: "button",
+              onClick: () => setShowModal(false),
+              className: "mt-1 w-full py-2 bg-[#25252A] hover:bg-[#323238] border border-[#3A3A42] text-white font-bold text-xs rounded-xl transition-colors cursor-pointer",
+              children: "Got It"
+            }, void 0, false)
+          ]
+        }, void 0, true)
       }, void 0, false)
     ]
   }, void 0, true);

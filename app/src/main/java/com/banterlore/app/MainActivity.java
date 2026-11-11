@@ -226,7 +226,12 @@ public class MainActivity extends Activity {
                 return null;
             }
             String path = data.getPath();
-            return "/" + host + (path != null ? path : "");
+            String query = data.getQuery();
+            String res = "/" + host + (path != null ? path : "");
+            if (query != null && !query.trim().isEmpty()) {
+                res += "?" + query;
+            }
+            return res;
         }
 
         // HTTP / HTTPS App Links (e.g. https://banterlore.app/post/xyz or https://www.banterlore.app/user/abc)
