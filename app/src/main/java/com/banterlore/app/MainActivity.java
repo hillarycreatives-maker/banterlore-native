@@ -2,12 +2,15 @@ package com.banterlore.app;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
+import android.widget.Toast;
 import android.os.Bundle;
 import android.os.Build;
 import android.util.Log;
@@ -488,6 +491,25 @@ public class MainActivity extends Activity {
         }
 
         @Override
+        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            Uri uri = request.getUrl();
+            if (uri != null) {
+                String scheme = uri.getScheme();
+                if ("mailto".equalsIgnoreCase(scheme) || "tel".equalsIgnoreCase(scheme)) {
+                    try {
+                        Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        view.getContext().startActivity(intent);
+                    } catch (Exception e) {
+                        Log.w("BanterLoreBridge", "Cannot open scheme: " + scheme, e);
+                    }
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        @Override
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
             Uri url = request.getUrl();
             String path = url != null ? url.getPath() : "";
@@ -607,6 +629,22 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean isAndroidApp() {
             return true;
+        }
+
+        @JavascriptInterface
+        public void copyToClipboard(String text) {
+            runOnUiThread(() -> {
+                try {
+                    ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    ClipData clip = ClipData.newPlainText("BanterLore", text);
+                    if (clipboard != null) {
+                        clipboard.setPrimaryClip(clip);
+                    }
+                    Toast.makeText(MainActivity.this, "Copied to clipboard: " + text, Toast.LENGTH_SHORT).show();
+                } catch (Exception e) {
+                    Log.e("BanterLoreBridge", "copyToClipboard error: " + e.getMessage());
+                }
+            });
         }
 
         @JavascriptInterface
