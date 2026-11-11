@@ -14,8 +14,9 @@ data class FeedPost(
     val soundTitle: String = "Original Sound",
     val soundArtist: String = "BanterLore Artist",
     val mediaUrl: String = "",
+    val mediaUrls: List<String> = emptyList(),
     val thumbnailUrl: String? = null,
-    val postType: String = "video", // "video", "image", "audio", "text"
+    val postType: String = "video", // "video", "image", "photo", "audio", "text"
     val likesCount: Int = 0,
     val commentsCount: Int = 0,
     val repostsCount: Int = 0,
@@ -23,7 +24,22 @@ data class FeedPost(
     val isLiked: Boolean = false,
     val isReposted: Boolean = false,
     val createdAt: String = ""
-)
+) {
+    val allPhotos: List<String>
+        get() {
+            if (mediaUrls.isNotEmpty()) {
+                val valid = mediaUrls.filter { it.isNotBlank() }
+                if (valid.isNotEmpty()) return valid
+            }
+            if (mediaUrl.isNotBlank() && (postType == "image" || postType == "photo")) {
+                return listOf(mediaUrl)
+            }
+            return emptyList()
+        }
+
+    val isPhotoPost: Boolean
+        get() = allPhotos.isNotEmpty() || postType == "image" || postType == "photo"
+}
 
 @Immutable
 data class PostComment(

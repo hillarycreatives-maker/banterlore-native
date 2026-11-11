@@ -58,6 +58,8 @@ fun VirtualGiftShopDialog(
     var selectedGift by remember { mutableStateOf<GiftItem?>(SampleGifts[0]) }
     var userDiamonds by remember { mutableIntStateOf(350) }
     var sentBannerMessage by remember { mutableStateOf<String?>(null) }
+    var showCoinInfoDialog by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -83,17 +85,22 @@ fun VirtualGiftShopDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Text(
-                            text = "Virtual Gift Shop",
+                            text = "Gift Shop",
                             color = Color.White,
-                            fontSize = 18.sp,
+                            fontSize = 17.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .background(Color(0xFF2A2A38), RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF2A2A38))
+                                .clickable { showCoinInfoDialog = true }
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
                             Icon(
@@ -108,6 +115,13 @@ fun VirtualGiftShopDialog(
                                 color = Color.White,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "+ Top up",
+                                color = Color(0xFFFE2C55),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
@@ -222,7 +236,8 @@ fun VirtualGiftShopDialog(
                             sentBannerMessage = "Sent ${gift.emoji} ${gift.name} to creator!"
                             onSendGift(gift)
                         } else {
-                            sentBannerMessage = "Need more diamonds!"
+                            sentBannerMessage = "Top up coins on banterlore.app to get more diamonds!"
+                            showCoinInfoDialog = true
                         }
                     },
                     modifier = Modifier
@@ -242,6 +257,77 @@ fun VirtualGiftShopDialog(
                     )
                 }
             }
+        }
+
+        if (showCoinInfoDialog) {
+            AlertDialog(
+                onDismissRequest = { showCoinInfoDialog = false },
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(text = "🪙", fontSize = 20.sp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Account Coins & Balance",
+                            color = Color.White,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "To ensure cross-platform access and adhere to store guidelines, digital coin balances are managed via the BanterLore website:",
+                            color = Color(0xFFE2E8F0),
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp
+                        )
+                        Text(
+                            text = "1. Visit banterlore.app in your browser\n2. Log in using your same BanterLore account\n3. Manage or top up your coin balance\n4. Your balance syncs here in real-time!",
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                        Text(
+                            text = "🛍️ Creator Shop Merchandise: Physical creator products (apparel, posters, physical collectibles) can be ordered directly in the BanterLore Shop in accordance with platform merchant policies.",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showCoinInfoDialog = false
+                            try {
+                                val intent = android.content.Intent(
+                                    android.content.Intent.ACTION_VIEW,
+                                    android.net.Uri.parse("https://banterlore.app/dashboard")
+                                ).apply {
+                                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(intent)
+                            } catch (e: Exception) {
+                                // ignore
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFE2C55)),
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Text("Visit banterlore.app", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showCoinInfoDialog = false }) {
+                        Text("Close", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+                    }
+                },
+                containerColor = Color(0xFF1E1E28),
+                shape = RoundedCornerShape(20.dp)
+            )
         }
     }
 }

@@ -13,7 +13,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -35,6 +35,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun NativeFeedScreen(
     repository: SupabaseFeedRepository,
+    initialPostId: String? = null,
     onBack: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -45,16 +46,27 @@ fun NativeFeedScreen(
     var stories by remember { mutableStateOf<List<Story>>(emptyList()) }
     var activeStory by remember { mutableStateOf<Story?>(null) }
 
-    LaunchedEffect(Unit) {
-        posts = repository.getFeedPosts()
-        stories = repository.getStories()
-        isLoading = false
-    }
+    var activePhotoViewerPost by remember { mutableStateOf<FeedPost?>(null) }
+    var activePhotoIndex by remember { mutableIntStateOf(0) }
+    var activeCommentsPost by remember { mutableStateOf<FeedPost?>(null) }
 
     val pagerState = rememberPagerState(
         initialPage = 0,
         pageCount = { posts.size.coerceAtLeast(1) }
     )
+
+    LaunchedEffect(Unit) {
+        val loaded = repository.getFeedPosts()
+        posts = loaded
+        stories = repository.getStories()
+        isLoading = false
+        if (!initialPostId.isNullOrEmpty()) {
+            val idx = loaded.indexOfFirst { it.id == initialPostId }
+            if (idx >= 0) {
+                pagerState.scrollToPage(idx)
+            }
+        }
+    }
 
     // Pre-cache the next 2 upcoming video/media posts in background for zero-buffer scroll
     LaunchedEffect(pagerState.currentPage, posts) {
@@ -105,13 +117,47 @@ fun NativeFeedScreen(
                 val post = posts.getOrNull(page)
                 if (post != null) {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        // Background media preview / thumbnail
-                        AsyncImage(
-                            model = post.mediaUrl.ifEmpty { post.thumbnailUrl },
-                            contentDescription = "Post video background",
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop
-                        )
+                        if (post.isPhotoPost) {
+                            // Darkened backdrop for photo post
+                            val firstPhoto = post.allPhotos.firstOrNull() ?: post.mediaUrl
+                            if (firstPhoto.isNotBlank()) {
+                                AsyncImage(
+                                    model = firstPhoto,
+                                    contentDescription = null,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Crop
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color.Black.copy(alpha = 0.72f))
+                                )
+                            }
+
+                            // Facebook-style multi-photo rectangular collage grid in center
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .align(Alignment.Center)
+                                    .padding(horizontal = 14.dp, vertical = 70.dp)
+                            ) {
+                                FacebookPhotoGrid(
+                                    photos = post.allPhotos,
+                                    onPhotoClick = { clickedIndex ->
+                                        activePhotoIndex = clickedIndex
+                                        activePhotoViewerPost = post
+                                    }
+                                )
+                            }
+                        } else {
+                            // Background video preview / thumbnail
+                            AsyncImage(
+                                model = post.mediaUrl.ifEmpty { post.thumbnailUrl },
+                                contentDescription = "Post video background",
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop
+                            )
+                        }
 
                         // Feed interaction overlay
                         FeedOverlay(
@@ -176,7 +222,7 @@ fun NativeFeedScreen(
                     .background(Color.Black.copy(alpha = 0.5f), androidx.compose.foundation.shape.CircleShape)
             ) {
                 Icon(
-                    imageVector = Icons.Default.ArrowBack,
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back",
                     tint = Color.White,
                     modifier = Modifier.size(20.dp)
@@ -327,7 +373,7 @@ fun NativeFeedScreen(
                                     .background(Color.Black.copy(alpha = 0.4f), androidx.compose.foundation.shape.CircleShape)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.ArrowBack,
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                     contentDescription = "Close story",
                                     tint = Color.White,
                                     modifier = Modifier.size(18.dp)
@@ -367,6 +413,62 @@ fun NativeFeedScreen(
                     }
                 }
             }
+        }
+
+        // Fullscreen Facebook-style Vertical Photo Viewer
+        activePhotoViewerPost?.let { photoPost ->
+            FacebookPhotoViewerDialog(
+                post = photoPost,
+                initialPhotoIndex = activePhotoIndex,
+                repository = repository,
+                onDismiss = { activePhotoViewerPost = null },
+                onOpenComments = {
+                    activeCommentsPost = photoPost
+                },
+                onPostUpdated = { updatedPost ->
+                    posts = posts.map { if (it.id == updatedPost.id) updatedPost else it }
+                }
+            )
+        }
+
+        // Standalone Comments sheet when triggered from Photo Viewer
+        activeCommentsPost?.let { commentPost ->
+            PostCommentHubSheet(
+                post = commentPost,
+                isOpen = true,
+                onDismiss = { activeCommentsPost = null },
+                onLikePost = {
+                    val willLike = !commentPost.isLiked
+                    val updated = commentPost.copy(
+                        isLiked = willLike,
+                        likesCount = (commentPost.likesCount + if (willLike) 1 else -1).coerceAtLeast(0)
+                    )
+                    posts = posts.map { if (it.id == updated.id) updated else it }
+                    coroutineScope.launch {
+                        repository.toggleLike(commentPost.id, willLike)
+                    }
+                },
+                onRepostPost = {
+                    val willRepost = !commentPost.isReposted
+                    val updated = commentPost.copy(
+                        isReposted = willRepost,
+                        repostsCount = (commentPost.repostsCount + if (willRepost) 1 else -1).coerceAtLeast(0)
+                    )
+                    posts = posts.map { if (it.id == updated.id) updated else it }
+                    coroutineScope.launch {
+                        repository.toggleRepost(commentPost.id, willRepost)
+                    }
+                },
+                onSelectRecentPost = { recentPost ->
+                    val existingIndex = posts.indexOfFirst { it.id == recentPost.id }
+                    if (existingIndex != -1) {
+                        coroutineScope.launch {
+                            pagerState.animateScrollToPage(existingIndex)
+                        }
+                    }
+                },
+                repository = repository
+            )
         }
     }
 }

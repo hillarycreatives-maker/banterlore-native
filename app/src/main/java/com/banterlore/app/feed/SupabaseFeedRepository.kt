@@ -75,7 +75,7 @@ class SupabaseFeedRepository(private val context: Context) {
             "a60872e4-2a74-4792-be0d-d06bbee574d3"
         )
         try {
-            val url = "$supabaseUrl/rest/v1/user_posts?id=not.in.(bd3f9065-9e4d-45cb-8cf7-e17c270c53f3,10c1a749-b7ee-4284-9a02-67812e0818df,20d23c9d-f03a-4b5c-8561-8cfcaf6c162b,dde6ae03-3ec9-4ef4-a257-7ace1ffef0b6,a60872e4-2a74-4792-be0d-d06bbee574d3)&select=id,user_id,caption,media_url,post_type,created_at,likes_count,comments_count,reposts_count,audio_url&order=created_at.desc&limit=25"
+            val url = "$supabaseUrl/rest/v1/user_posts?id=not.in.(bd3f9065-9e4d-45cb-8cf7-e17c270c53f3,10c1a749-b7ee-4284-9a02-67812e0818df,20d23c9d-f03a-4b5c-8561-8cfcaf6c162b,dde6ae03-3ec9-4ef4-a257-7ace1ffef0b6,a60872e4-2a74-4792-be0d-d06bbee574d3)&select=id,user_id,caption,media_url,media_urls,post_type,created_at,likes_count,comments_count,reposts_count,audio_url&order=created_at.desc&limit=25"
             val request = Request.Builder()
                 .url(url)
                 .addHeader("apikey", anonKey)
@@ -138,6 +138,17 @@ class SupabaseFeedRepository(private val context: Context) {
                     val reposts = item.optInt("reposts_count", 0)
                     val createdAt = item.optString("created_at", "")
 
+                    val mediaUrlsList = mutableListOf<String>()
+                    val urlsArr = item.optJSONArray("media_urls")
+                    if (urlsArr != null) {
+                        for (u in 0 until urlsArr.length()) {
+                            val uStr = urlsArr.optString(u, "")
+                            if (uStr.isNotBlank()) mediaUrlsList.add(uStr)
+                        }
+                    } else if (mediaUrl.isNotBlank() && (postType == "image" || postType == "photo")) {
+                        mediaUrlsList.add(mediaUrl)
+                    }
+
                     val prof = profilesMap[userId]
                     val dName = when {
                         userId == currentUserId -> currentDisplayName
@@ -160,10 +171,11 @@ class SupabaseFeedRepository(private val context: Context) {
                             displayName = dName,
                             userAvatar = null,
                             isVerified = true,
-                            caption = caption.ifEmpty { "Check out my new video on BanterLore! 🔥 #viral #music #fyp" },
+                            caption = caption.ifEmpty { "Check out my new update on BanterLore! 🔥 #viral #photography #fyp" },
                             soundTitle = "Original Sound",
                             soundArtist = dName,
                             mediaUrl = mediaUrl,
+                            mediaUrls = mediaUrlsList,
                             thumbnailUrl = mediaUrl,
                             postType = postType,
                             likesCount = likes.coerceAtLeast(12),

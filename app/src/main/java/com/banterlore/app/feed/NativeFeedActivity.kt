@@ -15,6 +15,11 @@ class NativeFeedActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         val repository = SupabaseFeedRepository(this)
+        val initialPostId = intent.getStringExtra("initial_post_id")
+            ?: intent.data?.getQueryParameter("post_id")
+            ?: intent.data?.lastPathSegment?.takeIf { it != "native-feed" }
+
+        com.banterlore.app.update.PlayStoreUpdateManager.checkForUpdates(this)
 
         setContent {
             MaterialTheme(
@@ -27,6 +32,7 @@ class NativeFeedActivity : ComponentActivity() {
             ) {
                 NativeFeedScreen(
                     repository = repository,
+                    initialPostId = initialPostId,
                     onBack = { finish() }
                 )
             }

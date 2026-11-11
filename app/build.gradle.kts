@@ -15,8 +15,8 @@ android {
         applicationId = "com.banterlore.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 14
-        versionName = "1.14"
+        versionCode = 15
+        versionName = "1.15"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -102,6 +102,9 @@ dependencies {
 
     // WebRTC (Native WebRTC implementation for Android)
     implementation("io.getstream:stream-webrtc-android:1.3.10")
+
+    // Google Play In-App Updates
+    implementation("com.google.android.play:app-update-ktx:2.1.0")
 
     testImplementation(libs.junit)
     // androidTestImplementation(libs.androidx.junit)

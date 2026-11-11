@@ -27,6 +27,11 @@ import android.webkit.ValueCallback;
 import androidx.annotation.Nullable;
 import androidx.webkit.WebViewAssetLoader;
 
+import android.app.PictureInPictureParams;
+import android.content.res.Configuration;
+import android.util.Rational;
+import com.banterlore.app.update.PlayStoreUpdateManager;
+
 import com.banterlore.app.camera.CameraActivity;
 import com.banterlore.app.onboarding.OnboardingActivity;
 import com.banterlore.app.service.BanterLoreMediaPlaybackService;
@@ -57,6 +62,7 @@ public class MainActivity extends Activity {
     private String pendingAuthCallback;
     private String pendingNotificationRoute;
     private ValueCallback<Uri[]> pendingFileCallback;
+    private boolean isWatchingLiveStream = false;
     private static final int FILE_PICKER_REQUEST = 4101;
     private static final int NOTIFICATION_PERMISSION_REQUEST = 4102;
     private static final int MEDIA_PERMISSION_REQUEST = 4103;
@@ -135,6 +141,7 @@ public class MainActivity extends Activity {
         webView.loadUrl("https://appassets.androidplatform.net/");
         handleAuthIntent(getIntent());
         deliverNotificationRoute(getIntent());
+        PlayStoreUpdateManager.INSTANCE.checkForUpdates(this);
     }
 
     @Override
@@ -278,6 +285,12 @@ public class MainActivity extends Activity {
         final String targetRoute = sanitizeRouteString(route);
         final String safe = JSONObject.quote(targetRoute);
 
+        if (targetRoute.contains("/live") || targetRoute.contains("live-hub")) {
+            isWatchingLiveStream = true;
+        } else {
+            isWatchingLiveStream = false;
+        }
+
         String js = "(function(){" +
                 "var p=" + safe + ";" +
                 "if(!p) return;" +
@@ -416,10 +429,49 @@ public class MainActivity extends Activity {
             webView.onResume();
             syncOnboardedNameWithWebClient(webView);
         }
+        PlayStoreUpdateManager.INSTANCE.checkForUpdates(this);
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        // STRICT REQUIREMENT: Only livestreams can enter Picture-in-Picture mode!
+        if (isWatchingLiveStream && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            enterLivestreamPictureInPicture();
+        }
+    }
+
+    public void enterLivestreamPictureInPicture() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                PictureInPictureParams.Builder pipBuilder = new PictureInPictureParams.Builder();
+                Rational aspectRatio = new Rational(9, 16);
+                pipBuilder.setAspectRatio(aspectRatio);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    pipBuilder.setAutoEnterEnabled(true);
+                    pipBuilder.setSeamlessResizeEnabled(true);
+                }
+                enterPictureInPictureMode(pipBuilder.build());
+            } catch (Exception e) {
+                Log.e("BanterLorePiP", "Error entering PiP mode for Livestream: " + e.getMessage());
+            }
+        }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        if (webView != null) {
+            webView.evaluateJavascript(
+                "(function(){ document.body.classList.toggle('banterlore-pip-mode', " + isInPictureInPictureMode + "); })()",
+                null
+            );
+        }
     }
 
     @Override
     protected void onDestroy() {
+        PlayStoreUpdateManager.INSTANCE.unregister(this);
         if (webView != null) {
             webView.loadUrl("about:blank");
             webView.destroy();
@@ -529,6 +581,13 @@ public class MainActivity extends Activity {
             super.onPageFinished(view, url);
             Log.d("BanterLoreWeb", "Page finished loading: " + url);
             MainActivity activity = (MainActivity) view.getContext();
+            if (url != null) {
+                if (url.contains("/live") || url.contains("live-hub")) {
+                    activity.isWatchingLiveStream = true;
+                } else if (url.contains("/explore") || url.contains("/feed") || url.contains("/profile") || url.contains("/messages")) {
+                    activity.isWatchingLiveStream = false;
+                }
+            }
             activity.deliverPendingAuthCallback();
             activity.syncOnboardedNameWithWebClient(view);
             if (activity.pendingNotificationRoute != null) {
@@ -548,6 +607,50 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean isAndroidApp() {
             return true;
+        }
+
+        @JavascriptInterface
+        public void setWatchingLiveStream(boolean isWatching) {
+            MainActivity.this.isWatchingLiveStream = isWatching;
+        }
+
+        @JavascriptInterface
+        public boolean isWatchingLiveStream() {
+            return MainActivity.this.isWatchingLiveStream;
+        }
+
+        @JavascriptInterface
+        public void enterLiveStreamPiP() {
+            runOnUiThread(() -> {
+                if (MainActivity.this.isWatchingLiveStream) {
+                    MainActivity.this.enterLivestreamPictureInPicture();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openWebCoinTopUp() {
+            try {
+                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://banterlore.app/dashboard"));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+            } catch (Exception e) {
+                Log.e("BanterLoreBridge", "Error opening web coin top-up: " + e.getMessage());
+            }
+        }
+
+        @JavascriptInterface
+        public void checkPlayStoreUpdate() {
+            runOnUiThread(() -> {
+                PlayStoreUpdateManager.INSTANCE.checkForUpdates(MainActivity.this);
+            });
+        }
+
+        @JavascriptInterface
+        public void openPlayStore() {
+            runOnUiThread(() -> {
+                PlayStoreUpdateManager.INSTANCE.openPlayStorePage(MainActivity.this);
+            });
         }
 
         @JavascriptInterface
@@ -623,7 +726,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void startNativeFeedWithData(String feedItemsJson) {
-            Intent intent = new Intent(MainActivity.this, com.banterlore.app.player.NativeFeedActivity.class);
+            Intent intent = new Intent(MainActivity.this, com.banterlore.app.feed.NativeFeedActivity.class);
             if (feedItemsJson != null && !feedItemsJson.isEmpty()) {
                 intent.putExtra("feed_items_json", feedItemsJson);
             }
