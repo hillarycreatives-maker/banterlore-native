@@ -6,6 +6,42 @@ plugins {
     kotlin("plugin.serialization") version "2.0.21"
 }
 
+// Automatically restore google-services.json if missing on a clean machine or fresh clone
+val googleServicesFile = file("google-services.json")
+if (!googleServicesFile.exists()) {
+    googleServicesFile.writeText(
+        """{
+  "project_info": {
+    "project_number": "542482104553",
+    "project_id": "banterlore-ent",
+    "storage_bucket": "banterlore-ent.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:542482104553:android:38cdf261ad261bfe337078",
+        "android_client_info": {
+          "package_name": "com.banterlore.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCkAO2pgEu8jwiwHOUY_kqUHCysI-8oY_c"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}"""
+    )
+}
+
 android {
     namespace = "com.banterlore.app"
     // Google Play requires new Android updates to target API 36
