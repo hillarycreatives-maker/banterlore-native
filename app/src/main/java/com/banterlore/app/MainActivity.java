@@ -858,6 +858,16 @@ public class MainActivity extends Activity {
         public void scanContactRecommendations() {
             com.banterlore.app.recommendations.ContactRecommendationManager.INSTANCE.scanAndRecommend(MainActivity.this);
         }
+
+        @JavascriptInterface
+        public String getDeviceToken() {
+            return com.banterlore.app.utils.DeviceFingerprintHelper.INSTANCE.getHardwareDeviceToken(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void clearAllMediaCache() {
+            com.banterlore.app.cache.BanterLoreMediaCache.INSTANCE.clearCache(MainActivity.this);
+        }
     }
 
     /** Maps the root local origin to the website's bundled dist directory. */

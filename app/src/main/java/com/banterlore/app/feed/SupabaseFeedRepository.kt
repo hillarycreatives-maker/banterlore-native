@@ -67,8 +67,15 @@ class SupabaseFeedRepository(private val context: Context) {
 
     suspend fun getFeedPosts(): List<FeedPost> = withContext(Dispatchers.IO) {
         val posts = mutableListOf<FeedPost>()
+        val purgedPostIds = setOf(
+            "bd3f9065-9e4d-45cb-8cf7-e17c270c53f3",
+            "10c1a749-b7ee-4284-9a02-67812e0818df",
+            "20d23c9d-f03a-4b5c-8561-8cfcaf6c162b",
+            "dde6ae03-3ec9-4ef4-a257-7ace1ffef0b6",
+            "a60872e4-2a74-4792-be0d-d06bbee574d3"
+        )
         try {
-            val url = "$supabaseUrl/rest/v1/user_posts?select=id,user_id,caption,media_url,post_type,created_at,likes_count,comments_count,reposts_count,audio_url&order=created_at.desc&limit=25"
+            val url = "$supabaseUrl/rest/v1/user_posts?id=not.in.(bd3f9065-9e4d-45cb-8cf7-e17c270c53f3,10c1a749-b7ee-4284-9a02-67812e0818df,20d23c9d-f03a-4b5c-8561-8cfcaf6c162b,dde6ae03-3ec9-4ef4-a257-7ace1ffef0b6,a60872e4-2a74-4792-be0d-d06bbee574d3)&select=id,user_id,caption,media_url,post_type,created_at,likes_count,comments_count,reposts_count,audio_url&order=created_at.desc&limit=25"
             val request = Request.Builder()
                 .url(url)
                 .addHeader("apikey", anonKey)
@@ -121,6 +128,7 @@ class SupabaseFeedRepository(private val context: Context) {
                 for (i in 0 until jsonArray.length()) {
                     val item = jsonArray.getJSONObject(i)
                     val id = item.optString("id")
+                    if (id in purgedPostIds) continue
                     val userId = item.optString("user_id")
                     val caption = item.optString("caption", "")
                     val mediaUrl = item.optString("media_url", "")
@@ -172,9 +180,7 @@ class SupabaseFeedRepository(private val context: Context) {
             Log.w("SupabaseFeed", "Error fetching feed posts from Supabase: ${e.message}")
         }
 
-        if (posts.isEmpty()) {
-            posts.addAll(getFallbackPosts())
-        }
+        // Clean slate for Play Store launch: only real published posts from Supabase
         posts
     }
 
@@ -220,9 +226,7 @@ class SupabaseFeedRepository(private val context: Context) {
             Log.w("SupabaseFeed", "Error fetching comments: ${e.message}")
         }
 
-        if (comments.isEmpty()) {
-            comments.addAll(getFallbackComments(postId))
-        }
+        // Clean slate for Play Store launch: only real comments
         comments
     }
 
@@ -361,259 +365,63 @@ class SupabaseFeedRepository(private val context: Context) {
             Log.w("SupabaseFeed", "Error fetching creator recent posts: ${e.message}")
         }
 
-        if (list.isEmpty()) {
-            list.addAll(getFallbackRecentPosts(creatorId))
-        }
+        // Clean slate for Play Store launch: only real creator recent posts
         list
     }
 
     private fun formatTimeAgo(timestamp: String?): String {
-        return if (timestamp.isNullOrEmpty()) "2m ago" else "5m ago"
+        return if (timestamp.isNullOrEmpty()) "just now" else "recently"
     }
 
     suspend fun getStories(): List<Story> = withContext(Dispatchers.IO) {
-        listOf(
-            Story(
-                id = "story-you",
-                title = "Your story",
-                creator = "You",
-                tag = "Add a moment",
-                coverUrl = "android.resource://${context.packageName}/drawable/hero_banner",
-                avatarUrl = "android.resource://${context.packageName}/drawable/app_icon_logo"
-            ),
-            Story(
-                id = "story-hillary",
-                title = "Studio notes",
-                creator = "Hillary",
-                tag = "Behind the scenes",
-                coverUrl = "android.resource://${context.packageName}/drawable/hero_banner",
-                avatarUrl = "android.resource://${context.packageName}/drawable/app_icon_logo"
-            ),
-            Story(
-                id = "story-maya",
-                title = "On repeat",
-                creator = "Maya K.",
-                tag = "New sound",
-                coverUrl = "android.resource://${context.packageName}/drawable/tetrarch_cover",
-                avatarUrl = "android.resource://${context.packageName}/drawable/tetrarch_cover"
-            ),
-            Story(
-                id = "story-jay",
-                title = "Night drive",
-                creator = "Jay M.",
-                tag = "In the city",
-                coverUrl = "android.resource://${context.packageName}/drawable/riftwalkers_rooftop",
-                avatarUrl = "android.resource://${context.packageName}/drawable/riftwalkers_rooftop"
-            ),
-            Story(
-                id = "story-lee",
-                title = "Fresh pages",
-                creator = "Lee W.",
-                tag = "Creator life",
-                coverUrl = "android.resource://${context.packageName}/drawable/hero_banner",
-                avatarUrl = "android.resource://${context.packageName}/drawable/app_icon_logo"
-            ),
-            Story(
-                id = "story-ari",
-                title = "Little wins",
-                creator = "Ari N.",
-                tag = "Good energy",
-                coverUrl = "android.resource://${context.packageName}/drawable/tetrarch_cover",
-                avatarUrl = "android.resource://${context.packageName}/drawable/tetrarch_cover"
-            )
-        )
+        // Real published stories only; empty by default for fresh launch
+        emptyList<Story>()
     }
 
     suspend fun getPublishedSongs(): List<PublishedSong> = withContext(Dispatchers.IO) {
-        listOf(
-            PublishedSong(
-                id = "demo-song-1",
-                title = "Midnight on Ngong Road",
-                artist = "Maya K.",
-                handle = "mayakcreates",
-                isVerified = true,
-                style = "Afro-fusion · 2:48",
-                coverUrl = "android.resource://${context.packageName}/drawable/tetrarch_cover",
-                createdAt = "45m ago"
-            ),
-            PublishedSong(
-                id = "demo-song-2",
-                title = "Leave the Light On",
-                artist = "Jay M.",
-                handle = "jaymakesnoise",
-                isVerified = false,
-                style = "Indie soul · 3:16",
-                coverUrl = "android.resource://${context.packageName}/drawable/riftwalkers_rooftop",
-                createdAt = "4h ago"
-            ),
-            PublishedSong(
-                id = "demo-song-3",
-                title = "Moyo",
-                artist = "Nia W.",
-                handle = "niawrites",
-                isVerified = true,
-                style = "Afrobeats · 2:31",
-                coverUrl = "android.resource://${context.packageName}/drawable/hero_banner",
-                createdAt = "8h ago"
-            ),
-            PublishedSong(
-                id = "demo-song-4",
-                title = "After the Rain",
-                artist = "Ari N.",
-                handle = "arinorth",
-                isVerified = false,
-                style = "Alt R&B · 3:04",
-                coverUrl = "android.resource://${context.packageName}/drawable/tetrarch_cover",
-                createdAt = "19h ago"
-            )
-        )
+        val songs = mutableListOf<PublishedSong>()
+        try {
+            val url = "$supabaseUrl/rest/v1/posted_songs?select=id,title,artist_name,handle,is_verified,genre,cover_url,created_at&order=created_at.desc&limit=25"
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $anonKey")
+                .build()
+            val response = client.newCall(request).execute()
+            if (response.isSuccessful) {
+                val body = response.body?.string() ?: "[]"
+                val arr = JSONArray(body)
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    songs.add(
+                        PublishedSong(
+                            id = o.optString("id"),
+                            title = o.optString("title", "Untitled Track"),
+                            artist = o.optString("artist_name", "Creator"),
+                            handle = o.optString("handle", "creator"),
+                            isVerified = o.optBoolean("is_verified", false),
+                            style = o.optString("genre", "Original"),
+                            coverUrl = o.optString("cover_url", ""),
+                            createdAt = o.optString("created_at", "")
+                        )
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("SupabaseFeed", "Notice: No published songs available: ${e.message}")
+        }
+        songs
     }
 
     private fun getFallbackPosts(): List<FeedPost> {
-        val heroUrl = "android.resource://${context.packageName}/drawable/hero_banner"
-        val rooftopUrl = "android.resource://${context.packageName}/drawable/riftwalkers_rooftop"
-        val tetrarchUrl = "android.resource://${context.packageName}/drawable/tetrarch_cover"
-
-        return listOf(
-            FeedPost(
-                id = "demo-post-1",
-                userId = "hillarycreatives",
-                username = "hillarycreatives",
-                displayName = "Hillary Werunga",
-                userAvatar = heroUrl,
-                isVerified = true,
-                caption = "New chapter, new frequency. Building stories that move with the beat.",
-                soundTitle = "BanterLore studio · preview",
-                soundArtist = "Hillary Werunga",
-                mediaUrl = heroUrl,
-                thumbnailUrl = heroUrl,
-                postType = "photo",
-                likesCount = 1280,
-                commentsCount = 48,
-                repostsCount = 19,
-                giftsCount = 12,
-                createdAt = "22m ago"
-            ),
-            FeedPost(
-                id = "demo-post-2",
-                userId = "mayakcreates",
-                username = "mayakcreates",
-                displayName = "Maya K.",
-                userAvatar = tetrarchUrl,
-                isVerified = true,
-                caption = "The bassline found me on the way home. Kept the voice note, built the whole track around it.",
-                soundTitle = "Moyo · original sound",
-                soundArtist = "Maya K.",
-                mediaUrl = tetrarchUrl,
-                thumbnailUrl = tetrarchUrl,
-                postType = "photo",
-                likesCount = 864,
-                commentsCount = 26,
-                repostsCount = 14,
-                giftsCount = 8,
-                createdAt = "2h ago"
-            ),
-            FeedPost(
-                id = "demo-post-3",
-                userId = "jaymakesnoise",
-                username = "jaymakesnoise",
-                displayName = "Jay M.",
-                userAvatar = rooftopUrl,
-                isVerified = false,
-                caption = "Somewhere between the last train and the first light.",
-                soundTitle = "Night drive · demo mix",
-                soundArtist = "Jay M.",
-                mediaUrl = rooftopUrl,
-                thumbnailUrl = rooftopUrl,
-                postType = "photo",
-                likesCount = 392,
-                commentsCount = 15,
-                repostsCount = 8,
-                giftsCount = 3,
-                createdAt = "6h ago"
-            )
-        )
+        return emptyList()
     }
 
     private fun getFallbackComments(postId: String): List<PostComment> {
-        return listOf(
-            PostComment(
-                id = "c1",
-                postId = postId,
-                userId = "user_1",
-                username = "musiclover99",
-                displayName = "Alex Rivers",
-                text = "This production quality is incredible! On repeat all day 🔥",
-                timeAgo = "2m ago",
-                likesCount = 14
-            ),
-            PostComment(
-                id = "c2",
-                postId = postId,
-                userId = "user_2",
-                username = "sarah_beats",
-                displayName = "Sarah Chen",
-                text = "That bass drop at the bridge hits so hard! When is the full album out?",
-                timeAgo = "18m ago",
-                likesCount = 7
-            ),
-            PostComment(
-                id = "c3",
-                postId = postId,
-                userId = "user_3",
-                username = "nairobi_vibes",
-                displayName = "Kenyan Sound",
-                text = "BanterLore leading the creator wave! Much love from Nairobi 🇰🇪🙌",
-                timeAgo = "1h ago",
-                likesCount = 22
-            )
-        )
+        return emptyList()
     }
 
     private fun getFallbackRecentPosts(creatorId: String): List<CreatorRecentPost> {
-        return listOf(
-            CreatorRecentPost(
-                id = "rec-1",
-                userId = creatorId,
-                mediaUrl = "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?auto=format&fit=crop&w=600&q=80",
-                postType = "video",
-                likesCount = 540
-            ),
-            CreatorRecentPost(
-                id = "rec-2",
-                userId = creatorId,
-                mediaUrl = "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?auto=format&fit=crop&w=600&q=80",
-                postType = "photo",
-                likesCount = 1200
-            ),
-            CreatorRecentPost(
-                id = "rec-3",
-                userId = creatorId,
-                mediaUrl = "https://images.unsplash.com/photo-1470225620780-dba8ba36b745?auto=format&fit=crop&w=600&q=80",
-                postType = "video",
-                likesCount = 943
-            ),
-            CreatorRecentPost(
-                id = "rec-4",
-                userId = creatorId,
-                mediaUrl = "https://images.unsplash.com/photo-1493225457124-a3eb161ffa5f?auto=format&fit=crop&w=600&q=80",
-                postType = "audio",
-                likesCount = 312
-            ),
-            CreatorRecentPost(
-                id = "rec-5",
-                userId = creatorId,
-                mediaUrl = "https://images.unsplash.com/photo-1508700115892-45ecd05ae2ad?auto=format&fit=crop&w=600&q=80",
-                postType = "video",
-                likesCount = 780
-            ),
-            CreatorRecentPost(
-                id = "rec-6",
-                userId = creatorId,
-                mediaUrl = "https://images.unsplash.com/photo-1465847899084-d164df4dedc6?auto=format&fit=crop&w=600&q=80",
-                postType = "photo",
-                likesCount = 445
-            )
-        )
+        return emptyList()
     }
 }
