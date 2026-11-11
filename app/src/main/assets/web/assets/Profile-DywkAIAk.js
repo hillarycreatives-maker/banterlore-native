@@ -32,8 +32,8 @@ const InviteProgressBarGuestCard = ({ onClickAuth }) => {
               e.jsxDEV("span", { className: "text-[#EF3154] font-bold text-base", children: "★" }, void 0, false),
               e.jsxDEV("div", {
                 children: [
-                  e.jsxDEV("h3", { className: "font-bold text-xs tracking-wide", children: "Invite to Earn & Verify" }, void 0, false),
-                  e.jsxDEV("p", { className: "text-[10px] text-[#8A8A93]", children: "Reach 10 invites to unlock official verified badge" }, void 0, false)
+                  e.jsxDEV("h3", { className: "font-bold text-xs tracking-wide text-white", children: "Invite to Earn & Verify + 10 Free Coins" }, void 0, false),
+                  e.jsxDEV("p", { className: "text-[10px] text-[#F4AE53]", children: "Reach 10 invites for Official Verified Badge + 10 Free Coins (5 KSh)" }, void 0, false)
                 ]
               }, void 0, true)
             ]
@@ -61,12 +61,25 @@ const InviteProgressBarGuestCard = ({ onClickAuth }) => {
           }, void 0, false),
 
           e.jsxDEV("div", {
-            className: "mt-2 p-2 bg-[#121214] border border-[#2D2D35] rounded-xl flex flex-col gap-1 text-[11px] text-[#A1A1AA]",
+            className: "mt-2 p-2.5 bg-[#121214] border border-[#2D2D35] rounded-xl flex flex-col gap-1.5 text-[11px] text-[#A1A1AA]",
             children: [
               e.jsxDEV("div", {
                 className: "flex items-start gap-1.5",
                 children: [
-                  e.jsxDEV("span", { className: "text-[#F4AE53] font-bold", children: "•" }, void 0, false),
+                  e.jsxDEV("span", { className: "text-[#F4AE53] font-bold", children: "🪙" }, void 0, false),
+                  e.jsxDEV("span", {
+                    className: "text-[#F4AE53]",
+                    children: [
+                      e.jsxDEV("strong", { className: "text-white", children: "10 Free Coins (5 KSh Value): " }, void 0, false),
+                      "2 coins = 1 KSh. Use coins to unlock songs (0.50 KSh / 1 coin each), unlock video songs & tip creators!"
+                    ]
+                  }, void 0, true)
+                ]
+              }, void 0, true),
+              e.jsxDEV("div", {
+                className: "flex items-start gap-1.5",
+                children: [
+                  e.jsxDEV("span", { className: "text-[#EF3154] font-bold", children: "•" }, void 0, false),
                   e.jsxDEV("span", {
                     children: [
                       e.jsxDEV("strong", { className: "text-white", children: "Activation Rule: " }, void 0, false),

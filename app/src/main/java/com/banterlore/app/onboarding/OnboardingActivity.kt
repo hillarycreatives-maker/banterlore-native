@@ -181,7 +181,7 @@ class OnboardingActivity : ComponentActivity() {
             usernameError = null
             delay(300L)
 
-            val available = withContext(Dispatchers.IO) {
+            val available: Boolean = withContext(Dispatchers.IO) {
                 SupabaseClient.isUsernameAvailable(trimmed)
             }
             isUsernameChecking = false
