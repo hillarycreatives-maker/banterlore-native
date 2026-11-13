@@ -121,11 +121,6 @@ class OnboardingActivity : ComponentActivity() {
         }
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        Toast.makeText(this, "Please complete your BanterLore profile to continue", Toast.LENGTH_SHORT).show()
-    }
-
     @Composable
     private fun OnboardingFlow(userId: String) {
         val context = LocalContext.current

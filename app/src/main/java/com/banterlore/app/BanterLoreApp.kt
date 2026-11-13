@@ -2,6 +2,7 @@ package com.banterlore.app
 
 import android.app.Application
 import com.banterlore.app.upload.SupabaseClient
+import com.banterlore.app.work.WorkUploadScheduler
 
 class BanterLoreApp : Application() {
     companion object {
@@ -15,7 +16,9 @@ class BanterLoreApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
-        NotificationHelper.createNotificationChannel(this)
+        NotificationHelper.createNotificationChannels(this)
         SupabaseClient.init(this)
+        WorkUploadScheduler.schedulePeriodicMaintenance(this)
+        ReminderScheduler.scheduleTenHourReminder(this)
     }
 }

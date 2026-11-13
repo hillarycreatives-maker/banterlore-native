@@ -137,6 +137,53 @@ object BanterLoreMediaCache {
     }
 
     /**
+     * Synchronous/suspend pre-cache entry point used by WorkManager's MediaPreCacheWorker
+     * so pre-caching completes cleanly within the constrained background job window.
+     */
+    suspend fun preCacheMediaBlocking(
+        context: Context,
+        urls: List<String>,
+        bytesToPrecache: Long = DEFAULT_PRECACHE_BYTES
+    ) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        if (urls.isEmpty()) return@withContext
+        val appContext = context.applicationContext
+        val cache = getSimpleCache(appContext)
+        val upstream = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(10000)
+            .setReadTimeoutMs(10000)
+            .setUserAgent("BanterLorePrecache/1.0")
+            .createDataSource()
+
+        for (rawUrl in urls) {
+            val url = rawUrl.trim()
+            if (url.isEmpty() || !url.startsWith("http")) continue
+            if (preCachedUrls.contains(url)) continue
+            try {
+                if (cache.isCached(url, 0, bytesToPrecache.coerceAtMost(512 * 1024L))) {
+                    preCachedUrls.add(url)
+                    continue
+                }
+                val cacheDataSource = CacheDataSource(
+                    cache,
+                    upstream,
+                    CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR
+                )
+                val dataSpec = DataSpec.Builder()
+                    .setUri(Uri.parse(url))
+                    .setKey(url)
+                    .setPosition(0)
+                    .setLength(bytesToPrecache)
+                    .build()
+                CacheWriter(cacheDataSource, dataSpec, ByteArray(32 * 1024), null).cache()
+                preCachedUrls.add(url)
+            } catch (e: Exception) {
+                Log.d(TAG, "WorkManager pre-cache notice for $url: ${e.message}")
+            }
+        }
+    }
+
+    /**
      * Checks whether the media header/preview is already locally cached.
      */
     fun isCached(context: Context, url: String, checkBytes: Long = 256 * 1024L): Boolean {

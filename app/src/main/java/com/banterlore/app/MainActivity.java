@@ -31,15 +31,18 @@ import androidx.annotation.Nullable;
 import androidx.webkit.WebViewAssetLoader;
 
 import android.app.PictureInPictureParams;
+import android.content.BroadcastReceiver;
+import android.content.IntentFilter;
 import android.content.res.Configuration;
 import android.util.Rational;
+import androidx.core.content.ContextCompat;
 import com.banterlore.app.update.PlayStoreUpdateManager;
 
 import com.banterlore.app.camera.CameraActivity;
 import com.banterlore.app.onboarding.OnboardingActivity;
-import com.banterlore.app.service.BanterLoreMediaPlaybackService;
-import com.banterlore.app.upload.MediaUploadService;
 import com.banterlore.app.upload.SupabaseClient;
+import com.banterlore.app.work.UploadWorker;
+import com.banterlore.app.work.WorkUploadScheduler;
 import com.banterlore.app.utils.ContactsHelper;
 import com.banterlore.app.utils.HapticsHelper;
 
@@ -65,7 +68,8 @@ public class MainActivity extends Activity {
     private String pendingAuthCallback;
     private String pendingNotificationRoute;
     private ValueCallback<Uri[]> pendingFileCallback;
-    private boolean isWatchingLiveStream = false;
+    private volatile boolean isWatchingLiveStream = false;
+    private BroadcastReceiver uploadCompletionReceiver;
     private static final int FILE_PICKER_REQUEST = 4101;
     private static final int NOTIFICATION_PERMISSION_REQUEST = 4102;
     private static final int MEDIA_PERMISSION_REQUEST = 4103;
@@ -141,10 +145,52 @@ public class MainActivity extends Activity {
         setContentView(webView);
         NotificationHelper.createNotificationChannels(this);
         requestNativePermissions();
+        registerUploadCompletionReceiver();
         webView.loadUrl("https://appassets.androidplatform.net/");
         handleAuthIntent(getIntent());
         deliverNotificationRoute(getIntent());
         PlayStoreUpdateManager.INSTANCE.checkForUpdates(this);
+    }
+
+    private void registerUploadCompletionReceiver() {
+        uploadCompletionReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                deliverCompletedWorkUploads();
+            }
+        };
+        ContextCompat.registerReceiver(
+                this,
+                uploadCompletionReceiver,
+                new IntentFilter(UploadWorker.ACTION_UPLOAD_COMPLETED),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+        );
+    }
+
+    private void deliverCompletedWorkUploads() {
+        if (webView == null) return;
+        SharedPreferences prefs = getSharedPreferences(UploadWorker.PREFS_UPLOAD_EVENTS, Context.MODE_PRIVATE);
+        String raw = prefs.getString(UploadWorker.KEY_COMPLETED_EVENTS, "[]");
+        if (raw == null || raw.equals("[]")) return;
+        try {
+            JSONArray arr = new JSONArray(raw);
+            if (arr.length() == 0) return;
+            prefs.edit().putString(UploadWorker.KEY_COMPLETED_EVENTS, "[]").apply();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject item = arr.optJSONObject(i);
+                if (item == null) continue;
+                String postJson = item.optString("postJson", "{}");
+                String safeJson = JSONObject.quote(postJson);
+                webView.evaluateJavascript(
+                        "(function(){try{var p=JSON.parse(" + safeJson + ");" +
+                                "window.dispatchEvent(new CustomEvent('banterlore:post-uploaded',{detail:{post:p}}));" +
+                                "}catch(e){}})()",
+                        null
+                );
+            }
+        } catch (Exception e) {
+            Log.w("BanterLoreWork", "deliverCompletedWorkUploads error: " + e.getMessage());
+        }
     }
 
     @Override
@@ -421,8 +467,20 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
-        if (webView != null) webView.onPause();
+        boolean inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode();
+        if (webView != null && !inPip) {
+            webView.onPause();
+        }
         super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        boolean inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode();
+        if (webView != null && !inPip) {
+            webView.onPause();
+        }
+        super.onStop();
     }
 
     @Override
@@ -431,6 +489,7 @@ public class MainActivity extends Activity {
         if (webView != null) {
             webView.onResume();
             syncOnboardedNameWithWebClient(webView);
+            deliverCompletedWorkUploads();
         }
         PlayStoreUpdateManager.INSTANCE.checkForUpdates(this);
     }
@@ -441,6 +500,21 @@ public class MainActivity extends Activity {
         // STRICT REQUIREMENT: Only livestreams can enter Picture-in-Picture mode!
         if (isWatchingLiveStream && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             enterLivestreamPictureInPicture();
+        }
+    }
+
+    private void syncAutoEnterPiPState(boolean enabled) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                PictureInPictureParams params = new PictureInPictureParams.Builder()
+                        .setAspectRatio(new Rational(9, 16))
+                        .setAutoEnterEnabled(enabled)
+                        .setSeamlessResizeEnabled(true)
+                        .build();
+                setPictureInPictureParams(params);
+            } catch (Exception e) {
+                Log.w("BanterLorePiP", "syncAutoEnterPiPState notice: " + e.getMessage());
+            }
         }
     }
 
@@ -465,8 +539,14 @@ public class MainActivity extends Activity {
     public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
         if (webView != null) {
+            if (isInPictureInPictureMode) {
+                webView.onResume();
+            }
             webView.evaluateJavascript(
-                "(function(){ document.body.classList.toggle('banterlore-pip-mode', " + isInPictureInPictureMode + "); })()",
+                "(function(){window.__banterLoreInPiP=" + isInPictureInPictureMode + ";" +
+                        "document.body.classList.toggle('banterlore-pip-mode'," + isInPictureInPictureMode + ");" +
+                        "window.dispatchEvent(new CustomEvent('banterlore:pip-change',{detail:{inPiP:" + isInPictureInPictureMode + "}}));" +
+                        "})()",
                 null
             );
         }
@@ -474,6 +554,12 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (uploadCompletionReceiver != null) {
+            try {
+                unregisterReceiver(uploadCompletionReceiver);
+            } catch (Exception ignored) {}
+            uploadCompletionReceiver = null;
+        }
         PlayStoreUpdateManager.INSTANCE.unregister(this);
         if (webView != null) {
             webView.loadUrl("about:blank");
@@ -495,6 +581,7 @@ public class MainActivity extends Activity {
             Uri uri = request.getUrl();
             if (uri != null) {
                 String scheme = uri.getScheme();
+                String host = uri.getHost();
                 if ("mailto".equalsIgnoreCase(scheme) || "tel".equalsIgnoreCase(scheme)) {
                     try {
                         Intent intent = new Intent(Intent.ACTION_VIEW, uri);
@@ -504,6 +591,21 @@ public class MainActivity extends Activity {
                         Log.w("BanterLoreBridge", "Cannot open scheme: " + scheme, e);
                     }
                     return true;
+                }
+                // External browser links (e.g., https://banterlore.app/menu for buying coins)
+                // should open in the user's browser so livestream PiP activates cleanly.
+                if (request.isForMainFrame()
+                        && ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                        && host != null
+                        && !"appassets.androidplatform.net".equalsIgnoreCase(host)) {
+                    try {
+                        Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        view.getContext().startActivity(intent);
+                        return true;
+                    } catch (Exception e) {
+                        Log.w("BanterLoreBridge", "Cannot open external link: " + uri, e);
+                    }
                 }
             }
             return false;
@@ -650,6 +752,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void setWatchingLiveStream(boolean isWatching) {
             MainActivity.this.isWatchingLiveStream = isWatching;
+            runOnUiThread(() -> syncAutoEnterPiPState(isWatching));
         }
 
         @JavascriptInterface
@@ -668,13 +771,15 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void openWebCoinTopUp() {
-            try {
-                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://banterlore.app/dashboard"));
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(intent);
-            } catch (Exception e) {
-                Log.e("BanterLoreBridge", "Error opening web coin top-up: " + e.getMessage());
-            }
+            runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://banterlore.app/menu"));
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                } catch (Exception e) {
+                    Log.e("BanterLoreBridge", "Error opening web coin top-up: " + e.getMessage());
+                }
+            });
         }
 
         @JavascriptInterface
@@ -804,17 +909,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void setUserSession(String userId, String accessToken, String email, String username, String displayName) {
-            if (userId != null && !userId.isEmpty()) {
-                SupabaseClient.INSTANCE.setCurrentUserId(userId);
-            }
-            if (accessToken != null && !accessToken.isEmpty()) {
-                SupabaseClient.INSTANCE.setCurrentUserToken(accessToken);
-            }
-            SharedPreferences.Editor editor = getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE).edit();
-            if (displayName != null && !displayName.isEmpty()) editor.putString("display_name", displayName);
-            if (username != null && !username.isEmpty()) editor.putString("username", username);
-            if (userId != null && !userId.isEmpty()) editor.putString("user_id", userId);
-            editor.apply();
+            SupabaseClient.persistSession(MainActivity.this, userId, accessToken, displayName, username);
         }
 
         @JavascriptInterface
@@ -842,7 +937,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void playSong(String audioUrl, String title, String artist, String artworkUrl) {
-            BanterLoreMediaPlaybackService.Companion.playSong(MainActivity.this, audioUrl, title, artist, artworkUrl);
+            Log.d("BanterLoreAudio", "Web player manages audio playback without foreground service: " + title);
         }
 
         @JavascriptInterface
@@ -856,7 +951,7 @@ public class MainActivity extends Activity {
                     if (!u.isEmpty()) urls.add(u);
                 }
                 long bytes = bytesToPrecache > 0 ? bytesToPrecache : com.banterlore.app.cache.BanterLoreMediaCache.DEFAULT_PRECACHE_BYTES;
-                com.banterlore.app.cache.BanterLoreMediaCache.INSTANCE.preCacheMedia(MainActivity.this, urls, bytes);
+                WorkUploadScheduler.enqueueMediaPreCache(MainActivity.this, urls, bytes);
             } catch (Exception e) {
                 android.util.Log.e("BanterLoreBridge", "preCacheMedia error: " + e.getMessage());
             }
@@ -866,7 +961,7 @@ public class MainActivity extends Activity {
         public void preCacheNextPost(String url) {
             if (url != null && !url.isEmpty()) {
                 java.util.List<String> list = java.util.Collections.singletonList(url);
-                com.banterlore.app.cache.BanterLoreMediaCache.INSTANCE.preCacheMedia(
+                WorkUploadScheduler.enqueueMediaPreCache(
                         MainActivity.this,
                         list,
                         com.banterlore.app.cache.BanterLoreMediaCache.DEFAULT_PRECACHE_BYTES
@@ -890,8 +985,47 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String prepareStagedUploadFile(String fileKey) {
+            return WorkUploadScheduler.prepareStagedUploadFile(MainActivity.this, fileKey);
+        }
+
+        @JavascriptInterface
+        public String appendStagedUploadChunk(String fileKey, String base64Chunk) {
+            return WorkUploadScheduler.appendStagedUploadChunk(MainActivity.this, fileKey, base64Chunk);
+        }
+
+        @JavascriptInterface
+        public String enqueueStagedPostUpload(
+                String uploadId,
+                String userId,
+                String accessToken,
+                String mediaFileKey,
+                String thumbFileKey,
+                String mediaType,
+                String caption,
+                String tagsJson,
+                String soundId
+        ) {
+            if (userId != null && !userId.isEmpty() && accessToken != null && !accessToken.isEmpty()) {
+                SupabaseClient.persistSession(MainActivity.this, userId, accessToken, null, null);
+            }
+            return WorkUploadScheduler.enqueueWebPostUpload(
+                    MainActivity.this,
+                    uploadId,
+                    userId != null ? userId : "",
+                    accessToken,
+                    mediaFileKey,
+                    thumbFileKey,
+                    mediaType != null ? mediaType : "video",
+                    caption != null ? caption : "",
+                    tagsJson != null ? tagsJson : "[]",
+                    soundId
+            );
+        }
+
+        @JavascriptInterface
         public void uploadFeedPost(String mediaPath, String contentType, String caption, String tags) {
-            MediaUploadService.Companion.startFeedPostUpload(
+            WorkUploadScheduler.enqueueFeedPostUpload(
                     MainActivity.this,
                     mediaPath,
                     contentType != null ? contentType : "video",
@@ -902,20 +1036,19 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void uploadSong(String audioPath, String title, String artist, String coverPath, String genre, long previewStartMs) {
-            MediaUploadService.Companion.startSongUpload(
+            WorkUploadScheduler.enqueueSongUpload(
                     MainActivity.this,
                     audioPath,
                     title,
                     artist,
                     coverPath,
-                    genre,
-                    previewStartMs
+                    genre
             );
         }
 
         @JavascriptInterface
         public void uploadVideoSong(String audioPath, String videoPath, String title, String artist, String coverPath, String genre) {
-            MediaUploadService.Companion.startVideoSongUpload(
+            WorkUploadScheduler.enqueueVideoSongUpload(
                     MainActivity.this,
                     audioPath,
                     videoPath,
@@ -938,15 +1071,10 @@ public class MainActivity extends Activity {
                 }
             } catch (Exception ignored) {}
 
-            MediaUploadService.Companion.startProductUpload(
+            WorkUploadScheduler.enqueueProductUpload(
                     MainActivity.this,
                     title,
-                    description,
-                    price,
-                    currency,
-                    buyLink,
-                    mediaPaths,
-                    false
+                    mediaPaths
             );
         }
 

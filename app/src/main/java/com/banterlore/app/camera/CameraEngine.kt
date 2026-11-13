@@ -18,7 +18,6 @@ import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.Preview
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.video.AudioSpec
 import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.PendingRecording
@@ -99,14 +98,7 @@ class CameraEngine(
             FallbackStrategy.lowerQualityOrHigherThan(Quality.HD)
         )
 
-        // 3. Audio Quality: 48 kHz stereo AAC at 192 kbps using AudioSource.CAMCORDER
-        val audioSpec = AudioSpec.builder()
-            .setSampleRate(Range(48000, 48000))
-            .setChannelCount(AudioSpec.CHANNEL_COUNT_STEREO)
-            .setBitrate(Range(192000, 192000))
-            .setSource(android.media.MediaRecorder.AudioSource.CAMCORDER)
-            .build()
-
+        // 3. Video Recorder with 4 Mbps target bitrate
         val recorder = Recorder.Builder()
             .setQualitySelector(qualitySelector)
             .setTargetVideoEncodingBitRate(4_000_000) // 4 Mbps target bitrate

@@ -74,8 +74,8 @@ android {
         applicationId = "com.banterlore.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = ciVersionCode ?: 16
-        versionName = "1.16"
+        versionCode = ciVersionCode ?: 17
+        versionName = "1.17"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -138,7 +138,6 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
-    implementation("androidx.media3:media3-session:$media3Version")
     implementation("androidx.media3:media3-datasource:$media3Version")
     implementation("androidx.media3:media3-database:$media3Version")
     implementation("androidx.media3:media3-common:$media3Version")

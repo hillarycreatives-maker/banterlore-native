@@ -358,7 +358,13 @@ public class NotificationHelper {
                         : NotificationCompat.PRIORITY_DEFAULT)
                 .setDefaults(NotificationCompat.DEFAULT_ALL);
 
-        NotificationManagerCompat.from(context).notify(notificationId, builder.build());
+        if (Build.VERSION.SDK_INT < 33 ||
+                androidx.core.content.ContextCompat.checkSelfPermission(
+                        context,
+                        android.Manifest.permission.POST_NOTIFICATIONS
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            NotificationManagerCompat.from(context).notify(notificationId, builder.build());
+        }
 
         // Automatically store in Notification Center history so users can revisit anytime
         saveNotificationRecord(context, "push_" + notificationId, title, message, route, channelId, channelId, null);
