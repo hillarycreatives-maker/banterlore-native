@@ -94,25 +94,33 @@ class UploadWorker(
             remotePath = "user-posts/$userId/$ts.webp"
         }
 
+        broadcastProgress(uploadId, "profile", mediaType, caption, 5, "uploading")
         val publicMediaUrl = SupabaseClient.uploadFileToBucket(
             bucket = "media-uploads",
             path = remotePath,
             file = fileToUpload,
             mimeType = mime,
-            authTokenOverride = authToken
+            authTokenOverride = authToken,
+            onProgress = { pct ->
+                val scaled = 5 + ((pct * 80) / 100)
+                broadcastProgress(uploadId, "profile", mediaType, caption, scaled, "uploading")
+            }
         )
 
         compressedTempFile?.delete()
 
         if (publicMediaUrl.isNullOrBlank()) {
             return if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
+                broadcastProgress(uploadId, "profile", mediaType, caption, 10, "uploading")
                 Result.retry()
             } else {
+                broadcastProgress(uploadId, "profile", mediaType, caption, 0, "error", "Could not upload media file to storage.")
                 notifyFailure(uploadId, "Could not upload media file to storage.")
                 Result.failure()
             }
         }
 
+        broadcastProgress(uploadId, "profile", mediaType, caption, 88, "processing")
         var publicThumbUrl: String? = if (!isVideo) publicMediaUrl else null
         if (isVideo && thumbPath.isNotBlank()) {
             val thumbFile = File(thumbPath)
@@ -127,6 +135,7 @@ class UploadWorker(
             }
         }
 
+        broadcastProgress(uploadId, "profile", mediaType, caption, 94, "processing")
         val specTagsArray = parseTagsArray(tagsJsonStr)
         val postPayload = JSONObject().apply {
             put("user_id", userId)
@@ -143,6 +152,7 @@ class UploadWorker(
             return if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
                 Result.retry()
             } else {
+                broadcastProgress(uploadId, "profile", mediaType, caption, 0, "error", "Media uploaded, but publishing the post failed.")
                 notifyFailure(uploadId, "Media uploaded, but publishing the post failed.")
                 Result.failure()
             }
@@ -157,13 +167,14 @@ class UploadWorker(
         if (thumbPath.isNotBlank()) cleanupStagedFile(thumbPath)
 
         val postId = inserted.optString("id", "")
+        broadcastProgress(uploadId, "profile", mediaType, caption, 100, "completed")
         recordCompletedUpload(uploadId, inserted.toString())
 
-        val route = if (postId.isNotEmpty()) "/post/$postId" else "/"
+        val route = if (postId.isNotEmpty()) "/post/$postId" else "/user/$userId"
         NotificationHelper.showNotification(
             applicationContext,
             "Post published!",
-            "Your post is now live on your profile and feed.",
+            "Your post is now live on your profile under Recent Media and on Explore.",
             Math.abs(uploadId.hashCode()),
             route,
             "center",
@@ -371,6 +382,30 @@ class UploadWorker(
         } catch (_: Exception) {}
     }
 
+    private fun broadcastProgress(
+        uploadId: String,
+        channel: String,
+        mediaType: String,
+        title: String,
+        progress: Int,
+        status: String,
+        error: String? = null
+    ) {
+        try {
+            val intent = Intent(ACTION_UPLOAD_PROGRESS).apply {
+                setPackage(applicationContext.packageName)
+                putExtra("upload_id", uploadId)
+                putExtra("channel", channel)
+                putExtra("media_type", mediaType)
+                putExtra("title", title)
+                putExtra("progress", progress)
+                putExtra("status", status)
+                if (error != null) putExtra("error", error)
+            }
+            applicationContext.sendBroadcast(intent)
+        } catch (_: Exception) {}
+    }
+
     private fun recordCompletedUpload(uploadId: String, postJsonStr: String) {
         try {
             val prefs = applicationContext.getSharedPreferences(PREFS_UPLOAD_EVENTS, Context.MODE_PRIVATE)
@@ -408,9 +443,10 @@ class UploadWorker(
 
     companion object {
         private const val TAG = "UploadWorker"
-        private const val MAX_RETRY_ATTEMPTS = 4
+        private const val MAX_RETRY_ATTEMPTS = 2
 
         const val ACTION_UPLOAD_COMPLETED = "com.banterlore.app.ACTION_UPLOAD_COMPLETED"
+        const val ACTION_UPLOAD_PROGRESS = "com.banterlore.app.ACTION_UPLOAD_PROGRESS"
         const val PREFS_UPLOAD_EVENTS = "banterlore_upload_events"
         const val KEY_COMPLETED_EVENTS = "completed_events"
 

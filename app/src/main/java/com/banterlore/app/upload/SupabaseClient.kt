@@ -108,12 +108,52 @@ object SupabaseClient {
         }
     }
 
+    private class ProgressFileRequestBody(
+        private val file: File,
+        private val contentType: okhttp3.MediaType,
+        private val cacheControl: String?,
+        private val onProgress: ((Int) -> Unit)?
+    ) : okhttp3.RequestBody() {
+        override fun contentType() = contentType
+        override fun contentLength() = file.length()
+        override fun writeTo(sink: okio.BufferedSink) {
+            val total = file.length().coerceAtLeast(1L)
+            val buffer = ByteArray(64 * 1024)
+            var uploaded = 0L
+            var lastPct = -1
+            file.inputStream().use { input ->
+                var read: Int
+                while (input.read(buffer).also { read = it } != -1) {
+                    sink.write(buffer, 0, read)
+                    uploaded += read
+                    val pct = ((uploaded * 100L) / total).toInt().coerceIn(0, 100)
+                    if (pct != lastPct) {
+                        lastPct = pct
+                        onProgress?.invoke(pct)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun normalizeR2PublicUrl(rawUrl: String?, bucket: String, cleanPath: String): String {
+        val fallback = "https://assets.buzzbee.company/$bucket/$cleanPath"
+        if (rawUrl.isNullOrBlank()) return fallback
+        val trimmed = rawUrl.trim()
+        return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            trimmed
+        } else {
+            "https://assets.buzzbee.company/${trimmed.trimStart('/')}"
+        }
+    }
+
     suspend fun uploadFileToBucket(
         bucket: String,
         path: String,
         file: File,
         mimeType: String,
-        authTokenOverride: String? = null
+        authTokenOverride: String? = null,
+        onProgress: ((Int) -> Unit)? = null
     ): String? = withContext(Dispatchers.IO) {
         try {
             if (!file.exists()) {
@@ -122,10 +162,61 @@ object SupabaseClient {
             }
             val token = authTokenOverride?.takeIf { it.isNotBlank() } ?: currentUserToken ?: ANON_KEY
             val mediaType = mimeType.toMediaType()
-            val requestBody = file.asRequestBody(mediaType)
+            val cleanBucket = bucket.trim('/')
             val cleanPath = path.trimStart('/')
-            val uploadUrl = "$SUPABASE_URL/storage/v1/object/$bucket/$cleanPath"
+            val r2Key = "$cleanBucket/$cleanPath"
+            val cacheControl = "public, max-age=31536000, immutable"
 
+            // Primary path: Sign upload URL via r2-storage Edge Function and stream PUT directly to R2
+            try {
+                val signPayload = JSONObject().apply {
+                    put("action", "sign-upload")
+                    put("key", r2Key)
+                    put("contentType", mimeType)
+                    put("cacheControl", cacheControl)
+                }
+                val signRequest = Request.Builder()
+                    .url("$SUPABASE_URL/functions/v1/r2-storage")
+                    .addHeader("apikey", ANON_KEY)
+                    .addHeader("Authorization", "Bearer $token")
+                    .addHeader("Content-Type", "application/json")
+                    .post(signPayload.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+
+                httpClient.newCall(signRequest).execute().use { signResp ->
+                    val signBodyStr = signResp.body?.string() ?: ""
+                    if (signResp.isSuccessful && signBodyStr.trim().startsWith("{")) {
+                        val json = JSONObject(signBodyStr)
+                        val signedUploadUrl = json.optString("uploadUrl", "")
+                        val rawPublicUrl = json.optString("publicUrl", "")
+                        if (signedUploadUrl.startsWith("http://") || signedUploadUrl.startsWith("https://")) {
+                            val putBody = ProgressFileRequestBody(file, mediaType, cacheControl, onProgress)
+                            val putRequest = Request.Builder()
+                                .url(signedUploadUrl)
+                                .addHeader("Content-Type", mimeType)
+                                .addHeader("Cache-Control", cacheControl)
+                                .put(putBody)
+                                .build()
+                            httpClient.newCall(putRequest).execute().use { putResp ->
+                                if (putResp.isSuccessful) {
+                                    onProgress?.invoke(100)
+                                    return@withContext normalizeR2PublicUrl(rawPublicUrl, cleanBucket, cleanPath)
+                                } else {
+                                    Log.e(TAG, "R2 PUT failed ($r2Key) code=${putResp.code}: ${putResp.body?.string()}")
+                                }
+                            }
+                        }
+                    } else {
+                        Log.w(TAG, "r2-storage sign-upload non-2xx code=${signResp.code}: $signBodyStr")
+                    }
+                }
+            } catch (r2Ex: Exception) {
+                Log.w(TAG, "R2 sign-upload/PUT exception ($r2Key): ${r2Ex.message}")
+            }
+
+            // Fallback path: Supabase Storage
+            val requestBody = ProgressFileRequestBody(file, mediaType, null, onProgress)
+            val uploadUrl = "$SUPABASE_URL/storage/v1/object/$cleanBucket/$cleanPath"
             val request = Request.Builder()
                 .url(uploadUrl)
                 .addHeader("apikey", ANON_KEY)
@@ -137,9 +228,10 @@ object SupabaseClient {
 
             httpClient.newCall(request).execute().use { response ->
                 if (response.isSuccessful) {
-                    return@withContext "$SUPABASE_URL/storage/v1/object/public/$bucket/$cleanPath"
+                    onProgress?.invoke(100)
+                    return@withContext "$SUPABASE_URL/storage/v1/object/public/$cleanBucket/$cleanPath"
                 } else {
-                    Log.e(TAG, "Upload failed ($bucket/$cleanPath) code=${response.code}: ${response.body?.string()}")
+                    Log.e(TAG, "Fallback storage upload failed ($r2Key) code=${response.code}: ${response.body?.string()}")
                     return@withContext null
                 }
             }

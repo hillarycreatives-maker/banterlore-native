@@ -75,6 +75,7 @@ public class MainActivity extends Activity {
     private PermissionRequest pendingWebPermissionRequest;
     private volatile boolean isWatchingLiveStream = false;
     private BroadcastReceiver uploadCompletionReceiver;
+    private BroadcastReceiver uploadProgressReceiver;
     private static final int FILE_PICKER_REQUEST = 4101;
     private static final int NOTIFICATION_PERMISSION_REQUEST = 4102;
     private static final int MEDIA_PERMISSION_REQUEST = 4103;
@@ -125,6 +126,9 @@ public class MainActivity extends Activity {
                 pendingFileCallback = callback;
                 try {
                     Intent picker = params.createIntent();
+                    if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                        picker.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    }
                     startActivityForResult(picker, FILE_PICKER_REQUEST);
                 } catch (Exception error) {
                     pendingFileCallback = null;
@@ -184,6 +188,36 @@ public class MainActivity extends Activity {
                 new IntentFilter(UploadWorker.ACTION_UPLOAD_COMPLETED),
                 ContextCompat.RECEIVER_NOT_EXPORTED
         );
+        uploadProgressReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (webView == null || intent == null) return;
+                try {
+                    JSONObject detail = new JSONObject();
+                    detail.put("id", intent.getStringExtra("upload_id"));
+                    detail.put("channel", intent.getStringExtra("channel"));
+                    detail.put("mediaType", intent.getStringExtra("media_type"));
+                    detail.put("title", intent.getStringExtra("title"));
+                    detail.put("progress", intent.getIntExtra("progress", 0));
+                    detail.put("status", intent.getStringExtra("status"));
+                    String err = intent.getStringExtra("error");
+                    if (err != null) detail.put("error", err);
+                    final String safeDetail = JSONObject.quote(detail.toString());
+                    webView.evaluateJavascript(
+                            "(function(){try{var d=JSON.parse(" + safeDetail + ");" +
+                                    "window.dispatchEvent(new CustomEvent('banterlore:upload-progress',{detail:d}));" +
+                                    "}catch(e){}})()",
+                            null
+                    );
+                } catch (Exception ignored) {}
+            }
+        };
+        ContextCompat.registerReceiver(
+                this,
+                uploadProgressReceiver,
+                new IntentFilter(UploadWorker.ACTION_UPLOAD_PROGRESS),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+        );
     }
 
     private void deliverCompletedWorkUploads() {
@@ -203,6 +237,7 @@ public class MainActivity extends Activity {
                 webView.evaluateJavascript(
                         "(function(){try{var p=JSON.parse(" + safeJson + ");" +
                                 "window.dispatchEvent(new CustomEvent('banterlore:post-uploaded',{detail:{post:p}}));" +
+                                "window.dispatchEvent(new CustomEvent('banterlore-post-created',{detail:{post:p}}));" +
                                 "}catch(e){}})()",
                         null
                 );
@@ -466,7 +501,26 @@ public class MainActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != FILE_PICKER_REQUEST || pendingFileCallback == null) return;
-        Uri[] results = resultCode == RESULT_OK && data != null ? WebChromeClient.FileChooserParams.parseResult(resultCode, data) : null;
+        Uri[] results = null;
+        if (resultCode == RESULT_OK && data != null) {
+            ClipData clipData = data.getClipData();
+            if (clipData != null && clipData.getItemCount() > 0) {
+                List<Uri> uris = new ArrayList<>();
+                for (int i = 0; i < clipData.getItemCount(); i++) {
+                    Uri u = clipData.getItemAt(i).getUri();
+                    if (u != null) uris.add(u);
+                }
+                if (!uris.isEmpty()) {
+                    results = uris.toArray(new Uri[0]);
+                }
+            }
+            if (results == null) {
+                results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+            }
+            if (results == null && data.getData() != null) {
+                results = new Uri[]{data.getData()};
+            }
+        }
         pendingFileCallback.onReceiveValue(results);
         pendingFileCallback = null;
     }
@@ -663,6 +717,12 @@ public class MainActivity extends Activity {
                 unregisterReceiver(uploadCompletionReceiver);
             } catch (Exception ignored) {}
             uploadCompletionReceiver = null;
+        }
+        if (uploadProgressReceiver != null) {
+            try {
+                unregisterReceiver(uploadProgressReceiver);
+            } catch (Exception ignored) {}
+            uploadProgressReceiver = null;
         }
         PlayStoreUpdateManager.INSTANCE.unregister(this);
         if (webView != null) {
