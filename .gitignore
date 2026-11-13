@@ -5,7 +5,7 @@
 /.idea/libraries
 /.idea/modules.xml
 /.idea/workspace.xml
-/.idea/navEditor.xml
+/.idea/navEditorSettings.xml
 /.idea/assetWizardSettings.xml
 .DS_Store
 /build
@@ -16,3 +16,5 @@ local.properties
 *.apk
 *.aab
 /app/release/
+*.jks
+*.keystore

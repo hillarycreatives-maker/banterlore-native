@@ -47,17 +47,21 @@ android {
     // Google Play requires new Android updates to target API 36
     compileSdk = 36
 
-    defaultConfig {
-        applicationId = "com.banterlore.app"
-        minSdk = 24
-        targetSdk = 36
-        versionCode = 16
-        versionName = "1.16"
-
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    }
+    val ciVersionCode = providers.gradleProperty("ciVersionCode").orNull?.toIntOrNull()
+    val ciKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+    val ciKeystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+    val ciKeyAlias = System.getenv("ANDROID_KEY_ALIAS")
+    val ciKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
 
     signingConfigs {
+        create("ciRelease") {
+            if (!ciKeystorePath.isNullOrBlank()) {
+                storeFile = file(ciKeystorePath)
+                storePassword = ciKeystorePassword
+                keyAlias = ciKeyAlias
+                keyPassword = ciKeyPassword
+            }
+        }
         create("debugConfig") {
             storeFile = file("${rootDir}/debug.keystore")
             storePassword = "android"
@@ -66,12 +70,24 @@ android {
         }
     }
 
+    defaultConfig {
+        applicationId = "com.banterlore.app"
+        minSdk = 24
+        targetSdk = 36
+        versionCode = ciVersionCode ?: 16
+        versionName = "1.16"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
     buildTypes {
         debug {
             signingConfig = signingConfigs.getByName("debugConfig")
         }
         release {
             isMinifyEnabled = false
+            if (!ciKeystorePath.isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("ciRelease")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -100,7 +116,6 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("com.google.firebase:firebase-messaging:24.1.0")
-
     // Jetpack Compose
     val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
     implementation(composeBom)
@@ -111,7 +126,6 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
-
     // CameraX 1.4.0
     val cameraxVersion = "1.4.0"
     implementation("androidx.camera:camera-core:$cameraxVersion")
@@ -119,7 +133,6 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
     implementation("androidx.camera:camera-video:$cameraxVersion")
     implementation("androidx.camera:camera-view:$cameraxVersion")
-
     // Media3 (ExoPlayer, Session, UI, Cache, Database, HLS)
     val media3Version = "1.4.1"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
@@ -129,19 +142,15 @@ dependencies {
     implementation("androidx.media3:media3-datasource:$media3Version")
     implementation("androidx.media3:media3-database:$media3Version")
     implementation("androidx.media3:media3-common:$media3Version")
-
     // Coil & Network
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
-
     // WebRTC (Native WebRTC implementation for Android)
     implementation("io.getstream:stream-webrtc-android:1.3.10")
-
     // Google Play In-App Updates
     implementation("com.google.android.play:app-update-ktx:2.1.0")
-
     testImplementation(libs.junit)
     // androidTestImplementation(libs.androidx.junit)
     // androidTestImplementation(libs.androidx.espresso.core)
