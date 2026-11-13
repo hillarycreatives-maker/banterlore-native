@@ -468,7 +468,7 @@ class OnboardingActivity : ComponentActivity() {
                     color = ComposeColor.White
                 )
                 Text(
-                    text = "Find your friends on BanterLore automatically.",
+                    text = "Used as your account recovery phone number and to find friends on BanterLore. You can update it later in the Editing Center.",
                     fontSize = 13.sp,
                     color = ComposeColor.Gray,
                     modifier = Modifier.padding(top = 4.dp, bottom = 24.dp)
@@ -674,34 +674,36 @@ class OnboardingActivity : ComponentActivity() {
                                         tempFile.outputStream().use { output -> input.copyTo(output) }
                                     }
                                     uploadedAvatarUrl = SupabaseClient.uploadFileToBucket(
-                                        "post-media",
-                                        "avatars/${tempFile.name}",
+                                        "media-uploads",
+                                        "avatars/$userId/${tempFile.name}",
                                         tempFile,
                                         "image/webp"
                                     ) ?: ""
                                 } catch (_: Exception) {}
                             }
 
+                            val formattedPhone = "${countryCode.trim()}${phoneNumber.trim().replace(" ", "")}"
+                            val normalizedDomain = selectedDomain.trim()
                             val profileUpdate = JSONObject().apply {
-                                put("display_name", displayName)
-                                put("username", username)
+                                put("display_name", displayName.trim())
+                                put("username", username.trim().lowercase(Locale.US))
                                 if (uploadedAvatarUrl.isNotEmpty()) put("avatar_url", uploadedAvatarUrl)
-                                put("birth_date", SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(birthDateMillis ?: 0L)))
-                                put("phone", "$countryCode$phoneNumber")
-                                put("phone_number", "$countryCode$phoneNumber")
-                                put("creator_domain", selectedDomain)
-                                put("interests", JSONArray(selectedInterests))
-                                put("bio", bio)
-                                put("onboarding_completed", true)
+                                put("date_of_birth", SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(birthDateMillis ?: 0L)))
+                                if (formattedPhone.length >= 6) put("phone_number", formattedPhone)
+                                put("primary_domain", normalizedDomain)
+                                put("niche", selectedInterests.firstOrNull() ?: normalizedDomain)
+                                put("specializations", JSONArray(selectedInterests))
+                                put("bio", bio.trim())
                             }
 
-                            // Persist locally for instant display on all feeds
+                            // Persist locally for instant display on all feeds & recovery sync
                             SupabaseClient.currentUserName = displayName
                             SupabaseClient.currentUserHandle = username
                             context.getSharedPreferences("banterlore_native_runtime", android.content.Context.MODE_PRIVATE)
                                 .edit()
                                 .putString("display_name", displayName)
                                 .putString("username", username)
+                                .putString("phone_number", formattedPhone)
                                 .apply()
 
                             val success = SupabaseClient.updateProfile(userId, profileUpdate)

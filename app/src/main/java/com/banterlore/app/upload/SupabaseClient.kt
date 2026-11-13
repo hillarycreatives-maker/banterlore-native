@@ -222,11 +222,15 @@ object SupabaseClient {
                 .url(url)
                 .addHeader("apikey", ANON_KEY)
                 .addHeader("Authorization", "Bearer ${currentUserToken ?: ANON_KEY}")
+                .addHeader("Content-Type", "application/json")
                 .addHeader("Prefer", "resolution=merge-duplicates")
                 .patch(body)
                 .build()
 
             httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    Log.e(TAG, "updateProfile failed code=${response.code}: ${response.body?.string()}")
+                }
                 return@withContext response.isSuccessful
             }
         } catch (e: Exception) {

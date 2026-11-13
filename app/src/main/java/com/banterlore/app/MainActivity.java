@@ -1,5 +1,6 @@
 package com.banterlore.app;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ClipData;
@@ -18,6 +19,7 @@ import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.ConsoleMessage;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -27,6 +29,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.ValueCallback;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.webkit.WebViewAssetLoader;
 
@@ -52,6 +55,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.json.JSONArray;
@@ -59,7 +63,7 @@ import org.json.JSONObject;
 
 /**
  * Android host for BanterLore.
- * Bridges native CameraX, Media3 video player, Onboarding, Foreground Uploads,
+ * Bridges native CameraX, Media3 video player, Onboarding, WorkManager Uploads,
  * Haptics, Audio playback, and Contacts while delivering the web application bundle.
  */
 public class MainActivity extends Activity {
@@ -68,11 +72,13 @@ public class MainActivity extends Activity {
     private String pendingAuthCallback;
     private String pendingNotificationRoute;
     private ValueCallback<Uri[]> pendingFileCallback;
+    private PermissionRequest pendingWebPermissionRequest;
     private volatile boolean isWatchingLiveStream = false;
     private BroadcastReceiver uploadCompletionReceiver;
     private static final int FILE_PICKER_REQUEST = 4101;
     private static final int NOTIFICATION_PERMISSION_REQUEST = 4102;
     private static final int MEDIA_PERMISSION_REQUEST = 4103;
+    private static final int WEB_PERMISSION_REQUEST = 4104;
 
     @SuppressLint({"SetJavaScriptEnabled", "JavascriptInterface"})
     @Override
@@ -98,6 +104,19 @@ public class MainActivity extends Activity {
             public boolean onConsoleMessage(ConsoleMessage message) {
                 Log.d("BanterLoreWeb", message.message() + " @" + message.sourceId() + ":" + message.lineNumber());
                 return true;
+            }
+
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                if (request == null) return;
+                runOnUiThread(() -> handleWebPermissionRequest(request));
+            }
+
+            @Override
+            public void onPermissionRequestCanceled(PermissionRequest request) {
+                if (pendingWebPermissionRequest == request) {
+                    pendingWebPermissionRequest = null;
+                }
             }
 
             @Override
@@ -202,13 +221,93 @@ public class MainActivity extends Activity {
     }
 
     private void requestNativePermissions() {
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, NOTIFICATION_PERMISSION_REQUEST);
+        List<String> needed = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS);
         }
         if (Build.VERSION.SDK_INT >= 23) {
-            boolean camera = checkSelfPermission("android.permission.CAMERA") != PackageManager.PERMISSION_GRANTED;
-            boolean microphone = checkSelfPermission("android.permission.RECORD_AUDIO") != PackageManager.PERMISSION_GRANTED;
-            if (camera || microphone) requestPermissions(new String[]{"android.permission.CAMERA", "android.permission.RECORD_AUDIO"}, MEDIA_PERMISSION_REQUEST);
+            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                needed.add(Manifest.permission.CAMERA);
+            }
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                needed.add(Manifest.permission.RECORD_AUDIO);
+            }
+        }
+        if (!needed.isEmpty()) {
+            requestPermissions(needed.toArray(new String[0]), MEDIA_PERMISSION_REQUEST);
+        }
+    }
+
+    private void handleWebPermissionRequest(final PermissionRequest request) {
+        String[] requestedResources = request.getResources();
+        if (requestedResources == null || requestedResources.length == 0) {
+            request.deny();
+            return;
+        }
+        List<String> missingAndroidPerms = new ArrayList<>();
+        for (String res : requestedResources) {
+            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)) {
+                if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                    if (!missingAndroidPerms.contains(Manifest.permission.CAMERA)) {
+                        missingAndroidPerms.add(Manifest.permission.CAMERA);
+                    }
+                }
+            } else if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {
+                if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    if (!missingAndroidPerms.contains(Manifest.permission.RECORD_AUDIO)) {
+                        missingAndroidPerms.add(Manifest.permission.RECORD_AUDIO);
+                    }
+                }
+            }
+        }
+        if (missingAndroidPerms.isEmpty()) {
+            try {
+                request.grant(requestedResources);
+            } catch (Exception e) {
+                Log.w("BanterLoreWeb", "Error granting web permission: " + e.getMessage());
+            }
+        } else {
+            if (pendingWebPermissionRequest != null) {
+                try {
+                    pendingWebPermissionRequest.deny();
+                } catch (Exception ignored) {}
+            }
+            pendingWebPermissionRequest = request;
+            if (Build.VERSION.SDK_INT >= 23) {
+                requestPermissions(missingAndroidPerms.toArray(new String[0]), WEB_PERMISSION_REQUEST);
+            }
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == WEB_PERMISSION_REQUEST && pendingWebPermissionRequest != null) {
+            PermissionRequest req = pendingWebPermissionRequest;
+            pendingWebPermissionRequest = null;
+            List<String> grantedResources = new ArrayList<>();
+            for (String res : req.getResources()) {
+                if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)) {
+                    if (Build.VERSION.SDK_INT < 23 || checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                        grantedResources.add(res);
+                    }
+                } else if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {
+                    if (Build.VERSION.SDK_INT < 23 || checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        grantedResources.add(res);
+                    }
+                } else {
+                    grantedResources.add(res);
+                }
+            }
+            try {
+                if (!grantedResources.isEmpty()) {
+                    req.grant(grantedResources.toArray(new String[0]));
+                } else {
+                    req.deny();
+                }
+            } catch (Exception e) {
+                Log.w("BanterLoreWeb", "Error resolving pending web permission: " + e.getMessage());
+            }
         }
     }
 
@@ -403,20 +502,25 @@ public class MainActivity extends Activity {
         SharedPreferences prefs = getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE);
         String dName = prefs.getString("display_name", "");
         String uName = prefs.getString("username", "");
-        if ((dName != null && !dName.isEmpty()) || (uName != null && !uName.isEmpty())) {
+        String phoneNum = prefs.getString("phone_number", "");
+        if ((dName != null && !dName.isEmpty()) || (uName != null && !uName.isEmpty()) || (phoneNum != null && !phoneNum.isEmpty())) {
             String safeDisplayName = JSONObject.quote(dName != null ? dName : "");
             String safeUsername = JSONObject.quote(uName != null ? uName : "");
+            String safePhone = JSONObject.quote(phoneNum != null ? phoneNum : "");
             String script = "(function() {" +
                     "  var dn = " + safeDisplayName + ";" +
                     "  var un = " + safeUsername + ";" +
+                    "  var ph = " + safePhone + ";" +
                     "  if (dn) window.__banterLoreOnboardedDisplayName = dn;" +
                     "  if (un) window.__banterLoreOnboardedUsername = un;" +
+                    "  if (ph) window.__banterLoreOnboardedPhone = ph;" +
                     "  try {" +
                     "    var localUser = localStorage.getItem('user');" +
                     "    if (localUser) {" +
                     "      var parsed = JSON.parse(localUser);" +
                     "      if (dn && (!parsed.display_name || parsed.display_name === 'user')) parsed.display_name = dn;" +
                     "      if (un && (!parsed.username || parsed.username === 'user')) parsed.username = un;" +
+                    "      if (ph && !parsed.phone_number) parsed.phone_number = ph;" +
                     "      localStorage.setItem('user', JSON.stringify(parsed));" +
                     "    }" +
                     "  } catch(e) {}" +
@@ -905,6 +1009,18 @@ public class MainActivity extends Activity {
         public String getOnboardedUsername() {
             SharedPreferences prefs = getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE);
             return prefs.getString("username", "");
+        }
+
+        @JavascriptInterface
+        public String getOnboardedPhoneNumber() {
+            SharedPreferences prefs = getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE);
+            return prefs.getString("phone_number", "");
+        }
+
+        @JavascriptInterface
+        public void setOnboardedPhoneNumber(String phone) {
+            SharedPreferences prefs = getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE);
+            prefs.edit().putString("phone_number", phone != null ? phone : "").apply();
         }
 
         @JavascriptInterface
