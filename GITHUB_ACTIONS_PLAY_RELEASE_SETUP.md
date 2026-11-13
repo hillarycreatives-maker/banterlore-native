@@ -12,7 +12,7 @@ Open:
 
 `Repository → Settings → Secrets and variables → Actions → New repository secret`
 
-Create these repository secrets:
+The worker prefers encrypted **Secrets**. For compatibility, it falls back to repository **Variables**, so the values can be stored in either section:
 
 ```text
 ANDROID_KEYSTORE_BASE64
@@ -23,6 +23,8 @@ PLAY_SERVICE_ACCOUNT_JSON
 ```
 
 Do not commit the JKS, passwords, or service-account JSON to Git. Do not place them in this file.
+
+Variables are not masked like Secrets and should not be used for long-term credential storage. Move these values to the **Secrets** tab when possible, and rotate any password that has been exposed in a screenshot or log.
 
 ## Create ANDROID_KEYSTORE_BASE64 on Windows
 
