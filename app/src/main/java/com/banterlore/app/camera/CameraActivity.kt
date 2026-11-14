@@ -75,7 +75,18 @@ class CameraActivity : ComponentActivity() {
         }
     }
 
+    override fun onPause() {
+        cameraEngine?.turnOffTorch()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        cameraEngine?.turnOffTorch()
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        cameraEngine?.turnOffTorch()
         cameraEngine?.release()
         super.onDestroy()
     }
@@ -93,6 +104,24 @@ fun CameraScreen(
     var isRecording by remember { mutableStateOf(false) }
     var isTorchOn by remember { mutableStateOf(false) }
     var engineRef by remember { mutableStateOf<CameraEngine?>(null) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE ||
+                event == androidx.lifecycle.Lifecycle.Event.ON_STOP ||
+                event == androidx.lifecycle.Lifecycle.Event.ON_DESTROY
+            ) {
+                isTorchOn = false
+                engineRef?.turnOffTorch { isTorchOn = false }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            isTorchOn = false
+            engineRef?.turnOffTorch()
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -206,6 +235,7 @@ fun CameraScreen(
             // Flip Camera Button
             IconButton(
                 onClick = {
+                    isTorchOn = false
                     engineRef?.flipCamera()
                     HapticsHelper.trigger(context, HapticsHelper.HapticType.LIGHT_TICK)
                 },

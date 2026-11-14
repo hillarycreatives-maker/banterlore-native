@@ -170,6 +170,20 @@ class CameraEngine(
         }
     }
 
+    fun turnOffTorch(onDone: () -> Unit = {}) {
+        isTorchOn = false
+        val ctrl = cameraControl
+        if (ctrl != null) {
+            try {
+                ctrl.enableTorch(false).addListener({
+                    onDone()
+                }, ContextCompat.getMainExecutor(context))
+                return
+            } catch (_: Exception) {}
+        }
+        onDone()
+    }
+
     fun isTorchActive(): Boolean = isTorchOn
 
     /**
@@ -217,6 +231,10 @@ class CameraEngine(
     fun isRecording(): Boolean = activeRecording != null
 
     fun release() {
+        isTorchOn = false
+        try {
+            cameraControl?.enableTorch(false)
+        } catch (_: Exception) {}
         activeRecording?.stop()
         activeRecording = null
         try {

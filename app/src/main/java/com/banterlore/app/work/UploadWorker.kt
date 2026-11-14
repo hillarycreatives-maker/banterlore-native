@@ -160,7 +160,7 @@ class UploadWorker(
         val resolvedProfileId = SupabaseClient.resolveProfileId(userId, authToken) ?: userId
         val specTagsArray = parseTagsArray(tagsJsonStr)
         val postPayload = JSONObject().apply {
-            put("user_id", resolvedProfileId)
+            put("user_id", userId)
             put("caption", if (caption.isNotEmpty()) caption else JSONObject.NULL)
             put("media_url", publicMediaUrl)
             if (!isVideo && uploadedUrls.size > 1) {
@@ -174,7 +174,7 @@ class UploadWorker(
 
         var inserted = SupabaseClient.insertRow("user_posts", postPayload, authToken)
         if (inserted == null && resolvedProfileId != userId) {
-            postPayload.put("user_id", userId)
+            postPayload.put("user_id", resolvedProfileId)
             inserted = SupabaseClient.insertRow("user_posts", postPayload, authToken)
         }
         if (inserted == null) {

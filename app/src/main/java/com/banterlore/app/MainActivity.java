@@ -660,6 +660,9 @@ public class MainActivity extends Activity {
         if (webView != null) {
             webView.evaluateJavascript("(function(){" +
                 "try {" +
+                "  if (typeof window.__banterLoreHandleHardwareBack === 'function') {" +
+                "    return window.__banterLoreHandleHardwareBack();" +
+                "  }" +
                 "  var cur = window.location.pathname;" +
                 "  if (cur !== '/' && cur !== '') {" +
                 "    var origin = window.__banterLorePreviousRoute || sessionStorage.getItem('banterlore_deep_link_origin');" +
@@ -668,26 +671,18 @@ public class MainActivity extends Activity {
                 "      sessionStorage.removeItem('banterlore_deep_link_origin');" +
                 "      window.history.pushState({}, '', origin);" +
                 "      window.dispatchEvent(new PopStateEvent('popstate'));" +
-                "      return true;" +
+                "      return 'handled';" +
                 "    }" +
-                "    if (window.history.length > 1) {" +
-                "      window.history.back();" +
-                "      return true;" +
-                "    } else {" +
-                "      window.history.pushState({}, '', '/');" +
-                "      window.dispatchEvent(new PopStateEvent('popstate'));" +
-                "      return true;" +
-                "    }" +
+                "    window.history.pushState({}, '', '/');" +
+                "    window.dispatchEvent(new PopStateEvent('popstate'));" +
+                "    return 'handled';" +
                 "  }" +
                 "} catch(e) {}" +
-                "return false;" +
+                "return 'exit';" +
             "})()", result -> {
-                if (!"true".equals(result)) {
-                    if (webView != null && webView.canGoBack()) {
-                        webView.goBack();
-                    } else {
-                        MainActivity.super.onBackPressed();
-                    }
+                String clean = result != null ? result.replace("\"", "") : "exit";
+                if ("exit".equals(clean)) {
+                    finish();
                 }
             });
         } else {
