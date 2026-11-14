@@ -372,7 +372,39 @@
 </head>
 
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="bl-boot-splash" style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#f0f2f5;color:#111b21;font-family:'Plus Jakarta Sans','Inter',system-ui,sans-serif;padding:24px;text-align:center;">
+        <img src="/app-icon.png" alt="BanterLore" style="width:68px;height:68px;border-radius:18px;box-shadow:0 8px 24px rgba(0,0,0,0.12);object-fit:cover;" onerror="this.style.display='none'" />
+        <div style="width:28px;height:28px;border:3px solid rgba(16,185,129,0.2);border-top-color:#10b981;border-radius:50%;animation:blSpin 0.8s linear infinite;"></div>
+        <div style="font-size:15px;font-weight:700;letter-spacing:0.02em;">BanterLore</div>
+        <div id="bl-boot-status" style="font-size:12px;color:#64748b;">Loading latest experience...</div>
+        <button id="bl-boot-retry" type="button" onclick="(function(){try{if('serviceWorker'in navigator){navigator.serviceWorker.getRegistrations().then(function(rs){rs.forEach(function(r){r.unregister();});}).catch(function(){});}if('caches'in window){caches.keys().then(function(ks){ks.forEach(function(k){caches.delete(k);});}).catch(function(){});}}catch(e){}location.reload();})()" style="display:none;margin-top:8px;padding:10px 20px;border:none;border-radius:9999px;background:#10b981;color:#fff;font-weight:700;font-size:13px;cursor:pointer;box-shadow:0 4px 12px rgba(16,185,129,0.3);">Reload App</button>
+      </div>
+      <style>@keyframes blSpin{to{transform:rotate(360deg);}}</style>
+    </div>
+    <script>
+      (function() {
+        // Guard against stale ServiceWorker / cached chunk white-screens
+        try {
+          if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.getRegistrations().then(function(regs) {
+              regs.forEach(function(reg) {
+                reg.update().catch(function(){});
+              });
+            }).catch(function(){});
+          }
+        } catch(e) {}
+        setTimeout(function() {
+          var splash = document.querySelector('#root .bl-boot-splash');
+          if (splash) {
+            var st = document.getElementById('bl-boot-status');
+            var btn = document.getElementById('bl-boot-retry');
+            if (st) st.textContent = 'Taking longer than expected. Tap below to refresh.';
+            if (btn) btn.style.display = 'inline-block';
+          }
+        }, 9000);
+      })();
+    </script>
     <script>
       // Block right-click globally on images & videos
       document.addEventListener('contextmenu', function(e) {

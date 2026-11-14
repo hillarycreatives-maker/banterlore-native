@@ -17,7 +17,7 @@ const SHELL_CACHE = "bl-shell-v2";
 const MAX_BYTES   = 500 * 1024 * 1024; // ~500 MB
 const MAX_ENTRIES = 800;               // hard cap fallback
 
-const MEDIA_HOST_RE = /\/(storage\/v1\/object\/public\/|)(media-uploads|story-covers|character-images|ai-generations|audio-uploads|avatars|covers)\//;
+const MEDIA_HOST_RE = /\/(storage\/v1\/object\/public\/|)(media-uploads|story-covers|story-media|character-images|ai-generations|audio-uploads|voice-notes|chat-media|avatars|covers)\//;
 
 self.addEventListener("install", (e) => {
   self.skipWaiting();
@@ -58,6 +58,33 @@ async function trimCache(cacheName) {
 
 async function cacheFirstMedia(request) {
   const cache = await caches.open(MEDIA_CACHE);
+  const rangeHeader = request.headers.get("range");
+  if (rangeHeader) {
+    const cachedFull = await cache.match(request.url);
+    const fullLen = parseInt(cachedFull?.headers?.get("content-length") || "0", 10);
+    if (cachedFull && cachedFull.status === 200 && fullLen <= 20 * 1024 * 1024) {
+      try {
+        const buf = await cachedFull.arrayBuffer();
+        const total = buf.byteLength;
+        const m = /bytes=(\d+)-(\d*)/.exec(rangeHeader);
+        if (m && total > 0) {
+          const start = Math.min(parseInt(m[1], 10) || 0, Math.max(0, total - 1));
+          const requestedEnd = m[2] ? parseInt(m[2], 10) : total - 1;
+          const end = Math.min(requestedEnd, total - 1);
+          if (end >= start) {
+            const slice = buf.slice(start, end + 1);
+            const headers = new Headers(cachedFull.headers);
+            headers.set("Content-Range", `bytes ${start}-${end}/${total}`);
+            headers.set("Content-Length", String(slice.byteLength));
+            headers.set("Accept-Ranges", "bytes");
+            return new Response(slice, { status: 206, statusText: "Partial Content", headers });
+          }
+        }
+      } catch {}
+    }
+    return fetch(request);
+  }
+
   const hit = await cache.match(request);
   if (hit) return hit;
   try {
@@ -91,12 +118,13 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(req.url);
 
-  // Skip cross-origin AI/3rd-party (OneSignal, Suno, fonts CDNs, etc.) — let them go to network.
-  // Cache same-origin navigation + Supabase & Cloudflare R2 storage media (avatars, covers, post media).
+  // Cache same-origin navigation + Supabase, R2, and static emoji/GIF CDN media.
   const isCdn =
     url.hostname === "assets.buzzbee.company" ||
     url.hostname.includes("r2.dev") ||
-    url.hostname.endsWith(".supabase.co");
+    url.hostname.endsWith(".supabase.co") ||
+    url.hostname === "fonts.gstatic.com" ||
+    url.hostname.endsWith(".giphy.com");
 
   const isMedia =
     MEDIA_HOST_RE.test(url.pathname) ||
@@ -104,7 +132,8 @@ self.addEventListener("fetch", (event) => {
       url.pathname.includes("/media-uploads/") ||
       url.pathname.includes("/avatars/") ||
       url.pathname.includes("/covers/") ||
-      /\.(jpg|jpeg|png|webp|avif|mp4|webm|m4a|mp3|ogg)$/i.test(url.pathname)
+      url.pathname.includes("/notoemoji/") ||
+      /\.(jpg|jpeg|png|webp|avif|gif|mp4|webm|m4a|mp3|ogg|aac|m3u8|ts)$/i.test(url.pathname)
     ));
 
   if (req.mode === "navigate") {

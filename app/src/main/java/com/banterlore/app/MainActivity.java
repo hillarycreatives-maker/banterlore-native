@@ -14,6 +14,7 @@ import android.net.Uri;
 import android.widget.Toast;
 import android.os.Bundle;
 import android.os.Build;
+import android.provider.MediaStore;
 import android.util.Log;
 import android.view.View;
 import android.webkit.CookieManager;
@@ -33,6 +34,7 @@ import androidx.activity.result.PickVisualMediaRequest;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.content.FileProvider;
 import androidx.webkit.ServiceWorkerClientCompat;
 import androidx.webkit.ServiceWorkerControllerCompat;
 import androidx.webkit.WebViewAssetLoader;
@@ -56,6 +58,7 @@ import com.banterlore.app.utils.HapticsHelper;
 import com.banterlore.app.utils.InstallReferrerHelper;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -78,6 +81,7 @@ public class MainActivity extends Activity {
     private String pendingAuthCallback;
     private String pendingNotificationRoute;
     private ValueCallback<Uri[]> pendingFileCallback;
+    private Uri pendingCaptureUri;
     private PermissionRequest pendingWebPermissionRequest;
     private volatile boolean isWatchingLiveStream = false;
     private BroadcastReceiver uploadCompletionReceiver;
@@ -171,8 +175,10 @@ public class MainActivity extends Activity {
         settings.setSupportZoom(false);
         settings.setUseWideViewPort(false);
         settings.setLoadWithOverviewMode(false);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         settings.setUserAgentString(settings.getUserAgentString() + " BanterLoreAndroid/1.0");
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
 
         if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.FORCE_DARK)) {
             androidx.webkit.WebSettingsCompat.setForceDark(settings, androidx.webkit.WebSettingsCompat.FORCE_DARK_OFF);
@@ -568,9 +574,24 @@ public class MainActivity extends Activity {
         webView.evaluateJavascript(js, null);
     }
 
+    @Nullable
+    private Uri createTempCaptureUri(String prefix, String extension) {
+        try {
+            File dir = new File(getCacheDir(), "camera");
+            if (!dir.exists()) dir.mkdirs();
+            File tempFile = File.createTempFile(prefix + System.currentTimeMillis() + "_", extension, dir);
+            return FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", tempFile);
+        } catch (Exception e) {
+            Log.w("BanterLoreCapture", "Could not create temp capture URI: " + e.getMessage());
+            return null;
+        }
+    }
+
     private Intent buildCompliantFilePickerIntent(@Nullable WebChromeClient.FileChooserParams params) {
+        pendingCaptureUri = null;
         String[] acceptTypes = params != null ? params.getAcceptTypes() : null;
         boolean allowMultiple = params != null && params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE;
+        boolean captureEnabled = params != null && params.isCaptureEnabled();
 
         boolean hasImage = false;
         boolean hasVideo = false;
@@ -593,6 +614,34 @@ public class MainActivity extends Activity {
                     }
                 }
             }
+        }
+
+        if (captureEnabled && hasVideo && !hasImage) {
+            Intent videoIntent = new Intent(MediaStore.ACTION_VIDEO_CAPTURE);
+            Uri captureUri = createTempCaptureUri("chat_vid_", ".mp4");
+            if (captureUri != null) {
+                pendingCaptureUri = captureUri;
+                videoIntent.putExtra(MediaStore.EXTRA_OUTPUT, captureUri);
+                videoIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            }
+            if (videoIntent.resolveActivity(getPackageManager()) != null) {
+                return videoIntent;
+            }
+            pendingCaptureUri = null;
+        }
+
+        if (captureEnabled && hasImage && !hasVideo) {
+            Intent imageIntent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            Uri captureUri = createTempCaptureUri("chat_img_", ".jpg");
+            if (captureUri != null) {
+                pendingCaptureUri = captureUri;
+                imageIntent.putExtra(MediaStore.EXTRA_OUTPUT, captureUri);
+                imageIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            }
+            if (imageIntent.resolveActivity(getPackageManager()) != null) {
+                return imageIntent;
+            }
+            pendingCaptureUri = null;
         }
 
         if ((hasImage || hasVideo) && !hasNonVisualType
@@ -625,25 +674,31 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != FILE_PICKER_REQUEST || pendingFileCallback == null) return;
         Uri[] results = null;
-        if (resultCode == RESULT_OK && data != null) {
-            ClipData clipData = data.getClipData();
-            if (clipData != null && clipData.getItemCount() > 0) {
-                List<Uri> uris = new ArrayList<>();
-                for (int i = 0; i < clipData.getItemCount(); i++) {
-                    Uri u = clipData.getItemAt(i).getUri();
-                    if (u != null) uris.add(u);
+        if (resultCode == RESULT_OK) {
+            if (data != null) {
+                ClipData clipData = data.getClipData();
+                if (clipData != null && clipData.getItemCount() > 0) {
+                    List<Uri> uris = new ArrayList<>();
+                    for (int i = 0; i < clipData.getItemCount(); i++) {
+                        Uri u = clipData.getItemAt(i).getUri();
+                        if (u != null) uris.add(u);
+                    }
+                    if (!uris.isEmpty()) {
+                        results = uris.toArray(new Uri[0]);
+                    }
                 }
-                if (!uris.isEmpty()) {
-                    results = uris.toArray(new Uri[0]);
+                if (results == null) {
+                    results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+                }
+                if (results == null && data.getData() != null) {
+                    results = new Uri[]{data.getData()};
                 }
             }
-            if (results == null) {
-                results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
-            }
-            if (results == null && data.getData() != null) {
-                results = new Uri[]{data.getData()};
+            if (results == null && pendingCaptureUri != null) {
+                results = new Uri[]{pendingCaptureUri};
             }
         }
+        pendingCaptureUri = null;
         pendingFileCallback.onReceiveValue(results);
         pendingFileCallback = null;
     }
@@ -922,7 +977,7 @@ public class MainActivity extends Activity {
             if ("OPTIONS".equalsIgnoreCase(request.getMethod())) {
                 Map<String, String> headers = new HashMap<>();
                 headers.put("Access-Control-Allow-Origin", "*");
-                headers.put("Access-Control-Allow-Methods", "GET, POST, OPTIONS, HEAD");
+                headers.put("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS, HEAD");
                 headers.put("Access-Control-Allow-Headers", "*");
                 return new WebResourceResponse("text/plain", "UTF-8", 200, "OK", headers, new ByteArrayInputStream(new byte[0]));
             }
@@ -938,7 +993,7 @@ public class MainActivity extends Activity {
                     Map<String, String> headers = new HashMap<>();
                     headers.put("Content-Type", "application/json");
                     headers.put("Access-Control-Allow-Origin", "*");
-                    headers.put("Access-Control-Allow-Methods", "GET, POST, OPTIONS, HEAD");
+                    headers.put("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS, HEAD");
                     headers.put("Access-Control-Allow-Headers", "*");
                     return new WebResourceResponse("application/json", "UTF-8", 200, "OK", headers,
                             new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));
@@ -957,7 +1012,7 @@ public class MainActivity extends Activity {
                     Map<String, String> headers = new HashMap<>();
                     headers.put("Content-Type", "application/json");
                     headers.put("Access-Control-Allow-Origin", "*");
-                    headers.put("Access-Control-Allow-Methods", "GET, POST, OPTIONS, HEAD");
+                    headers.put("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS, HEAD");
                     headers.put("Access-Control-Allow-Headers", "*");
                     return new WebResourceResponse("application/json", "UTF-8", 200, "OK", headers,
                             new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));
@@ -968,7 +1023,7 @@ public class MainActivity extends Activity {
                     Map<String, String> headers = new HashMap<>();
                     headers.put("Content-Type", "application/json");
                     headers.put("Access-Control-Allow-Origin", "*");
-                    headers.put("Access-Control-Allow-Methods", "GET, POST, OPTIONS, HEAD");
+                    headers.put("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS, HEAD");
                     headers.put("Access-Control-Allow-Headers", "*");
                     return new WebResourceResponse("application/json", "UTF-8", 200, "OK", headers,
                             new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));
@@ -984,7 +1039,7 @@ public class MainActivity extends Activity {
                     headers = new HashMap<>(headers);
                 }
                 headers.put("Access-Control-Allow-Origin", "*");
-                headers.put("Access-Control-Allow-Methods", "GET, POST, OPTIONS, HEAD");
+                headers.put("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS, HEAD");
                 headers.put("Access-Control-Allow-Headers", "*");
                 response.setResponseHeaders(headers);
             }
@@ -1556,9 +1611,9 @@ public class MainActivity extends Activity {
 
             Map<String, String> headers = new HashMap<>();
             headers.put("Access-Control-Allow-Origin", "*");
-            headers.put("Access-Control-Allow-Methods", "GET, POST, OPTIONS, HEAD");
+            headers.put("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS, HEAD");
             headers.put("Access-Control-Allow-Headers", "*");
-            headers.put("Cache-Control", "no-cache");
+            headers.put("Cache-Control", "no-store, no-cache, must-revalidate");
 
             try {
                 InputStream stream = context.getAssets().open(assetPath);
@@ -1596,13 +1651,19 @@ public class MainActivity extends Activity {
             if (lower.endsWith(".svg")) return "image/svg+xml";
             if (lower.endsWith(".png")) return "image/png";
             if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+            if (lower.endsWith(".gif")) return "image/gif";
             if (lower.endsWith(".webp")) return "image/webp";
+            if (lower.endsWith(".avif")) return "image/avif";
             if (lower.endsWith(".woff")) return "font/woff";
             if (lower.endsWith(".woff2")) return "font/woff2";
             if (lower.endsWith(".ttf")) return "font/ttf";
             if (lower.endsWith(".otf")) return "font/otf";
             if (lower.endsWith(".mp4")) return "video/mp4";
+            if (lower.endsWith(".webm")) return "video/webm";
             if (lower.endsWith(".mp3")) return "audio/mpeg";
+            if (lower.endsWith(".m4a")) return "audio/mp4";
+            if (lower.endsWith(".ogg")) return "audio/ogg";
+            if (lower.endsWith(".wav")) return "audio/wav";
             return "application/octet-stream";
         }
     }
