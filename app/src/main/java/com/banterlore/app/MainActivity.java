@@ -98,6 +98,19 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (savedInstanceState != null) {
+            String savedUri = savedInstanceState.getString("pending_capture_uri");
+            if (savedUri != null && !savedUri.isEmpty()) {
+                pendingCaptureUri = Uri.parse(savedUri);
+            }
+        }
+        if (pendingCaptureUri == null) {
+            String persistedUri = getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
+                    .getString("pending_capture_uri", null);
+            if (persistedUri != null && !persistedUri.isEmpty()) {
+                pendingCaptureUri = Uri.parse(persistedUri);
+            }
+        }
         getWindow().setStatusBarColor(Color.parseColor("#f0f2f5"));
         getWindow().setNavigationBarColor(Color.parseColor("#f0f2f5"));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -154,7 +167,16 @@ public class MainActivity extends Activity {
                 try {
                     Intent picker = buildCompliantFilePickerIntent(params);
                     startActivityForResult(picker, FILE_PICKER_REQUEST);
+                } catch (SecurityException secErr) {
+                    persistPendingCaptureUri(null);
+                    pendingFileCallback = null;
+                    if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(new String[]{Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO}, MEDIA_PERMISSION_REQUEST);
+                        Toast.makeText(MainActivity.this, "Please allow Camera permission and try again.", Toast.LENGTH_SHORT).show();
+                    }
+                    callback.onReceiveValue(null);
                 } catch (Exception error) {
+                    persistPendingCaptureUri(null);
                     pendingFileCallback = null;
                     callback.onReceiveValue(null);
                 }
@@ -589,8 +611,30 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void persistPendingCaptureUri(@Nullable Uri uri) {
+        pendingCaptureUri = uri;
+        try {
+            SharedPreferences.Editor ed = getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE).edit();
+            if (uri != null) {
+                ed.putString("pending_capture_uri", uri.toString());
+            } else {
+                ed.remove("pending_capture_uri");
+            }
+            ed.apply();
+        } catch (Exception ignored) {}
+    }
+
+    private boolean isNonEmptyUri(@Nullable Uri uri) {
+        if (uri == null) return false;
+        try (android.content.res.AssetFileDescriptor afd = getContentResolver().openAssetFileDescriptor(uri, "r")) {
+            return afd != null && afd.getLength() > 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private Intent buildCompliantFilePickerIntent(@Nullable WebChromeClient.FileChooserParams params) {
-        pendingCaptureUri = null;
+        persistPendingCaptureUri(null);
         String[] acceptTypes = params != null ? params.getAcceptTypes() : null;
         boolean allowMultiple = params != null && params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE;
         boolean captureEnabled = params != null && params.isCaptureEnabled();
@@ -622,28 +666,30 @@ public class MainActivity extends Activity {
             Intent videoIntent = new Intent(MediaStore.ACTION_VIDEO_CAPTURE);
             Uri captureUri = createTempCaptureUri("chat_vid_", ".mp4");
             if (captureUri != null) {
-                pendingCaptureUri = captureUri;
+                persistPendingCaptureUri(captureUri);
                 videoIntent.putExtra(MediaStore.EXTRA_OUTPUT, captureUri);
+                videoIntent.setClipData(ClipData.newRawUri("", captureUri));
                 videoIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
             }
             if (videoIntent.resolveActivity(getPackageManager()) != null) {
                 return videoIntent;
             }
-            pendingCaptureUri = null;
+            persistPendingCaptureUri(null);
         }
 
         if (captureEnabled && hasImage && !hasVideo) {
             Intent imageIntent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
             Uri captureUri = createTempCaptureUri("chat_img_", ".jpg");
             if (captureUri != null) {
-                pendingCaptureUri = captureUri;
+                persistPendingCaptureUri(captureUri);
                 imageIntent.putExtra(MediaStore.EXTRA_OUTPUT, captureUri);
+                imageIntent.setClipData(ClipData.newRawUri("", captureUri));
                 imageIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
             }
             if (imageIntent.resolveActivity(getPackageManager()) != null) {
                 return imageIntent;
             }
-            pendingCaptureUri = null;
+            persistPendingCaptureUri(null);
         }
 
         if ((hasImage || hasVideo) && !hasNonVisualType
@@ -672,9 +718,25 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onSaveInstanceState(@NonNull Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (pendingCaptureUri != null) {
+            outState.putString("pending_capture_uri", pendingCaptureUri.toString());
+        }
+    }
+
+    @Override
     protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != FILE_PICKER_REQUEST || pendingFileCallback == null) return;
+        Uri captureFallback = pendingCaptureUri;
+        if (captureFallback == null) {
+            String persistedUri = getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
+                    .getString("pending_capture_uri", null);
+            if (persistedUri != null && !persistedUri.isEmpty()) {
+                captureFallback = Uri.parse(persistedUri);
+            }
+        }
         Uri[] results = null;
         if (resultCode == RESULT_OK) {
             if (data != null) {
@@ -696,11 +758,11 @@ public class MainActivity extends Activity {
                     results = new Uri[]{data.getData()};
                 }
             }
-            if (results == null && pendingCaptureUri != null) {
-                results = new Uri[]{pendingCaptureUri};
+            if (results == null && isNonEmptyUri(captureFallback)) {
+                results = new Uri[]{captureFallback};
             }
         }
-        pendingCaptureUri = null;
+        persistPendingCaptureUri(null);
         pendingFileCallback.onReceiveValue(results);
         pendingFileCallback = null;
     }

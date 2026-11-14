@@ -705,9 +705,37 @@ export function BanterShareSheet(props) {
             } catch {}
           } else {
             console.warn("[BanterShareSheet] Background share DB warning:", error.message || error);
+            setBanteredIds((prev) => {
+              const next = new Set(prev);
+              next.delete(task.receiverId);
+              return next;
+            });
+            const errMsg = (error && error.message) || "Failed to send Banter";
+            pushNotification({
+              variant: "error",
+              title: "Could not share with " + (task.targetName || "user"),
+              subtitle: errMsg
+            });
+            try {
+              toast && toast({ title: "Banter share failed", description: errMsg, variant: "destructive" });
+            } catch {}
           }
         } catch (err) {
           console.warn("[BanterShareSheet] Background share error:", err);
+          setBanteredIds((prev) => {
+            const next = new Set(prev);
+            next.delete(task.receiverId);
+            return next;
+          });
+          const errMsg = (err && err.message) || "Network or database error";
+          pushNotification({
+            variant: "error",
+            title: "Could not share with " + (task.targetName || "user"),
+            subtitle: errMsg
+          });
+          try {
+            toast && toast({ title: "Banter share failed", description: errMsg, variant: "destructive" });
+          } catch {}
         } finally {
           setInFlightCount((c) => {
             const next = Math.max(0, c - 1);
@@ -725,7 +753,7 @@ export function BanterShareSheet(props) {
     } finally {
       workerActiveRef.current = false;
     }
-  }, [sb, user]);
+  }, [sb, user, toast, pushNotification]);
 
   // Handle tapping "Banter" next to a user's name
   const handleBanterTap = React.useCallback((targetUser) => {
@@ -817,6 +845,7 @@ export function BanterShareSheet(props) {
     queueRef.current.push({
       senderId: user.id,
       receiverId: targetUser.user_id,
+      targetName: targetName,
       message: messageBody.trim()
     });
 
@@ -993,7 +1022,9 @@ export function BanterShareSheet(props) {
             {
               key: n.id,
               className:
-                n.variant === "cooldown"
+                n.variant === "error"
+                  ? "flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl bg-red-500/15 dark:bg-red-500/20 border border-red-500/40 text-red-700 dark:text-red-200 shadow-sm animate-in fade-in slide-in-from-top-2 duration-200"
+                  : n.variant === "cooldown"
                   ? "flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl bg-amber-500/15 dark:bg-amber-500/20 border border-amber-500/40 text-amber-800 dark:text-amber-200 shadow-sm animate-in fade-in slide-in-from-top-2 duration-200"
                   : "flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-emerald-500/15 dark:bg-emerald-500/20 border border-emerald-500/40 text-emerald-800 dark:text-emerald-200 shadow-sm animate-in fade-in slide-in-from-top-2 duration-200",
               style: { opacity: idx === 0 ? 1 : 0.85 }

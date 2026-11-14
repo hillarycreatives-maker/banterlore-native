@@ -12,6 +12,8 @@ const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = fal
   const [systemStopped, setSystemStopped] = t.useState(() => {
     try { return localStorage.getItem("banterlore_invites_system_stopped") === "true"; } catch (_) { return false; }
   });
+  const [legalNameInput, setLegalNameInput] = t.useState("");
+  const [payCountry, setPayCountry] = t.useState("GLOBAL");
   t.useEffect(() => {
     const handleStop = (ev) => {
       setSystemStopped(Boolean(ev?.detail?.stopped ?? (localStorage.getItem("banterlore_invites_system_stopped") === "true")));
@@ -34,8 +36,6 @@ const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = fal
       const cached = localStorage.getItem(`banterlore_invite_status_${userId}`);
       if (cached) setStatus(JSON.parse(cached));
     } catch (_) {}
-    const [legalNameInput, setLegalNameInput] = t.useState("");
-    const [payCountry, setPayCountry] = t.useState("GLOBAL");
     const fetchStatus = async () => {
       try {
         let { data, error } = await j.rpc("get_invite_status", { p_user_id: userId });
@@ -60,7 +60,7 @@ const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = fal
       } catch (_) {}
     };
     fetchStatus();
-    const ch = j.channel(`inv_${filename.replace(/[^a-z0-9]/gi,"")}_${userId}`).on("postgres_changes",{event:"*",schema:"public",table:"invites",filter:`inviter_id=eq.${userId}`},()=>fetchStatus()).subscribe();
+    const ch = j.channel(`inv_userprofile_${userId}`).on("postgres_changes",{event:"*",schema:"public",table:"invites",filter:`inviter_id=eq.${userId}`},()=>fetchStatus()).subscribe();
     return () => { try { j.removeChannel(ch); } catch (_) {} };
   }, [userId, isVerified]);
   if (systemStopped) return null;
