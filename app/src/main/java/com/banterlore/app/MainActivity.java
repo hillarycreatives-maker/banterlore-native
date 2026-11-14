@@ -194,7 +194,9 @@ public class MainActivity extends Activity {
                 if (webView == null || intent == null) return;
                 try {
                     JSONObject detail = new JSONObject();
-                    detail.put("id", intent.getStringExtra("upload_id"));
+                    String uId = intent.getStringExtra("upload_id");
+                    detail.put("id", uId);
+                    detail.put("uploadId", uId);
                     detail.put("channel", intent.getStringExtra("channel"));
                     detail.put("mediaType", intent.getStringExtra("media_type"));
                     detail.put("title", intent.getStringExtra("title"));
@@ -233,11 +235,13 @@ public class MainActivity extends Activity {
                 JSONObject item = arr.optJSONObject(i);
                 if (item == null) continue;
                 String postJson = item.optString("postJson", "{}");
+                String uId = item.optString("uploadId", "");
                 String safeJson = JSONObject.quote(postJson);
+                String safeUploadId = JSONObject.quote(uId);
                 webView.evaluateJavascript(
-                        "(function(){try{var p=JSON.parse(" + safeJson + ");" +
-                                "window.dispatchEvent(new CustomEvent('banterlore:post-uploaded',{detail:{post:p}}));" +
-                                "window.dispatchEvent(new CustomEvent('banterlore-post-created',{detail:{post:p}}));" +
+                        "(function(){try{var p=JSON.parse(" + safeJson + "),u=" + safeUploadId + ";" +
+                                "window.dispatchEvent(new CustomEvent('banterlore:post-uploaded',{detail:{post:p,uploadId:u}}));" +
+                                "window.dispatchEvent(new CustomEvent('banterlore-post-created',{detail:{post:p,uploadId:u}}));" +
                                 "}catch(e){}})()",
                         null
                 );
@@ -572,8 +576,8 @@ public class MainActivity extends Activity {
                     "    var localUser = localStorage.getItem('user');" +
                     "    if (localUser) {" +
                     "      var parsed = JSON.parse(localUser);" +
-                    "      if (dn && (!parsed.display_name || parsed.display_name === 'user')) parsed.display_name = dn;" +
-                    "      if (un && (!parsed.username || parsed.username === 'user')) parsed.username = un;" +
+                    "      if (dn && (!parsed.display_name || String(parsed.display_name).toLowerCase() === 'user')) parsed.display_name = dn;" +
+                    "      if (un && (!parsed.username || String(parsed.username).toLowerCase() === 'user')) parsed.username = un;" +
                     "      if (ph && !parsed.phone_number) parsed.phone_number = ph;" +
                     "      localStorage.setItem('user', JSON.stringify(parsed));" +
                     "    }" +
@@ -878,6 +882,7 @@ public class MainActivity extends Activity {
             }
             activity.deliverPendingAuthCallback();
             activity.syncOnboardedNameWithWebClient(view);
+            view.postDelayed(activity::deliverCompletedWorkUploads, 600);
             if (activity.pendingNotificationRoute != null) {
                 final String routeToDeliver = activity.pendingNotificationRoute;
                 view.postDelayed(() -> {

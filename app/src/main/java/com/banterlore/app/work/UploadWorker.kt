@@ -59,57 +59,78 @@ class UploadWorker(
             return Result.failure()
         }
 
-        val mediaPath = inputData.getString(KEY_MEDIA_PATH) ?: ""
+        val singleMediaPath = inputData.getString(KEY_MEDIA_PATH) ?: ""
+        val rawPaths = inputData.getStringArray(KEY_MEDIA_PATHS)
+        val mediaPaths = (if (rawPaths != null && rawPaths.isNotEmpty()) rawPaths.toList() else listOf(singleMediaPath))
+            .filter { it.isNotBlank() && File(it).let { f -> f.exists() && f.length() > 0L } }
         val thumbPath = inputData.getString(KEY_THUMB_PATH) ?: ""
         val mediaType = inputData.getString(KEY_MEDIA_TYPE) ?: "video"
         val caption = inputData.getString(KEY_CAPTION)?.trim() ?: ""
         val tagsJsonStr = inputData.getString(KEY_TAGS_JSON) ?: "[]"
         val soundId = inputData.getString(KEY_SOUND_ID)?.trim() ?: ""
 
-        val mediaFile = File(mediaPath)
-        if (!mediaFile.exists() || mediaFile.length() == 0L) {
-            Log.e(TAG, "Staged media file missing: $mediaPath")
+        if (mediaPaths.isEmpty()) {
+            Log.e(TAG, "Staged media file missing: $singleMediaPath")
             return Result.failure()
         }
 
         val isVideo = mediaType.equals("video", ignoreCase = true)
         val ts = System.currentTimeMillis()
-        var fileToUpload = mediaFile
-        var compressedTempFile: File? = null
-
-        val mime: String
-        val remotePath: String
-        if (isVideo) {
-            mime = "video/mp4"
-            remotePath = "user-posts/$userId/$ts.mp4"
-        } else {
-            // Ensure photo is compact WebP even if handed directly from native path
-            if (!mediaFile.name.endsWith(".webp", ignoreCase = true)) {
-                compressedTempFile = MediaPreparationHelper.prepareImageFileForUpload(applicationContext, mediaFile, 1440)
-                if (compressedTempFile != null) {
-                    fileToUpload = compressedTempFile
-                }
-            }
-            mime = "image/webp"
-            remotePath = "user-posts/$userId/$ts.webp"
-        }
+        val uploadedUrls = mutableListOf<String>()
 
         broadcastProgress(uploadId, "profile", mediaType, caption, 5, "uploading")
-        val publicMediaUrl = SupabaseClient.uploadFileToBucket(
-            bucket = "media-uploads",
-            path = remotePath,
-            file = fileToUpload,
-            mimeType = mime,
-            authTokenOverride = authToken,
-            onProgress = { pct ->
-                val scaled = 5 + ((pct * 80) / 100)
-                broadcastProgress(uploadId, "profile", mediaType, caption, scaled, "uploading")
+        if (isVideo) {
+            val mediaFile = File(mediaPaths.first())
+            val remotePath = "user-posts/$userId/$ts.mp4"
+            val publicMediaUrl = SupabaseClient.uploadFileToBucket(
+                bucket = "media-uploads",
+                path = remotePath,
+                file = mediaFile,
+                mimeType = "video/mp4",
+                authTokenOverride = authToken,
+                onProgress = { pct ->
+                    val scaled = 5 + ((pct * 80) / 100)
+                    broadcastProgress(uploadId, "profile", mediaType, caption, scaled, "uploading")
+                }
+            )
+            if (!publicMediaUrl.isNullOrBlank()) {
+                uploadedUrls.add(publicMediaUrl)
             }
-        )
+        } else {
+            val totalFiles = mediaPaths.size.coerceAtLeast(1)
+            for ((idx, path) in mediaPaths.withIndex()) {
+                val mediaFile = File(path)
+                var fileToUpload = mediaFile
+                var compressedTempFile: File? = null
+                if (!mediaFile.name.endsWith(".webp", ignoreCase = true)) {
+                    compressedTempFile = MediaPreparationHelper.prepareImageFileForUpload(applicationContext, mediaFile, 1440)
+                    if (compressedTempFile != null) {
+                        fileToUpload = compressedTempFile
+                    }
+                }
+                val basePct = 5 + ((idx * 80) / totalFiles)
+                val spanPct = (80 / totalFiles).coerceAtLeast(5)
+                val remotePath = "user-posts/$userId/${ts}_$idx.webp"
+                val url = SupabaseClient.uploadFileToBucket(
+                    bucket = "media-uploads",
+                    path = remotePath,
+                    file = fileToUpload,
+                    mimeType = "image/webp",
+                    authTokenOverride = authToken,
+                    onProgress = { pct ->
+                        val scaled = (basePct + ((pct * spanPct) / 100)).coerceIn(5, 86)
+                        broadcastProgress(uploadId, "profile", mediaType, caption, scaled, "uploading")
+                    }
+                )
+                compressedTempFile?.delete()
+                if (!url.isNullOrBlank()) {
+                    uploadedUrls.add(url)
+                }
+            }
+        }
 
-        compressedTempFile?.delete()
-
-        if (publicMediaUrl.isNullOrBlank()) {
+        val publicMediaUrl = uploadedUrls.firstOrNull()
+        if (publicMediaUrl.isNullOrBlank() || (!isVideo && uploadedUrls.size < mediaPaths.size)) {
             return if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
                 broadcastProgress(uploadId, "profile", mediaType, caption, 10, "uploading")
                 Result.retry()
@@ -136,18 +157,26 @@ class UploadWorker(
         }
 
         broadcastProgress(uploadId, "profile", mediaType, caption, 94, "processing")
+        val resolvedProfileId = SupabaseClient.resolveProfileId(userId, authToken) ?: userId
         val specTagsArray = parseTagsArray(tagsJsonStr)
         val postPayload = JSONObject().apply {
-            put("user_id", userId)
+            put("user_id", resolvedProfileId)
             put("caption", if (caption.isNotEmpty()) caption else JSONObject.NULL)
             put("media_url", publicMediaUrl)
+            if (!isVideo && uploadedUrls.size > 1) {
+                put("media_urls", JSONArray(uploadedUrls))
+            }
             put("thumbnail_url", publicThumbUrl ?: JSONObject.NULL)
             put("post_type", if (isVideo) "video" else "photo")
             put("sound_id", if (soundId.isNotEmpty()) soundId else JSONObject.NULL)
             put("specialization_tags", specTagsArray)
         }
 
-        val inserted = SupabaseClient.insertRow("user_posts", postPayload, authToken)
+        var inserted = SupabaseClient.insertRow("user_posts", postPayload, authToken)
+        if (inserted == null && resolvedProfileId != userId) {
+            postPayload.put("user_id", userId)
+            inserted = SupabaseClient.insertRow("user_posts", postPayload, authToken)
+        }
         if (inserted == null) {
             return if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
                 Result.retry()
@@ -163,7 +192,7 @@ class UploadWorker(
         }
 
         // Clean up staged files only after DB insert succeeds
-        cleanupStagedFile(mediaPath)
+        mediaPaths.forEach { cleanupStagedFile(it) }
         if (thumbPath.isNotBlank()) cleanupStagedFile(thumbPath)
 
         val postId = inserted.optString("id", "")

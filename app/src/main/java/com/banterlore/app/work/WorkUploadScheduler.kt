@@ -81,8 +81,26 @@ object WorkUploadScheduler {
         soundId: String?
     ): String {
         return try {
-            val mediaFile = getStagedUploadFile(context, mediaFileKey)
-            if (!mediaFile.exists() || mediaFile.length() == 0L) {
+            val mediaPaths = ArrayList<String>()
+            val trimmedKey = mediaFileKey.trim()
+            if (trimmedKey.startsWith("[")) {
+                val keyArr = org.json.JSONArray(trimmedKey)
+                for (i in 0 until keyArr.length()) {
+                    val k = keyArr.optString(i, "")
+                    if (k.isNotBlank()) {
+                        val f = getStagedUploadFile(context, k)
+                        if (f.exists() && f.length() > 0L) {
+                            mediaPaths.add(f.absolutePath)
+                        }
+                    }
+                }
+            } else {
+                val mediaFile = getStagedUploadFile(context, mediaFileKey)
+                if (mediaFile.exists() && mediaFile.length() > 0L) {
+                    mediaPaths.add(mediaFile.absolutePath)
+                }
+            }
+            if (mediaPaths.isEmpty()) {
                 return "err:staged media file missing"
             }
             val thumbPath = if (!thumbFileKey.isNullOrBlank()) {
@@ -97,7 +115,8 @@ object WorkUploadScheduler {
                 .putString(UploadWorker.KEY_UPLOAD_ID, uploadId)
                 .putString(UploadWorker.KEY_USER_ID, userId)
                 .putString(UploadWorker.KEY_ACCESS_TOKEN, accessToken ?: "")
-                .putString(UploadWorker.KEY_MEDIA_PATH, mediaFile.absolutePath)
+                .putString(UploadWorker.KEY_MEDIA_PATH, mediaPaths.first())
+                .putStringArray(UploadWorker.KEY_MEDIA_PATHS, mediaPaths.toTypedArray())
                 .putString(UploadWorker.KEY_THUMB_PATH, thumbPath)
                 .putString(UploadWorker.KEY_MEDIA_TYPE, mediaType)
                 .putString(UploadWorker.KEY_CAPTION, caption)
