@@ -80,10 +80,10 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
                 route = "/post/" + postId;
             } else if (!TextUtils.isEmpty(songId)) {
                 route = "/song/" + songId;
-            } else if (!TextUtils.isEmpty(chatId)) {
-                route = "/messages?chat=" + chatId;
             } else if (!TextUtils.isEmpty(senderId)) {
-                route = "/messages?chat=" + senderId;
+                route = "/messages/" + senderId;
+            } else if (!TextUtils.isEmpty(chatId)) {
+                route = "/messages/" + chatId;
             } else if (!TextUtils.isEmpty(userId)) {
                 route = "/user/" + userId;
             } else {
@@ -101,7 +101,25 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
             imageUrl = message.getNotification().getImageUrl().toString();
         }
 
-        int notificationId = Math.abs((title + body + System.currentTimeMillis()).hashCode());
+        // 5. Deduplicate against Realtime/Poll worker using message_id / dm_id / notification_id
+        String dedupKey = data.get("dedup_key");
+        if (TextUtils.isEmpty(dedupKey)) {
+            String dmId = data.get("dm_id");
+            String notifRowId = data.get("notification_id");
+            if (!TextUtils.isEmpty(dmId)) dedupKey = "dm_" + dmId;
+            else if (!TextUtils.isEmpty(notifRowId)) dedupKey = "notif_" + notifRowId;
+        }
+        if (!TextUtils.isEmpty(dedupKey)) {
+            if (NotificationHelper.wasAlreadyNotified(this, dedupKey)) {
+                Log.d(TAG, "Skipping duplicate FCM notification: " + dedupKey);
+                return;
+            }
+            NotificationHelper.markAsNotified(this, dedupKey);
+        }
+
+        int notificationId = !TextUtils.isEmpty(dedupKey)
+                ? Math.abs(dedupKey.hashCode())
+                : Math.abs((title + body + System.currentTimeMillis()).hashCode());
         NotificationHelper.showNotification(this, title, body, notificationId, route, type, imageUrl);
     }
 

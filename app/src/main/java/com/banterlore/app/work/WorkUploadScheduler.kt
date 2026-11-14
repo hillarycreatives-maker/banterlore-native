@@ -283,4 +283,23 @@ object WorkUploadScheduler {
             cleanupRequest
         )
     }
+
+    @JvmStatic
+    fun scheduleNotificationPolling(context: Context) {
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+
+        val pollRequest = PeriodicWorkRequestBuilder<NotificationPollWorker>(
+            15, TimeUnit.MINUTES
+        )
+            .setConstraints(constraints)
+            .build()
+
+        WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
+            "banterlore_notification_poll_work",
+            ExistingPeriodicWorkPolicy.KEEP,
+            pollRequest
+        )
+    }
 }

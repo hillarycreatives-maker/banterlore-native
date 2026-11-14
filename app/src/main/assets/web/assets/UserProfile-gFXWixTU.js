@@ -34,9 +34,15 @@ const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = fal
       const cached = localStorage.getItem(`banterlore_invite_status_${userId}`);
       if (cached) setStatus(JSON.parse(cached));
     } catch (_) {}
+    const [legalNameInput, setLegalNameInput] = t.useState("");
+    const [payCountry, setPayCountry] = t.useState("GLOBAL");
     const fetchStatus = async () => {
       try {
-        const { data, error } = await j.rpc("get_user_invite_progress", { p_user_id: userId });
+        let { data, error } = await j.rpc("get_invite_status", { p_user_id: userId });
+        if (error) {
+          const alt = await j.rpc("get_user_invite_progress", { p_user_id: userId });
+          if (!alt.error) { data = alt.data; error = null; }
+        }
         if (!error && data) {
           const s = {
             valid_invites_count: Number(data.valid_invites_count || 0),
@@ -54,6 +60,8 @@ const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = fal
       } catch (_) {}
     };
     fetchStatus();
+    const ch = j.channel(`inv_${filename.replace(/[^a-z0-9]/gi,"")}_${userId}`).on("postgres_changes",{event:"*",schema:"public",table:"invites",filter:`inviter_id=eq.${userId}`},()=>fetchStatus()).subscribe();
+    return () => { try { j.removeChannel(ch); } catch (_) {} };
   }, [userId, isVerified]);
   if (systemStopped) return null;
   try {
@@ -105,33 +113,47 @@ const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = fal
     try { window.dispatchEvent(new CustomEvent("banterlore:invite_profile_restored")); } catch (_) {}
   };
 
+  const loadPs = () => new Promise((res, rej) => {
+    if (window.PaystackPop) return res(window.PaystackPop);
+    const ex = document.querySelector('script[src*="js.paystack.co/v1/inline.js"]');
+    if (ex) { ex.addEventListener("load", () => res(window.PaystackPop)); ex.addEventListener("error", () => rej(new Error("Paystack load failed"))); return; }
+    const sc = document.createElement("script");
+    sc.src = "https://js.paystack.co/v1/inline.js";
+    sc.async = true;
+    sc.onload = () => res(window.PaystackPop);
+    sc.onerror = () => rej(new Error("Paystack checkout unavailable"));
+    document.head.appendChild(sc);
+  });
+  const C_MAP = { GLOBAL: { c: "KES", a: 100 }, KE: { c: "KES", a: 100 }, NG: { c: "NGN", a: 1300 }, GH: { c: "GHS", a: 12 }, ZA: { c: "ZAR", a: 14 } };
   const handleClaim = async () => {
     if (paying) return;
     setPaying(true);
     try {
+      const PaystackPop = await loadPs();
+      const cfg = C_MAP[payCountry] || C_MAP.GLOBAL;
       const email = userEmail || `${myId}@banterlore.app`;
-      const res = await fetch("https://api.paystack.co/transaction/initialize", {
-        method: "POST",
-        headers: {
-          Authorization: "Bearer pk_live_f89823f669e46a78ea330a113f3807530666060c",
-          "Content-Type": "application/json"
+      const handler = PaystackPop.setup({
+        key: "pk_live_f89823f669e46a78ea330a113f3807530666060c",
+        email,
+        amount: cfg.a,
+        currency: cfg.c,
+        channels: ["card", "mobile_money", "bank", "ussd", "qr", "bank_transfer", "eft"],
+        metadata: { user_id: myId, type: "badge_verification", source: "invite_progress_bar", legal_name: legalNameInput.trim() || undefined, expected_ksh: 1 },
+        callback: async (response) => {
+          try {
+            const vRes = await j.functions.invoke("paystack-badge-webhook", { body: { action: "verify_reference", reference: response.reference, user_id: myId, full_name: legalNameInput.trim() || undefined } });
+            const vName = vRes?.data?.verified_name || legalNameInput.trim();
+            if (!vRes?.data?.success && vName) {
+              await j.rpc("apply_verified_identity", { p_user_id: myId, p_legal_name: vName, p_paystack_reference: response.reference, p_customer_code: null, p_raw_payload: response });
+            }
+            window.dispatchEvent(new CustomEvent("banterlore-profile-cache-updated", { detail: { profile: { user_id: myId, is_verified: true, ...(vName ? { display_name: vName } : {}) } } }));
+            fetchStatus();
+          } catch (_) {} finally { setPaying(false); }
         },
-        body: JSON.stringify({
-          email,
-          amount: 100,
-          currency: "KES",
-          metadata: { userId: myId, type: "verification_badge", source: "invite_progress_bar" }
-        })
+        onClose: () => setPaying(false)
       });
-      const data = await res.json();
-      if (data && data.status && data.data && data.data.authorization_url) {
-        if (window.AndroidBridge && window.AndroidBridge.openExternalBrowser) {
-          window.AndroidBridge.openExternalBrowser(data.data.authorization_url);
-        } else {
-          window.location.href = data.data.authorization_url;
-        }
-      }
-    } catch (_) {} finally {
+      handler.openIframe();
+    } catch (_) {
       setPaying(false);
     }
   };
@@ -200,13 +222,20 @@ const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = fal
                 e.jsxDEV("p", { style: { margin: 0, color: "#FF6B86", fontWeight: 600 }, children: "Activation rule: Invited friend must publish at least 1 post to count." }, void 0, false)
               ]
             }, void 0, true),
-            status.can_claim_badge && !status.is_verified && e.jsxDEV("button", {
-              type: "button",
-              onClick: handleClaim,
-              disabled: paying,
-              style: { marginTop: "10px", width: "100%", padding: "8px 12px", background: "linear-gradient(90deg, #EF3154, #F4AE53)", border: "none", color: "#FFFFFF", fontWeight: 700, fontSize: "12px", borderRadius: "10px", cursor: "pointer" },
-              children: paying ? "Connecting Paystack..." : "Claim Verification Badge (KSH 1)"
-            }, void 0, false),
+            status.can_claim_badge && !status.is_verified && e.jsxDEV("div", {
+              style: { marginTop: "10px", display: "flex", flexDirection: "column", gap: "6px" },
+              children: [
+                e.jsxDEV("input", { type: "text", value: legalNameInput, onChange: ev => setLegalNameInput(ev.target.value), placeholder: "Legal Full Name (for Verification Badge)", style: { width: "100%", padding: "7px 10px", background: "#141418", border: "1px solid #3A3A42", color: "#FFFFFF", fontSize: "11px", borderRadius: "8px" } }, void 0, false),
+                e.jsxDEV("select", { value: payCountry, onChange: ev => setPayCountry(ev.target.value), style: { width: "100%", padding: "7px 10px", background: "#141418", border: "1px solid #3A3A42", color: "#FFFFFF", fontSize: "11px", borderRadius: "8px" }, children: [
+                  e.jsxDEV("option", { value: "GLOBAL", children: "All Countries — Global Card (≈ KSh 1)" }, void 0, false),
+                  e.jsxDEV("option", { value: "KE", children: "Kenya — M-Pesa / Card (KSh 1)" }, void 0, false),
+                  e.jsxDEV("option", { value: "NG", children: "Nigeria — NGN (≈ ₦13 / KSh 1)" }, void 0, false),
+                  e.jsxDEV("option", { value: "GH", children: "Ghana — GHS (≈ GH₵0.12 / KSh 1)" }, void 0, false),
+                  e.jsxDEV("option", { value: "ZA", children: "South Africa — ZAR (≈ R0.14 / KSh 1)" }, void 0, false)
+                ] }, void 0, true),
+                e.jsxDEV("button", { type: "button", onClick: handleClaim, disabled: paying, style: { width: "100%", padding: "8px 12px", background: "linear-gradient(90deg, #EF3154, #F4AE53)", border: "none", color: "#FFFFFF", fontWeight: 700, fontSize: "12px", borderRadius: "10px", cursor: "pointer" }, children: paying ? "Connecting Paystack..." : "Claim Verification Badge (KSh 1 Worldwide)" }, void 0, false)
+              ]
+            }, void 0, true),
             dismissed && e.jsxDEV("button", {
               type: "button",
               onClick: handleRestore,

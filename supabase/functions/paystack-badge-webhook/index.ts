@@ -1,16 +1,27 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.38.4";
 
-// Paystack Secret Key & Supabase service credentials from environment
 const PAYSTACK_SECRET_KEY = Deno.env.get("PAYSTACK_SECRET_KEY") || "";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
 
 const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
-/**
- * Computes HMAC-SHA512 hex string to securely verify Paystack webhook signature
- */
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-paystack-signature",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
+// Approximate 1 KES subunit minimums across Paystack-supported currencies
+const MIN_SUBUNIT_BY_CURRENCY: Record<string, number> = {
+  KES: 100,   // KSh 1.00 = 100 cents
+  NGN: 1000,  // ~₦10-13 = 1000+ kobo
+  GHS: 10,    // ~0.12 GHS = 10+ pesewas
+  ZAR: 10,    // ~0.14 ZAR = 10+ cents
+  USD: 1,     // $0.01+ (1+ cents; Paystack min may be higher on some accounts)
+};
+
 async function verifyPaystackSignature(bodyText: string, signature: string | null): Promise<boolean> {
   if (!signature || !PAYSTACK_SECRET_KEY) return false;
   try {
@@ -34,112 +45,153 @@ async function verifyPaystackSignature(bodyText: string, signature: string | nul
   }
 }
 
+async function finalizeVerifiedIdentity(
+  userId: string,
+  txData: any,
+  explicitFullName?: string
+) {
+  const amountInSubunit = Number(txData?.amount || 0);
+  const currency = String(txData?.currency || "KES").toUpperCase();
+  const minSubunit = MIN_SUBUNIT_BY_CURRENCY[currency] ?? 1;
+  if (amountInSubunit < minSubunit) {
+    console.warn("Transaction amount below 1 KES equivalent:", amountInSubunit, currency);
+  }
+
+  const customer = txData?.customer || {};
+  const metadata = txData?.metadata || {};
+  const firstName = (customer.first_name || "").trim();
+  const lastName = (customer.last_name || "").trim();
+  let legalName = `${firstName} ${lastName}`.trim();
+
+  if (!legalName) {
+    const auth = txData?.authorization || {};
+    legalName = (
+      auth.account_name ||
+      auth.sender_name ||
+      explicitFullName ||
+      metadata.legal_name ||
+      customer.email ||
+      "Verified Creator"
+    ).trim();
+  }
+
+  const paystackRef = String(txData?.reference || `ps_${Date.now()}`);
+  const customerCode = customer.customer_code || null;
+
+  const { data: rpcResult, error: rpcError } = await supabaseAdmin.rpc("apply_verified_identity", {
+    p_user_id: userId,
+    p_legal_name: legalName,
+    p_paystack_reference: paystackRef,
+    p_customer_code: customerCode,
+    p_raw_payload: txData,
+  });
+
+  if (rpcError) {
+    throw new Error(rpcError.message);
+  }
+
+  return {
+    success: true,
+    user_id: userId,
+    verified_name: rpcResult?.display_name || legalName,
+    is_verified: true,
+    currency,
+    amount: amountInSubunit,
+  };
+}
+
 serve(async (req: Request) => {
+  if (req.method === "OPTIONS") {
+    return new Response("ok", { headers: corsHeaders });
+  }
+
   if (req.method !== "POST") {
     return new Response(JSON.stringify({ error: "Method not allowed" }), {
       status: 405,
-      headers: { "Content-Type": "application/json" },
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   }
 
   try {
     const signature = req.headers.get("x-paystack-signature");
     const rawBody = await req.text();
+    const payload = JSON.parse(rawBody);
 
-    // 1. Verify webhook signature authenticity
+    // Mode A: Client-initiated reference verification right after PaystackPop checkout closes cleanly
+    if (payload?.action === "verify_reference" && payload?.reference && payload?.user_id) {
+      const ref = encodeURIComponent(String(payload.reference).trim());
+      if (!PAYSTACK_SECRET_KEY) {
+        return new Response(JSON.stringify({ error: "Paystack secret not configured" }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      const verifyResp = await fetch(`https://api.paystack.co/transaction/verify/${ref}`, {
+        headers: { Authorization: `Bearer ${PAYSTACK_SECRET_KEY}` },
+      });
+      const verifyJson = await verifyResp.json();
+      if (!verifyResp.ok || !verifyJson?.status || verifyJson?.data?.status !== "success") {
+        return new Response(JSON.stringify({ error: "Payment not verified as successful" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const result = await finalizeVerifiedIdentity(
+        String(payload.user_id),
+        verifyJson.data,
+        typeof payload.full_name === "string" ? payload.full_name : undefined
+      );
+      return new Response(JSON.stringify(result), {
+        status: 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Mode B: Standard Paystack Server Webhook (HMAC-SHA512 verified)
     const isValid = await verifyPaystackSignature(rawBody, signature);
     if (!isValid) {
       console.warn("Invalid Paystack webhook signature rejected");
       return new Response(JSON.stringify({ error: "Invalid signature" }), {
         status: 401,
-        headers: { "Content-Type": "application/json" },
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
-    const payload = JSON.parse(rawBody);
     const event = payload.event;
     const data = payload.data;
 
-    // 2. We only process successful charges
     if (event !== "charge.success") {
       return new Response(JSON.stringify({ received: true, ignored: event }), {
         status: 200,
-        headers: { "Content-Type": "application/json" },
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
-    // 3. Check metadata to ensure this is badge verification
-    const metadata = data.metadata || {};
-    const userId = metadata.user_id;
+    const metadata = data?.metadata || {};
+    const userId = metadata.user_id || metadata.userId;
     const transactionType = metadata.type;
 
-    if (transactionType !== "badge_verification" || !userId) {
+    if (
+      (transactionType !== "badge_verification" && transactionType !== "verification_badge") ||
+      !userId
+    ) {
       return new Response(JSON.stringify({ received: true, notice: "Non-badge transaction" }), {
         status: 200,
-        headers: { "Content-Type": "application/json" },
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
-    // 4. Verify amount was exactly KSH 1 (100 in subunit)
-    const amountInSubunit = data.amount; // 100
-    const currency = data.currency; // "KES"
-    if (amountInSubunit !== 100 || (currency && currency !== "KES")) {
-      console.warn("Transaction amount mismatch:", amountInSubunit, currency);
-    }
-
-    // 5. Extract customer's verified legal name from Paystack customer object
-    const customer = data.customer || {};
-    const firstName = (customer.first_name || "").trim();
-    const lastName = (customer.last_name || "").trim();
-    let legalName = `${firstName} ${lastName}`.trim();
-
-    // Fallback: If customer object missing first/last name, check authorization cardholder/account name
-    if (!legalName) {
-      const auth = data.authorization || {};
-      legalName = (auth.account_name || auth.sender_name || customer.email || "Verified Creator").trim();
-    }
-
-    const paystackRef = data.reference;
-    const customerCode = customer.customer_code || null;
-
-    console.log(`Processing verified identity for user ${userId}: ${legalName} (Ref: ${paystackRef})`);
-
-    // 6. Call Supabase RPC function to apply verified legal name and badge
-    const { data: rpcResult, error: rpcError } = await supabaseAdmin.rpc("apply_verified_identity", {
-      p_user_id: userId,
-      p_legal_name: legalName,
-      p_paystack_reference: paystackRef,
-      p_customer_code: customerCode,
-      p_raw_payload: data,
+    const result = await finalizeVerifiedIdentity(String(userId), data);
+    return new Response(JSON.stringify(result), {
+      status: 200,
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
-
-    if (rpcError) {
-      console.error("Failed to execute apply_verified_identity RPC:", rpcError);
-      return new Response(JSON.stringify({ error: rpcError.message }), {
-        status: 500,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
-    console.log("Successfully verified user identity:", rpcResult);
-
-    return new Response(
-      JSON.stringify({
-        success: true,
-        user_id: userId,
-        verified_name: rpcResult?.display_name || legalName,
-        is_verified: true,
-      }),
-      {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }
-    );
   } catch (err: any) {
     console.error("Paystack webhook error:", err);
     return new Response(JSON.stringify({ error: err.message || "Internal server error" }), {
       status: 500,
-      headers: { "Content-Type": "application/json" },
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   }
 });

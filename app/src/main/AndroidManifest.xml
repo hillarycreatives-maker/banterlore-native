@@ -24,6 +24,7 @@
     <application
         android:name=".BanterLoreApp"
         android:allowBackup="true"
+        android:enableOnBackInvokedCallback="true"
         android:hardwareAccelerated="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -55,16 +56,23 @@
                 <data android:scheme="banterlore" />
             </intent-filter>
 
-            <!-- 3. Web Domain Deep Links (App Links for banterlore.app, www, and lovable domains) -->
+            <!-- 3. Verified Web Domain App Links (banterlore.app & www.banterlore.app ONLY) -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="banterlore.app" />
-                <data android:scheme="https" android:host="www.banterlore.app" />
-                <data android:scheme="https" android:host="banterlore.lovable.app" />
-                <data android:scheme="http" android:host="banterlore.app" />
-                <data android:scheme="http" android:host="www.banterlore.app" />
+                <data android:scheme="https" />
+                <data android:host="banterlore.app" />
+                <data android:host="www.banterlore.app" />
+            </intent-filter>
+
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:host="banterlore.app" />
+                <data android:host="www.banterlore.app" />
             </intent-filter>
 
         </activity>

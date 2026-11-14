@@ -74,8 +74,8 @@ android {
         applicationId = "com.banterlore.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = ciVersionCode ?: 17
-        versionName = "1.17"
+        versionCode = ciVersionCode ?: 18
+        versionName = "1.18"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -149,8 +149,9 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     // WebRTC (Native WebRTC implementation for Android)
     implementation("io.getstream:stream-webrtc-android:1.3.10")
-    // Google Play In-App Updates
+    // Google Play In-App Updates & Install Referrer (Deferred Deep Linking)
     implementation("com.google.android.play:app-update-ktx:2.1.0")
+    implementation("com.android.installreferrer:installreferrer:2.2")
     testImplementation(libs.junit)
     // androidTestImplementation(libs.androidx.junit)
     // androidTestImplementation(libs.androidx.espresso.core)

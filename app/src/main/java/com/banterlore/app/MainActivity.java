@@ -53,6 +53,7 @@ import com.banterlore.app.work.UploadWorker;
 import com.banterlore.app.work.WorkUploadScheduler;
 import com.banterlore.app.utils.ContactsHelper;
 import com.banterlore.app.utils.HapticsHelper;
+import com.banterlore.app.utils.InstallReferrerHelper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -81,6 +82,7 @@ public class MainActivity extends Activity {
     private volatile boolean isWatchingLiveStream = false;
     private BroadcastReceiver uploadCompletionReceiver;
     private BroadcastReceiver uploadProgressReceiver;
+    private android.window.OnBackInvokedCallback backInvokedCallback;
     private static final int FILE_PICKER_REQUEST = 4101;
     private static final int NOTIFICATION_PERMISSION_REQUEST = 4102;
     private static final int MEDIA_PERMISSION_REQUEST = 4103;
@@ -185,9 +187,28 @@ public class MainActivity extends Activity {
         NotificationHelper.createNotificationChannels(this);
         requestNativePermissions();
         registerUploadCompletionReceiver();
+        registerBackNavigationCallback();
+        WorkUploadScheduler.scheduleNotificationPolling(this);
+        InstallReferrerHelper.INSTANCE.checkOnce(this, deferredRoute -> {
+            runOnUiThread(() -> {
+                if (deferredRoute != null && !deferredRoute.trim().isEmpty()) {
+                    if (pendingNotificationRoute == null || pendingNotificationRoute.trim().isEmpty()) {
+                        pendingNotificationRoute = deferredRoute;
+                        executeRouteNavigation(deferredRoute);
+                    }
+                }
+            });
+            return kotlin.Unit.INSTANCE;
+        });
         webView.loadUrl("https://appassets.androidplatform.net/");
         handleAuthIntent(getIntent());
         deliverNotificationRoute(getIntent());
+        if (pendingNotificationRoute == null) {
+            String savedDeferred = InstallReferrerHelper.peekPendingRoute(this);
+            if (savedDeferred != null && !savedDeferred.trim().isEmpty()) {
+                pendingNotificationRoute = savedDeferred;
+            }
+        }
         PlayStoreUpdateManager.INSTANCE.checkForUpdates(this);
     }
 
@@ -390,7 +411,9 @@ public class MainActivity extends Activity {
             route = intent.getStringExtra("url");
         }
         if (route != null && !route.trim().isEmpty()) {
-            return sanitizeRouteString(route);
+            String sanitized = sanitizeRouteString(route);
+            captureInviteRefFromRoute(sanitized);
+            return sanitized;
         }
 
         // 2. Resolve URI data (from WhatsApp, external browser, or custom scheme)
@@ -404,63 +427,71 @@ public class MainActivity extends Activity {
         if ("banterlore".equalsIgnoreCase(scheme)) {
             String host = data.getHost();
             if (host == null) host = "";
+            String path = data.getPath() != null ? data.getPath() : "";
+            String query = data.getQuery();
+            String qSuffix = (query != null && !query.trim().isEmpty()) ? ("?" + query) : "";
 
             if ("open".equalsIgnoreCase(host)) {
                 String r = data.getQueryParameter("route");
-                if (r != null && !r.trim().isEmpty()) return sanitizeRouteString(r);
-            }
-            if ("post".equalsIgnoreCase(host)) {
-                String path = data.getPath();
-                return "/post" + (path != null ? path : "");
-            }
-            if ("user".equalsIgnoreCase(host) || "profile".equalsIgnoreCase(host)) {
-                String path = data.getPath();
-                return "/user" + (path != null ? path : "");
-            }
-            if ("song".equalsIgnoreCase(host) || "track".equalsIgnoreCase(host)) {
-                String path = data.getPath();
-                return "/song" + (path != null ? path : "");
-            }
-            if ("comic".equalsIgnoreCase(host)) {
-                String path = data.getPath();
-                return "/comic" + (path != null ? path : "");
-            }
-            if ("notifications".equalsIgnoreCase(host)) {
-                return "/notifications";
-            }
-            if ("messages".equalsIgnoreCase(host)) {
-                String path = data.getPath();
-                return "/messages" + (path != null ? path : "");
+                if (r != null && !r.trim().isEmpty()) {
+                    String s = sanitizeRouteString(r);
+                    captureInviteRefFromRoute(s);
+                    return s;
+                }
             }
             if ("auth-callback".equalsIgnoreCase(host) || "native-feed".equalsIgnoreCase(host)) {
                 return null;
             }
-            String path = data.getPath();
-            String query = data.getQuery();
-            String res = "/" + host + (path != null ? path : "");
-            if (query != null && !query.trim().isEmpty()) {
-                res += "?" + query;
+            if ("home".equalsIgnoreCase(host)) {
+                return "/" + qSuffix;
             }
-            return res;
+            if ("profile".equalsIgnoreCase(host)) {
+                return sanitizeRouteString("/user" + path + qSuffix);
+            }
+            String combined = "/" + host + path + qSuffix;
+            String normalized = sanitizeRouteString(combined);
+            captureInviteRefFromRoute(normalized);
+            return normalized;
         }
 
-        // HTTP / HTTPS App Links (e.g. https://banterlore.app/post/xyz or https://www.banterlore.app/user/abc)
+        // HTTP / HTTPS App Links (e.g. https://banterlore.app/post/xyz or /join?ref=...)
         if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
             String path = data.getPath();
+            String query = data.getQuery();
             if (path == null || path.isEmpty() || "/".equals(path)) {
+                String postParam = data.getQueryParameter("post");
+                if (postParam != null && !postParam.trim().isEmpty()) {
+                    return "/post/" + postParam.trim();
+                }
+                String songParam = data.getQueryParameter("song");
+                if (songParam != null && !songParam.trim().isEmpty()) {
+                    return "/song/" + songParam.trim();
+                }
+                String refParam = data.getQueryParameter("ref");
+                if (refParam != null && !refParam.trim().isEmpty()) {
+                    InstallReferrerHelper.setPendingInviteRef(this, refParam.trim());
+                    return "/join?ref=" + Uri.encode(refParam.trim());
+                }
                 return "/";
             }
-            if (path.startsWith("/profile/")) {
-                path = "/user/" + path.substring("/profile/".length());
-            }
-            String query = data.getQuery();
-            if (query != null && !query.trim().isEmpty()) {
-                return path + "?" + query;
-            }
-            return path;
+            String raw = (query != null && !query.trim().isEmpty()) ? (path + "?" + query) : path;
+            String normalized = sanitizeRouteString(raw);
+            captureInviteRefFromRoute(normalized);
+            return normalized;
         }
 
         return null;
+    }
+
+    private void captureInviteRefFromRoute(@Nullable String route) {
+        if (route == null || route.trim().isEmpty()) return;
+        try {
+            Uri parsed = Uri.parse("https://banterlore.app" + (route.startsWith("/") ? route : "/" + route));
+            String ref = parsed.getQueryParameter("ref");
+            if (ref != null && !ref.trim().isEmpty()) {
+                InstallReferrerHelper.setPendingInviteRef(this, ref.trim());
+            }
+        } catch (Exception ignored) {}
     }
 
     private static String sanitizeRouteString(String r) {
@@ -469,23 +500,42 @@ public class MainActivity extends Activity {
             try {
                 Uri parsed = Uri.parse(trimmed);
                 String p = parsed.getPath();
-                if (p != null) {
-                    if (p.startsWith("/profile/")) p = "/user/" + p.substring("/profile/".length());
-                    String q = parsed.getQuery();
-                    return q != null && !q.isEmpty() ? p + "?" + q : p;
-                }
+                String q = parsed.getQuery();
+                if (p == null || p.isEmpty()) p = "/";
+                trimmed = (q != null && !q.isEmpty()) ? (p + "?" + q) : p;
             } catch (Exception ignored) {}
+        }
+        if (!trimmed.startsWith("/")) {
+            trimmed = "/" + trimmed;
+        }
+        if (trimmed.startsWith("/s/profile/")) {
+            return "/user/" + trimmed.substring("/s/profile/".length());
+        }
+        if (trimmed.startsWith("/s/post/")) {
+            return "/post/" + trimmed.substring("/s/post/".length());
+        }
+        if (trimmed.startsWith("/s/song/")) {
+            return "/song/" + trimmed.substring("/s/song/".length());
+        }
+        if (trimmed.startsWith("/s/comic/")) {
+            return "/comic/" + trimmed.substring("/s/comic/".length());
+        }
+        if (trimmed.startsWith("/s/group/")) {
+            String rest = trimmed.substring("/s/group/".length());
+            int qIdx = rest.indexOf('?');
+            String gid = qIdx >= 0 ? rest.substring(0, qIdx) : rest;
+            return "/messages?group_invite=" + Uri.encode(gid);
         }
         if (trimmed.startsWith("/profile/")) {
             return "/user/" + trimmed.substring("/profile/".length());
         }
-        if (trimmed.startsWith("/")) return trimmed;
-        return "/" + trimmed;
+        return trimmed;
     }
 
     public void executeRouteNavigation(String route) {
         if (webView == null || route == null || route.trim().isEmpty()) return;
         final String targetRoute = sanitizeRouteString(route);
+        captureInviteRefFromRoute(targetRoute);
         final String safe = JSONObject.quote(targetRoute);
 
         if (targetRoute.contains("/live") || targetRoute.contains("live-hub")) {
@@ -497,6 +547,7 @@ public class MainActivity extends Activity {
         String js = "(function(){" +
                 "var p=" + safe + ";" +
                 "if(!p) return;" +
+                "window.__banterLorePendingRoute = p;" +
                 "try {" +
                 "  var current = window.location.pathname + window.location.search;" +
                 "  if(current !== p) {" +
@@ -655,8 +706,17 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override
-    public void onBackPressed() {
+    private void registerBackNavigationCallback() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backInvokedCallback = this::handleHardwareBackPress;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    backInvokedCallback
+            );
+        }
+    }
+
+    private void handleHardwareBackPress() {
         if (webView != null) {
             webView.evaluateJavascript("(function(){" +
                 "try {" +
@@ -686,8 +746,14 @@ public class MainActivity extends Activity {
                 }
             });
         } else {
-            super.onBackPressed();
+            finish();
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        handleHardwareBackPress();
     }
 
     @Override
@@ -791,6 +857,12 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {}
             uploadProgressReceiver = null;
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
+            try {
+                getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backInvokedCallback);
+            } catch (Exception ignored) {}
+            backInvokedCallback = null;
+        }
         PlayStoreUpdateManager.INSTANCE.unregister(this);
         if (webView != null) {
             webView.loadUrl("about:blank");
@@ -875,8 +947,8 @@ public class MainActivity extends Activity {
                 if (path.contains("exchange_rates")) {
                     String currency = url != null ? url.getQueryParameter("currency_code") : null;
                     if (currency == null || currency.isEmpty()) currency = "USD";
-                    currency = currency.replace("eq.", "");
-                    double rate = "KES".equalsIgnoreCase(currency) ? 1.0 : 0.0077;
+                    currency = currency.replace("eq.", "").trim().toUpperCase(java.util.Locale.US);
+                    double rate = getFallbackRatePerKsh(currency);
                     String json = "{\"currency_code\":\"" + currency + "\",\"rate_per_ksh\":" + rate + "}";
                     String accept = request.getRequestHeaders() != null ? request.getRequestHeaders().get("Accept") : "";
                     if (accept != null && !accept.contains("vnd.pgrst.object")) {
@@ -892,7 +964,7 @@ public class MainActivity extends Activity {
                 }
 
                 if (path.contains("exchange-rates")) {
-                    String json = "{\"success\":true,\"base\":\"KES\",\"rates\":{\"USD\":0.0077,\"EUR\":0.0071,\"GBP\":0.0061,\"KES\":1.0}}";
+                    String json = "{\"success\":true,\"base\":\"KES\",\"rates\":{\"KES\":1.0,\"USD\":0.00775,\"EUR\":0.00715,\"GBP\":0.00610,\"NGN\":12.40,\"GHS\":0.120,\"ZAR\":0.140,\"UGX\":28.60,\"TZS\":20.80,\"RWF\":10.60,\"ETB\":0.94,\"EGP\":0.38,\"MAD\":0.077,\"XAF\":4.68,\"XOF\":4.68,\"ZMW\":0.21,\"BWP\":0.105,\"NAD\":0.140,\"MZN\":0.495,\"AOA\":7.05,\"CDF\":22.0,\"CAD\":0.0108,\"AUD\":0.0118,\"MXN\":0.155,\"BRL\":0.044,\"ARS\":7.80,\"COP\":33.0,\"CLP\":7.50,\"JMD\":1.22,\"SEK\":0.083,\"CHF\":0.0068,\"INR\":0.655,\"JPY\":1.18,\"AED\":0.0285}}";
                     Map<String, String> headers = new HashMap<>();
                     headers.put("Content-Type", "application/json");
                     headers.put("Access-Control-Allow-Origin", "*");
@@ -946,14 +1018,46 @@ public class MainActivity extends Activity {
             activity.deliverPendingAuthCallback();
             activity.syncOnboardedNameWithWebClient(view);
             view.postDelayed(activity::deliverCompletedWorkUploads, 600);
-            if (activity.pendingNotificationRoute != null) {
-                final String routeToDeliver = activity.pendingNotificationRoute;
-                view.postDelayed(() -> {
-                    activity.executeRouteNavigation(routeToDeliver);
-                    if (activity.pendingNotificationRoute != null && activity.pendingNotificationRoute.equals(routeToDeliver)) {
-                        activity.pendingNotificationRoute = null;
-                    }
-                }, 400);
+            String routeToDeliver = activity.pendingNotificationRoute;
+            if (routeToDeliver == null || routeToDeliver.trim().isEmpty()) {
+                routeToDeliver = InstallReferrerHelper.peekPendingRoute(activity);
+            }
+            if (routeToDeliver != null && !routeToDeliver.trim().isEmpty()) {
+                final String finalRoute = routeToDeliver;
+                view.postDelayed(() -> activity.executeRouteNavigation(finalRoute), 450);
+            }
+        }
+
+        private static double getFallbackRatePerKsh(String code) {
+            switch (code) {
+                case "KES": return 1.0;
+                case "NGN": return 12.40;
+                case "GHS": return 0.120;
+                case "ZAR": return 0.140;
+                case "UGX": return 28.60;
+                case "TZS": return 20.80;
+                case "RWF": return 10.60;
+                case "ETB": return 0.94;
+                case "EGP": return 0.38;
+                case "MAD": return 0.077;
+                case "XAF":
+                case "XOF": return 4.68;
+                case "ZMW": return 0.21;
+                case "BWP": return 0.105;
+                case "NAD": return 0.140;
+                case "MZN": return 0.495;
+                case "AOA": return 7.05;
+                case "CDF": return 22.0;
+                case "CAD": return 0.0108;
+                case "AUD": return 0.0118;
+                case "GBP": return 0.00610;
+                case "EUR": return 0.00715;
+                case "INR": return 0.655;
+                case "JPY": return 1.18;
+                case "MXN": return 0.155;
+                case "BRL": return 0.044;
+                case "AED": return 0.0285;
+                default: return 0.00775;
             }
         }
     }
@@ -1380,6 +1484,50 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String getDeviceToken() {
             return com.banterlore.app.utils.DeviceFingerprintHelper.INSTANCE.getHardwareDeviceToken(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public String consumeInstallReferrer() {
+            String r = InstallReferrerHelper.consumePendingRoute(MainActivity.this);
+            return r != null ? r : "";
+        }
+
+        @JavascriptInterface
+        public String getPendingDeepLinkRoute() {
+            String r = MainActivity.this.pendingNotificationRoute;
+            if (r != null && !r.trim().isEmpty()) {
+                MainActivity.this.pendingNotificationRoute = null;
+                InstallReferrerHelper.consumePendingRoute(MainActivity.this);
+                return r;
+            }
+            String refRoute = InstallReferrerHelper.consumePendingRoute(MainActivity.this);
+            return refRoute != null ? refRoute : "";
+        }
+
+        @JavascriptInterface
+        public String getPendingInviteRef() {
+            String ref = InstallReferrerHelper.getPendingInviteRef(MainActivity.this);
+            return ref != null ? ref : "";
+        }
+
+        @JavascriptInterface
+        public void setPendingInviteRef(String ref) {
+            InstallReferrerHelper.setPendingInviteRef(MainActivity.this, ref);
+        }
+
+        @JavascriptInterface
+        public void markActiveChatPartner(String partnerId) {
+            NotificationHelper.setActiveChatPartner(MainActivity.this, partnerId);
+        }
+
+        @JavascriptInterface
+        public boolean wasNotificationShown(String dedupKey) {
+            return NotificationHelper.wasAlreadyNotified(MainActivity.this, dedupKey);
+        }
+
+        @JavascriptInterface
+        public void markNotificationShown(String dedupKey) {
+            NotificationHelper.markAsNotified(MainActivity.this, dedupKey);
         }
 
         @JavascriptInterface

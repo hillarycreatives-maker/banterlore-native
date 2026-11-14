@@ -245,6 +245,62 @@ public class NotificationHelper {
         } catch (Exception ignored) {}
     }
 
+    private static final String KEY_NOTIFIED_IDS = "notified_dedup_ids";
+    private static final String KEY_ACTIVE_CHAT_PARTNER = "active_chat_partner";
+
+    public static synchronized boolean wasAlreadyNotified(Context context, String dedupKey) {
+        if (TextUtils.isEmpty(dedupKey)) return false;
+        try {
+            android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
+            String raw = prefs.getString(KEY_NOTIFIED_IDS, "[]");
+            org.json.JSONArray arr = new org.json.JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                if (dedupKey.equals(arr.optString(i))) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
+    public static synchronized void markAsNotified(Context context, String dedupKey) {
+        if (TextUtils.isEmpty(dedupKey)) return;
+        try {
+            android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
+            String raw = prefs.getString(KEY_NOTIFIED_IDS, "[]");
+            org.json.JSONArray arr = new org.json.JSONArray(raw);
+            org.json.JSONArray updated = new org.json.JSONArray();
+            updated.put(dedupKey);
+            for (int i = 0; i < arr.length() && updated.length() < 150; i++) {
+                String val = arr.optString(i);
+                if (!dedupKey.equals(val)) {
+                    updated.put(val);
+                }
+            }
+            prefs.edit().putString(KEY_NOTIFIED_IDS, updated.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
+    public static void setActiveChatPartner(Context context, String partnerId) {
+        try {
+            android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
+            if (TextUtils.isEmpty(partnerId)) {
+                prefs.edit().remove(KEY_ACTIVE_CHAT_PARTNER).apply();
+            } else {
+                prefs.edit().putString(KEY_ACTIVE_CHAT_PARTNER, partnerId.trim()).apply();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    public static String getActiveChatPartner(Context context) {
+        try {
+            return context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE)
+                    .getString(KEY_ACTIVE_CHAT_PARTNER, null);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     // Overload for backward compatibility
     public static void createNotificationChannel(Context context) {
         createNotificationChannels(context);

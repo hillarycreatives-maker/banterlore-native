@@ -15,7 +15,7 @@ const InviteProgressBarGuestCard = ({ onClickAuth }) => {
   }, []);
   if (systemStopped || dismissed) return null;
   const inviteUrl = "https://banterlore.app/join";
-  const handleCopy = async () => {
+  const handleCopy = async () => { if (typeof onClickAuth === "function") { onClickAuth(); return; } nav("/auth"); return;
     try {
       if (window.AndroidBridge && window.AndroidBridge.copyToClipboard) {
         window.AndroidBridge.copyToClipboard(inviteUrl);
