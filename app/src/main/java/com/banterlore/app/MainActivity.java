@@ -12,8 +12,10 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.widget.Toast;
+import android.app.DownloadManager;
 import android.os.Bundle;
 import android.os.Build;
+import android.os.Environment;
 import android.provider.MediaStore;
 import android.util.Log;
 import android.view.View;
@@ -1588,6 +1590,43 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void clearAllMediaCache() {
             com.banterlore.app.cache.BanterLoreMediaCache.INSTANCE.clearCache(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void downloadMedia(String url, String filename) {
+            if (url == null || url.trim().isEmpty()) {
+                runOnUiThread(() -> Toast.makeText(MainActivity.this, "Nothing to download", Toast.LENGTH_SHORT).show());
+                return;
+            }
+            String trimmedUrl = url.trim();
+            if (!trimmedUrl.startsWith("http://") && !trimmedUrl.startsWith("https://")) {
+                runOnUiThread(() -> Toast.makeText(MainActivity.this, "Unsupported download URL", Toast.LENGTH_SHORT).show());
+                return;
+            }
+            String cleanName = (filename != null && !filename.trim().isEmpty())
+                    ? filename.trim().replaceAll("[^a-zA-Z0-9._-]", "_")
+                    : "banterlore-" + System.currentTimeMillis() + ".bin";
+            try {
+                DownloadManager dm = (DownloadManager) MainActivity.this.getSystemService(Context.DOWNLOAD_SERVICE);
+                if (dm == null) {
+                    openExternalBrowser(trimmedUrl);
+                    return;
+                }
+                DownloadManager.Request req = new DownloadManager.Request(Uri.parse(trimmedUrl));
+                req.setTitle(cleanName);
+                req.setDescription("Downloading BanterLore media");
+                req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                try {
+                    req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, cleanName);
+                } catch (Exception destErr) {
+                    req.setDestinationInExternalFilesDir(MainActivity.this, Environment.DIRECTORY_DOWNLOADS, cleanName);
+                }
+                dm.enqueue(req);
+                runOnUiThread(() -> Toast.makeText(MainActivity.this, "Downloading to Downloads...", Toast.LENGTH_SHORT).show());
+            } catch (Exception e) {
+                Log.w("BanterLoreDownload", "DownloadManager failed, opening externally: " + e.getMessage());
+                openExternalBrowser(trimmedUrl);
+            }
         }
     }
 
