@@ -31,7 +31,10 @@ import android.webkit.ValueCallback;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.webkit.ServiceWorkerClientCompat;
+import androidx.webkit.ServiceWorkerControllerCompat;
 import androidx.webkit.WebViewAssetLoader;
+import androidx.webkit.WebViewFeature;
 
 import android.app.PictureInPictureParams;
 import android.content.BroadcastReceiver;
@@ -96,6 +99,20 @@ public class MainActivity extends Activity {
                 .setHttpAllowed(true)
                 .addPathHandler("/", new RootSpaPathHandler(this))
                 .build();
+
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE)) {
+            ServiceWorkerControllerCompat.getInstance().setServiceWorkerClient(new ServiceWorkerClientCompat() {
+                @Nullable
+                @Override
+                public WebResourceResponse shouldInterceptRequest(@NonNull WebResourceRequest request) {
+                    Uri url = request.getUrl();
+                    if (url != null && "appassets.androidplatform.net".equalsIgnoreCase(url.getHost())) {
+                        return assetLoader.shouldInterceptRequest(url);
+                    }
+                    return null;
+                }
+            });
+        }
 
         webView = new WebView(this);
         webView.setBackgroundColor(Color.parseColor("#f0f2f5"));

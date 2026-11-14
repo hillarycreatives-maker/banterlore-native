@@ -27,6 +27,7 @@ object PlayStoreUpdateManager {
 
     private var appUpdateManager: AppUpdateManager? = null
     private var installStateUpdatedListener: InstallStateUpdatedListener? = null
+    private var hasPromptedThisSession = false
 
     /**
      * Checks Google Play for any available update.
@@ -51,7 +52,8 @@ object PlayStoreUpdateManager {
                 val availability = appUpdateInfo.updateAvailability()
                 Log.d(TAG, "Play Store Update Availability: $availability, availableVersionCode: ${appUpdateInfo.availableVersionCode()}")
 
-                if (availability == UpdateAvailability.UPDATE_AVAILABLE) {
+                if (availability == UpdateAvailability.UPDATE_AVAILABLE && !hasPromptedThisSession) {
+                    hasPromptedThisSession = true
                     showUpdateAvailableDialog(activity, manager, appUpdateInfo)
                 }
             }.addOnFailureListener { exception ->
@@ -157,6 +159,8 @@ object PlayStoreUpdateManager {
             }
         } catch (e: Exception) {
             // ignore
+        } finally {
+            installStateUpdatedListener = null
         }
     }
 }
