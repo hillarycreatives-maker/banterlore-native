@@ -29,6 +29,8 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.ValueCallback;
 
+import androidx.activity.result.PickVisualMediaRequest;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.webkit.ServiceWorkerClientCompat;
@@ -142,10 +144,7 @@ public class MainActivity extends Activity {
                 if (pendingFileCallback != null) pendingFileCallback.onReceiveValue(null);
                 pendingFileCallback = callback;
                 try {
-                    Intent picker = params.createIntent();
-                    if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
-                        picker.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-                    }
+                    Intent picker = buildCompliantFilePickerIntent(params);
                     startActivityForResult(picker, FILE_PICKER_REQUEST);
                 } catch (Exception error) {
                     pendingFileCallback = null;
@@ -516,6 +515,58 @@ public class MainActivity extends Activity {
                 "}" +
                 "})();";
         webView.evaluateJavascript(js, null);
+    }
+
+    private Intent buildCompliantFilePickerIntent(@Nullable WebChromeClient.FileChooserParams params) {
+        String[] acceptTypes = params != null ? params.getAcceptTypes() : null;
+        boolean allowMultiple = params != null && params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE;
+
+        boolean hasImage = false;
+        boolean hasVideo = false;
+        boolean hasNonVisualType = false;
+
+        if (acceptTypes != null) {
+            for (String raw : acceptTypes) {
+                if (raw == null) continue;
+                for (String token : raw.split(",")) {
+                    String t = token.trim().toLowerCase(java.util.Locale.US);
+                    if (t.isEmpty()) continue;
+                    if (t.startsWith("image/") || t.equals(".jpg") || t.equals(".jpeg") || t.equals(".png")
+                            || t.equals(".webp") || t.equals(".gif") || t.equals(".heic") || t.equals(".avif")) {
+                        hasImage = true;
+                    } else if (t.startsWith("video/") || t.equals(".mp4") || t.equals(".mov")
+                            || t.equals(".webm") || t.equals(".mkv")) {
+                        hasVideo = true;
+                    } else {
+                        hasNonVisualType = true;
+                    }
+                }
+            }
+        }
+
+        if ((hasImage || hasVideo) && !hasNonVisualType
+                && ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(this)) {
+            ActivityResultContracts.PickVisualMedia.VisualMediaType mediaType;
+            if (hasImage && hasVideo) {
+                mediaType = ActivityResultContracts.PickVisualMedia.ImageAndVideo.INSTANCE;
+            } else if (hasVideo) {
+                mediaType = ActivityResultContracts.PickVisualMedia.VideoOnly.INSTANCE;
+            } else {
+                mediaType = ActivityResultContracts.PickVisualMedia.ImageOnly.INSTANCE;
+            }
+            PickVisualMediaRequest request = new PickVisualMediaRequest.Builder()
+                    .setMediaType(mediaType)
+                    .build();
+            return allowMultiple
+                    ? new ActivityResultContracts.PickMultipleVisualMedia().createIntent(this, request)
+                    : new ActivityResultContracts.PickVisualMedia().createIntent(this, request);
+        }
+
+        Intent fallback = params != null ? params.createIntent() : new Intent(Intent.ACTION_GET_CONTENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
+        if (allowMultiple) {
+            fallback.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        }
+        return fallback;
     }
 
     @Override
