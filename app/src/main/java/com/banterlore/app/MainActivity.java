@@ -1479,6 +1479,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void setUserSessionWithRefresh(String userId, String accessToken, String refreshToken, String email, String username, String displayName) {
+            SupabaseClient.persistSession(MainActivity.this, userId, accessToken, displayName, username, refreshToken);
+        }
+
+        @JavascriptInterface
         public void triggerHaptic(String style) {
             HapticsHelper.HapticType type = HapticsHelper.HapticType.LIGHT_TICK;
             if ("shutter".equalsIgnoreCase(style)) type = HapticsHelper.HapticType.SHUTTER;

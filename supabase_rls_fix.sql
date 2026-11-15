@@ -1463,13 +1463,21 @@ BEGIN
       EXECUTE format('DROP POLICY IF EXISTS %I ON public.user_posts', pol.policyname);
     END LOOP;
 
+    CREATE POLICY "user_posts_select_anon"
+      ON public.user_posts
+      FOR SELECT
+      TO anon
+      USING (
+        public.can_view_post(id::text)
+      );
+
     CREATE POLICY "user_posts_select_visible"
       ON public.user_posts
       FOR SELECT
-      TO anon, authenticated
+      TO authenticated
       USING (
         public.can_view_post(id::text)
-        OR (auth.uid() IS NOT NULL AND public.is_moderator_user())
+        OR public.is_moderator_user()
       );
 
     CREATE POLICY "user_posts_insert_own"
@@ -1549,13 +1557,21 @@ BEGIN
     END LOOP;
 
     -- Target visibility checked WITHOUT authorship bypass
+    CREATE POLICY "comments_select_anon"
+      ON public.comments
+      FOR SELECT
+      TO anon
+      USING (
+        public.can_view_comment_target(to_jsonb(comments))
+      );
+
     CREATE POLICY "comments_select_visible_target"
       ON public.comments
       FOR SELECT
-      TO anon, authenticated
+      TO authenticated
       USING (
         public.can_view_comment_target(to_jsonb(comments))
-        OR (auth.uid() IS NOT NULL AND public.is_moderator_user())
+        OR public.is_moderator_user()
       );
 
     CREATE POLICY "comments_insert_own"
@@ -1632,13 +1648,21 @@ BEGIN
     END LOOP;
 
     -- Never expose DM reactions outside DM participants; target visibility required
+    CREATE POLICY "reactions_select_anon"
+      ON public.reactions
+      FOR SELECT
+      TO anon
+      USING (
+        public.can_view_reaction_target(content_type::text, content_id::text)
+      );
+
     CREATE POLICY "reactions_select_authorized"
       ON public.reactions
       FOR SELECT
-      TO anon, authenticated
+      TO authenticated
       USING (
         public.can_view_reaction_target(content_type::text, content_id::text)
-        OR (auth.uid() IS NOT NULL AND LOWER(COALESCE(content_type::text, '')) <> 'direct_message' AND public.is_platform_admin())
+        OR (LOWER(COALESCE(content_type::text, '')) <> 'direct_message' AND public.is_platform_admin())
       );
 
     CREATE POLICY "reactions_insert_own"
@@ -1699,13 +1723,21 @@ BEGIN
       EXECUTE format('DROP POLICY IF EXISTS %I ON public.reposts', pol.policyname);
     END LOOP;
 
+    CREATE POLICY "reposts_select_anon"
+      ON public.reposts
+      FOR SELECT
+      TO anon
+      USING (
+        public.can_view_post(post_id::text)
+      );
+
     CREATE POLICY "reposts_select_visible"
       ON public.reposts
       FOR SELECT
-      TO anon, authenticated
+      TO authenticated
       USING (
         public.can_view_post(post_id::text)
-        OR (auth.uid() IS NOT NULL AND public.is_moderator_user())
+        OR public.is_moderator_user()
       );
 
     CREATE POLICY "reposts_insert_own"
@@ -1742,12 +1774,27 @@ BEGIN
       EXECUTE format('DROP POLICY IF EXISTS %I ON public.post_favorites', pol.policyname);
     END LOOP;
 
+    CREATE POLICY "post_favorites_select_anon"
+      ON public.post_favorites
+      FOR SELECT
+      TO anon
+      USING (
+        public.can_view_post(post_id::text)
+        AND EXISTS (
+          SELECT 1 FROM public.profiles p
+          WHERE (p.user_id::text = post_favorites.user_id::text OR p.id::text = post_favorites.user_id::text)
+            AND COALESCE(p.show_favorites, true) = true
+            AND public.can_view_profile_content(p.user_id::text)
+        )
+      );
+
     CREATE POLICY "post_favorites_select_scoped"
       ON public.post_favorites
       FOR SELECT
-      TO anon, authenticated
+      TO authenticated
       USING (
-        (auth.uid() IS NOT NULL AND (public.is_banterlore_owner(user_id::text) OR public.is_platform_admin()))
+        public.is_banterlore_owner(user_id::text)
+        OR public.is_platform_admin()
         OR (
           public.can_view_post(post_id::text)
           AND EXISTS (
@@ -1801,13 +1848,22 @@ BEGIN
       EXECUTE format('DROP POLICY IF EXISTS %I ON public.stories', pol.policyname);
     END LOOP;
 
+    CREATE POLICY "stories_select_anon"
+      ON public.stories
+      FOR SELECT
+      TO anon
+      USING (
+        public.can_view_story(id::text)
+      );
+
     CREATE POLICY "stories_select_authorized"
       ON public.stories
       FOR SELECT
-      TO anon, authenticated
+      TO authenticated
       USING (
         public.can_view_story(id::text)
-        OR (auth.uid() IS NOT NULL AND (public.is_moderator_user() OR public.is_editor_user()))
+        OR public.is_moderator_user()
+        OR public.is_editor_user()
       );
 
     CREATE POLICY "stories_insert_own"
@@ -1958,16 +2014,22 @@ BEGIN
       EXECUTE format('DROP POLICY IF EXISTS %I ON public.follows', pol.policyname);
     END LOOP;
 
+    CREATE POLICY "follows_select_anon"
+      ON public.follows
+      FOR SELECT
+      TO anon
+      USING (
+        public.can_view_profile_content(following_id::text)
+      );
+
     CREATE POLICY "follows_select_authorized"
       ON public.follows
       FOR SELECT
-      TO anon, authenticated
+      TO authenticated
       USING (
-        (auth.uid() IS NOT NULL AND (
-          public.is_banterlore_owner(follower_id::text)
-          OR public.is_banterlore_owner(following_id::text)
-          OR public.is_platform_admin()
-        ))
+        public.is_banterlore_owner(follower_id::text)
+        OR public.is_banterlore_owner(following_id::text)
+        OR public.is_platform_admin()
         OR public.can_view_profile_content(following_id::text)
       );
 

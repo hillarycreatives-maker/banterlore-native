@@ -1,21 +1,62 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# BanterLore Release R8 / ProGuard Configuration
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Preserve debugging line numbers for crash stack traces
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Keep all @JavascriptInterface methods & WebView bridge classes
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keep class com.banterlore.app.MainActivity$* {
+    @android.webkit.JavascriptInterface <methods>;
+    public *;
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep Kotlinx Serialization generated serializers & companions
+-keep,includedescriptorclasses class com.banterlore.app.**$$serializer { *; }
+-keepclassmembers class com.banterlore.app.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.banterlore.app.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+
+# Keep Firebase Messaging & Google Services
+-dontwarn com.google.firebase.**
+-keepclassmembers class * extends com.google.firebase.messaging.FirebaseMessagingService {
+    public *;
+}
+
+# Keep OkHttp / Okio
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn javax.annotation.**
+-dontwarn org.conscrypt.**
+
+# Keep WorkManager workers & reflection instantiation
+-keepclassmembers class * extends androidx.work.ListenableWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+-keepclassmembers class * extends androidx.work.CoroutineWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+
+# Keep Media3 / ExoPlayer & CameraX classes
+-keep class androidx.media3.** { *; }
+-dontwarn androidx.media3.**
+-keep class androidx.camera.** { *; }
+-dontwarn androidx.camera.**
+
+# Keep WebRTC native JNI bindings intact
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**
+-keep class io.getstream.webrtc.** { *; }
+-dontwarn io.getstream.webrtc.**
+
+# Keep Play Core In-App Update & Install Referrer
+-keep class com.google.android.play.core.** { *; }
+-dontwarn com.google.android.play.core.**
+-keep class com.android.installreferrer.** { *; }
+-dontwarn com.android.installreferrer.**

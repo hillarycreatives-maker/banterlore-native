@@ -84,7 +84,8 @@ android {
             signingConfig = signingConfigs.getByName("debugConfig")
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             if (!ciKeystorePath.isNullOrBlank()) {
                 signingConfig = signingConfigs.getByName("ciRelease")
             }
