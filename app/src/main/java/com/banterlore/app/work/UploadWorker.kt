@@ -272,10 +272,14 @@ class UploadWorker(
         }
 
         broadcastProgress(uploadId, "profile", mediaType, caption, 94, "processing")
-        val resolvedProfileId = SupabaseClient.resolveProfileId(userId, authToken) ?: userId
+        val jwtSub = SupabaseClient.extractJwtSub(authToken ?: SupabaseClient.currentUserToken)
+        val primaryUserId = jwtSub ?: userId
+        val resolvedProfileId = SupabaseClient.resolveProfileId(primaryUserId, authToken)
+            ?: SupabaseClient.resolveProfileId(userId, authToken)
+            ?: primaryUserId
         val specTagsArray = parseTagsArray(tagsJsonStr)
         val postPayload = JSONObject().apply {
-            put("user_id", userId)
+            put("user_id", primaryUserId)
             put("caption", if (caption.isNotEmpty()) caption else JSONObject.NULL)
             put("media_url", publicMediaUrl)
             if (!isVideo && uploadedUrls.size > 1) {
@@ -283,6 +287,7 @@ class UploadWorker(
             }
             put("thumbnail_url", publicThumbUrl ?: JSONObject.NULL)
             put("post_type", if (isVideo) "video" else "photo")
+            put("moderation_status", "approved")
             if (soundId.isNotEmpty()) {
                 put("sound_id", soundId)
             }
@@ -291,35 +296,45 @@ class UploadWorker(
             }
         }
 
-        suspend fun tryInsertPost(payload: JSONObject): SupabaseClient.RowInsertResult {
-            var res = SupabaseClient.insertRowDetailed(applicationContext, "user_posts", payload, authToken)
-            // Retry without unknown columns (e.g. specialization_tags PGRST204)
-            if (res.data == null && (res.errorBody.contains("PGRST204") || res.errorBody.contains("specialization_tags", ignoreCase = true) || res.errorBody.contains("column", ignoreCase = true))) {
-                val stripped = JSONObject(payload.toString())
-                stripped.remove("specialization_tags")
+        suspend fun tryInsertWithColumnFallback(base: JSONObject): SupabaseClient.RowInsertResult {
+            var res = SupabaseClient.insertRowDetailed(applicationContext, "user_posts", base, authToken)
+            if (res.data != null) return res
+            if (res.errorBody.contains("PGRST204") || res.errorBody.contains("specialization_tags", ignoreCase = true) || res.errorBody.contains("column", ignoreCase = true)) {
+                val stripped = JSONObject(base.toString()).apply { remove("specialization_tags") }
                 res = SupabaseClient.insertRowDetailed(applicationContext, "user_posts", stripped, authToken)
                 if (res.data != null) return res
-            }
-            // Retry with resolved profiles.id on FK 23503
-            if (res.data == null && res.errorBody.contains("23503")) {
-                if (res.errorBody.contains("sound_id", ignoreCase = true)) {
-                    val noSound = JSONObject(payload.toString()).apply {
-                        remove("sound_id")
-                        remove("specialization_tags")
-                    }
-                    res = SupabaseClient.insertRowDetailed(applicationContext, "user_posts", noSound, authToken)
+                if (res.errorBody.contains("moderation_status", ignoreCase = true)) {
+                    stripped.remove("moderation_status")
+                    res = SupabaseClient.insertRowDetailed(applicationContext, "user_posts", stripped, authToken)
                     if (res.data != null) return res
                 }
-                if (resolvedProfileId != userId) {
-                    val altPayload = JSONObject(payload.toString()).apply { put("user_id", resolvedProfileId) }
-                    res = SupabaseClient.insertRowDetailed(applicationContext, "user_posts", altPayload, authToken)
-                    if (res.data == null && (res.errorBody.contains("PGRST204") || res.errorBody.contains("specialization_tags", ignoreCase = true))) {
-                        altPayload.remove("specialization_tags")
-                        res = SupabaseClient.insertRowDetailed(applicationContext, "user_posts", altPayload, authToken)
-                    }
+            }
+            if (res.errorBody.contains("sound_id", ignoreCase = true)) {
+                val noSound = JSONObject(base.toString()).apply {
+                    remove("sound_id")
+                    remove("specialization_tags")
                 }
+                res = SupabaseClient.insertRowDetailed(applicationContext, "user_posts", noSound, authToken)
             }
             return res
+        }
+
+        suspend fun tryInsertPost(payload: JSONObject): SupabaseClient.RowInsertResult {
+            val candidateIds = linkedSetOf<String>().apply {
+                if (!jwtSub.isNullOrBlank()) add(jwtSub)
+                if (userId.isNotBlank()) add(userId)
+                if (resolvedProfileId.isNotBlank()) add(resolvedProfileId)
+            }
+            var lastRes = tryInsertWithColumnFallback(payload)
+            if (lastRes.data != null) return lastRes
+
+            for (candId in candidateIds) {
+                if (candId == payload.optString("user_id")) continue
+                val altPayload = JSONObject(payload.toString()).apply { put("user_id", candId) }
+                lastRes = tryInsertWithColumnFallback(altPayload)
+                if (lastRes.data != null) return lastRes
+            }
+            return lastRes
         }
 
         val insertRes = tryInsertPost(postPayload)

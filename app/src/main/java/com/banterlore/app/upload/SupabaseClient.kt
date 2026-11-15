@@ -397,6 +397,20 @@ object SupabaseClient {
         return insertRowDetailed(null, table, rowJson, authTokenOverride).data
     }
 
+    fun extractJwtSub(token: String?): String? {
+        if (token.isNullOrBlank()) return null
+        return try {
+            val parts = token.split(".")
+            if (parts.size >= 2) {
+                val decoded = String(android.util.Base64.decode(parts[1], android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING))
+                val obj = JSONObject(decoded)
+                obj.optString("sub", "").takeIf { it.isNotBlank() }
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun insertRowDetailed(
         context: Context?,
         table: String,
@@ -419,6 +433,7 @@ object SupabaseClient {
                     .post(body)
                     .build()
 
+                var retryWithNewToken = false
                 httpClient.newCall(request).execute().use { response ->
                     val respBody = response.body?.string() ?: ""
                     if (response.isSuccessful) {
@@ -433,16 +448,34 @@ object SupabaseClient {
                         }
                         return@withContext RowInsertResult(parsed, response.code, "", false)
                     }
-                    if (attempt == 0 && (response.code == 401 || response.code == 403) && context != null) {
+                    if (attempt == 0 && (response.code == 401 || response.code == 403 || respBody.contains("42501") || respBody.contains("JWT", ignoreCase = true)) && context != null) {
                         val refreshed = refreshAccessToken(context)
                         if (!refreshed.isNullOrBlank() && refreshed != token) {
                             token = refreshed
-                            return@use
+                            retryWithNewToken = true
                         }
                     }
-                    val perm = response.code in 400..499 && response.code != 408 && response.code != 429
-                    Log.e(TAG, "Insert failed ($table) code=${response.code}: $respBody")
-                    return@withContext RowInsertResult(null, response.code, respBody, perm)
+                    if (!retryWithNewToken) {
+                        // If SELECT RLS blocked return=representation, try return=minimal (like stories.insert)
+                        if (respBody.contains("42501") || respBody.contains("row-level security", ignoreCase = true) || respBody.contains("PGRST116")) {
+                            val minReq = Request.Builder()
+                                .url(url)
+                                .addHeader("apikey", ANON_KEY)
+                                .addHeader("Authorization", "Bearer $token")
+                                .addHeader("Content-Type", "application/json")
+                                .addHeader("Prefer", "return=minimal")
+                                .post(body)
+                                .build()
+                            httpClient.newCall(minReq).execute().use { minResp ->
+                                if (minResp.isSuccessful) {
+                                    return@withContext RowInsertResult(rowJson, minResp.code, "", false)
+                                }
+                            }
+                        }
+                        val perm = response.code in 400..499 && response.code != 408 && response.code != 429
+                        Log.e(TAG, "Insert failed ($table) code=${response.code}: $respBody")
+                        return@withContext RowInsertResult(null, response.code, respBody, perm)
+                    }
                 }
             }
             return@withContext RowInsertResult(null, 401, "Unauthorized", true)

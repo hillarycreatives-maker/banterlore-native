@@ -47,9 +47,10 @@ class CameraEngine(
     private var videoCapture: VideoCapture<Recorder>? = null
     private var imageCapture: ImageCapture? = null
     private var activeRecording: Recording? = null
-    private var isTorchOn = false
-    private var photoFlashMode = ImageCapture.FLASH_MODE_OFF
-    private var cameraLensFacing = CameraSelector.LENS_FACING_BACK
+    private var isTorchOn = true
+    private var photoFlashMode = ImageCapture.FLASH_MODE_ON
+    // Default to Front Camera as requested
+    private var cameraLensFacing = CameraSelector.LENS_FACING_FRONT
     private var isPhotoMode = false
     private var canBindBothSimultaneously = true
     private var onZoomChangedListener: ((Float, Float, Float) -> Unit)? = null
@@ -58,8 +59,9 @@ class CameraEngine(
     private var noiseSuppressor: NoiseSuppressor? = null
 
     init {
-        // Zero-latency hardware camera preview via SurfaceView
-        previewView.implementationMode = PreviewView.ImplementationMode.PERFORMANCE
+        // Smooth hardware-accelerated TextureView mode for natural portrait rendering
+        previewView.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        previewView.scaleType = PreviewView.ScaleType.FILL_CENTER
     }
 
     fun startCamera(initialPhotoMode: Boolean = false, onReady: () -> Unit = {}) {
@@ -82,49 +84,83 @@ class CameraEngine(
         onZoomChangedListener?.invoke(state.zoomRatio, state.minZoomRatio, state.maxZoomRatio)
     }
 
+    private fun <T> applyFaceDetailTuning(extender: Camera2Interop.Extender<T>) {
+        try {
+            extender.setCaptureRequestOption(
+                CaptureRequest.NOISE_REDUCTION_MODE,
+                CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+            )
+            extender.setCaptureRequestOption(
+                CaptureRequest.EDGE_MODE,
+                CaptureRequest.EDGE_MODE_HIGH_QUALITY
+            )
+            extender.setCaptureRequestOption(
+                CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
+                CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
+            )
+            extender.setCaptureRequestOption(
+                CaptureRequest.CONTROL_AWB_MODE,
+                CaptureRequest.CONTROL_AWB_MODE_AUTO
+            )
+            extender.setCaptureRequestOption(
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+            )
+            extender.setCaptureRequestOption(
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+            )
+        } catch (e: Exception) {
+            Log.w("CameraEngine", "Optional Camera2 tuning skipped: ${e.message}")
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private fun bindCameraUseCases() {
         val provider = cameraProvider ?: return
         provider.unbindAll()
 
+        val lensToUse = if (hasCameraLens(provider, cameraLensFacing)) {
+            cameraLensFacing
+        } else if (hasCameraLens(provider, CameraSelector.LENS_FACING_BACK)) {
+            CameraSelector.LENS_FACING_BACK.also { cameraLensFacing = it }
+        } else {
+            CameraSelector.LENS_FACING_FRONT.also { cameraLensFacing = it }
+        }
+
         val cameraSelector = CameraSelector.Builder()
-            .requireLensFacing(cameraLensFacing)
+            .requireLensFacing(lensToUse)
             .build()
 
-        // 1. Hardware Preview with OIS & EIS via Camera2Interop
+        // 1. Hardware Preview with OIS, EIS & High-Quality Face Noise Reduction / Edge Detail
         val previewBuilder = Preview.Builder()
-        val camera2Extender = Camera2Interop.Extender(previewBuilder)
-        camera2Extender.setCaptureRequestOption(
-            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
-        )
-        camera2Extender.setCaptureRequestOption(
-            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
-        )
+        applyFaceDetailTuning(Camera2Interop.Extender(previewBuilder))
         val preview = previewBuilder.build().apply {
             setSurfaceProvider(previewView.surfaceProvider)
         }
 
-        // 2. High-quality Video Capture: 1080p FHD @ 10 Mbps H.264, falling back to HD
+        // 2. High-Definition Video Capture: 1080p FHD @ 12 Mbps H.264 for crystal-clear face details
         val qualitySelector = QualitySelector.fromOrderedList(
             listOf(Quality.FHD, Quality.HD, Quality.SD),
             FallbackStrategy.lowerQualityOrHigherThan(Quality.HD)
         )
         val recorder = Recorder.Builder()
             .setQualitySelector(qualitySelector)
-            .setTargetVideoEncodingBitRate(10_000_000)
+            .setTargetVideoEncodingBitRate(12_000_000)
             .build()
 
-        val newVideoCapture = VideoCapture.Builder(recorder)
+        val videoCaptureBuilder = VideoCapture.Builder(recorder)
             .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
-            .build()
+        applyFaceDetailTuning(Camera2Interop.Extender(videoCaptureBuilder))
+        val newVideoCapture = videoCaptureBuilder.build()
 
-        // 3. Maximize-Quality Photo Capture
-        val newImageCapture = ImageCapture.Builder()
+        // 3. Maximize-Quality Photo Capture (96% JPEG quality + high-quality face detail tuning)
+        val imageCaptureBuilder = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .setJpegQuality(96)
             .setFlashMode(photoFlashMode)
-            .build()
+        applyFaceDetailTuning(Camera2Interop.Extender(imageCaptureBuilder))
+        val newImageCapture = imageCaptureBuilder.build()
 
         var bound = false
         try {
@@ -168,7 +204,40 @@ class CameraEngine(
                 }
             }
             notifyZoomState()
+            applyFlashAndExposureState()
             initAudioEnhancements()
+        }
+    }
+
+    private fun hasCameraLens(provider: ProcessCameraProvider, lensFacing: Int): Boolean {
+        return try {
+            provider.hasCamera(CameraSelector.Builder().requireLensFacing(lensFacing).build())
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun applyFlashAndExposureState() {
+        val ctrl = cameraControl ?: return
+        val info = cameraInfo ?: return
+        try {
+            // Turn on physical torch if flash is enabled and the active camera has a flash unit
+            if (info.hasFlashUnit()) {
+                ctrl.enableTorch(isTorchOn)
+            }
+            // Gently brighten front camera exposure so facial features look luminous and smooth
+            val expState = info.exposureState
+            if (expState.isExposureCompensationSupported) {
+                val range = expState.exposureCompensationRange
+                val targetIndex = if (isFrontCamera() && isTorchOn) {
+                    (range.upper / 3).coerceIn(range.lower, range.upper)
+                } else {
+                    0.coerceIn(range.lower, range.upper)
+                }
+                ctrl.setExposureCompensationIndex(targetIndex)
+            }
+        } catch (e: Exception) {
+            Log.w("CameraEngine", "Could not apply flash/exposure state: ${e.message}")
         }
     }
 
@@ -176,8 +245,9 @@ class CameraEngine(
         if (isPhotoMode == photoMode) return
         isPhotoMode = photoMode
         if (!canBindBothSimultaneously || (photoMode && imageCapture == null) || (!photoMode && videoCapture == null)) {
-            turnOffTorch()
             bindCameraUseCases()
+        } else {
+            applyFlashAndExposureState()
         }
     }
 
@@ -194,47 +264,52 @@ class CameraEngine(
         }
     }
 
-    fun flipCamera() {
+    fun flipCamera(onFlipped: (isFront: Boolean) -> Unit = {}) {
         cameraLensFacing = if (cameraLensFacing == CameraSelector.LENS_FACING_BACK) {
             CameraSelector.LENS_FACING_FRONT
         } else {
             CameraSelector.LENS_FACING_BACK
         }
-        isTorchOn = false
         bindCameraUseCases()
+        onFlipped(isFrontCamera())
     }
 
     fun isFrontCamera(): Boolean = cameraLensFacing == CameraSelector.LENS_FACING_FRONT
 
     fun hasFlashUnit(): Boolean = cameraInfo?.hasFlashUnit() == true
 
-    fun toggleTorch(onSuccess: (Boolean) -> Unit) {
-        val ctrl = cameraControl ?: return
-        val info = cameraInfo ?: return
-        if (info.hasFlashUnit()) {
-            isTorchOn = !isTorchOn
+    fun isTorchEnabled(): Boolean = isTorchOn
+
+    fun setFlashEnabled(enabled: Boolean, onDone: (Boolean) -> Unit = {}) {
+        isTorchOn = enabled
+        photoFlashMode = if (enabled) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
+        imageCapture?.flashMode = photoFlashMode
+        val ctrl = cameraControl
+        val info = cameraInfo
+        if (ctrl != null && info != null && info.hasFlashUnit()) {
             ctrl.enableTorch(isTorchOn).addListener({
-                onSuccess(isTorchOn)
+                applyFlashAndExposureState()
+                onDone(isTorchOn)
             }, ContextCompat.getMainExecutor(context))
         } else {
-            onSuccess(false)
+            applyFlashAndExposureState()
+            onDone(isTorchOn)
         }
     }
 
+    fun toggleTorch(onSuccess: (Boolean) -> Unit) {
+        setFlashEnabled(!isTorchOn, onSuccess)
+    }
+
     fun cyclePhotoFlash(): Int {
-        photoFlashMode = when (photoFlashMode) {
-            ImageCapture.FLASH_MODE_OFF -> ImageCapture.FLASH_MODE_AUTO
-            ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
-            else -> ImageCapture.FLASH_MODE_OFF
-        }
-        imageCapture?.flashMode = photoFlashMode
+        val next = !isTorchOn
+        setFlashEnabled(next)
         return photoFlashMode
     }
 
     fun getPhotoFlashMode(): Int = photoFlashMode
 
     fun turnOffTorch(onDone: () -> Unit = {}) {
-        isTorchOn = false
         val ctrl = cameraControl
         if (ctrl != null) {
             try {
@@ -266,9 +341,9 @@ class CameraEngine(
         val point = factory.createPoint(x, y)
         val action = FocusMeteringAction.Builder(
             point,
-            FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+            FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE or FocusMeteringAction.FLAG_AWB
         )
-            .setAutoCancelDuration(3, TimeUnit.SECONDS)
+            .setAutoCancelDuration(4, TimeUnit.SECONDS)
             .build()
 
         val future = ctrl.startFocusAndMetering(action)
@@ -353,7 +428,6 @@ class CameraEngine(
     fun isRecording(): Boolean = activeRecording != null
 
     fun release() {
-        isTorchOn = false
         try {
             cameraControl?.enableTorch(false)
         } catch (_: Exception) {}

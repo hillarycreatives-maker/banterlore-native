@@ -10,7 +10,7 @@ import java.io.FileOutputStream
 
 object MediaPreparationHelper {
 
-    fun prepareImageForUpload(context: Context, uri: Uri, targetWidth: Int = 1440): File? {
+    fun prepareImageForUpload(context: Context, uri: Uri, targetWidth: Int = 1920): File? {
         return try {
             val input = context.contentResolver.openInputStream(uri) ?: return null
             val bitmap = BitmapFactory.decodeStream(input)
@@ -22,7 +22,7 @@ object MediaPreparationHelper {
         }
     }
 
-    fun prepareImageFileForUpload(context: Context, sourceFile: File, targetWidth: Int = 1440): File? {
+    fun prepareImageFileForUpload(context: Context, sourceFile: File, targetWidth: Int = 1920): File? {
         if (!sourceFile.exists() || sourceFile.length() == 0L) return null
         return try {
             val bitmap = BitmapFactory.decodeFile(sourceFile.absolutePath) ?: return null
@@ -51,7 +51,7 @@ object MediaPreparationHelper {
                 @Suppress("DEPRECATION")
                 Bitmap.CompressFormat.WEBP
             }
-            scaled.compress(format, 82, outputStream)
+            scaled.compress(format, 94, outputStream)
             outputStream.flush()
         }
 

@@ -127,53 +127,88 @@ function saveCooldownState(uid, state) {
 }
 
 async function sendDmRowSafe(sb, raw) {
-  const row = {
-    sender_id: raw.sender_id,
-    receiver_id: raw.receiver_id,
-    message: raw.message || ""
-  };
-  let res = await sb.from("direct_messages").insert(row).select().single();
-  if (
-    res.error &&
-    (res.error.code === "23503" ||
-      res.error.code === "42501" ||
-      String(res.error.message || "").toLowerCase().includes("foreign key"))
-  ) {
-    let altSender = row.sender_id;
-    let altRecv = row.receiver_id;
-    const msgStr = (String(res.error.message || "") + " " + String(res.error.details || "")).toLowerCase();
-    if (msgStr.includes("receiver_id")) {
-      try {
-        const { data: rp } = await sb
-          .from("profiles")
-          .select("id, user_id")
-          .or("user_id.eq." + raw.receiver_id + ",id.eq." + raw.receiver_id)
-          .maybeSingle();
-        if (rp) {
-          altRecv = rp.user_id && rp.user_id !== row.receiver_id ? rp.user_id : (rp.id || row.receiver_id);
-        }
-      } catch {}
-    } else if (
-      res.error.code === "23503" &&
-      typeof window !== "undefined" &&
-      typeof window.__banterLoreResolveProfileId === "function"
-    ) {
-      const sPid = await window.__banterLoreResolveProfileId(raw.sender_id);
-      if (sPid && sPid !== row.sender_id) altSender = sPid;
-    }
-    res = await sb
-      .from("direct_messages")
-      .insert({ ...row, sender_id: altSender, receiver_id: altRecv })
-      .select()
-      .single();
-  }
-  if (res.error) {
-    const msg = String(res.error.message || "").toLowerCase();
-    if ((msg.includes("row-level security") && msg.includes("returning")) || res.error.code === "PGRST116") {
-      const plain = await sb.from("direct_messages").insert(row);
-      if (!plain.error) {
-        return { data: { id: "sent-" + Date.now(), ...row }, error: null };
+  const baseMsg = raw.message || "";
+  const tryInsertPair = async (sId, rId) => {
+    const payload = {
+      sender_id: sId,
+      receiver_id: rId,
+      recipient_id: rId,
+      message: baseMsg
+    };
+    let r = await sb.from("direct_messages").insert(payload).select().single();
+    if (r.error) {
+      const m = String(r.error.message || "").toLowerCase();
+      if (m.includes("recipient_id") && (m.includes("column") || r.error.code === "PGRST204")) {
+        const noRecip = { sender_id: sId, receiver_id: rId, message: baseMsg };
+        r = await sb.from("direct_messages").insert(noRecip).select().single();
       }
+    }
+    if (r.error) {
+      const m = String(r.error.message || "").toLowerCase();
+      if (m.includes("row-level security") || r.error.code === "42501" || r.error.code === "PGRST116") {
+        const plain = await sb.from("direct_messages").insert({
+          sender_id: sId,
+          receiver_id: rId,
+          recipient_id: rId,
+          message: baseMsg
+        });
+        if (!plain.error) {
+          return { data: { id: "sent-" + Date.now(), sender_id: sId, receiver_id: rId, message: baseMsg }, error: null };
+        }
+      }
+    }
+    return r;
+  };
+
+  let res = await tryInsertPair(raw.sender_id, raw.receiver_id);
+  if (!res.error) return res;
+
+  const senderCandidates = new Set([raw.sender_id].filter(Boolean));
+  const recvCandidates = new Set([raw.receiver_id].filter(Boolean));
+
+  try {
+    const { data: sp } = await sb
+      .from("profiles")
+      .select("id, user_id")
+      .or("user_id.eq." + raw.sender_id + ",id.eq." + raw.sender_id)
+      .maybeSingle();
+    if (sp) {
+      if (sp.id) senderCandidates.add(sp.id);
+      if (sp.user_id) senderCandidates.add(sp.user_id);
+    }
+  } catch {}
+
+  try {
+    if (typeof window !== "undefined" && typeof window.__banterLoreResolveProfileId === "function") {
+      const sPid = await window.__banterLoreResolveProfileId(raw.sender_id);
+      if (sPid) senderCandidates.add(sPid);
+    }
+  } catch {}
+
+  try {
+    const { data: rp } = await sb
+      .from("profiles")
+      .select("id, user_id")
+      .or("user_id.eq." + raw.receiver_id + ",id.eq." + raw.receiver_id)
+      .maybeSingle();
+    if (rp) {
+      if (rp.id) recvCandidates.add(rp.id);
+      if (rp.user_id) recvCandidates.add(rp.user_id);
+    }
+  } catch {}
+
+  try {
+    if (typeof window !== "undefined" && typeof window.__banterLoreResolveProfileId === "function") {
+      const rPid = await window.__banterLoreResolveProfileId(raw.receiver_id);
+      if (rPid) recvCandidates.add(rPid);
+    }
+  } catch {}
+
+  for (const sId of senderCandidates) {
+    for (const rId of recvCandidates) {
+      if (sId === raw.sender_id && rId === raw.receiver_id) continue;
+      res = await tryInsertPair(sId, rId);
+      if (!res.error) return res;
     }
   }
   return res;

@@ -1,13 +1,24 @@
 package com.banterlore.app.update
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.util.Log
-import android.widget.Toast
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.ViewGroup
+import android.view.Window
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import com.banterlore.app.R
 import com.google.android.play.core.appupdate.AppUpdateInfo
 import com.google.android.play.core.appupdate.AppUpdateManager
 import com.google.android.play.core.appupdate.AppUpdateManagerFactory
@@ -17,9 +28,8 @@ import com.google.android.play.core.install.model.InstallStatus
 import com.google.android.play.core.install.model.UpdateAvailability
 
 /**
- * Manages Google Play In-App Updates and prompts the user when a new version
- * is available on the Play Store, taking them directly to the store page or
- * initiating the in-app update flow.
+ * Manages Google Play In-App Updates and prompts the user with a custom
+ * BanterLore-branded dialog when a new version is available on Google Play.
  */
 object PlayStoreUpdateManager {
     private const val TAG = "PlayStoreUpdate"
@@ -28,6 +38,14 @@ object PlayStoreUpdateManager {
     private var appUpdateManager: AppUpdateManager? = null
     private var installStateUpdatedListener: InstallStateUpdatedListener? = null
     private var hasPromptedThisSession = false
+
+    private fun dp(context: Context, value: Int): Int {
+        return TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value.toFloat(),
+            context.resources.displayMetrics
+        ).toInt()
+    }
 
     /**
      * Checks Google Play for any available update.
@@ -38,7 +56,6 @@ object PlayStoreUpdateManager {
                 appUpdateManager = it
             }
 
-            // Register listener for flexible download completion
             if (installStateUpdatedListener == null) {
                 installStateUpdatedListener = InstallStateUpdatedListener { state ->
                     if (state.installStatus() == InstallStatus.DOWNLOADED) {
@@ -65,7 +82,7 @@ object PlayStoreUpdateManager {
     }
 
     /**
-     * Shows a polished dialog notifying the user about the new update on Google Play.
+     * Shows a richly styled BanterLore update dialog with the BanterLore logo and feature highlights.
      */
     private fun showUpdateAvailableDialog(
         activity: Activity,
@@ -76,10 +93,160 @@ object PlayStoreUpdateManager {
             return
         }
 
-        AlertDialog.Builder(activity)
-            .setTitle("Update Available on Google Play")
-            .setMessage("A new version of BanterLore is available! Update now to experience new Facebook-style photo posts, livestream picture-in-picture mode, and performance improvements.")
-            .setPositiveButton("Update on Play Store") { dialog, _ ->
+        val dialog = Dialog(activity)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.setCancelable(true)
+
+        val rootCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(activity, 24), dp(activity, 26), dp(activity, 24), dp(activity, 22))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.parseColor("#1A1A24"), Color.parseColor("#101017"))
+            ).apply {
+                cornerRadius = dp(activity, 26).toFloat()
+                setStroke(dp(activity, 1), Color.parseColor("#35FF2E54"))
+            }
+        }
+
+        // Logo Halo + BanterLore Logo
+        val logoContainer = LinearLayout(activity).apply {
+            gravity = Gravity.CENTER
+            val size = dp(activity, 76)
+            layoutParams = LinearLayout.LayoutParams(size, size).apply {
+                bottomMargin = dp(activity, 14)
+            }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#1FFF2E54"))
+                setStroke(dp(activity, 2), Color.parseColor("#66FF2E54"))
+            }
+        }
+        val logoImage = ImageView(activity).apply {
+            val imgSize = dp(activity, 52)
+            layoutParams = LinearLayout.LayoutParams(imgSize, imgSize)
+            setImageResource(R.drawable.banterlore_logo)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        logoContainer.addView(logoImage)
+        rootCard.addView(logoContainer)
+
+        // Pill Badge: "NEW BANTERLORE UPDATE"
+        val badgeView = TextView(activity).apply {
+            text = "NEW BANTERLORE RELEASE"
+            setTextColor(Color.parseColor("#FF4B6E"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+            letterSpacing = 0.1f
+            setPadding(dp(activity, 12), dp(activity, 4), dp(activity, 12), dp(activity, 4))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(activity, 50).toFloat()
+                setColor(Color.parseColor("#24FF2E54"))
+                setStroke(dp(activity, 1), Color.parseColor("#4DFF2E54"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(activity, 12)
+            }
+        }
+        rootCard.addView(badgeView)
+
+        // Title
+        val titleView = TextView(activity).apply {
+            text = "Upgrade Your BanterLore Experience"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(activity, 8)
+            }
+        }
+        rootCard.addView(titleView)
+
+        // Subtitle description
+        val messageView = TextView(activity).apply {
+            text = "A fresh version of BanterLore is ready on Google Play with faster creators' tools and smoother playback:"
+            setTextColor(Color.parseColor("#B8B8C7"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            gravity = Gravity.CENTER
+            setLineSpacing(dp(activity, 3).toFloat(), 1f)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(activity, 16)
+            }
+        }
+        rootCard.addView(messageView)
+
+        // Feature Highlights Box
+        val featuresBox = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(activity, 14), dp(activity, 12), dp(activity, 14), dp(activity, 12))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(activity, 16).toFloat()
+                setColor(Color.parseColor("#18FFFFFF"))
+                setStroke(dp(activity, 1), Color.parseColor("#22FFFFFF"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(activity, 20)
+            }
+        }
+
+        val features = listOf(
+            "✦  Multi-photo carousel posts & Pro HD Camera Studio",
+            "✦  Livestream Picture-in-Picture & instant live gifts",
+            "✦  Faster chats, media sharing & performance boosts"
+        )
+        features.forEachIndexed { idx, feat ->
+            val featRow = TextView(activity).apply {
+                text = feat
+                setTextColor(Color.parseColor("#ECECF4"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    if (idx < features.lastIndex) bottomMargin = dp(activity, 7)
+                }
+            }
+            featuresBox.addView(featRow)
+        }
+        rootCard.addView(featuresBox)
+
+        // Primary CTA Button: Update Now
+        val updateBtn = TextView(activity).apply {
+            text = "UPDATE ON GOOGLE PLAY"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+            letterSpacing = 0.05f
+            gravity = Gravity.CENTER
+            setPadding(dp(activity, 18), dp(activity, 14), dp(activity, 18), dp(activity, 14))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(Color.parseColor("#FE2C55"), Color.parseColor("#FF5838"))
+            ).apply {
+                cornerRadius = dp(activity, 16).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(activity, 10)
+            }
+            setOnClickListener {
                 dialog.dismiss()
                 var startedInAppFlow = false
                 try {
@@ -108,11 +275,34 @@ object PlayStoreUpdateManager {
                     openPlayStorePage(activity)
                 }
             }
-            .setNegativeButton("Later") { dialog, _ ->
+        }
+        rootCard.addView(updateBtn)
+
+        // Secondary Button: Later
+        val laterBtn = TextView(activity).apply {
+            text = "Maybe Later"
+            setTextColor(Color.parseColor("#9A9AA8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            gravity = Gravity.CENTER
+            setPadding(dp(activity, 16), dp(activity, 10), dp(activity, 16), dp(activity, 6))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener {
                 dialog.dismiss()
             }
-            .setCancelable(true)
-            .show()
+        }
+        rootCard.addView(laterBtn)
+
+        dialog.setContentView(rootCard)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            val width = (activity.resources.displayMetrics.widthPixels * 0.88f).toInt()
+            setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        dialog.show()
     }
 
     /**
@@ -120,14 +310,83 @@ object PlayStoreUpdateManager {
      */
     private fun showCompleteUpdatePrompt(activity: Activity, manager: AppUpdateManager) {
         if (activity.isFinishing) return
-        AlertDialog.Builder(activity)
-            .setTitle("Update Downloaded")
-            .setMessage("The update for BanterLore has been downloaded. Restart the app now to finish installing.")
-            .setPositiveButton("Restart & Install") { _, _ ->
+        val dialog = Dialog(activity)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val rootCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(activity, 24), dp(activity, 24), dp(activity, 24), dp(activity, 20))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.parseColor("#1A1A24"), Color.parseColor("#101017"))
+            ).apply {
+                cornerRadius = dp(activity, 24).toFloat()
+                setStroke(dp(activity, 1), Color.parseColor("#35FF2E54"))
+            }
+        }
+        val logoImage = ImageView(activity).apply {
+            val imgSize = dp(activity, 48)
+            layoutParams = LinearLayout.LayoutParams(imgSize, imgSize).apply {
+                bottomMargin = dp(activity, 12)
+            }
+            setImageResource(R.drawable.banterlore_logo)
+        }
+        rootCard.addView(logoImage)
+
+        val titleView = TextView(activity).apply {
+            text = "BanterLore Update Ready"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(activity, 8) }
+        }
+        rootCard.addView(titleView)
+
+        val msgView = TextView(activity).apply {
+            text = "The latest BanterLore update has finished downloading. Restart now to enjoy the new features."
+            setTextColor(Color.parseColor("#B8B8C7"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(activity, 18) }
+        }
+        rootCard.addView(msgView)
+
+        val restartBtn = TextView(activity).apply {
+            text = "RESTART & INSTALL"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(dp(activity, 18), dp(activity, 13), dp(activity, 18), dp(activity, 13))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(Color.parseColor("#FE2C55"), Color.parseColor("#FF5838"))
+            ).apply { cornerRadius = dp(activity, 14).toFloat() }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener {
+                dialog.dismiss()
                 manager.completeUpdate()
             }
-            .setNegativeButton("Later", null)
-            .show()
+        }
+        rootCard.addView(restartBtn)
+
+        dialog.setContentView(rootCard)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            val width = (activity.resources.displayMetrics.widthPixels * 0.86f).toInt()
+            setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        dialog.show()
     }
 
     /**
@@ -141,7 +400,6 @@ object PlayStoreUpdateManager {
             }
             context.startActivity(marketIntent)
         } catch (e: Exception) {
-            // Fallback to web browser if Play Store app is not installed
             val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$packageName")).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }

@@ -507,6 +507,7 @@ public class MainActivity extends Activity {
         intent.removeExtra("notification_route");
         intent.removeExtra("route");
         intent.removeExtra("url");
+        intent.setData(null);
     }
 
     private String resolveDeepLinkRoute(@Nullable Intent intent) {
@@ -634,7 +635,17 @@ public class MainActivity extends Activity {
             String rest = trimmed.substring("/s/group/".length());
             int qIdx = rest.indexOf('?');
             String gid = qIdx >= 0 ? rest.substring(0, qIdx) : rest;
-            return "/messages?group_invite=" + Uri.encode(gid);
+            String codeSuffix = "";
+            if (qIdx >= 0) {
+                try {
+                    Uri qUri = Uri.parse("https://banterlore.app/?" + rest.substring(qIdx + 1));
+                    String code = qUri.getQueryParameter("code");
+                    if (code != null && !code.trim().isEmpty()) {
+                        codeSuffix = "&code=" + Uri.encode(code.trim());
+                    }
+                } catch (Exception ignored) {}
+            }
+            return "/messages?group_invite=" + Uri.encode(gid) + codeSuffix;
         }
         if (trimmed.startsWith("/profile/")) {
             return "/user/" + trimmed.substring("/profile/".length());
@@ -657,22 +668,20 @@ public class MainActivity extends Activity {
         String js = "(function(){" +
                 "var p=" + safe + ";" +
                 "if(!p) return;" +
-                "window.__banterLorePendingRoute = p;" +
                 "try {" +
                 "  var current = window.location.pathname + window.location.search;" +
-                "  if(current !== p) {" +
-                "    window.__banterLorePreviousRoute = current;" +
-                "    try { sessionStorage.setItem('banterlore_deep_link_origin', current); } catch(e0) {}" +
-                "  }" +
+                "  if(current === p) { window.__banterLorePendingRoute = null; return; }" +
+                "  window.__banterLorePreviousRoute = current;" +
+                "  try { sessionStorage.setItem('banterlore_deep_link_origin', current); } catch(e0) {}" +
                 "  if(typeof window.__banterLoreNavigate === 'function') {" +
+                "    window.__banterLorePendingRoute = null;" +
                 "    window.__banterLoreNavigate(p);" +
-                "  } else if(window.history && window.history.pushState) {" +
-                "    window.history.pushState({deepLinked: true, previousRoute: current}, '', p);" +
-                "    window.dispatchEvent(new PopStateEvent('popstate'));" +
+                "  } else {" +
+                "    window.__banterLorePendingRoute = p;" +
+                "    window.dispatchEvent(new CustomEvent('banterlore:navigate', {detail: {route: p}}));" +
                 "  }" +
-                "  window.dispatchEvent(new CustomEvent('banterlore:navigate', {detail: {route: p}}));" +
                 "} catch(e) {" +
-                "  try { window.location.href = p; } catch(e2) {}" +
+                "  window.__banterLorePendingRoute = p;" +
                 "}" +
                 "})();";
         webView.evaluateJavascript(js, null);
@@ -884,12 +893,17 @@ public class MainActivity extends Activity {
             payload.put("target", (target != null && !target.isEmpty()) ? target : "upload");
             payload.put("mediaType", "photo".equalsIgnoreCase(mediaType) ? "photo" : "video");
             payload.put("urls", urls);
+            payload.put("captureId", "cap_" + System.currentTimeMillis());
             String quoted = JSONObject.quote(payload.toString());
             runOnUiThread(() -> {
                 if (webView == null) return;
                 String js = "(function(){try{var d=JSON.parse(" + quoted + ");" +
-                        "window.__banterLorePendingNativeCameraResult=d;" +
-                        "if(typeof window.__banterLoreOnNativeCameraResult==='function'){window.__banterLoreOnNativeCameraResult(d);}" +
+                        "if(typeof window.__banterLoreOnNativeCameraResult==='function'){" +
+                        "  window.__banterLorePendingNativeCameraResult=null;" +
+                        "  window.__banterLoreOnNativeCameraResult(d);" +
+                        "}else{" +
+                        "  window.__banterLorePendingNativeCameraResult=d;" +
+                        "}" +
                         "window.dispatchEvent(new CustomEvent('banterlore:native-camera-result',{detail:d}));" +
                         "}catch(e){console.warn('nativeCameraResult err',e);}})()";
                 webView.evaluateJavascript(js, null);
@@ -969,6 +983,19 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == NATIVE_CAMERA_REQUEST) {
             if (resultCode == RESULT_OK && data != null) {
+                String switchTab = data.getStringExtra("switch_upload_tab");
+                if (switchTab != null && !switchTab.isEmpty()) {
+                    final String quotedTab = JSONObject.quote(switchTab);
+                    runOnUiThread(() -> {
+                        if (webView != null) {
+                            webView.evaluateJavascript(
+                                    "(function(){try{window.dispatchEvent(new CustomEvent('upload-mode-switch',{detail:" + quotedTab + "}));}catch(e){}})()",
+                                    null
+                            );
+                        }
+                    });
+                    return;
+                }
                 String oemMode = data.getStringExtra("open_oem_camera");
                 if (oemMode != null && !oemMode.isEmpty()) {
                     launchOemSystemCamera(oemMode, pendingNativeCameraTarget);
@@ -995,6 +1022,15 @@ public class MainActivity extends Activity {
                         Log.e("BanterLoreCamera", "Error collecting native camera files", e);
                     }
                 }
+            } else if (resultCode == RESULT_CANCELED) {
+                runOnUiThread(() -> {
+                    if (webView != null) {
+                        webView.evaluateJavascript(
+                                "(function(){try{window.dispatchEvent(new CustomEvent('banterlore:camera-cancelled'));}catch(e){}})()",
+                                null
+                        );
+                    }
+                });
             }
             return;
         }
@@ -1536,8 +1572,29 @@ public class MainActivity extends Activity {
             }
             if (routeToDeliver != null && !routeToDeliver.trim().isEmpty()) {
                 final String finalRoute = routeToDeliver;
+                activity.pendingNotificationRoute = null;
+                InstallReferrerHelper.consumePendingRoute(activity);
                 view.postDelayed(() -> activity.executeRouteNavigation(finalRoute), 450);
             }
+            String script = "(function() {" +
+                "if (window.__banterLoreNativeEnhancementsActive) return;" +
+                "window.__banterLoreNativeEnhancementsActive = true;" +
+                "document.addEventListener('click', function(e) {" +
+                "  var backdrop = e.target.closest('[role=\"dialog\"], .modal, .dropdown-menu, [data-modal], [data-menu], .fixed.inset-0');" +
+                "  if (backdrop && (e.target === backdrop || e.target.classList.contains('bg-black/50') || e.target.classList.contains('bg-black/70') || e.target.classList.contains('bg-neutral-950/80'))) {" +
+                "    var closeBtn = backdrop.querySelector('button[aria-label*=\"Close\"], button.close, svg, .close-btn');" +
+                "    if (closeBtn) { closeBtn.click(); } else { backdrop.style.display = 'none'; }" +
+                "  }" +
+                "}, true);" +
+                "window.addEventListener('keydown', function(e) {" +
+                "  if (e.key === 'Escape') {" +
+                "    window.dispatchEvent(new CustomEvent('banterlore-hierarchical-back'));" +
+                "    document.querySelectorAll('[role=\"dialog\"], .modal, .dropdown-menu').forEach(function(m) { m.style.display = 'none'; });" +
+                "  }" +
+                "});" +
+                "console.log('BanterLore Native UI Enhancements Enforced');" +
+                "})();";
+            view.evaluateJavascript(script, null);
         }
 
         private static double getFallbackRatePerKsh(String code) {
@@ -1653,6 +1710,31 @@ public class MainActivity extends Activity {
             } catch (Exception error) {
                 Log.e("BanterLoreAuth", "Unable to open OAuth browser", error);
             }
+        }
+
+        @JavascriptInterface
+        public void openSocialApp(String appKey, String text, String url) {
+            runOnUiThread(() -> {
+                try {
+                    String fullText = (text != null ? text + " " : "") + (url != null ? url : "");
+                    Intent intent;
+                    if ("whatsapp".equals(appKey) || "wa-status".equals(appKey)) {
+                        intent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://api.whatsapp.com/send?text=" + Uri.encode(fullText)));
+                    } else if ("facebook".equals(appKey) || "fb-feed".equals(appKey) || "fb-story".equals(appKey) || "fb-msg".equals(appKey)) {
+                        intent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.facebook.com/sharer/sharer.php?u=" + Uri.encode(url != null ? url : "https://banterlore.app")));
+                    } else if ("instagram".equals(appKey) || "ig-dm".equals(appKey) || "ig-story".equals(appKey)) {
+                        intent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/"));
+                    } else if ("tiktok".equals(appKey)) {
+                        intent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.tiktok.com/"));
+                    } else {
+                        intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url != null ? url : "https://banterlore.app"));
+                    }
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                } catch (Exception e) {
+                    Log.e("BanterLoreBridge", "openSocialApp error: " + e.getMessage());
+                }
+            });
         }
 
         @JavascriptInterface
@@ -2172,19 +2254,105 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void onAccountSwitched() {
+            runOnUiThread(() -> {
+                try {
+                    if (webView != null) {
+                        webView.clearHistory();
+                    }
+                } catch (Exception ignored) {}
+                try {
+                    File capturesDir = new File(getCacheDir(), "native_captures");
+                    if (capturesDir.exists() && capturesDir.isDirectory()) {
+                        File[] files = capturesDir.listFiles();
+                        if (files != null) {
+                            for (File f : files) {
+                                try { f.delete(); } catch (Exception ignored) {}
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {}
+            });
+        }
+
+        @JavascriptInterface
         public void downloadMedia(String url, String filename) {
             if (url == null || url.trim().isEmpty()) {
                 runOnUiThread(() -> Toast.makeText(MainActivity.this, "Nothing to download", Toast.LENGTH_SHORT).show());
                 return;
             }
-            String trimmedUrl = url.trim();
-            if (!trimmedUrl.startsWith("http://") && !trimmedUrl.startsWith("https://")) {
-                runOnUiThread(() -> Toast.makeText(MainActivity.this, "Unsupported download URL", Toast.LENGTH_SHORT).show());
+            final String trimmedUrl = url.trim();
+            final String baseCleanName = (filename != null && !filename.trim().isEmpty())
+                    ? filename.trim().replaceAll("[^a-zA-Z0-9._-]", "_")
+                    : "banterlore_" + System.currentTimeMillis() + ".jpg";
+
+            if (trimmedUrl.startsWith("data:")) {
+                new Thread(() -> {
+                    try {
+                        int commaIdx = trimmedUrl.indexOf(',');
+                        if (commaIdx < 0) throw new IllegalArgumentException("Invalid data URI");
+                        String header = trimmedUrl.substring(5, commaIdx);
+                        String body = trimmedUrl.substring(commaIdx + 1);
+                        String mime = "image/png";
+                        int semi = header.indexOf(';');
+                        if (semi > 0) mime = header.substring(0, semi);
+                        else if (!header.isEmpty()) mime = header;
+
+                        byte[] bytes;
+                        if (header.contains("base64")) {
+                            bytes = android.util.Base64.decode(body, android.util.Base64.DEFAULT);
+                        } else {
+                            bytes = Uri.decode(body).getBytes(StandardCharsets.UTF_8);
+                        }
+                        String finalName = baseCleanName;
+                        if (!finalName.contains(".")) {
+                            if (mime.contains("svg")) finalName += ".svg";
+                            else if (mime.contains("webp")) finalName += ".webp";
+                            else if (mime.contains("gif")) finalName += ".gif";
+                            else if (mime.contains("mp4")) finalName += ".mp4";
+                            else finalName += ".png";
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            android.content.ContentValues values = new android.content.ContentValues();
+                            values.put(MediaStore.Downloads.DISPLAY_NAME, finalName);
+                            values.put(MediaStore.Downloads.MIME_TYPE, mime);
+                            values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/BanterLore");
+                            Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                            if (uri != null) {
+                                try ( java.io.OutputStream os = getContentResolver().openOutputStream(uri)) {
+                                    if (os != null) os.write(bytes);
+                                }
+                            }
+                        } else {
+                            File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                            if (!dir.exists()) dir.mkdirs();
+                            File outFile = new File(dir, finalName);
+                            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                                fos.write(bytes);
+                            }
+                        }
+                        runOnUiThread(() -> Toast.makeText(MainActivity.this, "Saved to Downloads!", Toast.LENGTH_SHORT).show());
+                    } catch (Exception e) {
+                        Log.w("BanterLoreDownload", "Data URI save error: " + e.getMessage());
+                        runOnUiThread(() -> Toast.makeText(MainActivity.this, "Could not save file to device", Toast.LENGTH_SHORT).show());
+                    }
+                }).start();
                 return;
             }
-            String cleanName = (filename != null && !filename.trim().isEmpty())
-                    ? filename.trim().replaceAll("[^a-zA-Z0-9._-]", "_")
-                    : "banterlore-" + System.currentTimeMillis() + ".bin";
+
+            if (!trimmedUrl.startsWith("http://") && !trimmedUrl.startsWith("https://")) {
+                runOnUiThread(() -> Toast.makeText(MainActivity.this, "Unsupported download link", Toast.LENGTH_SHORT).show());
+                return;
+            }
+            String cleanName = baseCleanName;
+            if (!cleanName.contains(".")) {
+                String lower = trimmedUrl.toLowerCase(java.util.Locale.US);
+                if (lower.contains(".mp4")) cleanName += ".mp4";
+                else if (lower.contains(".webp")) cleanName += ".webp";
+                else if (lower.contains(".gif")) cleanName += ".gif";
+                else if (lower.contains(".png")) cleanName += ".png";
+                else cleanName += ".jpg";
+            }
             try {
                 DownloadManager dm = (DownloadManager) MainActivity.this.getSystemService(Context.DOWNLOAD_SERVICE);
                 if (dm == null) {
@@ -2193,15 +2361,15 @@ public class MainActivity extends Activity {
                 }
                 DownloadManager.Request req = new DownloadManager.Request(Uri.parse(trimmedUrl));
                 req.setTitle(cleanName);
-                req.setDescription("Downloading BanterLore media");
+                req.setDescription("Saving BanterLore media");
                 req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
                 try {
-                    req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, cleanName);
+                    req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "BanterLore/" + cleanName);
                 } catch (Exception destErr) {
                     req.setDestinationInExternalFilesDir(MainActivity.this, Environment.DIRECTORY_DOWNLOADS, cleanName);
                 }
                 dm.enqueue(req);
-                runOnUiThread(() -> Toast.makeText(MainActivity.this, "Downloading to Downloads...", Toast.LENGTH_SHORT).show());
+                runOnUiThread(() -> Toast.makeText(MainActivity.this, "Saved to Downloads!", Toast.LENGTH_SHORT).show());
             } catch (Exception e) {
                 Log.w("BanterLoreDownload", "DownloadManager failed, opening externally: " + e.getMessage());
                 openExternalBrowser(trimmedUrl);

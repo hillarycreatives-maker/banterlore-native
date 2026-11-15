@@ -157,7 +157,11 @@ object InstallReferrerHelper {
         if (!comicId.isNullOrBlank()) return "/comic/${comicId.trim()}"
 
         val groupId = fakeUri.getQueryParameter("group") ?: fakeUri.getQueryParameter("group_invite")
-        if (!groupId.isNullOrBlank()) return "/messages?group_invite=${Uri.encode(groupId.trim())}"
+        if (!groupId.isNullOrBlank()) {
+            val codeParam = fakeUri.getQueryParameter("code")
+            val codeSuffix = if (!codeParam.isNullOrBlank()) "&code=${Uri.encode(codeParam.trim())}" else ""
+            return "/messages?group_invite=${Uri.encode(groupId.trim())}$codeSuffix"
+        }
 
         val utmContent = fakeUri.getQueryParameter("utm_content")
         if (!utmContent.isNullOrBlank() && utmContent.startsWith("/")) {
@@ -195,7 +199,17 @@ object InstallReferrerHelper {
             withSlash.startsWith("/s/post/") -> "/post/" + withSlash.removePrefix("/s/post/")
             withSlash.startsWith("/s/song/") -> "/song/" + withSlash.removePrefix("/s/song/")
             withSlash.startsWith("/s/comic/") -> "/comic/" + withSlash.removePrefix("/s/comic/")
-            withSlash.startsWith("/s/group/") -> "/messages?group_invite=" + withSlash.removePrefix("/s/group/")
+            withSlash.startsWith("/s/group/") -> {
+                val rest = withSlash.removePrefix("/s/group/")
+                val qIdx = rest.indexOf('?')
+                val gid = if (qIdx >= 0) rest.substring(0, qIdx) else rest
+                val qPart = if (qIdx >= 0) rest.substring(qIdx + 1) else ""
+                val codeVal = try {
+                    Uri.parse("https://banterlore.app/?$qPart").getQueryParameter("code")
+                } catch (_: Exception) { null }
+                val codeSuffix = if (!codeVal.isNullOrBlank()) "&code=${Uri.encode(codeVal.trim())}" else ""
+                "/messages?group_invite=${Uri.encode(gid.trim())}$codeSuffix"
+            }
             withSlash.startsWith("/profile/") -> "/user/" + withSlash.removePrefix("/profile/")
             else -> withSlash
         }
