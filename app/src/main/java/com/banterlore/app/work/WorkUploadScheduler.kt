@@ -26,6 +26,79 @@ object WorkUploadScheduler {
     private const val TAG = "WorkUploadScheduler"
     private const val PERIODIC_CLEANUP_WORK = "banterlore_cache_cleanup_work"
     private const val PRECACHE_WORK = "banterlore_media_precache_work"
+    private const val KEY_ACTIVE_POST_UPLOADS = "active_post_uploads_json"
+    private const val ACTIVE_UPLOAD_TTL_MS = 30 * 60 * 1000L
+
+    @JvmStatic
+    fun markPostUploadActive(context: Context, uploadId: String) {
+        try {
+            val prefs = context.applicationContext.getSharedPreferences(UploadWorker.PREFS_UPLOAD_EVENTS, Context.MODE_PRIVATE)
+            val now = System.currentTimeMillis()
+            val obj = try {
+                org.json.JSONObject(prefs.getString(KEY_ACTIVE_POST_UPLOADS, "{}") ?: "{}")
+            } catch (_: Exception) {
+                org.json.JSONObject()
+            }
+            obj.put(uploadId, now)
+            prefs.edit().putString(KEY_ACTIVE_POST_UPLOADS, obj.toString()).apply()
+        } catch (_: Exception) {}
+    }
+
+    @JvmStatic
+    fun clearPostUploadActive(context: Context, uploadId: String) {
+        try {
+            val prefs = context.applicationContext.getSharedPreferences(UploadWorker.PREFS_UPLOAD_EVENTS, Context.MODE_PRIVATE)
+            val obj = try {
+                org.json.JSONObject(prefs.getString(KEY_ACTIVE_POST_UPLOADS, "{}") ?: "{}")
+            } catch (_: Exception) {
+                return
+            }
+            if (obj.has(uploadId)) {
+                obj.remove(uploadId)
+                prefs.edit().putString(KEY_ACTIVE_POST_UPLOADS, obj.toString()).apply()
+            }
+        } catch (_: Exception) {}
+    }
+
+    @JvmStatic
+    fun hasActivePostUpload(context: Context): Boolean {
+        try {
+            val appCtx = context.applicationContext
+            val prefs = appCtx.getSharedPreferences(UploadWorker.PREFS_UPLOAD_EVENTS, Context.MODE_PRIVATE)
+            val obj = try {
+                org.json.JSONObject(prefs.getString(KEY_ACTIVE_POST_UPLOADS, "{}") ?: "{}")
+            } catch (_: Exception) {
+                org.json.JSONObject()
+            }
+            val now = System.currentTimeMillis()
+            var changed = false
+            val activeIds = mutableListOf<String>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val ts = obj.optLong(k, 0L)
+                if (now - ts in 0..ACTIVE_UPLOAD_TTL_MS) {
+                    activeIds.add(k)
+                } else {
+                    changed = true
+                }
+            }
+            if (changed) {
+                val cleaned = org.json.JSONObject()
+                activeIds.forEach { cleaned.put(it, obj.optLong(it, now)) }
+                prefs.edit().putString(KEY_ACTIVE_POST_UPLOADS, cleaned.toString()).apply()
+            }
+            if (activeIds.isNotEmpty()) return true
+
+            val workInfos = WorkManager.getInstance(appCtx).getWorkInfosByTag("banterlore_post_upload").get()
+            if (workInfos.any { it.state == androidx.work.WorkInfo.State.RUNNING || it.state == androidx.work.WorkInfo.State.ENQUEUED || it.state == androidx.work.WorkInfo.State.BLOCKED }) {
+                return true
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "hasActivePostUpload check note: ${e.message}")
+        }
+        return false
+    }
 
     fun getStagedUploadDir(context: Context): File {
         val dir = File(context.filesDir, "pending_uploads")
@@ -81,6 +154,9 @@ object WorkUploadScheduler {
         soundId: String?
     ): String {
         return try {
+            if (hasActivePostUpload(context)) {
+                return "err:Another post is currently uploading. Please wait until it finishes."
+            }
             val mediaPaths = ArrayList<String>()
             val trimmedKey = mediaFileKey.trim()
             if (trimmedKey.startsWith("[")) {
@@ -124,9 +200,11 @@ object WorkUploadScheduler {
                 .putString(UploadWorker.KEY_SOUND_ID, soundId ?: "")
                 .build()
 
-            enqueueUploadRequest(context, "upload_$uploadId", data)
+            markPostUploadActive(context, uploadId)
+            enqueueUploadRequest(context, "upload_$uploadId", data, isPostUpload = true)
             "ok"
         } catch (e: Exception) {
+            clearPostUploadActive(context, uploadId)
             Log.e(TAG, "enqueueWebPostUpload error: ${e.message}")
             "err:${e.message}"
         }
@@ -140,6 +218,7 @@ object WorkUploadScheduler {
         caption: String,
         tags: String
     ) {
+        if (hasActivePostUpload(context)) return
         val uploadId = "feed_${UUID.randomUUID()}"
         val data = Data.Builder()
             .putString(UploadWorker.KEY_KIND, UploadWorker.KIND_FEED_POST)
@@ -150,7 +229,8 @@ object WorkUploadScheduler {
             .putString(UploadWorker.KEY_TAGS_JSON, tags)
             .build()
 
-        enqueueUploadRequest(context, uploadId, data)
+        markPostUploadActive(context, uploadId)
+        enqueueUploadRequest(context, uploadId, data, isPostUpload = true)
     }
 
     @JvmStatic
@@ -218,22 +298,24 @@ object WorkUploadScheduler {
         enqueueUploadRequest(context, uploadId, data)
     }
 
-    private fun enqueueUploadRequest(context: Context, uniqueWorkName: String, data: Data) {
+    private fun enqueueUploadRequest(context: Context, uniqueWorkName: String, data: Data, isPostUpload: Boolean = false) {
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
 
-        val request = OneTimeWorkRequestBuilder<UploadWorker>()
+        val builder = OneTimeWorkRequestBuilder<UploadWorker>()
             .setConstraints(constraints)
             .setInputData(data)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
             .addTag("banterlore_upload")
-            .build()
+        if (isPostUpload) {
+            builder.addTag("banterlore_post_upload")
+        }
 
         WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
             uniqueWorkName,
             ExistingWorkPolicy.KEEP,
-            request
+            builder.build()
         )
     }
 

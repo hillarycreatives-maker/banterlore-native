@@ -6,8 +6,6 @@ import android.hardware.camera2.CaptureRequest
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.util.Log
-import android.util.Range
-import android.view.MotionEvent
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
@@ -15,6 +13,9 @@ import androidx.camera.core.CameraControl
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.MirrorMode
 import androidx.camera.core.Preview
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -25,13 +26,12 @@ import androidx.camera.video.Quality
 import androidx.camera.video.QualitySelector
 import androidx.camera.video.Recorder
 import androidx.camera.video.Recording
-import androidx.camera.video.VideoRecordEvent
 import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import java.io.File
-import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 
 @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
@@ -45,9 +45,14 @@ class CameraEngine(
     private var cameraControl: CameraControl? = null
     private var cameraInfo: CameraInfo? = null
     private var videoCapture: VideoCapture<Recorder>? = null
+    private var imageCapture: ImageCapture? = null
     private var activeRecording: Recording? = null
     private var isTorchOn = false
+    private var photoFlashMode = ImageCapture.FLASH_MODE_OFF
     private var cameraLensFacing = CameraSelector.LENS_FACING_BACK
+    private var isPhotoMode = false
+    private var canBindBothSimultaneously = true
+    private var onZoomChangedListener: ((Float, Float, Float) -> Unit)? = null
 
     private var echoCanceler: AcousticEchoCanceler? = null
     private var noiseSuppressor: NoiseSuppressor? = null
@@ -57,13 +62,24 @@ class CameraEngine(
         previewView.implementationMode = PreviewView.ImplementationMode.PERFORMANCE
     }
 
-    fun startCamera(onReady: () -> Unit = {}) {
+    fun startCamera(initialPhotoMode: Boolean = false, onReady: () -> Unit = {}) {
+        isPhotoMode = initialPhotoMode
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         cameraProviderFuture.addListener({
             cameraProvider = cameraProviderFuture.get()
             bindCameraUseCases()
             onReady()
         }, ContextCompat.getMainExecutor(context))
+    }
+
+    fun setZoomObserver(listener: (current: Float, min: Float, max: Float) -> Unit) {
+        onZoomChangedListener = listener
+        notifyZoomState()
+    }
+
+    private fun notifyZoomState() {
+        val state = cameraInfo?.zoomState?.value ?: return
+        onZoomChangedListener?.invoke(state.zoomRatio, state.minZoomRatio, state.maxZoomRatio)
     }
 
     @SuppressLint("MissingPermission")
@@ -78,12 +94,10 @@ class CameraEngine(
         // 1. Hardware Preview with OIS & EIS via Camera2Interop
         val previewBuilder = Preview.Builder()
         val camera2Extender = Camera2Interop.Extender(previewBuilder)
-        // Enable Optical Image Stabilization (OIS)
         camera2Extender.setCaptureRequestOption(
             CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
             CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
         )
-        // Enable Electronic Video Stabilization (EIS)
         camera2Extender.setCaptureRequestOption(
             CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
             CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
@@ -92,44 +106,83 @@ class CameraEngine(
             setSurfaceProvider(previewView.surfaceProvider)
         }
 
-        // 2. Video Recording: 1080p FHD 60/30fps prioritized, falling back to 720p HD
+        // 2. High-quality Video Capture: 1080p FHD @ 10 Mbps H.264, falling back to HD
         val qualitySelector = QualitySelector.fromOrderedList(
             listOf(Quality.FHD, Quality.HD, Quality.SD),
             FallbackStrategy.lowerQualityOrHigherThan(Quality.HD)
         )
-
-        // 3. Video Recorder with 4 Mbps target bitrate
         val recorder = Recorder.Builder()
             .setQualitySelector(qualitySelector)
-            .setTargetVideoEncodingBitRate(4_000_000) // 4 Mbps target bitrate
+            .setTargetVideoEncodingBitRate(10_000_000)
             .build()
 
-        videoCapture = VideoCapture.Builder(recorder)
-            .setMirrorMode(androidx.camera.core.MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
+        val newVideoCapture = VideoCapture.Builder(recorder)
+            .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
             .build()
 
+        // 3. Maximize-Quality Photo Capture
+        val newImageCapture = ImageCapture.Builder()
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .setFlashMode(photoFlashMode)
+            .build()
+
+        var bound = false
         try {
             camera = provider.bindToLifecycle(
                 lifecycleOwner,
                 cameraSelector,
                 preview,
-                videoCapture
+                newImageCapture,
+                newVideoCapture
             )
+            imageCapture = newImageCapture
+            videoCapture = newVideoCapture
+            canBindBothSimultaneously = true
+            bound = true
+        } catch (allBindErr: Exception) {
+            Log.w("CameraEngine", "Combined Preview+Image+Video bind unsupported on device; binding active mode pair", allBindErr)
+            canBindBothSimultaneously = false
+            provider.unbindAll()
+            try {
+                if (isPhotoMode) {
+                    camera = provider.bindToLifecycle(lifecycleOwner, cameraSelector, preview, newImageCapture)
+                    imageCapture = newImageCapture
+                    videoCapture = null
+                } else {
+                    camera = provider.bindToLifecycle(lifecycleOwner, cameraSelector, preview, newVideoCapture)
+                    videoCapture = newVideoCapture
+                    imageCapture = null
+                }
+                bound = true
+            } catch (pairErr: Exception) {
+                Log.e("CameraEngine", "Failed to bind active camera use cases", pairErr)
+            }
+        }
+
+        if (bound) {
             cameraControl = camera?.cameraControl
             cameraInfo = camera?.cameraInfo
-
-            // Initialize hardware AEC and Noise Suppression
+            cameraInfo?.zoomState?.observe(lifecycleOwner) { z ->
+                if (z != null) {
+                    onZoomChangedListener?.invoke(z.zoomRatio, z.minZoomRatio, z.maxZoomRatio)
+                }
+            }
+            notifyZoomState()
             initAudioEnhancements()
+        }
+    }
 
-        } catch (e: Exception) {
-            Log.e("CameraEngine", "Failed to bind camera use cases", e)
+    fun setPhotoMode(photoMode: Boolean) {
+        if (isPhotoMode == photoMode) return
+        isPhotoMode = photoMode
+        if (!canBindBothSimultaneously || (photoMode && imageCapture == null) || (!photoMode && videoCapture == null)) {
+            turnOffTorch()
+            bindCameraUseCases()
         }
     }
 
     private fun initAudioEnhancements() {
         try {
-            // Note: CameraX manages underlying audio record session, but we also ensure device-level
-            // AEC and NoiseSuppressor availability is checked and logged.
             if (AcousticEchoCanceler.isAvailable()) {
                 Log.d("CameraEngine", "Hardware AcousticEchoCanceler available")
             }
@@ -141,9 +194,6 @@ class CameraEngine(
         }
     }
 
-    /**
-     * Dynamic camera flipping (front/back) without breaking connection
-     */
     fun flipCamera() {
         cameraLensFacing = if (cameraLensFacing == CameraSelector.LENS_FACING_BACK) {
             CameraSelector.LENS_FACING_FRONT
@@ -156,9 +206,8 @@ class CameraEngine(
 
     fun isFrontCamera(): Boolean = cameraLensFacing == CameraSelector.LENS_FACING_FRONT
 
-    /**
-     * Hardware torch/flash control for low-light recording
-     */
+    fun hasFlashUnit(): Boolean = cameraInfo?.hasFlashUnit() == true
+
     fun toggleTorch(onSuccess: (Boolean) -> Unit) {
         val ctrl = cameraControl ?: return
         val info = cameraInfo ?: return
@@ -167,8 +216,22 @@ class CameraEngine(
             ctrl.enableTorch(isTorchOn).addListener({
                 onSuccess(isTorchOn)
             }, ContextCompat.getMainExecutor(context))
+        } else {
+            onSuccess(false)
         }
     }
+
+    fun cyclePhotoFlash(): Int {
+        photoFlashMode = when (photoFlashMode) {
+            ImageCapture.FLASH_MODE_OFF -> ImageCapture.FLASH_MODE_AUTO
+            ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
+            else -> ImageCapture.FLASH_MODE_OFF
+        }
+        imageCapture?.flashMode = photoFlashMode
+        return photoFlashMode
+    }
+
+    fun getPhotoFlashMode(): Int = photoFlashMode
 
     fun turnOffTorch(onDone: () -> Unit = {}) {
         isTorchOn = false
@@ -184,16 +247,27 @@ class CameraEngine(
         onDone()
     }
 
-    fun isTorchActive(): Boolean = isTorchOn
+    fun setZoomRatio(ratio: Float) {
+        val ctrl = cameraControl ?: return
+        val state = cameraInfo?.zoomState?.value ?: return
+        val clamped = ratio.coerceIn(state.minZoomRatio, state.maxZoomRatio)
+        ctrl.setZoomRatio(clamped)
+    }
 
-    /**
-     * Tap-to-focus and auto-metering with animated focus ring support
-     */
+    fun multiplyZoom(scaleFactor: Float) {
+        val state = cameraInfo?.zoomState?.value ?: return
+        setZoomRatio(state.zoomRatio * scaleFactor)
+    }
+
     fun focusAt(x: Float, y: Float, viewWidth: Int, viewHeight: Int, onComplete: () -> Unit = {}) {
         val ctrl = cameraControl ?: return
+        if (viewWidth <= 0 || viewHeight <= 0) return
         val factory = SurfaceOrientedMeteringPointFactory(viewWidth.toFloat(), viewHeight.toFloat())
         val point = factory.createPoint(x, y)
-        val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
+        val action = FocusMeteringAction.Builder(
+            point,
+            FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+        )
             .setAutoCancelDuration(3, TimeUnit.SECONDS)
             .build()
 
@@ -203,28 +277,76 @@ class CameraEngine(
         }, ContextCompat.getMainExecutor(context))
     }
 
-    /**
-     * Start high-quality 1080p recording with front camera mirroring
-     */
+    fun takePhoto(
+        outputFile: File,
+        onSaved: (File) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val cap = imageCapture
+        if (cap == null) {
+            onError("Photo capture not ready")
+            return
+        }
+        outputFile.parentFile?.mkdirs()
+        val metadata = ImageCapture.Metadata().apply {
+            isReversedHorizontal = isFrontCamera()
+        }
+        val outputOptions = ImageCapture.OutputFileOptions.Builder(outputFile)
+            .setMetadata(metadata)
+            .build()
+
+        cap.takePicture(
+            outputOptions,
+            ContextCompat.getMainExecutor(context),
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                    onSaved(outputFile)
+                }
+
+                override fun onError(exception: ImageCaptureException) {
+                    Log.e("CameraEngine", "Photo capture failed", exception)
+                    onError(exception.message ?: "Failed to capture photo")
+                }
+            }
+        )
+    }
+
     @SuppressLint("MissingPermission")
     fun startRecording(
         outputFile: File,
         onEvent: (VideoRecordEvent) -> Unit
     ) {
         val cap = videoCapture ?: return
+        outputFile.parentFile?.mkdirs()
         val fileOutputOptions = FileOutputOptions.Builder(outputFile).build()
 
         var pending: PendingRecording = cap.output.prepareRecording(context, fileOutputOptions)
-        // Enable audio with 48 kHz stereo AAC
         pending = pending.withAudioEnabled()
 
         activeRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
+            if (event is VideoRecordEvent.Finalize) {
+                activeRecording = null
+            }
             onEvent(event)
         }
     }
 
+    fun pauseRecording() {
+        try {
+            activeRecording?.pause()
+        } catch (_: Exception) {}
+    }
+
+    fun resumeRecording() {
+        try {
+            activeRecording?.resume()
+        } catch (_: Exception) {}
+    }
+
     fun stopRecording() {
-        activeRecording?.stop()
+        try {
+            activeRecording?.stop()
+        } catch (_: Exception) {}
         activeRecording = null
     }
 
@@ -235,7 +357,9 @@ class CameraEngine(
         try {
             cameraControl?.enableTorch(false)
         } catch (_: Exception) {}
-        activeRecording?.stop()
+        try {
+            activeRecording?.stop()
+        } catch (_: Exception) {}
         activeRecording = null
         try {
             echoCanceler?.release()

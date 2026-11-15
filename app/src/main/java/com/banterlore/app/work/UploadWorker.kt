@@ -34,18 +34,23 @@ class UploadWorker(
             ?: SupabaseClient.currentUserToken
 
         return try {
-            when (kind) {
+            val result = when (kind) {
                 KIND_WEB_POST, KIND_FEED_POST -> handleFeedPost(uploadId, authToken)
                 KIND_SONG -> handleSong(uploadId, authToken)
                 KIND_VIDEO_SONG -> handleVideoSong(uploadId, authToken)
                 KIND_PRODUCT -> handleProduct(uploadId, authToken)
                 else -> Result.failure()
             }
+            if ((kind == KIND_WEB_POST || kind == KIND_FEED_POST) && result !is Result.Retry) {
+                WorkUploadScheduler.clearPostUploadActive(applicationContext, uploadId)
+            }
+            result
         } catch (e: Exception) {
             Log.e(TAG, "Unexpected error in UploadWorker ($kind)", e)
             if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
                 Result.retry()
             } else {
+                WorkUploadScheduler.clearPostUploadActive(applicationContext, uploadId)
                 notifyFailure(uploadId, "Unable to complete background upload. Please try again.")
                 Result.failure()
             }

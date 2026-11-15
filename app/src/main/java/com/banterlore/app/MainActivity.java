@@ -62,6 +62,7 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import com.banterlore.app.update.PlayStoreUpdateManager;
 
 import com.banterlore.app.camera.CameraActivity;
+import com.banterlore.app.live.NativeLiveBroadcaster;
 import com.banterlore.app.onboarding.OnboardingActivity;
 import com.banterlore.app.upload.SupabaseClient;
 import com.banterlore.app.work.UploadWorker;
@@ -72,6 +73,8 @@ import com.banterlore.app.utils.InstallReferrerHelper;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -82,6 +85,7 @@ import java.util.Map;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.webrtc.SurfaceViewRenderer;
 
 /**
  * Android host for BanterLore.
@@ -90,6 +94,8 @@ import org.json.JSONObject;
  */
 public class MainActivity extends Activity {
     private WebView webView;
+    private SurfaceViewRenderer nativeLiveRenderer;
+    private NativeLiveBroadcaster nativeLiveBroadcaster;
     private FrameLayout splashContainer;
     private ImageView splashLogo;
     private final Handler splashHandler = new Handler(Looper.getMainLooper());
@@ -105,10 +111,21 @@ public class MainActivity extends Activity {
     private BroadcastReceiver uploadCompletionReceiver;
     private BroadcastReceiver uploadProgressReceiver;
     private android.window.OnBackInvokedCallback backInvokedCallback;
+    private String pendingNativeCameraMode = "video";
+    private String pendingNativeCameraTarget = "upload";
+    private Uri pendingOemCameraUri;
+    private String pendingOemCameraFileName;
+    private String pendingOemCameraMode = "photo";
+    private String pendingOemCameraTarget = "upload";
+    private String pendingLivePreviewFacing = "user";
     private static final int FILE_PICKER_REQUEST = 4101;
     private static final int NOTIFICATION_PERMISSION_REQUEST = 4102;
     private static final int MEDIA_PERMISSION_REQUEST = 4103;
     private static final int WEB_PERMISSION_REQUEST = 4104;
+    private static final int NATIVE_CAMERA_REQUEST = 4105;
+    private static final int OEM_CAMERA_REQUEST = 4106;
+    private static final int NATIVE_CAMERA_PERM_REQUEST = 4107;
+    private static final int NATIVE_LIVE_PERM_REQUEST = 4108;
 
     @SuppressLint({"SetJavaScriptEnabled", "JavascriptInterface"})
     @Override
@@ -119,6 +136,17 @@ public class MainActivity extends Activity {
             if (savedUri != null && !savedUri.isEmpty()) {
                 pendingCaptureUri = Uri.parse(savedUri);
             }
+            String savedOemUri = savedInstanceState.getString("pending_oem_camera_uri");
+            if (savedOemUri != null && !savedOemUri.isEmpty()) {
+                pendingOemCameraUri = Uri.parse(savedOemUri);
+            }
+            pendingOemCameraFileName = savedInstanceState.getString("pending_oem_camera_file");
+            String savedOemMode = savedInstanceState.getString("pending_oem_camera_mode");
+            if (savedOemMode != null) pendingOemCameraMode = savedOemMode;
+            String savedOemTarget = savedInstanceState.getString("pending_oem_camera_target");
+            if (savedOemTarget != null) pendingOemCameraTarget = savedOemTarget;
+            String savedNativeTarget = savedInstanceState.getString("pending_native_camera_target");
+            if (savedNativeTarget != null) pendingNativeCameraTarget = savedNativeTarget;
         }
         if (pendingCaptureUri == null) {
             String persistedUri = getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
@@ -147,8 +175,19 @@ public class MainActivity extends Activity {
         assetLoader = new WebViewAssetLoader.Builder()
                 .setDomain("appassets.androidplatform.net")
                 .setHttpAllowed(true)
+                .addPathHandler("/__native_capture__/", new NativeCapturePathHandler(this))
                 .addPathHandler("/", new RootSpaPathHandler(this))
                 .build();
+
+        nativeLiveRenderer = findViewById(R.id.nativeLiveRenderer);
+        if (nativeLiveRenderer != null) {
+            nativeLiveRenderer.setZOrderOnTop(false);
+            nativeLiveRenderer.setZOrderMediaOverlay(false);
+        }
+        nativeLiveBroadcaster = new NativeLiveBroadcaster(this, signal -> {
+            dispatchNativeLiveP2PSignal(signal);
+            return kotlin.Unit.INSTANCE;
+        });
 
         webView = findViewById(R.id.webView);
         if (webView == null) {
@@ -439,6 +478,21 @@ public class MainActivity extends Activity {
                 }
             } catch (Exception e) {
                 Log.w("BanterLoreWeb", "Error resolving pending web permission: " + e.getMessage());
+            }
+        } else if (requestCode == NATIVE_CAMERA_PERM_REQUEST) {
+            boolean camOk = Build.VERSION.SDK_INT < 23 || checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+            if (camOk) {
+                launchNativeCameraActivity(pendingNativeCameraMode, pendingNativeCameraTarget);
+            } else {
+                Toast.makeText(this, "Camera permission is required to record video or take photos.", Toast.LENGTH_SHORT).show();
+            }
+        } else if (requestCode == NATIVE_LIVE_PERM_REQUEST) {
+            boolean camOk = Build.VERSION.SDK_INT < 23 || checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+            boolean micOk = Build.VERSION.SDK_INT < 23 || checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+            if (camOk && micOk) {
+                activateNativeLivePreview(pendingLivePreviewFacing);
+            } else {
+                Toast.makeText(this, "Camera & Microphone permissions are required to Go Live.", Toast.LENGTH_SHORT).show();
             }
         }
     }
@@ -749,11 +803,245 @@ public class MainActivity extends Activity {
         if (pendingCaptureUri != null) {
             outState.putString("pending_capture_uri", pendingCaptureUri.toString());
         }
+        if (pendingOemCameraUri != null) {
+            outState.putString("pending_oem_camera_uri", pendingOemCameraUri.toString());
+        }
+        if (pendingOemCameraFileName != null) {
+            outState.putString("pending_oem_camera_file", pendingOemCameraFileName);
+        }
+        if (pendingOemCameraMode != null) {
+            outState.putString("pending_oem_camera_mode", pendingOemCameraMode);
+        }
+        if (pendingOemCameraTarget != null) {
+            outState.putString("pending_oem_camera_target", pendingOemCameraTarget);
+        }
+        if (pendingNativeCameraTarget != null) {
+            outState.putString("pending_native_camera_target", pendingNativeCameraTarget);
+        }
+    }
+
+    private void launchNativeCameraActivity(String mode, String target) {
+        String cleanMode = (mode != null && mode.equalsIgnoreCase("photo")) ? "photo" : "video";
+        String cleanTarget = (target != null && !target.trim().isEmpty()) ? target.trim() : "upload";
+        pendingNativeCameraMode = cleanMode;
+        pendingNativeCameraTarget = cleanTarget;
+        if (Build.VERSION.SDK_INT >= 23) {
+            List<String> missing = new ArrayList<>();
+            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                missing.add(Manifest.permission.CAMERA);
+            }
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                missing.add(Manifest.permission.RECORD_AUDIO);
+            }
+            if (!missing.isEmpty()) {
+                requestPermissions(missing.toArray(new String[0]), NATIVE_CAMERA_PERM_REQUEST);
+                return;
+            }
+        }
+        Intent intent = new Intent(MainActivity.this, CameraActivity.class);
+        intent.putExtra("launch_mode", cleanMode);
+        startActivityForResult(intent, NATIVE_CAMERA_REQUEST);
+    }
+
+    private void launchOemSystemCamera(String mode, String target) {
+        String cleanMode = (mode != null && mode.equalsIgnoreCase("photo")) ? "photo" : "video";
+        pendingOemCameraMode = cleanMode;
+        pendingOemCameraTarget = (target != null && !target.trim().isEmpty()) ? target.trim() : "upload";
+        try {
+            File capturesDir = new File(getCacheDir(), "native_captures");
+            if (!capturesDir.exists()) capturesDir.mkdirs();
+            String ext = "photo".equals(cleanMode) ? ".jpg" : ".mp4";
+            String fname = "bl_oem_" + System.currentTimeMillis() + ext;
+            File outFile = new File(capturesDir, fname);
+            Uri outUri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", outFile);
+            pendingOemCameraUri = outUri;
+            pendingOemCameraFileName = fname;
+
+            Intent intent = new Intent("photo".equals(cleanMode)
+                    ? MediaStore.ACTION_IMAGE_CAPTURE
+                    : MediaStore.ACTION_VIDEO_CAPTURE);
+            intent.putExtra(MediaStore.EXTRA_OUTPUT, outUri);
+            intent.setClipData(ClipData.newRawUri("", outUri));
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            startActivityForResult(intent, OEM_CAMERA_REQUEST);
+        } catch (Exception e) {
+            Log.e("BanterLoreCamera", "Unable to open phone camera app", e);
+            Toast.makeText(this, "Could not open phone camera app.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void deliverNativeCameraResult(String target, String mediaType, List<String> fileNames) {
+        if (fileNames == null || fileNames.isEmpty()) return;
+        try {
+            JSONArray urls = new JSONArray();
+            for (String fname : fileNames) {
+                if (fname != null && !fname.isEmpty()) {
+                    urls.put("https://appassets.androidplatform.net/__native_capture__/" + Uri.encode(fname));
+                }
+            }
+            if (urls.length() == 0) return;
+            JSONObject payload = new JSONObject();
+            payload.put("target", (target != null && !target.isEmpty()) ? target : "upload");
+            payload.put("mediaType", "photo".equalsIgnoreCase(mediaType) ? "photo" : "video");
+            payload.put("urls", urls);
+            String quoted = JSONObject.quote(payload.toString());
+            runOnUiThread(() -> {
+                if (webView == null) return;
+                String js = "(function(){try{var d=JSON.parse(" + quoted + ");" +
+                        "window.__banterLorePendingNativeCameraResult=d;" +
+                        "if(typeof window.__banterLoreOnNativeCameraResult==='function'){window.__banterLoreOnNativeCameraResult(d);}" +
+                        "window.dispatchEvent(new CustomEvent('banterlore:native-camera-result',{detail:d}));" +
+                        "}catch(e){console.warn('nativeCameraResult err',e);}})()";
+                webView.evaluateJavascript(js, null);
+            });
+        } catch (Exception e) {
+            Log.e("BanterLoreCamera", "deliverNativeCameraResult error", e);
+        }
+    }
+
+    private void dispatchNativeLiveP2PSignal(JSONObject signal) {
+        if (signal == null || webView == null) return;
+        final String quoted = JSONObject.quote(signal.toString());
+        runOnUiThread(() -> {
+            if (webView == null) return;
+            webView.evaluateJavascript(
+                    "(function(){try{var s=JSON.parse(" + quoted + ");" +
+                            "if(typeof window.__banterLoreOnNativeLiveP2PSignal==='function'){window.__banterLoreOnNativeLiveP2PSignal(s);}" +
+                            "}catch(e){}})()",
+                    null
+            );
+        });
+    }
+
+    private void activateNativeLivePreview(String facing) {
+        String cleanFacing = "environment".equalsIgnoreCase(facing) ? "environment" : "user";
+        pendingLivePreviewFacing = cleanFacing;
+        if (Build.VERSION.SDK_INT >= 23) {
+            List<String> missing = new ArrayList<>();
+            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                missing.add(Manifest.permission.CAMERA);
+            }
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                missing.add(Manifest.permission.RECORD_AUDIO);
+            }
+            if (!missing.isEmpty()) {
+                requestPermissions(missing.toArray(new String[0]), NATIVE_LIVE_PERM_REQUEST);
+                return;
+            }
+        }
+        runOnUiThread(() -> {
+            try {
+                if (nativeLiveRenderer != null) {
+                    nativeLiveRenderer.setVisibility(View.VISIBLE);
+                }
+                if (webView != null) {
+                    webView.setBackgroundColor(Color.TRANSPARENT);
+                }
+                if (nativeLiveBroadcaster != null && nativeLiveRenderer != null) {
+                    nativeLiveBroadcaster.startPreview(nativeLiveRenderer, cleanFacing);
+                }
+            } catch (Exception e) {
+                Log.e("BanterLoreLive", "activateNativeLivePreview error", e);
+            }
+        });
+    }
+
+    private void deactivateNativeLiveBroadcast() {
+        runOnUiThread(() -> {
+            try {
+                if (nativeLiveBroadcaster != null) {
+                    nativeLiveBroadcaster.stopAll();
+                }
+            } catch (Exception ignored) {}
+            try {
+                if (nativeLiveRenderer != null) {
+                    nativeLiveRenderer.setVisibility(View.GONE);
+                }
+                if (webView != null) {
+                    webView.setBackgroundColor(Color.parseColor("#f0f2f5"));
+                }
+            } catch (Exception ignored) {}
+        });
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == NATIVE_CAMERA_REQUEST) {
+            if (resultCode == RESULT_OK && data != null) {
+                String oemMode = data.getStringExtra("open_oem_camera");
+                if (oemMode != null && !oemMode.isEmpty()) {
+                    launchOemSystemCamera(oemMode, pendingNativeCameraTarget);
+                    return;
+                }
+                String mediaType = data.getStringExtra("media_type");
+                ArrayList<String> filePaths = data.getStringArrayListExtra("file_paths");
+                if (filePaths != null && !filePaths.isEmpty()) {
+                    try {
+                        File capturesRoot = new File(getCacheDir(), "native_captures").getCanonicalFile();
+                        String rootPrefix = capturesRoot.getCanonicalPath() + File.separator;
+                        List<String> names = new ArrayList<>();
+                        for (String p : filePaths) {
+                            if (p == null) continue;
+                            File f = new File(p).getCanonicalFile();
+                            if (f.exists() && f.length() > 0L && f.getCanonicalPath().startsWith(rootPrefix)) {
+                                names.add(f.getName());
+                            }
+                        }
+                        if (!names.isEmpty()) {
+                            deliverNativeCameraResult(pendingNativeCameraTarget, mediaType, names);
+                        }
+                    } catch (Exception e) {
+                        Log.e("BanterLoreCamera", "Error collecting native camera files", e);
+                    }
+                }
+            }
+            return;
+        }
+
+        if (requestCode == OEM_CAMERA_REQUEST) {
+            if (resultCode == RESULT_OK) {
+                try {
+                    File capturesDir = new File(getCacheDir(), "native_captures").getCanonicalFile();
+                    if (!capturesDir.exists()) capturesDir.mkdirs();
+                    String deliveredName = null;
+                    if (pendingOemCameraFileName != null) {
+                        File expected = new File(capturesDir, pendingOemCameraFileName);
+                        if (expected.exists() && expected.length() > 0L) {
+                            deliveredName = expected.getName();
+                        }
+                    }
+                    if (deliveredName == null && data != null && data.getData() != null) {
+                        String ext = "photo".equalsIgnoreCase(pendingOemCameraMode) ? ".jpg" : ".mp4";
+                        File dest = new File(capturesDir, "bl_oem_" + System.currentTimeMillis() + ext);
+                        try (InputStream is = getContentResolver().openInputStream(data.getData());
+                             FileOutputStream fos = new FileOutputStream(dest)) {
+                            if (is != null) {
+                                byte[] buf = new byte[16384];
+                                int len;
+                                while ((len = is.read(buf)) > 0) {
+                                    fos.write(buf, 0, len);
+                                }
+                            }
+                        }
+                        if (dest.exists() && dest.length() > 0L) {
+                            deliveredName = dest.getName();
+                        }
+                    }
+                    if (deliveredName != null) {
+                        List<String> list = new ArrayList<>();
+                        list.add(deliveredName);
+                        deliverNativeCameraResult(pendingOemCameraTarget, pendingOemCameraMode, list);
+                    }
+                } catch (Exception e) {
+                    Log.e("BanterLoreCamera", "OEM camera result error", e);
+                }
+            }
+            pendingOemCameraUri = null;
+            pendingOemCameraFileName = null;
+            return;
+        }
+
         if (requestCode != FILE_PICKER_REQUEST || pendingFileCallback == null) return;
         Uri captureFallback = pendingCaptureUri;
         if (captureFallback == null) {
@@ -1063,6 +1351,12 @@ public class MainActivity extends Activity {
             backInvokedCallback = null;
         }
         PlayStoreUpdateManager.INSTANCE.unregister(this);
+        if (nativeLiveBroadcaster != null) {
+            try {
+                nativeLiveBroadcaster.release();
+            } catch (Exception ignored) {}
+            nativeLiveBroadcaster = null;
+        }
         if (webView != null) {
             try {
                 webView.stopLoading();
@@ -1407,12 +1701,131 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean hasActivePostUpload() {
+            return WorkUploadScheduler.hasActivePostUpload(MainActivity.this);
+        }
+
+        @JavascriptInterface
         public void startCamera(String mode) {
-            Intent intent = new Intent(MainActivity.this, CameraActivity.class);
-            if (mode != null && !mode.isEmpty()) {
-                intent.putExtra("launch_mode", mode);
+            startNativeCameraStudio(mode, "upload");
+        }
+
+        @JavascriptInterface
+        public void startNativeCameraStudio(String mode, String target) {
+            runOnUiThread(() -> launchNativeCameraActivity(mode, target));
+        }
+
+        @JavascriptInterface
+        public void startNativeLivePreview(String facing) {
+            activateNativeLivePreview(facing);
+        }
+
+        @JavascriptInterface
+        public void flipNativeLiveCamera() {
+            if (nativeLiveBroadcaster == null) return;
+            nativeLiveBroadcaster.flipCamera(nowFront -> {
+                String newFacing = nowFront ? "user" : "environment";
+                pendingLivePreviewFacing = newFacing;
+                if (webView != null) {
+                    webView.evaluateJavascript(
+                            "(function(){try{if(typeof window.__banterLoreOnNativeLiveFacing==='function'){window.__banterLoreOnNativeLiveFacing(" + JSONObject.quote(newFacing) + ");}}catch(e){}})()",
+                            null
+                    );
+                }
+                return kotlin.Unit.INSTANCE;
+            });
+        }
+
+        @JavascriptInterface
+        public void setNativeLiveAudioMuted(boolean muted) {
+            if (nativeLiveBroadcaster != null) {
+                nativeLiveBroadcaster.setAudioMuted(muted);
             }
-            startActivity(intent);
+        }
+
+        @JavascriptInterface
+        public void setNativeLiveVideoMuted(boolean muted) {
+            if (nativeLiveBroadcaster != null) {
+                nativeLiveBroadcaster.setVideoMuted(muted);
+            }
+        }
+
+        @JavascriptInterface
+        public void startNativeLiveWhip(String streamId, String hostUserId, String primaryWhipUrl, String fallbackWhipUrl) {
+            if (nativeLiveBroadcaster == null) return;
+            nativeLiveBroadcaster.configureSessionIds(
+                    streamId != null ? streamId : "",
+                    hostUserId != null ? hostUserId : ""
+            );
+            nativeLiveBroadcaster.startWhipBroadcast(
+                    primaryWhipUrl != null ? primaryWhipUrl : "",
+                    fallbackWhipUrl,
+                    (ok, errorMsg) -> {
+                        try {
+                            JSONObject res = new JSONObject();
+                            res.put("ok", ok);
+                            res.put("error", errorMsg != null ? errorMsg : "");
+                            final String quoted = JSONObject.quote(res.toString());
+                            runOnUiThread(() -> {
+                                if (webView == null) return;
+                                webView.evaluateJavascript(
+                                        "(function(){try{var r=JSON.parse(" + quoted + ");" +
+                                                "if(typeof window.__banterLoreOnNativeWhipResult==='function'){window.__banterLoreOnNativeWhipResult(r);}" +
+                                                "}catch(e){}})()",
+                                        null
+                                );
+                            });
+                        } catch (Exception ignored) {}
+                        return kotlin.Unit.INSTANCE;
+                    }
+            );
+        }
+
+        @JavascriptInterface
+        public void handleNativeLiveP2PSignal(String eventName, String payloadJson) {
+            if (nativeLiveBroadcaster == null || eventName == null || payloadJson == null) return;
+            try {
+                JSONObject p = new JSONObject(payloadJson);
+                if ("viewer_request_video".equals(eventName)) {
+                    String viewerId = p.optString("viewerId", "");
+                    if (!viewerId.isEmpty()) {
+                        nativeLiveBroadcaster.handleViewerRequestVideo(viewerId);
+                    }
+                } else if ("webrtc_answer".equals(eventName)) {
+                    String fromId = p.optString("fromViewerId", p.optString("fromId", ""));
+                    JSONObject ans = p.optJSONObject("answer");
+                    if (!fromId.isEmpty() && ans != null) {
+                        nativeLiveBroadcaster.handleViewerAnswer(
+                                fromId,
+                                ans.optString("type", "answer"),
+                                ans.optString("sdp", "")
+                        );
+                    }
+                } else if ("webrtc_ice".equals(eventName)) {
+                    String fromId = p.optString("fromId", "");
+                    JSONObject cand = p.optJSONObject("candidate");
+                    if (!fromId.isEmpty() && cand != null) {
+                        nativeLiveBroadcaster.handleViewerIce(
+                                fromId,
+                                cand.optString("sdpMid", "0"),
+                                cand.optInt("sdpMLineIndex", 0),
+                                cand.optString("candidate", "")
+                        );
+                    }
+                } else if ("viewer_leave".equals(eventName)) {
+                    String viewerId = p.optString("viewerId", "");
+                    if (!viewerId.isEmpty()) {
+                        nativeLiveBroadcaster.closeViewerPeer(viewerId);
+                    }
+                }
+            } catch (Exception e) {
+                Log.w("BanterLoreLive", "handleNativeLiveP2PSignal error: " + e.getMessage());
+            }
+        }
+
+        @JavascriptInterface
+        public void stopNativeLiveBroadcast() {
+            deactivateNativeLiveBroadcast();
         }
 
         @JavascriptInterface
@@ -1872,6 +2285,51 @@ public class MainActivity extends Activity {
             if (lower.endsWith(".ogg")) return "audio/ogg";
             if (lower.endsWith(".wav")) return "audio/wav";
             return "application/octet-stream";
+        }
+    }
+
+    /** Serves temporary native CameraX / OEM camera captures cleanly without base64 memory bloat. */
+    private static final class NativeCapturePathHandler implements WebViewAssetLoader.PathHandler {
+        private final Context context;
+
+        private NativeCapturePathHandler(Context context) {
+            this.context = context;
+        }
+
+        @Override
+        public WebResourceResponse handle(String path) {
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Access-Control-Allow-Origin", "*");
+            headers.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+            headers.put("Access-Control-Allow-Headers", "*");
+            headers.put("Cache-Control", "no-store, no-cache, must-revalidate");
+
+            try {
+                String clean = path == null ? "" : path;
+                int q = clean.indexOf('?');
+                if (q >= 0) clean = clean.substring(0, q);
+                while (clean.startsWith("/")) clean = clean.substring(1);
+                if (clean.isEmpty()) return null;
+
+                File rootDir = new File(context.getCacheDir(), "native_captures").getCanonicalFile();
+                File targetFile = new File(rootDir, clean).getCanonicalFile();
+                if (!targetFile.getCanonicalPath().startsWith(rootDir.getCanonicalPath() + File.separator) || !targetFile.isFile()) {
+                    return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", headers, new ByteArrayInputStream(new byte[0]));
+                }
+                String lower = targetFile.getName().toLowerCase(java.util.Locale.US);
+                String mime = "application/octet-stream";
+                if (lower.endsWith(".mp4")) mime = "video/mp4";
+                else if (lower.endsWith(".webm")) mime = "video/webm";
+                else if (lower.endsWith(".mov")) mime = "video/quicktime";
+                else if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) mime = "image/jpeg";
+                else if (lower.endsWith(".webp")) mime = "image/webp";
+                else if (lower.endsWith(".png")) mime = "image/png";
+
+                headers.put("Content-Length", String.valueOf(targetFile.length()));
+                return new WebResourceResponse(mime, null, 200, "OK", headers, new FileInputStream(targetFile));
+            } catch (Exception e) {
+                return new WebResourceResponse("text/plain", "UTF-8", 500, "Error", headers, new ByteArrayInputStream(new byte[0]));
+            }
         }
     }
 }
