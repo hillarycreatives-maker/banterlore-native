@@ -16,9 +16,16 @@ import android.app.DownloadManager;
 import android.os.Bundle;
 import android.os.Build;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.util.Log;
 import android.view.View;
+import android.view.animation.Animation;
+import android.view.animation.AnimationUtils;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.webkit.CookieManager;
 import android.webkit.ConsoleMessage;
 import android.webkit.JavascriptInterface;
@@ -48,6 +55,10 @@ import android.content.IntentFilter;
 import android.content.res.Configuration;
 import android.util.Rational;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import com.banterlore.app.update.PlayStoreUpdateManager;
 
 import com.banterlore.app.camera.CameraActivity;
@@ -79,6 +90,11 @@ import org.json.JSONObject;
  */
 public class MainActivity extends Activity {
     private WebView webView;
+    private FrameLayout splashContainer;
+    private ImageView splashLogo;
+    private final Handler splashHandler = new Handler(Looper.getMainLooper());
+    private long splashStartElapsedMs = 0L;
+    private volatile boolean splashDismissed = false;
     private WebViewAssetLoader assetLoader;
     private String pendingAuthCallback;
     private String pendingNotificationRoute;
@@ -111,11 +127,22 @@ public class MainActivity extends Activity {
                 pendingCaptureUri = Uri.parse(persistedUri);
             }
         }
-        getWindow().setStatusBarColor(Color.parseColor("#f0f2f5"));
-        getWindow().setNavigationBarColor(Color.parseColor("#f0f2f5"));
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+        setContentView(R.layout.activity_main);
+        splashContainer = findViewById(R.id.splashContainer);
+        splashLogo = findViewById(R.id.splashLogo);
+        splashStartElapsedMs = SystemClock.elapsedRealtime();
+
+        getWindow().setStatusBarColor(Color.BLACK);
+        getWindow().setNavigationBarColor(Color.BLACK);
+        WindowInsetsControllerCompat insetsController = new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());
+        insetsController.setAppearanceLightStatusBars(false);
+        insetsController.setAppearanceLightNavigationBars(false);
+
+        if (splashLogo != null) {
+            Animation introAnim = AnimationUtils.loadAnimation(this, R.anim.splash_intro);
+            splashLogo.startAnimation(introAnim);
         }
+        splashHandler.postDelayed(this::dismissSplashScreen, 4500L);
 
         assetLoader = new WebViewAssetLoader.Builder()
                 .setDomain("appassets.androidplatform.net")
@@ -123,24 +150,24 @@ public class MainActivity extends Activity {
                 .addPathHandler("/", new RootSpaPathHandler(this))
                 .build();
 
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE)) {
-            ServiceWorkerControllerCompat.getInstance().setServiceWorkerClient(new ServiceWorkerClientCompat() {
-                @Nullable
-                @Override
-                public WebResourceResponse shouldInterceptRequest(@NonNull WebResourceRequest request) {
-                    Uri url = request.getUrl();
-                    if (url != null && "appassets.androidplatform.net".equalsIgnoreCase(url.getHost())) {
-                        return assetLoader.shouldInterceptRequest(url);
-                    }
-                    return null;
-                }
-            });
+        webView = findViewById(R.id.webView);
+        if (webView == null) {
+            webView = new WebView(this);
         }
-
-        webView = new WebView(this);
         webView.setBackgroundColor(Color.parseColor("#f0f2f5"));
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        ViewCompat.setOnApplyWindowInsetsListener(webView, (v, windowInsets) -> {
+            Insets sysBars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.ime());
+            v.setPadding(sysBars.left, sysBars.top, sysBars.right, sysBars.bottom);
+            return windowInsets;
+        });
         webView.setWebChromeClient(new WebChromeClient() {
+            @Nullable
+            @Override
+            public android.graphics.Bitmap getDefaultVideoPoster() {
+                return android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888);
+            }
+
             @Override
             public boolean onConsoleMessage(ConsoleMessage message) {
                 Log.d("BanterLoreWeb", message.message() + " @" + message.sourceId() + ":" + message.lineNumber());
@@ -213,9 +240,8 @@ public class MainActivity extends Activity {
 
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
-        setContentView(webView);
         NotificationHelper.createNotificationChannels(this);
-        requestNativePermissions();
+        splashHandler.postDelayed(this::requestNativePermissions, 3200L);
         registerUploadCompletionReceiver();
         registerBackNavigationCallback();
         WorkUploadScheduler.scheduleNotificationPolling(this);
@@ -861,11 +887,11 @@ public class MainActivity extends Activity {
             "})()", result -> {
                 String clean = result != null ? result.replace("\"", "") : "exit";
                 if ("exit".equals(clean)) {
-                    finish();
+                    moveTaskToBack(true);
                 }
             });
         } else {
-            finish();
+            moveTaskToBack(true);
         }
     }
 
@@ -878,7 +904,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         boolean inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode();
-        if (webView != null && !inPip) {
+        if (webView != null && !inPip && splashDismissed) {
             webView.onPause();
         }
         super.onPause();
@@ -887,7 +913,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onStop() {
         boolean inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode();
-        if (webView != null && !inPip) {
+        if (webView != null && !inPip && splashDismissed) {
             webView.onPause();
         }
         super.onStop();
@@ -962,8 +988,62 @@ public class MainActivity extends Activity {
         }
     }
 
+    void scheduleSplashDismissalOnAppReady() {
+        if (splashDismissed || splashContainer == null) return;
+        checkReactMountedAndDismiss(0);
+    }
+
+    private void checkReactMountedAndDismiss(int attempt) {
+        if (splashDismissed || splashContainer == null) return;
+        if (webView == null || attempt >= 18) {
+            dismissSplashScreen();
+            return;
+        }
+        webView.evaluateJavascript(
+                "(function(){try{var r=document.getElementById('root');return !!(r&&r.children.length>0&&!document.querySelector('#root .bl-boot-splash'));}catch(e){return false;}})()",
+                res -> {
+                    boolean mounted = "true".equals(res);
+                    if (mounted) {
+                        long elapsed = SystemClock.elapsedRealtime() - splashStartElapsedMs;
+                        long minSplashMs = 1200L;
+                        long remaining = Math.max(0L, minSplashMs - elapsed);
+                        splashHandler.postDelayed(this::dismissSplashScreen, remaining);
+                    } else {
+                        splashHandler.postDelayed(() -> checkReactMountedAndDismiss(attempt + 1), 150L);
+                    }
+                }
+        );
+    }
+
+    private void dismissSplashScreen() {
+        if (splashDismissed) return;
+        splashDismissed = true;
+        splashHandler.removeCallbacksAndMessages(null);
+
+        getWindow().setStatusBarColor(Color.parseColor("#f0f2f5"));
+        getWindow().setNavigationBarColor(Color.parseColor("#f0f2f5"));
+        WindowInsetsControllerCompat insetsController = new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());
+        insetsController.setAppearanceLightStatusBars(true);
+        insetsController.setAppearanceLightNavigationBars(true);
+
+        if (splashContainer == null) return;
+        splashContainer.animate()
+                .alpha(0f)
+                .setDuration(350L)
+                .withEndAction(() -> {
+                    if (splashLogo != null) {
+                        splashLogo.clearAnimation();
+                    }
+                    if (splashContainer != null) {
+                        splashContainer.setVisibility(View.GONE);
+                    }
+                })
+                .start();
+    }
+
     @Override
     protected void onDestroy() {
+        splashHandler.removeCallbacksAndMessages(null);
         if (uploadCompletionReceiver != null) {
             try {
                 unregisterReceiver(uploadCompletionReceiver);
@@ -984,8 +1064,10 @@ public class MainActivity extends Activity {
         }
         PlayStoreUpdateManager.INSTANCE.unregister(this);
         if (webView != null) {
-            webView.loadUrl("about:blank");
-            webView.destroy();
+            try {
+                webView.stopLoading();
+                webView.onPause();
+            } catch (Exception ignored) {}
             webView = null;
         }
         super.onDestroy();
@@ -1123,6 +1205,22 @@ public class MainActivity extends Activity {
         }
 
         @Override
+        public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+            Log.w("BanterLoreWeb", "WebView renderer process exited; recovering gracefully.");
+            try {
+                if (view != null && view.getContext() instanceof MainActivity) {
+                    MainActivity activity = (MainActivity) view.getContext();
+                    activity.runOnUiThread(() -> {
+                        try {
+                            activity.recreate();
+                        } catch (Exception ignored) {}
+                    });
+                }
+            } catch (Exception ignored) {}
+            return true;
+        }
+
+        @Override
         public void onPageFinished(WebView view, String url) {
             super.onPageFinished(view, url);
             Log.d("BanterLoreWeb", "Page finished loading: " + url);
@@ -1134,6 +1232,7 @@ public class MainActivity extends Activity {
                     activity.isWatchingLiveStream = false;
                 }
             }
+            activity.scheduleSplashDismissalOnAppReady();
             activity.deliverPendingAuthCallback();
             activity.syncOnboardedNameWithWebClient(view);
             view.postDelayed(activity::deliverCompletedWorkUploads, 600);
@@ -1718,7 +1817,9 @@ public class MainActivity extends Activity {
 
             try {
                 InputStream stream = context.getAssets().open(assetPath);
-                return new WebResourceResponse(mimeType(assetPath), "UTF-8", 200, "OK", headers, stream);
+                String mime = mimeType(assetPath);
+                String encoding = (mime.startsWith("text/") || mime.contains("javascript") || mime.contains("json") || mime.contains("xml")) ? "UTF-8" : null;
+                return new WebResourceResponse(mime, encoding, 200, "OK", headers, stream);
             } catch (IOException missingAsset) {
                 // If it has a file extension (.js, .css, .png, etc.), do NOT return index.html
                 // because a JS file containing HTML syntax crashes the JavaScript parser!

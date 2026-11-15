@@ -7,6 +7,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.banterlore.app.NotificationHelper
 import com.banterlore.app.upload.MediaPreparationHelper
+import com.banterlore.app.upload.Mp4FastStart
 import com.banterlore.app.upload.SupabaseClient
 import org.json.JSONArray
 import org.json.JSONObject
@@ -80,7 +81,13 @@ class UploadWorker(
 
         broadcastProgress(uploadId, "profile", mediaType, caption, 5, "uploading")
         if (isVideo) {
-            val mediaFile = File(mediaPaths.first())
+            val rawMediaFile = File(mediaPaths.first())
+            val fastStartFile = File(applicationContext.cacheDir, "faststart_${uploadId}_${ts}.mp4")
+            val mediaFile = if (Mp4FastStart.optimize(rawMediaFile, fastStartFile) && fastStartFile.exists() && fastStartFile.length() > 0L) {
+                fastStartFile
+            } else {
+                rawMediaFile
+            }
             val remotePath = "user-posts/$userId/$ts.mp4"
             val publicMediaUrl = SupabaseClient.uploadFileToBucket(
                 bucket = "media-uploads",
@@ -93,6 +100,11 @@ class UploadWorker(
                     broadcastProgress(uploadId, "profile", mediaType, caption, scaled, "uploading")
                 }
             )
+            if (fastStartFile.exists() && mediaFile != rawMediaFile) {
+                fastStartFile.delete()
+            } else if (fastStartFile.exists()) {
+                fastStartFile.delete()
+            }
             if (!publicMediaUrl.isNullOrBlank()) {
                 uploadedUrls.add(publicMediaUrl)
             }
@@ -282,17 +294,24 @@ class UploadWorker(
         val genre = inputData.getString(KEY_GENRE) ?: ""
         val ts = System.currentTimeMillis()
 
-        val videoFile = File(videoPath)
+        val rawVideoFile = File(videoPath)
         val audioFile = File(audioPath)
         var videoUrl: String? = null
-        if (videoFile.exists() && videoFile.length() > 0L) {
+        if (rawVideoFile.exists() && rawVideoFile.length() > 0L) {
+            val fastVideoFile = File(applicationContext.cacheDir, "vsong_fast_${uploadId}_${ts}.mp4")
+            val fileToUpload = if (Mp4FastStart.optimize(rawVideoFile, fastVideoFile) && fastVideoFile.exists() && fastVideoFile.length() > 0L) {
+                fastVideoFile
+            } else {
+                rawVideoFile
+            }
             videoUrl = SupabaseClient.uploadFileToBucket(
                 bucket = "media-uploads",
                 path = "songs/videos/${userId ?: "creator"}/$ts.mp4",
-                file = videoFile,
+                file = fileToUpload,
                 mimeType = "video/mp4",
                 authTokenOverride = authToken
             )
+            if (fastVideoFile.exists()) fastVideoFile.delete()
         }
         var audioUrl: String? = null
         if (audioFile.exists() && audioFile.length() > 0L) {

@@ -143,9 +143,7 @@ const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = fal
           try {
             const vRes = await j.functions.invoke("paystack-badge-webhook", { body: { action: "verify_reference", reference: response.reference, user_id: myId, full_name: legalNameInput.trim() || undefined } });
             const vName = vRes?.data?.verified_name || legalNameInput.trim();
-            if (!vRes?.data?.success && vName) {
-              await j.rpc("apply_verified_identity", { p_user_id: myId, p_legal_name: vName, p_paystack_reference: response.reference, p_customer_code: null, p_raw_payload: response });
-            }
+            if (!vRes?.data?.success) { throw new Error(vRes?.data?.error || "Badge payment verification failed"); }
             window.dispatchEvent(new CustomEvent("banterlore-profile-cache-updated", { detail: { profile: { user_id: myId, is_verified: true, ...(vName ? { display_name: vName } : {}) } } }));
             fetchStatus();
           } catch (_) {} finally { setPaying(false); }

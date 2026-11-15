@@ -404,7 +404,7 @@ public class NotificationHelper {
                 .setStyle(new NotificationCompat.BigTextStyle()
                         .setBigContentTitle(title)
                         .bigText(message)
-                        .setSummaryText("BanterLore"))
+                        .setSummaryText(subText))
                 .setContentIntent(pendingIntent)
                 .setAutoCancel(true)
                 .setCategory(category)
@@ -481,13 +481,13 @@ public class NotificationHelper {
     }
 
     private static String determineSubText(String channelId, String type) {
-        if (CHANNEL_MESSAGES.equals(channelId)) return "BanterLore • Messages";
-        if (CHANNEL_FRIENDS.equals(channelId)) return "BanterLore • Friends";
-        if (CHANNEL_COLLABORATIONS.equals(channelId)) return "BanterLore • Collaborations";
-        if (CHANNEL_RECOMMENDATIONS.equals(channelId)) return "BanterLore • You May Know";
-        if (CHANNEL_SOCIAL.equals(channelId)) return "BanterLore • Activity";
-        if (CHANNEL_INSPIRATION.equals(channelId)) return "BanterLore • Inspiration";
-        return "BanterLore • Notification Center";
+        if (CHANNEL_MESSAGES.equals(channelId)) return "Messages";
+        if (CHANNEL_FRIENDS.equals(channelId)) return "Friends";
+        if (CHANNEL_COLLABORATIONS.equals(channelId)) return "Collaborations";
+        if (CHANNEL_RECOMMENDATIONS.equals(channelId)) return "You May Know";
+        if (CHANNEL_SOCIAL.equals(channelId)) return "Activity";
+        if (CHANNEL_INSPIRATION.equals(channelId)) return "Inspiration";
+        return "Updates";
     }
 
     private static String determineCategory(String channelId) {

@@ -684,7 +684,7 @@ export function BanterShareSheet(props) {
         const task = queueRef.current.shift();
         if (!task) continue;
         try {
-          const { error } = await sendDmRowSafe(sb, {
+          const { data: sentData, error } = await sendDmRowSafe(sb, {
             sender_id: task.senderId,
             receiver_id: task.receiverId,
             message: task.message
@@ -693,13 +693,16 @@ export function BanterShareSheet(props) {
             // Best-effort notification insert
             try {
               const senderLabel = (user && user.user_metadata && user.user_metadata.display_name) || "Someone";
+              const dmEventId = sentData && sentData.id && !String(sentData.id).startsWith("sent-") ? sentData.id : undefined;
               await sb.functions.invoke("send-notification", {
                 body: {
                   title: "Banter from " + senderLabel,
                   message: "Shared a post with you on BanterLore",
                   targetType: "specific",
                   targetUserIds: [task.receiverId],
-                  actionUrl: "/messages/" + task.senderId
+                  actionUrl: "/messages/" + task.senderId,
+                  eventType: "direct_message",
+                  eventId: dmEventId
                 }
               });
             } catch {}

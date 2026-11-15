@@ -90,50 +90,13 @@
     </script>
     <script>
       (function() {
-        // Universal Font & Layout Scale Lock: locks font to 16px and locks app layout
-        // so phones with "Huge Font / Display Size" settings cannot blow up or distort the app.
         try {
-          var lockFontAndLayout = function() {
-            var doc = document.documentElement;
-            if (!doc) return;
-            
-            // 1. Lock root font size strictly to 16px
+          var doc = document.documentElement;
+          if (doc) {
             doc.style.setProperty('font-size', '16px', 'important');
             doc.style.setProperty('-webkit-text-size-adjust', '100%', 'important');
             doc.style.setProperty('text-size-adjust', '100%', 'important');
-            if (window.getComputedStyle) {
-              var fs = parseFloat(window.getComputedStyle(doc).fontSize);
-              if (fs && Math.abs(fs - 16) > 0.5) {
-                var factor = 16 / fs;
-                doc.style.setProperty('font-size', (16 * factor) + 'px', 'important');
-              }
-            }
-
-            // 2. Lock layout scale: prevent Android "Display Size / Screen Zoom" from enlarging the layout
-            var vp = document.getElementById('app-viewport-meta') || document.querySelector('meta[name="viewport"]');
-            if (vp) {
-              var screenW = window.screen.width;
-              var winW = window.innerWidth || screenW;
-              var BASE_MOBILE_WIDTH = 385; // Standard mobile reference width
-              
-              // Only apply layout density compensation on mobile portrait screens
-              if (screenW <= 520 && winW > 0) {
-                if (winW < BASE_MOBILE_WIDTH) {
-                  // Device has high DPI / large display size setting causing enlarged layout
-                  var scale = Math.max(0.65, Math.min(1.0, winW / BASE_MOBILE_WIDTH));
-                  vp.setAttribute('content', 'width=' + BASE_MOBILE_WIDTH + ', initial-scale=' + scale.toFixed(4) + ', maximum-scale=' + scale.toFixed(4) + ', minimum-scale=' + scale.toFixed(4) + ', user-scalable=no, shrink-to-fit=no, viewport-fit=cover');
-                } else {
-                  vp.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, shrink-to-fit=no, viewport-fit=cover');
-                }
-              }
-            }
-          };
-
-          lockFontAndLayout();
-          window.addEventListener('resize', lockFontAndLayout, { passive: true });
-          window.addEventListener('orientationchange', lockFontAndLayout, { passive: true });
-          window.addEventListener('pageshow', lockFontAndLayout, { passive: true });
-          window.addEventListener('DOMContentLoaded', lockFontAndLayout, { passive: true });
+          }
         } catch (e) {}
       })();
     </script>
@@ -248,7 +211,8 @@
           var inIframe = false;
           try { inIframe = window.self !== window.top; } catch(e) { inIframe = true; }
           var host = window.location.hostname || "";
-          var isPreview = inIframe || host.includes(".run.app") || host.includes("lovableproject.com") || host.includes("lovable.app");
+          var isAndroidWebView = host === "appassets.androidplatform.net" || !!(window.AndroidBridge && window.AndroidBridge.isAndroidApp);
+          var isPreview = inIframe || isAndroidWebView || host.includes(".run.app") || host.includes("lovableproject.com") || host.includes("lovable.app");
 
           window.OneSignalDeferred = window.OneSignalDeferred || [];
 
@@ -372,37 +336,23 @@
 </head>
 
   <body>
-    <div id="root">
-      <div class="bl-boot-splash" style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#f0f2f5;color:#111b21;font-family:'Plus Jakarta Sans','Inter',system-ui,sans-serif;padding:24px;text-align:center;">
-        <img src="/app-icon.png" alt="BanterLore" style="width:68px;height:68px;border-radius:18px;box-shadow:0 8px 24px rgba(0,0,0,0.12);object-fit:cover;" onerror="this.style.display='none'" />
-        <div style="width:28px;height:28px;border:3px solid rgba(16,185,129,0.2);border-top-color:#10b981;border-radius:50%;animation:blSpin 0.8s linear infinite;"></div>
-        <div style="font-size:15px;font-weight:700;letter-spacing:0.02em;">BanterLore</div>
-        <div id="bl-boot-status" style="font-size:12px;color:#64748b;">Loading latest experience...</div>
-        <button id="bl-boot-retry" type="button" onclick="(function(){try{if('serviceWorker'in navigator){navigator.serviceWorker.getRegistrations().then(function(rs){rs.forEach(function(r){r.unregister();});}).catch(function(){});}if('caches'in window){caches.keys().then(function(ks){ks.forEach(function(k){caches.delete(k);});}).catch(function(){});}}catch(e){}location.reload();})()" style="display:none;margin-top:8px;padding:10px 20px;border:none;border-radius:9999px;background:#10b981;color:#fff;font-weight:700;font-size:13px;cursor:pointer;box-shadow:0 4px 12px rgba(16,185,129,0.3);">Reload App</button>
-      </div>
-      <style>@keyframes blSpin{to{transform:rotate(360deg);}}</style>
-    </div>
+    <div id="root"></div>
     <script>
       (function() {
-        // Guard against stale ServiceWorker / cached chunk white-screens
         try {
           if ('serviceWorker' in navigator) {
+            var isLocalHost = window.location.hostname === 'appassets.androidplatform.net' || !!window.AndroidBridge;
             navigator.serviceWorker.getRegistrations().then(function(regs) {
               regs.forEach(function(reg) {
-                reg.update().catch(function(){});
+                if (isLocalHost) {
+                  reg.unregister().catch(function(){});
+                } else {
+                  reg.update().catch(function(){});
+                }
               });
             }).catch(function(){});
           }
         } catch(e) {}
-        setTimeout(function() {
-          var splash = document.querySelector('#root .bl-boot-splash');
-          if (splash) {
-            var st = document.getElementById('bl-boot-status');
-            var btn = document.getElementById('bl-boot-retry');
-            if (st) st.textContent = 'Taking longer than expected. Tap below to refresh.';
-            if (btn) btn.style.display = 'inline-block';
-          }
-        }, 9000);
       })();
     </script>
     <script>

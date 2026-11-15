@@ -119,6 +119,22 @@ serve(async (req: Request) => {
 
     // Mode A: Client-initiated reference verification right after PaystackPop checkout closes cleanly
     if (payload?.action === "verify_reference" && payload?.reference && payload?.user_id) {
+      const authHeader = req.headers.get("Authorization") || "";
+      const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+      if (!token) {
+        return new Response(JSON.stringify({ error: "Authentication required" }), {
+          status: 401,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      const { data: authData, error: authErr } = await supabaseAdmin.auth.getUser(token);
+      if (authErr || !authData?.user || authData.user.id !== String(payload.user_id)) {
+        return new Response(JSON.stringify({ error: "Caller does not match target user" }), {
+          status: 403,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
       const ref = encodeURIComponent(String(payload.reference).trim());
       if (!PAYSTACK_SECRET_KEY) {
         return new Response(JSON.stringify({ error: "Paystack secret not configured" }), {

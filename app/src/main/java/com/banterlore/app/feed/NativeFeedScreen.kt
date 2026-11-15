@@ -1,11 +1,13 @@
 package com.banterlore.app.feed
 
 import android.widget.Toast
+import androidx.annotation.OptIn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.pager.VerticalPager
@@ -14,6 +16,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -28,7 +31,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import com.banterlore.app.player.VideoPreloadManager
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -39,7 +51,31 @@ fun NativeFeedScreen(
     onBack: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
+    val preloadManager = remember(context) { VideoPreloadManager(context.applicationContext) }
+    var isAppResumed by remember { mutableStateOf(true) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isAppResumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isAppResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            preloadManager.releaseAll()
+        }
+    }
+
     var posts by remember { mutableStateOf<List<FeedPost>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
 
@@ -68,9 +104,11 @@ fun NativeFeedScreen(
         }
     }
 
-    // Pre-cache the next 2 upcoming video/media posts in background for zero-buffer scroll
+    // Pre-cache first 1.5MB of upcoming videos via VideoPreloadManager + WorkManager for 0ms scroll start
     LaunchedEffect(pagerState.currentPage, posts) {
         if (posts.isNotEmpty()) {
+            val videoUrlByIndex = posts.map { if (!it.isPhotoPost) it.mediaUrl else "" }
+            preloadManager.preloadUpcomingVideos(pagerState.currentPage, videoUrlByIndex)
             val nextPosts = posts.drop(pagerState.currentPage + 1).take(2)
             val upcomingUrls = nextPosts.mapNotNull { post ->
                 val url = post.mediaUrl.ifEmpty { post.thumbnailUrl ?: "" }
@@ -150,12 +188,16 @@ fun NativeFeedScreen(
                                 )
                             }
                         } else {
-                            // Background video preview / thumbnail
-                            AsyncImage(
-                                model = post.mediaUrl.ifEmpty { post.thumbnailUrl },
-                                contentDescription = "Post video background",
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Crop
+                            val isPageActive = isAppResumed &&
+                                pagerState.currentPage == page &&
+                                activeStory == null &&
+                                activePhotoViewerPost == null &&
+                                activeCommentsPost == null
+                            NativeVideoPlayerSurface(
+                                post = post,
+                                pageIndex = page,
+                                isActive = isPageActive,
+                                preloadManager = preloadManager
                             )
                         }
 
@@ -469,6 +511,142 @@ fun NativeFeedScreen(
                 },
                 repository = repository
             )
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun NativeVideoPlayerSurface(
+    post: FeedPost,
+    pageIndex: Int,
+    isActive: Boolean,
+    preloadManager: VideoPreloadManager
+) {
+    val videoUrl = post.mediaUrl
+    var isUserPaused by remember(post.id) { mutableStateOf(false) }
+    var firstFrameRendered by remember(post.id) { mutableStateOf(false) }
+    var isBuffering by remember(post.id) { mutableStateOf(false) }
+
+    if (videoUrl.isBlank()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+            contentAlignment = Alignment.Center
+        ) {
+            post.thumbnailUrl?.takeIf { it.isNotBlank() }?.let { thumb ->
+                AsyncImage(
+                    model = thumb,
+                    contentDescription = "Post media",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+            }
+        }
+        return
+    }
+
+    val exoPlayer = remember(pageIndex, videoUrl) {
+        preloadManager.getOrCreatePlayer(pageIndex, videoUrl)
+    }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                firstFrameRendered = true
+                isBuffering = false
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_READY && exoPlayer.playWhenReady) {
+                    firstFrameRendered = true
+                }
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+        }
+    }
+
+    LaunchedEffect(isActive, isUserPaused, exoPlayer) {
+        if (isActive && !isUserPaused) {
+            exoPlayer.playWhenReady = true
+            exoPlayer.play()
+        } else {
+            exoPlayer.playWhenReady = false
+            exoPlayer.pause()
+        }
+        if (!isActive) {
+            isUserPaused = false
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {
+                isUserPaused = !isUserPaused
+            }
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    useController = false
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    player = exoPlayer
+                }
+            },
+            update = { playerView ->
+                if (playerView.player !== exoPlayer) {
+                    playerView.player = exoPlayer
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        val thumb = post.thumbnailUrl?.takeIf { it.isNotBlank() }
+        if (!firstFrameRendered && thumb != null) {
+            AsyncImage(
+                model = thumb,
+                contentDescription = "Video poster",
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
+        }
+
+        if (isBuffering && !firstFrameRendered && !isUserPaused) {
+            CircularProgressIndicator(
+                color = Color.White.copy(alpha = 0.85f),
+                strokeWidth = 2.5.dp,
+                modifier = Modifier
+                    .size(38.dp)
+                    .align(Alignment.Center)
+            )
+        }
+
+        if (isUserPaused) {
+            Box(
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.52f))
+                    .align(Alignment.Center),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = "Resume video",
+                    tint = Color.White,
+                    modifier = Modifier.size(36.dp)
+                )
+            }
         }
     }
 }

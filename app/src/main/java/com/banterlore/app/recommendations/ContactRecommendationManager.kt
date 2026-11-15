@@ -40,13 +40,25 @@ object ContactRecommendationManager {
 
                 if (phoneToName.isEmpty()) return@launch
 
-                // 2. Query Supabase profiles table for users with phone numbers
-                val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/profiles?select=user_id,display_name,username,phone_number,avatar_url&phone_number=not.is.null&limit=250"
+                val userToken = SupabaseClient.currentUserToken
+                if (userToken.isNullOrBlank()) {
+                    Log.d(TAG, "Skipping contact recommendation scan: user not authenticated")
+                    return@launch
+                }
+
+                // 2. Match phone suffixes server-side via match_phone_contacts RPC (never exposes raw phone_number column)
+                val suffixesJson = JSONArray()
+                phoneToName.keys.take(500).forEach { suffixesJson.put(it) }
+                val rpcPayload = JSONObject().put("p_suffixes", suffixesJson).toString()
+                val mediaType = okhttp3.MediaType.Companion.run { "application/json; charset=utf-8".toMediaType() }
+                val reqBody = okhttp3.RequestBody.Companion.run { rpcPayload.toRequestBody(mediaType) }
+
+                val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/rpc/match_phone_contacts"
                 val request = Request.Builder()
                     .url(url)
                     .addHeader("apikey", SupabaseClient.ANON_KEY)
-                    .addHeader("Authorization", "Bearer ${SupabaseClient.currentUserToken ?: SupabaseClient.ANON_KEY}")
-                    .get()
+                    .addHeader("Authorization", "Bearer $userToken")
+                    .post(reqBody)
                     .build()
 
                 val client = okhttp3.OkHttpClient.Builder()
@@ -56,7 +68,7 @@ object ContactRecommendationManager {
 
                 val response = client.newCall(request).execute()
                 if (!response.isSuccessful) {
-                    Log.w(TAG, "Failed to query profiles for contacts matching: ${response.code}")
+                    Log.w(TAG, "Failed to match phone contacts via RPC: ${response.code}")
                     return@launch
                 }
 
@@ -73,11 +85,7 @@ object ContactRecommendationManager {
                     val userId = profile.optString("user_id", "")
                     if (userId.isEmpty() || userId == myId || notifiedSet.contains(userId)) continue
 
-                    val phone = profile.optString("phone_number", "")
-                    val digits = phone.replace("[^0-9]".toRegex(), "")
-                    if (digits.length < 7) continue
-
-                    val suffix = digits.takeLast(8)
+                    val suffix = profile.optString("matched_suffix", "")
                     val contactName = phoneToName[suffix]
                     if (contactName != null) {
                         val displayName = profile.optString("display_name", contactName)
