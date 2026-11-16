@@ -4,23 +4,22 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
+import android.graphics.BitmapFactory
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,82 +41,144 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.VolumeOff
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import androidx.media3.common.MediaItem
-import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
-import coil.compose.AsyncImage
 import com.banterlore.app.utils.HapticsHelper
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 private const val MAX_VIDEO_DURATION_SECONDS = 180L // 3 minutes max
+
+private val StudioWhite = Color(0xFFFFFFFF)
+private val StudioSurfaceAlt = Color(0xFFF5F6F8)
+private val StudioChipBg = Color(0xFFF0F2F5)
+private val StudioHairline = Color(0xFFE4E6EB)
+private val StudioInk = Color(0xFF050505)
+private val StudioInkMuted = Color(0xFF65676B)
+private val StudioRed = Color(0xFFE11D48)
+
+data class WordsBgPreset(
+    val key: String,
+    val label: String,
+    val colors: List<Color>
+)
+
+private val WORDS_BG_PRESETS = listOf(
+    WordsBgPreset(
+        key = "ember",
+        label = "Ember",
+        colors = listOf(Color(0xFFFB7185), Color(0xFFEC4899), Color(0xFFEF4444))
+    ),
+    WordsBgPreset(
+        key = "ocean",
+        label = "Ocean",
+        colors = listOf(Color(0xFF0891B2), Color(0xFF1D4ED8), Color(0xFF3730A3))
+    ),
+    WordsBgPreset(
+        key = "purple",
+        label = "Royal",
+        colors = listOf(Color(0xFF7B1FA2), Color(0xFF4A148C))
+    ),
+    WordsBgPreset(
+        key = "forest",
+        label = "Forest",
+        colors = listOf(Color(0xFF047857), Color(0xFF16A34A), Color(0xFF84CC16))
+    ),
+    WordsBgPreset(
+        key = "sunset",
+        label = "Sunset",
+        colors = listOf(Color(0xFFFF6F00), Color(0xFFE91E63))
+    ),
+    WordsBgPreset(
+        key = "galaxy",
+        label = "Galaxy",
+        colors = listOf(Color(0xFF4A148C), Color(0xFF1A237E), Color(0xFF006064))
+    ),
+    WordsBgPreset(
+        key = "fire",
+        label = "Flame",
+        colors = listOf(Color(0xFFB71C1C), Color(0xFFFF6F00), Color(0xFFFDD835))
+    ),
+    WordsBgPreset(
+        key = "blue",
+        label = "Cobalt",
+        colors = listOf(Color(0xFF1565C0), Color(0xFF0D47A1))
+    ),
+    WordsBgPreset(
+        key = "pink",
+        label = "Rose",
+        colors = listOf(Color(0xFFE91E63), Color(0xFFAD1457))
+    ),
+    WordsBgPreset(
+        key = "black",
+        label = "Onyx",
+        colors = listOf(Color(0xFF212121), Color(0xFF000000))
+    )
+)
 
 class CameraActivity : ComponentActivity() {
 
@@ -125,44 +186,78 @@ class CameraActivity : ComponentActivity() {
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { permissions ->
-        val cameraGranted = permissions[Manifest.permission.CAMERA] ?: false
-        if (!cameraGranted) {
-            Toast.makeText(this, "Camera permission is required", Toast.LENGTH_SHORT).show()
-            setResult(Activity.RESULT_CANCELED)
-            finish()
-        }
+    ) { _ ->
+        cameraEngine?.ensureCameraBound()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(AndroidColor.WHITE, AndroidColor.WHITE),
+            navigationBarStyle = SystemBarStyle.light(AndroidColor.WHITE, AndroidColor.WHITE)
+        )
         super.onCreate(savedInstanceState)
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        val hasCamera = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        val hasAudio = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (!hasCamera || !hasAudio) {
-            permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+        val launchModeRaw = intent.getStringExtra("launch_mode")?.lowercase(Locale.US) ?: "video"
+        val initialUploadTabRaw = intent.getStringExtra("initial_upload_tab")?.lowercase(Locale.US)
+            ?: when (launchModeRaw) {
+                "media", "picker" -> "media"
+                "words", "text" -> "words"
+                else -> "camera"
+            }
+        val initialPickerTabRaw = intent.getStringExtra("initial_picker_tab")?.lowercase(Locale.US)
+            ?: if (launchModeRaw == "photo" || launchModeRaw == "photos") "photo" else "video"
+
+        if (initialUploadTabRaw == "camera") {
+            ensureCameraAudioPermissions()
         }
 
-        val launchMode = intent.getStringExtra("launch_mode")?.lowercase(Locale.US) ?: "video"
-
         setContent {
-            MaterialTheme {
+            MaterialTheme(
+                colorScheme = lightColorScheme(
+                    primary = StudioRed,
+                    onPrimary = Color.White,
+                    background = StudioWhite,
+                    onBackground = StudioInk,
+                    surface = StudioWhite,
+                    onSurface = StudioInk,
+                    surfaceVariant = StudioChipBg,
+                    onSurfaceVariant = StudioInkMuted,
+                    outline = StudioHairline
+                )
+            ) {
                 CameraStudioScreen(
-                    initialMode = if (launchMode == "photo" || launchMode == "photos") "photo" else "video",
+                    initialUploadTab = initialUploadTabRaw,
+                    initialMode = if (launchModeRaw == "photo" || launchModeRaw == "photos") "photo" else "video",
+                    initialPickerTabIndex = if (initialPickerTabRaw == "photo" || initialPickerTabRaw == "photos") 1 else 0,
+                    onRequestCameraPermissions = { ensureCameraAudioPermissions() },
                     onCancel = {
                         setResult(Activity.RESULT_CANCELED)
                         finish()
+                        @Suppress("DEPRECATION")
+                        overridePendingTransition(0, 0)
                     },
-                    onComplete = { mediaType, files ->
+                    onComplete = { mediaType, files, source ->
                         val resultIntent = Intent().apply {
                             putExtra("media_type", mediaType)
+                            putExtra("source", source)
                             putStringArrayListExtra("file_paths", ArrayList(files.map { it.absolutePath }))
                         }
                         setResult(Activity.RESULT_OK, resultIntent)
                         finish()
+                        @Suppress("DEPRECATION")
+                        overridePendingTransition(0, 0)
+                    },
+                    onPublishWords = { text, bgKey ->
+                        val resultIntent = Intent().apply {
+                            putExtra("publish_words_text", text)
+                            putExtra("publish_words_bg", bgKey)
+                        }
+                        setResult(Activity.RESULT_OK, resultIntent)
+                        finish()
+                        @Suppress("DEPRECATION")
+                        overridePendingTransition(0, 0)
                     },
                     onOpenOemCamera = { mode ->
                         val resultIntent = Intent().apply {
@@ -170,13 +265,8 @@ class CameraActivity : ComponentActivity() {
                         }
                         setResult(Activity.RESULT_OK, resultIntent)
                         finish()
-                    },
-                    onSwitchUploadTab = { tabKey ->
-                        val resultIntent = Intent().apply {
-                            putExtra("switch_upload_tab", tabKey)
-                        }
-                        setResult(Activity.RESULT_OK, resultIntent)
-                        finish()
+                        @Suppress("DEPRECATION")
+                        overridePendingTransition(0, 0)
                     },
                     onUpdateScreenBrightness = { boost ->
                         try {
@@ -188,6 +278,17 @@ class CameraActivity : ComponentActivity() {
                     onEngineReady = { engine -> cameraEngine = engine }
                 )
             }
+        }
+    }
+
+    private fun ensureCameraAudioPermissions() {
+        val hasCamera = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val hasAudio = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (hasCamera) {
+            cameraEngine?.ensureCameraBound()
+        }
+        if (!hasCamera || !hasAudio) {
+            permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
         }
     }
 
@@ -210,11 +311,14 @@ class CameraActivity : ComponentActivity() {
 
 @Composable
 fun CameraStudioScreen(
+    initialUploadTab: String,
     initialMode: String,
+    initialPickerTabIndex: Int,
+    onRequestCameraPermissions: () -> Unit,
     onCancel: () -> Unit,
-    onComplete: (mediaType: String, files: List<File>) -> Unit,
+    onComplete: (mediaType: String, files: List<File>, source: String) -> Unit,
+    onPublishWords: (text: String, bgKey: String) -> Unit,
     onOpenOemCamera: (mode: String) -> Unit,
-    onSwitchUploadTab: (tabKey: String) -> Unit,
     onUpdateScreenBrightness: (boost: Boolean) -> Unit,
     onEngineReady: (CameraEngine) -> Unit
 ) {
@@ -226,11 +330,18 @@ fun CameraStudioScreen(
         File(context.cacheDir, "native_captures").apply { mkdirs() }
     }
 
+    var activeUploadTab by remember {
+        mutableStateOf(
+            when (initialUploadTab) {
+                "media", "words", "camera" -> initialUploadTab
+                else -> "camera"
+            }
+        )
+    }
     var currentMode by remember { mutableStateOf(initialMode) } // "video" | "photo"
     var isRecording by remember { mutableStateOf(false) }
     var isPaused by remember { mutableStateOf(false) }
     var elapsedSec by remember { mutableLongStateOf(0L) }
-    // Default to Front Camera + Flash/Fill-Light ON as requested
     var isFrontCamera by remember { mutableStateOf(true) }
     var isTorchOn by remember { mutableStateOf(true) }
     var engineRef by remember { mutableStateOf<CameraEngine?>(null) }
@@ -238,21 +349,34 @@ fun CameraStudioScreen(
     var zoomRatio by remember { mutableFloatStateOf(1f) }
     var minZoomRatio by remember { mutableFloatStateOf(1f) }
     var maxZoomRatio by remember { mutableFloatStateOf(4f) }
+    var selectedZoomPreset by remember { mutableIntStateOf(0) } // Default 0x wide unzoomed
 
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
     var viewfinderSize by remember { mutableStateOf(IntSize.Zero) }
     var shutterFlash by remember { mutableStateOf(false) }
-
-    // Captured outputs
-    val capturedPhotos = remember { mutableStateListOf<File>() }
-    var focusedPhotoIndex by remember { mutableStateOf<Int?>(null) } // Non-null -> open full-screen Photo Focus Pager
-    var reviewVideoFile by remember { mutableStateOf<File?>(null) } // Non-null -> open Video Review Player
-    var pendingVideoFile by remember { mutableStateOf<File?>(null) }
     var isCapturingPhoto by remember { mutableStateOf(false) }
 
-    // Boost front screen fill-light brightness when flash is ON and front camera is active
-    LaunchedEffect(isTorchOn, isFrontCamera) {
-        onUpdateScreenBrightness(isTorchOn && isFrontCamera)
+    // Multi-photo capture list so user can take as many photos as they want before continuing
+    val capturedPhotos = remember { mutableStateListOf<File>() }
+
+    // Words composer state preserved seamlessly across tab switches
+    var wordsText by remember { mutableStateOf("") }
+    var selectedWordsBgKey by remember { mutableStateOf(WORDS_BG_PRESETS.first().key) } // Pre-picked "ember"
+
+    // Request camera permissions when switching to Camera tab
+    LaunchedEffect(activeUploadTab) {
+        if (activeUploadTab == "camera") {
+            engineRef?.ensureCameraBound()
+            onRequestCameraPermissions()
+        } else {
+            engineRef?.turnOffTorch()
+            onUpdateScreenBrightness(false)
+        }
+    }
+
+    // Boost front screen fill-light brightness when flash is ON and front camera is active on Camera tab
+    LaunchedEffect(activeUploadTab, isTorchOn, isFrontCamera) {
+        onUpdateScreenBrightness(activeUploadTab == "camera" && isTorchOn && isFrontCamera)
     }
 
     // Recording duration clock with 3-minute (180s) maximum auto-stop
@@ -305,558 +429,374 @@ fun CameraStudioScreen(
         }
     }
 
-    // Hardware Back navigation handling across overlays
     BackHandler {
         when {
-            focusedPhotoIndex != null -> focusedPhotoIndex = null
-            reviewVideoFile != null -> {
-                reviewVideoFile?.delete()
-                reviewVideoFile = null
-                elapsedSec = 0L
-            }
             isRecording -> {
                 engineRef?.stopRecording()
                 isRecording = false
                 isPaused = false
                 elapsedSec = 0L
             }
-            else -> onCancel()
+            activeUploadTab != "camera" -> {
+                // Returning back from MEDIA or WORDS always brings the user back to the CAMERA tab
+                activeUploadTab = "camera"
+            }
+            else -> {
+                onCancel()
+            }
         }
     }
 
-    // Overlay 1: Full-screen Video Review Player
-    val activeReviewVideo = reviewVideoFile
-    if (activeReviewVideo != null) {
-        VideoReviewOverlay(
-            videoFile = activeReviewVideo,
-            onRetake = {
-                activeReviewVideo.delete()
-                reviewVideoFile = null
-                elapsedSec = 0L
-            },
-            onUseVideo = {
-                onComplete("video", listOf(activeReviewVideo))
-            }
-        )
-        return
-    }
-
-    // Overlay 2: Full-screen Photo Focus & Scroll Pager
-    val startFocusIdx = focusedPhotoIndex
-    if (startFocusIdx != null && capturedPhotos.isNotEmpty()) {
-        PhotoFocusPagerOverlay(
-            photos = capturedPhotos,
-            initialIndex = startFocusIdx.coerceIn(0, capturedPhotos.lastIndex),
-            onBackToCamera = { focusedPhotoIndex = null },
-            onDeleteAt = { idx ->
-                if (idx in capturedPhotos.indices) {
-                    val removed = capturedPhotos.removeAt(idx)
-                    try { removed.delete() } catch (_: Exception) {}
-                }
-                if (capturedPhotos.isEmpty()) {
-                    focusedPhotoIndex = null
-                }
-            },
-            onNext = {
-                onComplete("photo", capturedPhotos.toList())
-            }
-        )
-        return
-    }
-
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
-            .testTag("camera_screen")
+            .background(StudioWhite)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .testTag("upload_studio_root")
     ) {
-        // Hardware CameraX Viewfinder with pinch-to-zoom & tap-to-focus
-        AndroidView(
-            factory = { ctx ->
-                val previewView = PreviewView(ctx).apply {
-                    layoutParams = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                }
-                val engine = CameraEngine(ctx, lifecycleOwner, previewView)
-                engine.setZoomObserver { cur, min, max ->
-                    zoomRatio = cur
-                    minZoomRatio = min
-                    maxZoomRatio = max
-                }
-                engine.startCamera(initialPhotoMode = currentMode == "photo") {
-                    engineRef = engine
-                    isFrontCamera = engine.isFrontCamera()
-                    isTorchOn = engine.isTorchEnabled()
-                    onEngineReady(engine)
-                }
-                previewView
-            },
+        // Main active area (MEDIA | CAMERA | WORDS) rendered in the exact same space with zero twitch.
+        // Keep the Camera Studio Column persistently mounted so switching tabs never detaches PreviewView.
+        Box(
             modifier = Modifier
-                .fillMaxSize()
-                .onSizeChanged { viewfinderSize = it }
-                .pointerInput(engineRef) {
-                    detectTransformGestures { _, _, zoom, _ ->
-                        if (zoom != 1f) {
-                            engineRef?.multiplyZoom(zoom)
-                        }
-                    }
-                }
-                .pointerInput(engineRef, viewfinderSize) {
-                    detectTapGestures { offset ->
-                        focusPoint = offset
-                        if (viewfinderSize.width > 0 && viewfinderSize.height > 0) {
-                            engineRef?.focusAt(offset.x, offset.y, viewfinderSize.width, viewfinderSize.height)
-                        }
-                    }
-                }
-        )
-
-        // Front Camera Studio Soft Fill-Light Ring when Flashlight is ON
-        if (isTorchOn && isFrontCamera) {
-            Box(
+                .weight(1f)
+                .fillMaxWidth()
+                .background(StudioWhite)
+        ) {
+            // Pure-White Camera Studio (kept mounted so PreviewView surface never disconnects on tab switch)
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .border(
-                        width = 18.dp,
-                        brush = Brush.verticalGradient(
-                            listOf(
-                                Color(0x66FFF8E7),
-                                Color(0x44FFF8E7),
-                                Color(0x66FFF8E7)
-                            )
-                        ),
-                        shape = RoundedCornerShape(0.dp)
-                    )
-            )
-        }
-
-        // Tap-to-focus animated indicator ring
-        focusPoint?.let { pt ->
-            val halfPx = with(density) { 32.dp.toPx() }
-            Box(
-                modifier = Modifier
-                    .offset { IntOffset((pt.x - halfPx).roundToInt(), (pt.y - halfPx).roundToInt()) }
-                    .size(64.dp)
-                    .border(2.dp, Color(0xFFFFD700), RoundedCornerShape(14.dp))
-                    .background(Color(0x22FFD700), RoundedCornerShape(14.dp))
-            )
-        }
-
-        // Brief shutter flash feedback (brighter when front flash is ON)
-        val flashAlpha by animateFloatAsState(
-            if (shutterFlash) (if (isTorchOn) 0.92f else 0.65f) else 0f,
-            label = "shutterFlash"
-        )
-        if (flashAlpha > 0.01f) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xFFFFFBF2).copy(alpha = flashAlpha))
-            )
-        }
-
-        // Top gradient scrim + controls + 3-minute recording timer & progress bar
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Black.copy(alpha = 0.75f), Color.Transparent)
-                    )
-                )
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            if (isRecording) {
-                LinearProgressIndicator(
-                    progress = { (elapsedSec.toFloat() / MAX_VIDEO_DURATION_SECONDS.toFloat()).coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 10.dp)
-                        .height(5.dp)
-                        .clip(CircleShape),
-                    color = Color(0xFFFE2C55),
-                    trackColor = Color.White.copy(alpha = 0.22f)
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .background(StudioWhite)
+                    .testTag("camera_screen")
             ) {
-                IconButton(
-                    onClick = {
-                        if (isRecording) {
-                            engineRef?.stopRecording()
-                        }
-                        onCancel()
-                    },
-                    modifier = Modifier
-                        .size(44.dp)
-                        .background(Color.Black.copy(alpha = 0.55f), CircleShape)
-                        .testTag("camera_close_button")
-                ) {
-                    Icon(Icons.Default.Close, contentDescription = "Close Camera", tint = Color.White)
-                }
-
-                // Center status badge: Live Recording Timer (MM:SS / 03:00) OR Max 3m indicator
-                Row(
-                    modifier = Modifier
-                        .background(Color.Black.copy(alpha = 0.72f), CircleShape)
-                        .border(
-                            1.dp,
-                            if (isRecording) Color(0xFFFE2C55).copy(alpha = 0.75f) else Color.White.copy(alpha = 0.18f),
-                            CircleShape
-                        )
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(
-                                when {
-                                    isRecording && isPaused -> Color(0xFFFFC107)
-                                    isRecording -> Color(0xFFFE2C55)
-                                    currentMode == "video" -> Color(0xFFFE2C55)
-                                    else -> Color(0xFF10B981)
-                                }
-                            )
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = when {
-                            isRecording && isPaused -> "PAUSED  ${formatMinutesAndSeconds(elapsedSec)} / 03:00"
-                            isRecording -> "${formatMinutesAndSeconds(elapsedSec)} / 03:00"
-                            currentMode == "video" -> "00:00 / 03:00 MAX"
-                            else -> "HD PHOTO STUDIO"
-                        },
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // System OEM Camera shortcut button
-                    if (!isRecording && capturedPhotos.isEmpty()) {
-                        IconButton(
-                            onClick = { onOpenOemCamera(currentMode) },
-                            modifier = Modifier
-                                .size(44.dp)
-                                .background(Color.Black.copy(alpha = 0.55f), CircleShape)
-                                .testTag("camera_oem_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PhotoCamera,
-                                contentDescription = "Open Phone Camera App",
-                                tint = Color.White
-                            )
-                        }
-                    }
-
-                    // Flash / Torch button (ON by default)
-                    IconButton(
-                        onClick = {
-                            val eng = engineRef ?: return@IconButton
-                            eng.toggleTorch { newState -> isTorchOn = newState }
-                            HapticsHelper.trigger(context, HapticsHelper.HapticType.LIGHT_TICK)
-                        },
-                        modifier = Modifier
-                            .size(44.dp)
-                            .background(
-                                if (isTorchOn) Color(0x33FFD700) else Color.Black.copy(alpha = 0.55f),
-                                CircleShape
-                            )
-                            .border(
-                                1.dp,
-                                if (isTorchOn) Color(0xFFFFD700).copy(alpha = 0.7f) else Color.Transparent,
-                                CircleShape
-                            )
-                            .testTag("camera_flash_button")
-                    ) {
-                        val icon = if (isTorchOn) Icons.Default.FlashOn else Icons.Default.FlashOff
-                        val tint = if (isTorchOn) Color(0xFFFFD700) else Color.White
-                        Icon(icon, contentDescription = "Flash Control", tint = tint)
-                    }
-                }
-            }
-        }
-
-        // Bottom Controls + Two Mode Buttons (VIDEO | PHOTO) + Persistent Bottom Titles (MEDIA | CAMERA | WORDS)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.BottomCenter)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.90f))
-                    )
-                )
-                .navigationBarsPadding(),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            // Zoom Quick Pills (0.6x if wide angle exists, 1x, 2x)
-            val zoomStops = remember(minZoomRatio, maxZoomRatio) {
-                buildList {
-                    if (minZoomRatio < 0.85f) add(minZoomRatio)
-                    add(1.0f)
-                    if (maxZoomRatio >= 2.0f) add(2.0f)
-                    if (maxZoomRatio >= 4.0f) add(4.0f)
-                }
-            }
-            Row(
-                modifier = Modifier
-                    .padding(bottom = 8.dp)
-                    .background(Color.Black.copy(alpha = 0.45f), CircleShape)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                zoomStops.forEach { stop ->
-                    val isNear = kotlin.math.abs(zoomRatio - stop) < 0.25f
-                    val label = if (stop < 1f) String.format(Locale.US, "%.1fx", stop) else "${stop.roundToInt()}x"
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (isNear) Color(0xFFFFD700) else Color.White.copy(alpha = 0.12f))
-                            .clickable { engineRef?.setZoomRatio(stop) }
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = label,
-                            color = if (isNear) Color.Black else Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-
-            // Multi-Photo Captured Thumbnail Strip + Next Button (in Photo Mode)
-            AnimatedVisibility(
-                visible = currentMode == "photo" && capturedPhotos.isNotEmpty(),
-                enter = fadeIn(),
-                exit = fadeOut()
-            ) {
+                // Compact White Top Bar: Close (X), Recording Timer / Photo Count Badge, Flash (no duplicate camera button)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 10.dp),
+                        .background(StudioWhite)
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "${capturedPhotos.size} ${if (capturedPhotos.size == 1) "Photo" else "Photos"} · Tap to focus & review",
-                            color = Color.White.copy(alpha = 0.85f),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Button(
-                            onClick = { focusedPhotoIndex = 0 },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFFFE2C55),
-                                contentColor = Color.White
-                            ),
-                            shape = CircleShape,
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    if (isRecording) {
+                        LinearProgressIndicator(
+                            progress = { (elapsedSec.toFloat() / MAX_VIDEO_DURATION_SECONDS.toFloat()).coerceIn(0f, 1f) },
                             modifier = Modifier
-                                .height(38.dp)
-                                .testTag("camera_photos_next_button")
-                        ) {
-                            Text(
-                                text = "Review & Next (${capturedPhotos.size})",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
-                        }
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
+                                .height(5.dp)
+                                .clip(CircleShape),
+                            color = StudioRed,
+                            trackColor = StudioChipBg
+                        )
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("captured_photos_list")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        itemsIndexed(capturedPhotos, key = { _, f -> f.absolutePath }) { idx, file ->
-                            Box(
-                                modifier = Modifier
-                                    .size(60.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .border(1.5.dp, Color.White.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
-                                    .clickable { focusedPhotoIndex = idx }
-                            ) {
-                                AsyncImage(
-                                    model = file,
-                                    contentDescription = "Captured photo ${idx + 1}",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopStart)
-                                        .padding(4.dp)
-                                        .background(Color.Black.copy(alpha = 0.72f), CircleShape)
-                                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                                ) {
-                                    Text(
-                                        text = "${idx + 1}",
-                                        color = Color.White,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                        IconButton(
+                            onClick = {
+                                if (isRecording) {
+                                    engineRef?.stopRecording()
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(3.dp)
-                                        .size(20.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xCCDC2626))
-                                        .clickable {
-                                            capturedPhotos.removeAt(idx)
-                                            try { file.delete() } catch (_: Exception) {}
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        Icons.Default.Close,
-                                        contentDescription = "Remove photo ${idx + 1}",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                }
-                            }
+                                onCancel()
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .background(StudioChipBg, CircleShape)
+                                .testTag("camera_close_button")
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Close Camera", tint = StudioInk)
                         }
-                    }
-                }
-            }
 
-            // Two Camera Options at the Bottom: RECORD VIDEO | TAKE PHOTO
-            if (!isRecording) {
-                Row(
-                    modifier = Modifier
-                        .padding(bottom = 12.dp)
-                        .background(Color.Black.copy(alpha = 0.65f), CircleShape)
-                        .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    listOf(
-                        Triple("video", "VIDEO", Icons.Default.Videocam),
-                        Triple("photo", "PHOTO", Icons.Default.PhotoCamera)
-                    ).forEach { (modeKey, label, modeIcon) ->
-                        val selected = currentMode == modeKey
+                        // Center status badge on white theme
                         Row(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (selected) Color(0xFFFE2C55) else Color.Transparent)
-                                .clickable {
-                                    if (currentMode != modeKey) {
-                                        currentMode = modeKey
-                                        engineRef?.setPhotoMode(modeKey == "photo")
-                                        HapticsHelper.trigger(context, HapticsHelper.HapticType.TAB_SWITCH)
-                                    }
-                                }
-                                .padding(horizontal = 18.dp, vertical = 8.dp)
-                                .testTag("camera_mode_$modeKey"),
+                                .background(StudioChipBg, CircleShape)
+                                .border(
+                                    1.dp,
+                                    if (isRecording) StudioRed.copy(alpha = 0.65f) else StudioHairline,
+                                    CircleShape
+                                )
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = modeIcon,
-                                contentDescription = label,
-                                tint = if (selected) Color.White else Color.White.copy(alpha = 0.72f),
-                                modifier = Modifier.size(15.dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            isRecording && isPaused -> Color(0xFFF59E0B)
+                                            isRecording -> StudioRed
+                                            currentMode == "video" -> StudioRed
+                                            else -> Color(0xFF10B981)
+                                        }
+                                    )
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = label,
-                                color = if (selected) Color.White else Color.White.copy(alpha = 0.72f),
+                                text = when {
+                                    isRecording && isPaused -> "PAUSED  ${formatMinutesAndSeconds(elapsedSec)} / 03:00"
+                                    isRecording -> "${formatMinutesAndSeconds(elapsedSec)} / 03:00"
+                                    currentMode == "video" -> "00:00 / 03:00 MAX"
+                                    capturedPhotos.isNotEmpty() -> "${capturedPhotos.size} PHOTO${if (capturedPhotos.size > 1) "S" else ""} CAPTURED"
+                                    else -> "PHOTO CAMERA"
+                                },
+                                color = StudioInk,
                                 fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold
+                                fontWeight = FontWeight.Bold
                             )
                         }
-                    }
-                }
-            }
 
-            // Main Action Controls Row (Pause/Inspect | Shutter | Flip Camera)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 28.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Left action slot: Pause/Resume when recording Video OR open Focus View in Photo mode
-                Box(modifier = Modifier.size(52.dp), contentAlignment = Alignment.Center) {
-                    if (isRecording) {
+                        // Right slot: Flash control only (removed redundant camera icon inside camera)
                         IconButton(
                             onClick = {
                                 val eng = engineRef ?: return@IconButton
-                                if (isPaused) {
-                                    eng.resumeRecording()
-                                    isPaused = false
-                                } else {
-                                    eng.pauseRecording()
-                                    isPaused = true
-                                }
+                                eng.toggleTorch { newState -> isTorchOn = newState }
                                 HapticsHelper.trigger(context, HapticsHelper.HapticType.LIGHT_TICK)
                             },
                             modifier = Modifier
-                                .size(50.dp)
-                                .background(Color.Black.copy(alpha = 0.6f), CircleShape)
-                                .border(1.dp, Color.White.copy(alpha = 0.3f), CircleShape)
-                                .testTag("camera_pause_resume_button")
+                                .size(48.dp)
+                                .background(
+                                    if (isTorchOn) Color(0xFFFFF3C4) else StudioChipBg,
+                                    CircleShape
+                                )
+                                .border(
+                                    1.dp,
+                                    if (isTorchOn) Color(0xFFF59E0B) else StudioHairline,
+                                    CircleShape
+                                )
+                                .testTag("camera_flash_button")
                         ) {
-                            Icon(
-                                imageVector = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                                contentDescription = if (isPaused) "Resume Recording" else "Pause Recording",
-                                tint = Color.White
-                            )
+                            val icon = if (isTorchOn) Icons.Default.FlashOn else Icons.Default.FlashOff
+                            val tint = if (isTorchOn) Color(0xFFD97706) else StudioInk
+                            Icon(icon, contentDescription = "Flash Control", tint = tint)
                         }
-                    } else if (currentMode == "photo" && capturedPhotos.isNotEmpty()) {
+                    }
+                }
+
+                // Wide Edge-to-Edge Camera Viewfinder (No borders, no side margins)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .background(Color.Black)
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            val previewView = PreviewView(ctx).apply {
+                                layoutParams = FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                            }
+                            val engine = CameraEngine(ctx, lifecycleOwner, previewView)
+                            engine.setZoomObserver { cur, min, max ->
+                                zoomRatio = cur
+                                minZoomRatio = min
+                                maxZoomRatio = max
+                            }
+                            engine.startCamera(initialPhotoMode = currentMode == "photo") {
+                                engineRef = engine
+                                isFrontCamera = engine.isFrontCamera()
+                                isTorchOn = engine.isTorchEnabled()
+                                selectedZoomPreset = engine.getZoomPreset()
+                                onEngineReady(engine)
+                            }
+                            previewView
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .onSizeChanged { viewfinderSize = it }
+                            .pointerInput(engineRef) {
+                                detectTransformGestures { _, _, zoom, _ ->
+                                    if (zoom != 1f) {
+                                        engineRef?.multiplyZoom(zoom)
+                                        selectedZoomPreset = engineRef?.getZoomPreset() ?: selectedZoomPreset
+                                    }
+                                }
+                            }
+                            .pointerInput(engineRef, viewfinderSize) {
+                                detectTapGestures { offset ->
+                                    focusPoint = offset
+                                    if (viewfinderSize.width > 0 && viewfinderSize.height > 0) {
+                                        engineRef?.focusAt(offset.x, offset.y, viewfinderSize.width, viewfinderSize.height)
+                                    }
+                                }
+                            }
+                    )
+
+                    // Front Camera Studio Soft Fill-Light Ring when Flashlight is ON
+                    if (isTorchOn && isFrontCamera) {
                         Box(
                             modifier = Modifier
-                                .size(50.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .border(2.dp, Color.White, RoundedCornerShape(12.dp))
-                                .clickable { focusedPhotoIndex = capturedPhotos.lastIndex }
-                                .testTag("camera_inspect_latest_button")
+                                .fillMaxSize()
+                                .border(
+                                    width = 14.dp,
+                                    brush = Brush.verticalGradient(
+                                        listOf(
+                                            Color(0x66FFF8E7),
+                                            Color(0x44FFF8E7),
+                                            Color(0x66FFF8E7)
+                                        )
+                                    ),
+                                    shape = RectangleShape
+                                )
+                        )
+                    }
+
+                    // Tap-to-focus animated indicator ring
+                    focusPoint?.let { pt ->
+                        val halfPx = with(density) { 32.dp.toPx() }
+                        Box(
+                            modifier = Modifier
+                                .offset { IntOffset((pt.x - halfPx).roundToInt(), (pt.y - halfPx).roundToInt()) }
+                                .size(64.dp)
+                                .border(2.dp, StudioRed, RoundedCornerShape(14.dp))
+                                .background(StudioRed.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                        )
+                    }
+
+                    // Brief shutter flash feedback
+                    val flashAlpha by animateFloatAsState(
+                        if (shutterFlash) (if (isTorchOn) 0.92f else 0.65f) else 0f,
+                        label = "shutterFlash"
+                    )
+                    if (flashAlpha > 0.01f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.White.copy(alpha = flashAlpha))
+                        )
+                    }
+
+                    // Multi-photo captured tray overlay at top of viewfinder when user has taken photos
+                    if (currentMode == "photo" && capturedPhotos.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .background(StudioWhite.copy(alpha = 0.94f))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            AsyncImage(
-                                model = capturedPhotos.last(),
-                                contentDescription = "Focus captured photos",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .background(Color(0xFFFE2C55), RoundedCornerShape(topStart = 6.dp))
-                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                            LazyRow(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                contentPadding = PaddingValues(end = 8.dp)
+                            ) {
+                                items(capturedPhotos, key = { it.absolutePath }) { photoFile ->
+                                    val thumbBitmap = remember(photoFile.absolutePath) {
+                                        try {
+                                            val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                                            BitmapFactory.decodeFile(photoFile.absolutePath, opts)?.asImageBitmap()
+                                        } catch (_: Exception) {
+                                            null
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(50.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(StudioChipBg)
+                                            .border(1.dp, StudioHairline, RoundedCornerShape(10.dp))
+                                    ) {
+                                        if (thumbBitmap != null) {
+                                            Image(
+                                                bitmap = thumbBitmap,
+                                                contentDescription = "Captured Photo",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(2.dp)
+                                                .size(18.dp)
+                                                .background( Color.Black.copy(alpha = 0.68f), CircleShape)
+                                                .clickable {
+                                                    capturedPhotos.remove(photoFile)
+                                                    try { photoFile.delete() } catch (_: Exception) {}
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "Remove Photo",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Button(
+                                onClick = {
+                                    val validPhotos = capturedPhotos.filter { it.exists() && it.length() > 0L }
+                                    if (validPhotos.isNotEmpty()) {
+                                        HapticsHelper.trigger(context, HapticsHelper.HapticType.SHUTTER)
+                                        onComplete("photo", validPhotos, "camera")
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = StudioRed,
+                                    contentColor = Color.White
+                                ),
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                modifier = Modifier.testTag("camera_photos_next_button")
                             ) {
                                 Text(
-                                    text = "${capturedPhotos.size}",
-                                    color = Color.White,
-                                    fontSize = 10.sp,
+                                    text = "Next (${capturedPhotos.size})",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                    contentDescription = "Proceed to Photo Review",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Zoom Quick Pills floating at bottom of viewfinder: 0x (default unzoomed wide) | 1x | 2x | 4x
+                    val zoomPresets = remember { listOf(0, 1, 2, 4) }
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 12.dp)
+                            .background(StudioWhite.copy(alpha = 0.92f), CircleShape)
+                            .border(1.dp, StudioHairline, CircleShape)
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        zoomPresets.forEach { stop ->
+                            val isSelected = selectedZoomPreset == stop
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (isSelected) StudioRed else Color.Transparent)
+                                    .clickable {
+                                        selectedZoomPreset = stop
+                                        engineRef?.setZoomPreset(stop)
+                                        HapticsHelper.trigger(context, HapticsHelper.HapticType.LIGHT_TICK)
+                                    }
+                                    .padding(horizontal = 11.dp, vertical = 5.dp)
+                                    .testTag("camera_zoom_${stop}x")
+                            ) {
+                                Text(
+                                    text = "${stop}x",
+                                    color = if (isSelected) Color.White else StudioInk,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -864,372 +804,306 @@ fun CameraStudioScreen(
                     }
                 }
 
-                // Center Shutter / Record Button
-                Box(
+                // White Bottom Camera Control Deck: VIDEO | PHOTO selector + Shutter & Flip
+                Column(
                     modifier = Modifier
-                        .size(82.dp)
-                        .border(4.dp, Color.White, CircleShape)
-                        .padding(6.dp)
-                        .clip(if (isRecording) RoundedCornerShape(16.dp) else CircleShape)
-                        .background(
-                            when {
-                                currentMode == "photo" -> if (isCapturingPhoto) Color.White.copy(alpha = 0.6f) else Color.White
-                                isRecording -> Color(0xFFFE2C55)
-                                else -> Color(0xFFFE2C55)
+                        .fillMaxWidth()
+                        .background(StudioWhite)
+                        .padding(top = 8.dp, bottom = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    if (!isRecording) {
+                        Row(
+                            modifier = Modifier
+                                .padding(bottom = 8.dp)
+                                .background(StudioChipBg, CircleShape)
+                                .border(1.dp, StudioHairline, CircleShape)
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf(
+                                Triple("video", "VIDEO", Icons.Default.Videocam),
+                                Triple("photo", "PHOTO", Icons.Default.PhotoCamera)
+                            ).forEach { (modeKey, label, modeIcon) ->
+                                val selected = currentMode == modeKey
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (selected) StudioRed else Color.Transparent)
+                                        .clickable {
+                                            if (currentMode != modeKey) {
+                                                currentMode = modeKey
+                                                engineRef?.setPhotoMode(modeKey == "photo")
+                                                HapticsHelper.trigger(context, HapticsHelper.HapticType.TAB_SWITCH)
+                                            }
+                                        }
+                                        .padding(horizontal = 18.dp, vertical = 6.dp)
+                                        .testTag("camera_mode_$modeKey"),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = modeIcon,
+                                        contentDescription = label,
+                                        tint = if (selected) Color.White else StudioInkMuted,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = label,
+                                        color = if (selected) Color.White else StudioInk,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold
+                                    )
+                                }
                             }
-                        )
-                        .clickable(enabled = !isCapturingPhoto) {
-                            val eng = engineRef ?: return@clickable
-                            HapticsHelper.trigger(context, HapticsHelper.HapticType.SHUTTER)
-                            if (currentMode == "photo") {
-                                isCapturingPhoto = true
-                                shutterFlash = true
-                                val outPhoto = File(capturesDir, "bl_photo_${System.currentTimeMillis()}.jpg")
-                                eng.takePhoto(
-                                    outputFile = outPhoto,
-                                    onSaved = { saved ->
-                                        isCapturingPhoto = false
-                                        capturedPhotos.add(saved)
+                        }
+                    }
+
+                    // Main Action Controls Row (Pause/Resume | Shutter | Flip Camera)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 28.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(modifier = Modifier.size(52.dp), contentAlignment = Alignment.Center) {
+                            if (isRecording) {
+                                IconButton(
+                                    onClick = {
+                                        val eng = engineRef ?: return@IconButton
+                                        if (isPaused) {
+                                            eng.resumeRecording()
+                                            isPaused = false
+                                        } else {
+                                            eng.pauseRecording()
+                                            isPaused = true
+                                        }
+                                        HapticsHelper.trigger(context, HapticsHelper.HapticType.LIGHT_TICK)
                                     },
-                                    onError = { errMsg ->
-                                        isCapturingPhoto = false
-                                        Toast.makeText(context, errMsg, Toast.LENGTH_SHORT).show()
+                                    modifier = Modifier
+                                        .size(50.dp)
+                                        .background(StudioChipBg, CircleShape)
+                                        .border(1.dp, StudioHairline, CircleShape)
+                                        .testTag("camera_pause_resume_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                        contentDescription = if (isPaused) "Resume Recording" else "Pause Recording",
+                                        tint = StudioInk
+                                    )
+                                }
+                            }
+                        }
+
+                        // Center Shutter / Record Button
+                        Box(
+                            modifier = Modifier
+                                .size(76.dp)
+                                .border(4.dp, StudioRed, CircleShape)
+                                .padding(6.dp)
+                                .clip(if (isRecording) RoundedCornerShape(16.dp) else CircleShape)
+                                .background(
+                                    when {
+                                        currentMode == "photo" -> if (isCapturingPhoto) StudioRed.copy(alpha = 0.45f) else StudioRed
+                                        else -> StudioRed
                                     }
                                 )
-                            } else {
-                                if (isRecording) {
-                                    eng.stopRecording()
-                                    isRecording = false
-                                    isPaused = false
-                                } else {
-                                    elapsedSec = 0L
-                                    val outVid = File(capturesDir, "bl_video_${System.currentTimeMillis()}.mp4")
-                                    pendingVideoFile = outVid
-                                    isRecording = true
-                                    isPaused = false
-                                    eng.startRecording(outVid) { event ->
-                                        when (event) {
-                                            is VideoRecordEvent.Pause -> isPaused = true
-                                            is VideoRecordEvent.Resume -> isPaused = false
-                                            is VideoRecordEvent.Finalize -> {
-                                                isRecording = false
-                                                isPaused = false
-                                                if (!event.hasError() && outVid.exists() && outVid.length() > 0L) {
-                                                    reviewVideoFile = outVid
-                                                } else {
-                                                    try { outVid.delete() } catch (_: Exception) {}
-                                                    Toast.makeText(context, "Could not save recorded video", Toast.LENGTH_SHORT).show()
-                                                }
+                                .clickable(enabled = !isCapturingPhoto) {
+                                    val eng = engineRef ?: return@clickable
+                                    HapticsHelper.trigger(context, HapticsHelper.HapticType.SHUTTER)
+                                    if (currentMode == "photo") {
+                                        isCapturingPhoto = true
+                                        shutterFlash = true
+                                        val outPhoto = File(capturesDir, "bl_photo_${System.currentTimeMillis()}.jpg")
+                                        eng.takePhoto(
+                                            outputFile = outPhoto,
+                                            onSaved = { saved ->
+                                                isCapturingPhoto = false
+                                                // Append to capturedPhotos so the user can capture as many photos as they want!
+                                                capturedPhotos.add(saved)
+                                            },
+                                            onError = { errMsg ->
+                                                isCapturingPhoto = false
+                                                Toast.makeText(context, errMsg, Toast.LENGTH_SHORT).show()
                                             }
+                                        )
+                                    } else {
+                                        if (isRecording) {
+                                            eng.stopRecording()
+                                            isRecording = false
+                                            isPaused = false
+                                        } else {
+                                            elapsedSec = 0L
+                                            val outVid = File(capturesDir, "bl_video_${System.currentTimeMillis()}.mp4")
+                                            isRecording = true
+                                            isPaused = false
+                                            eng.startRecording(
+                                                outputFile = outVid,
+                                                onPaused = { isPaused = true },
+                                                onResumed = { isPaused = false },
+                                                onFinalized = { success ->
+                                                    isRecording = false
+                                                    isPaused = false
+                                                    if (success && outVid.exists() && outVid.length() > 0L) {
+                                                        // Seamlessly send recorded video straight to the Final Post Publishing page (same route as gallery videos)
+                                                        onComplete("video", listOf(outVid), "camera")
+                                                    } else {
+                                                        try { outVid.delete() } catch (_: Exception) {}
+                                                        Toast.makeText(context, "Could not save recorded video", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            )
                                         }
                                     }
                                 }
+                                .testTag("camera_shutter_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isRecording) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Color.White)
+                                )
+                            } else if (currentMode == "photo") {
+                                Icon(
+                                    imageVector = Icons.Default.PhotoCamera,
+                                    contentDescription = "Take Photo",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(28.dp)
+                                )
                             }
                         }
-                        .testTag("camera_shutter_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isRecording) {
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(Color.White)
-                        )
-                    }
-                }
 
-                // Right slot: Flip Camera (Front <-> Back)
-                IconButton(
-                    onClick = {
-                        engineRef?.flipCamera { front ->
-                            isFrontCamera = front
+                        // Right slot: Flip Camera (Front <-> Back)
+                        IconButton(
+                            onClick = {
+                                engineRef?.flipCamera { front ->
+                                    isFrontCamera = front
+                                    selectedZoomPreset = engineRef?.getZoomPreset() ?: 0
+                                }
+                                HapticsHelper.trigger(context, HapticsHelper.HapticType.LIGHT_TICK)
+                            },
+                            modifier = Modifier
+                                .size(50.dp)
+                                .background(StudioChipBg, CircleShape)
+                                .border(1.dp, StudioHairline, CircleShape)
+                                .testTag("camera_flip_button")
+                        ) {
+                            Icon(Icons.Default.Cameraswitch, contentDescription = "Switch Camera", tint = StudioInk)
                         }
-                        HapticsHelper.trigger(context, HapticsHelper.HapticType.LIGHT_TICK)
-                    },
-                    modifier = Modifier
-                        .size(50.dp)
-                        .background(Color.Black.copy(alpha = 0.6f), CircleShape)
-                        .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
-                        .testTag("camera_flip_button")
-                ) {
-                    Icon(Icons.Default.Cameraswitch, contentDescription = "Switch Camera", tint = Color.White)
+                    }
                 }
             }
 
-            // Persistent Bottom Upload Mode Bar: MEDIA | CAMERA | WORDS (Tap-only, never triggered by hand hover)
-            if (!isRecording) {
-                Spacer(modifier = Modifier.height(12.dp))
+            if (activeUploadTab == "media") {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xEA0B0F17))
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .fillMaxSize()
+                        .background(StudioWhite)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // 1. MEDIA Button
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.08f))
-                                .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-                                .clickable {
-                                    HapticsHelper.trigger(context, HapticsHelper.HapticType.TAB_SWITCH)
-                                    onSwitchUploadTab("media")
-                                }
-                                .testTag("camera_bottom_tab_media"),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PhotoLibrary,
-                                contentDescription = "Media",
-                                tint = Color.White.copy(alpha = 0.8f),
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "MEDIA",
-                                color = Color.White.copy(alpha = 0.85f),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                    MediaPickerScreen(
+                        initialTabIndex = initialPickerTabIndex,
+                        appendPhotos = false,
+                        isEmbeddedInStudio = true,
+                        onClose = {
+                            // Returning from MEDIA always switches back to CAMERA
+                            activeUploadTab = "camera"
+                        },
+                        onConfirmUris = { mediaType, stagedPaths ->
+                            val files = stagedPaths.map { File(it) }.filter { it.exists() && it.length() > 0L }
+                            if (files.isNotEmpty()) {
+                                onComplete(mediaType, files, "picker")
+                            }
                         }
-
-                        // 2. CAMERA Button (Active)
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFFE2C55))
-                                .border(1.dp, Color(0xFFFE2C55), CircleShape)
-                                .testTag("camera_bottom_tab_camera"),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PhotoCamera,
-                                contentDescription = "Camera",
-                                tint = Color.White,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "CAMERA",
-                                color = Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-
-                        // 3. WORDS Button
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.08f))
-                                .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-                                .clickable {
-                                    HapticsHelper.trigger(context, HapticsHelper.HapticType.TAB_SWITCH)
-                                    onSwitchUploadTab("words")
-                                }
-                                .testTag("camera_bottom_tab_words"),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.TextFields,
-                                contentDescription = "Words",
-                                tint = Color.White.copy(alpha = 0.8f),
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "WORDS",
-                                color = Color.White.copy(alpha = 0.85f),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
+                    )
                 }
-            } else {
-                Spacer(modifier = Modifier.height(16.dp))
-            }
-        }
-    }
-}
-
-@Composable
-private fun PhotoFocusPagerOverlay(
-    photos: List<File>,
-    initialIndex: Int,
-    onBackToCamera: () -> Unit,
-    onDeleteAt: (Int) -> Unit,
-    onNext: () -> Unit
-) {
-    val pagerState = rememberPagerState(initialPage = initialIndex, pageCount = { photos.size })
-    val coroutineScope = rememberCoroutineScope()
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .testTag("photo_focus_overlay")
-    ) {
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier.fillMaxSize()
-        ) { page ->
-            val file = photos.getOrNull(page)
-            if (file != null) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    AsyncImage(
-                        model = file,
-                        contentDescription = "Focused photo ${page + 1}",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
+            } else if (activeUploadTab == "words") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(StudioWhite)
+                ) {
+                    FacebookWordsComposer(
+                        text = wordsText,
+                        onTextChange = { if (it.length <= 600) wordsText = it },
+                        selectedBgKey = selectedWordsBgKey,
+                        onSelectBgKey = { selectedWordsBgKey = it },
+                        onClose = {
+                            // Returning from WORDS always switches back to CAMERA
+                            activeUploadTab = "camera"
+                        },
+                        onPublish = {
+                            val trimmed = wordsText.trim()
+                            if (trimmed.isNotEmpty()) {
+                                HapticsHelper.trigger(context, HapticsHelper.HapticType.SHUTTER)
+                                onPublishWords(trimmed, selectedWordsBgKey)
+                            }
+                        }
                     )
                 }
             }
         }
 
-        // Top Bar: Add More, Counter, Delete Focused Photo
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.6f))
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.14f))
-                    .clickable(onClick = onBackToCamera)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Default.AddAPhoto, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Add More", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
-
-            Surface(
-                color = Color.Black.copy(alpha = 0.7f),
-                shape = CircleShape
-            ) {
-                Text(
-                    text = "${(pagerState.currentPage + 1).coerceAtMost(photos.size)} / ${photos.size}",
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                )
-            }
-
-            IconButton(
-                onClick = { onDeleteAt(pagerState.currentPage) },
-                modifier = Modifier
-                    .size(44.dp)
-                    .background(Color(0xCCDC2626), CircleShape)
-                    .testTag("photo_focus_delete_button")
-            ) {
-                Icon(Icons.Default.Delete, contentDescription = "Remove Photo", tint = Color.White)
-            }
-        }
-
-        // Bottom Thumbnail Sync Strip & Next -> Photo Final Page
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.BottomCenter)
-                .background(Color.Black.copy(alpha = 0.78f))
-                .navigationBarsPadding()
-                .padding(top = 12.dp, bottom = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                itemsIndexed(photos, key = { _, f -> f.absolutePath }) { idx, file ->
-                    val focused = idx == pagerState.currentPage
-                    Box(
-                        modifier = Modifier
-                            .size(if (focused) 66.dp else 56.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .border(
-                                width = if (focused) 2.5.dp else 1.dp,
-                                color = if (focused) Color(0xFFFE2C55) else Color.White.copy(alpha = 0.35f),
-                                shape = RoundedCornerShape(10.dp)
-                            )
-                            .alpha(if (focused) 1f else 0.65f)
-                            .clickable {
-                                coroutineScope.launch { pagerState.animateScrollToPage(idx) }
-                            }
-                    ) {
-                        AsyncImage(
-                            model = file,
-                            contentDescription = "Thumbnail ${idx + 1}",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Row(
+        // Persistent Pure-White Bottom Upload Mode Bar: MEDIA | CAMERA | WORDS (Instant 0ms in-place switching)
+        if (!isRecording) {
+            HorizontalDivider(color = StudioHairline, thickness = 1.dp)
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .background(StudioWhite)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
-                Button(
-                    onClick = onBackToCamera,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color.White.copy(alpha = 0.14f),
-                        contentColor = Color.White
-                    ),
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Camera", fontWeight = FontWeight.Bold)
-                }
-
-                Button(
-                    onClick = onNext,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFFE2C55),
-                        contentColor = Color.White
-                    ),
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .weight(1.6f)
-                        .height(48.dp)
-                        .testTag("photo_focus_next_button")
-                ) {
-                    Text("Next (${photos.size})", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
+                    listOf(
+                        Triple("media", "MEDIA", Icons.Default.PhotoLibrary),
+                        Triple("camera", "CAMERA", Icons.Default.PhotoCamera),
+                        Triple("words", "WORDS", Icons.Default.TextFields)
+                    ).forEach { (tabKey, tabLabel, tabIcon) ->
+                        val isSelected = activeUploadTab == tabKey
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .clip(CircleShape)
+                                .background(if (isSelected) StudioRed else StudioChipBg)
+                                .border(
+                                    1.dp,
+                                    if (isSelected) StudioRed else StudioHairline,
+                                    CircleShape
+                                )
+                                .clickable {
+                                    if (activeUploadTab != tabKey) {
+                                        HapticsHelper.trigger(context, HapticsHelper.HapticType.TAB_SWITCH)
+                                        activeUploadTab = tabKey
+                                    }
+                                }
+                                .testTag("camera_bottom_tab_$tabKey"),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = tabIcon,
+                                contentDescription = tabLabel,
+                                tint = if (isSelected) Color.White else StudioInk,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = tabLabel,
+                                color = if (isSelected) Color.White else StudioInk,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1237,141 +1111,227 @@ private fun PhotoFocusPagerOverlay(
 }
 
 @Composable
-private fun VideoReviewOverlay(
-    videoFile: File,
-    onRetake: () -> Unit,
-    onUseVideo: () -> Unit
+private fun FacebookWordsComposer(
+    text: String,
+    onTextChange: (String) -> Unit,
+    selectedBgKey: String,
+    onSelectBgKey: (String) -> Unit,
+    onClose: () -> Unit,
+    onPublish: () -> Unit
 ) {
     val context = LocalContext.current
-    var isMuted by remember { mutableStateOf(false) }
-
-    val exoPlayer = remember(videoFile) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(Uri.fromFile(videoFile)))
-            repeatMode = Player.REPEAT_MODE_ALL
-            prepare()
-            playWhenReady = true
-        }
+    val activePreset = remember(selectedBgKey) {
+        WORDS_BG_PRESETS.firstOrNull { it.key == selectedBgKey } ?: WORDS_BG_PRESETS.first()
     }
+    val canPost = text.trim().isNotEmpty()
 
-    LaunchedEffect(isMuted) {
-        exoPlayer.volume = if (isMuted) 0f else 1f
-    }
-
-    DisposableEffect(videoFile) {
-        onDispose {
-            try {
-                exoPlayer.stop()
-                exoPlayer.release()
-            } catch (_: Exception) {}
-        }
-    }
-
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
-            .testTag("video_review_overlay")
+            .background(StudioWhite)
+            .testTag("facebook_words_composer")
     ) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer
-                    useController = false
-                }
-            },
-            modifier = Modifier.fillMaxSize()
-        )
-
+        // White Top Header Bar: Close (X), "Create Post", and Red "Post" Button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .height(56.dp)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
             IconButton(
-                onClick = onRetake,
+                onClick = onClose,
                 modifier = Modifier
-                    .size(44.dp)
-                    .background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                    .size(48.dp)
+                    .background(StudioChipBg, CircleShape)
+                    .testTag("words_close_button")
             ) {
-                Icon(Icons.Default.Close, contentDescription = "Retake", tint = Color.White)
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Close Words Composer",
+                    tint = StudioInk
+                )
             }
 
             Text(
-                text = "PREVIEW",
-                color = Color.White,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .background(Color.Black.copy(alpha = 0.6f), CircleShape)
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                text = "Create Post",
+                color = StudioInk,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.ExtraBold
             )
 
-            IconButton(
-                onClick = { isMuted = !isMuted },
+            Button(
+                onClick = onPublish,
+                enabled = canPost,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = StudioRed,
+                    contentColor = Color.White,
+                    disabledContainerColor = StudioChipBg,
+                    disabledContentColor = StudioInkMuted
+                ),
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                 modifier = Modifier
-                    .size(44.dp)
-                    .background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                    .height(40.dp)
+                    .testTag("words_post_button")
             ) {
-                Icon(
-                    imageVector = if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                    contentDescription = if (isMuted) "Unmute" else "Mute",
-                    tint = Color.White
+                Text(
+                    text = "Post",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.ExtraBold
                 )
             }
         }
 
-        Row(
+        HorizontalDivider(color = StudioHairline, thickness = 1.dp)
+
+        Column(
             modifier = Modifier
+                .weight(1f)
                 .fillMaxWidth()
-                .align(Alignment.BottomCenter)
-                .background(Color.Black.copy(alpha = 0.72f))
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Button(
-                onClick = onRetake,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color.White.copy(alpha = 0.16f),
-                    contentColor = Color.White
-                ),
-                shape = CircleShape,
+            // Facebook-Style Colored Background Card Container (starts with pre-picked color!)
+            Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .height(50.dp)
-                    .testTag("video_review_retake_button")
+                    .fillMaxWidth()
+                    .height(290.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(
+                        brush = Brush.linearGradient(
+                            colors = activePreset.colors,
+                            start = Offset.Zero,
+                            end = Offset(1000f, 1000f)
+                        )
+                    )
+                    .border(1.dp, Color.Black.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
+                    .padding(horizontal = 24.dp, vertical = 24.dp)
+                    .testTag("words_colored_card"),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Retake", fontWeight = FontWeight.Bold)
+                val dynamicFontSize = when {
+                    text.length > 220 -> 18.sp
+                    text.length > 110 -> 22.sp
+                    else -> 26.sp
+                }
+                BasicTextField(
+                    value = text,
+                    onValueChange = onTextChange,
+                    textStyle = TextStyle(
+                        color = Color.White,
+                        fontSize = dynamicFontSize,
+                        fontWeight = FontWeight.ExtraBold,
+                        textAlign = TextAlign.Center,
+                        lineHeight = (dynamicFontSize.value * 1.3f).sp
+                    ),
+                    cursorBrush = SolidColor(Color.White),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("words_text_input"),
+                    decorationBox = { innerTextField ->
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (text.isEmpty()) {
+                                Text(
+                                    text = "What's on your mind?",
+                                    color = Color.White.copy(alpha = 0.72f),
+                                    fontSize = 26.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                            innerTextField()
+                        }
+                    }
+                )
+
+                Text(
+                    text = "${text.length}/600",
+                    color = Color.White.copy(alpha = 0.78f),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                )
             }
 
-            Button(
-                onClick = onUseVideo,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFFFE2C55),
-                    contentColor = Color.White
-                ),
-                shape = CircleShape,
-                modifier = Modifier
-                    .weight(1.4f)
-                    .height(50.dp)
-                    .testTag("video_review_next_button")
+            Spacer(modifier = Modifier.height(18.dp))
+
+            // Facebook-Style Background Color Picker Strip
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Next", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text(
+                    text = "Background Color",
+                    color = StudioInk,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = activePreset.label,
+                    color = StudioInkMuted,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(vertical = 4.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("words_color_picker_row")
+            ) {
+                items(WORDS_BG_PRESETS, key = { it.key }) { preset ->
+                    val isSelected = preset.key == selectedBgKey
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                brush = Brush.linearGradient(
+                                    colors = preset.colors,
+                                    start = Offset.Zero,
+                                    end = Offset(120f, 120f)
+                                )
+                            )
+                            .border(
+                                width = if (isSelected) 3.dp else 1.dp,
+                                color = if (isSelected) StudioInk else StudioHairline,
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .clickable {
+                                HapticsHelper.trigger(context, HapticsHelper.HapticType.LIGHT_TICK)
+                                onSelectBgKey(preset.key)
+                            }
+                            .testTag("words_color_${preset.key}"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "Selected ${preset.label}",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 }
 
-private fun formatMinutesAndSeconds(totalSeconds: Long): String {
-    val mins = totalSeconds / 60L
-    val secs = totalSeconds % 60L
+private fun formatMinutesAndSeconds(seconds: Long): String {
+    val mins = seconds / 60L
+    val secs = seconds % 60L
     return String.format(Locale.US, "%02d:%02d", mins, secs)
 }

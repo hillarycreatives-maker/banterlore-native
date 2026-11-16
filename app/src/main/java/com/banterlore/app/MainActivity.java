@@ -62,6 +62,7 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import com.banterlore.app.update.PlayStoreUpdateManager;
 
 import com.banterlore.app.camera.CameraActivity;
+import com.banterlore.app.camera.MediaPickerActivity;
 import com.banterlore.app.live.NativeLiveBroadcaster;
 import com.banterlore.app.onboarding.OnboardingActivity;
 import com.banterlore.app.upload.SupabaseClient;
@@ -126,6 +127,7 @@ public class MainActivity extends Activity {
     private static final int OEM_CAMERA_REQUEST = 4106;
     private static final int NATIVE_CAMERA_PERM_REQUEST = 4107;
     private static final int NATIVE_LIVE_PERM_REQUEST = 4108;
+    private static final int NATIVE_MEDIA_PICKER_REQUEST = 4109;
 
     @SuppressLint({"SetJavaScriptEnabled", "JavascriptInterface"})
     @Override
@@ -481,9 +483,13 @@ public class MainActivity extends Activity {
             }
         } else if (requestCode == NATIVE_CAMERA_PERM_REQUEST) {
             boolean camOk = Build.VERSION.SDK_INT < 23 || checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
-            if (camOk) {
-                launchNativeCameraActivity(pendingNativeCameraMode, pendingNativeCameraTarget);
-            } else {
+            Intent intent = new Intent(MainActivity.this, CameraActivity.class);
+            intent.putExtra("launch_mode", pendingNativeCameraMode);
+            intent.putExtra("initial_upload_tab", camOk ? "camera" : "media");
+            intent.putExtra("initial_picker_tab", pendingNativeCameraMode);
+            startActivityForResult(intent, NATIVE_CAMERA_REQUEST);
+            overridePendingTransition(0, 0);
+            if (!camOk) {
                 Toast.makeText(this, "Camera permission is required to record video or take photos.", Toast.LENGTH_SHORT).show();
             }
         } else if (requestCode == NATIVE_LIVE_PERM_REQUEST) {
@@ -543,6 +549,10 @@ public class MainActivity extends Activity {
             String qSuffix = (query != null && !query.trim().isEmpty()) ? ("?" + query) : "";
 
             if ("open".equalsIgnoreCase(host)) {
+                String refQ = data.getQueryParameter("ref");
+                if (refQ != null && !refQ.trim().isEmpty()) {
+                    InstallReferrerHelper.setPendingInviteRef(this, refQ.trim());
+                }
                 String r = data.getQueryParameter("route");
                 if (r != null && !r.trim().isEmpty()) {
                     String s = sanitizeRouteString(r);
@@ -569,7 +579,20 @@ public class MainActivity extends Activity {
         if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
             String path = data.getPath();
             String query = data.getQuery();
+            String refParam = data.getQueryParameter("ref");
+            if (refParam == null || refParam.trim().isEmpty()) {
+                refParam = data.getQueryParameter("invite");
+            }
+            if (refParam != null && !refParam.trim().isEmpty()) {
+                InstallReferrerHelper.setPendingInviteRef(this, refParam.trim());
+            }
             if (path == null || path.isEmpty() || "/".equals(path)) {
+                String routeParam = data.getQueryParameter("route");
+                if (routeParam != null && !routeParam.trim().isEmpty()) {
+                    String s = sanitizeRouteString(routeParam);
+                    captureInviteRefFromRoute(s);
+                    return s;
+                }
                 String postParam = data.getQueryParameter("post");
                 if (postParam != null && !postParam.trim().isEmpty()) {
                     return "/post/" + postParam.trim();
@@ -578,9 +601,33 @@ public class MainActivity extends Activity {
                 if (songParam != null && !songParam.trim().isEmpty()) {
                     return "/song/" + songParam.trim();
                 }
-                String refParam = data.getQueryParameter("ref");
+                String userParam = data.getQueryParameter("user");
+                if (userParam == null || userParam.trim().isEmpty()) {
+                    userParam = data.getQueryParameter("profile");
+                }
+                if (userParam != null && !userParam.trim().isEmpty()) {
+                    return "/user/" + userParam.trim();
+                }
+                String liveParam = data.getQueryParameter("live");
+                if (liveParam != null && !liveParam.trim().isEmpty()) {
+                    return "/live/" + liveParam.trim();
+                }
+                String soundParam = data.getQueryParameter("sound");
+                if (soundParam != null && !soundParam.trim().isEmpty()) {
+                    return "/sound/" + soundParam.trim();
+                }
+                String groupParam = data.getQueryParameter("group_invite");
+                if (groupParam == null || groupParam.trim().isEmpty()) {
+                    groupParam = data.getQueryParameter("group");
+                }
+                if (groupParam != null && !groupParam.trim().isEmpty()) {
+                    String codeParam = data.getQueryParameter("code");
+                    String codeSuffix = (codeParam != null && !codeParam.trim().isEmpty())
+                            ? ("&code=" + Uri.encode(codeParam.trim()))
+                            : "";
+                    return "/messages?group_invite=" + Uri.encode(groupParam.trim()) + codeSuffix;
+                }
                 if (refParam != null && !refParam.trim().isEmpty()) {
-                    InstallReferrerHelper.setPendingInviteRef(this, refParam.trim());
                     return "/join?ref=" + Uri.encode(refParam.trim());
                 }
                 return "/";
@@ -599,6 +646,9 @@ public class MainActivity extends Activity {
         try {
             Uri parsed = Uri.parse("https://banterlore.app" + (route.startsWith("/") ? route : "/" + route));
             String ref = parsed.getQueryParameter("ref");
+            if (ref == null || ref.trim().isEmpty()) {
+                ref = parsed.getQueryParameter("invite");
+            }
             if (ref != null && !ref.trim().isEmpty()) {
                 InstallReferrerHelper.setPendingInviteRef(this, ref.trim());
             }
@@ -631,6 +681,18 @@ public class MainActivity extends Activity {
         if (trimmed.startsWith("/s/comic/")) {
             return "/comic/" + trimmed.substring("/s/comic/".length());
         }
+        if (trimmed.startsWith("/s/live/")) {
+            return "/live/" + trimmed.substring("/s/live/".length());
+        }
+        if (trimmed.startsWith("/s/sound/")) {
+            return "/sound/" + trimmed.substring("/s/sound/".length());
+        }
+        if (trimmed.startsWith("/s/story/")) {
+            String rest = trimmed.substring("/s/story/".length());
+            int qIdx = rest.indexOf('?');
+            String sid = qIdx >= 0 ? rest.substring(0, qIdx) : rest;
+            return "/messages?story_id=" + Uri.encode(sid.trim());
+        }
         if (trimmed.startsWith("/s/group/")) {
             String rest = trimmed.substring("/s/group/".length());
             int qIdx = rest.indexOf('?');
@@ -658,6 +720,8 @@ public class MainActivity extends Activity {
         final String targetRoute = sanitizeRouteString(route);
         captureInviteRefFromRoute(targetRoute);
         final String safe = JSONObject.quote(targetRoute);
+        final String pendingRef = InstallReferrerHelper.getPendingInviteRef(this);
+        final String safeRef = JSONObject.quote(pendingRef != null ? pendingRef : "");
 
         if (targetRoute.contains("/live") || targetRoute.contains("live-hub")) {
             isWatchingLiveStream = true;
@@ -667,19 +731,19 @@ public class MainActivity extends Activity {
 
         String js = "(function(){" +
                 "var p=" + safe + ";" +
+                "var ref=" + safeRef + ";" +
+                "if(ref){try{localStorage.setItem('banterlore_pending_invite_ref',ref);window.dispatchEvent(new CustomEvent('banterlore:invite_congrats_check',{detail:{ref:ref}}));}catch(eR){}}" +
                 "if(!p) return;" +
                 "try {" +
                 "  var current = window.location.pathname + window.location.search;" +
-                "  if(current === p) { window.__banterLorePendingRoute = null; return; }" +
+                "  if(current === p) { return; }" +
                 "  window.__banterLorePreviousRoute = current;" +
+                "  window.__banterLorePendingRoute = p;" +
                 "  try { sessionStorage.setItem('banterlore_deep_link_origin', current); } catch(e0) {}" +
                 "  if(typeof window.__banterLoreNavigate === 'function') {" +
-                "    window.__banterLorePendingRoute = null;" +
                 "    window.__banterLoreNavigate(p);" +
-                "  } else {" +
-                "    window.__banterLorePendingRoute = p;" +
-                "    window.dispatchEvent(new CustomEvent('banterlore:navigate', {detail: {route: p}}));" +
                 "  }" +
+                "  window.dispatchEvent(new CustomEvent('banterlore:navigate', {detail: {route: p}}));" +
                 "} catch(e) {" +
                 "  window.__banterLorePendingRoute = p;" +
                 "}" +
@@ -830,11 +894,38 @@ public class MainActivity extends Activity {
     }
 
     private void launchNativeCameraActivity(String mode, String target) {
-        String cleanMode = (mode != null && mode.equalsIgnoreCase("photo")) ? "photo" : "video";
+        String rawMode = mode != null ? mode.trim().toLowerCase(java.util.Locale.US) : "video";
+        String initialUploadTab;
+        String cleanMode;
+        if ("words".equals(rawMode) || "text".equals(rawMode)) {
+            initialUploadTab = "words";
+            cleanMode = "video";
+        } else if ("media".equals(rawMode) || "picker".equals(rawMode)) {
+            initialUploadTab = "media";
+            cleanMode = "video";
+        } else if ("photo".equals(rawMode) || "photos".equals(rawMode)) {
+            initialUploadTab = "camera";
+            cleanMode = "photo";
+        } else {
+            initialUploadTab = "camera";
+            cleanMode = "video";
+        }
         String cleanTarget = (target != null && !target.trim().isEmpty()) ? target.trim() : "upload";
         pendingNativeCameraMode = cleanMode;
         pendingNativeCameraTarget = cleanTarget;
-        if (Build.VERSION.SDK_INT >= 23) {
+        if (webView != null) {
+            webView.evaluateJavascript(
+                    "(function(){try{" +
+                    "window.__banterLoreEnteringNativeStudio=true;" +
+                    "var p=window.location.pathname||'';" +
+                    "if(p!=='/upload/media'&&typeof window.__banterLoreNavigate==='function'){" +
+                    "  window.__banterLoreNavigate('/upload/media');" +
+                    "}" +
+                    "}catch(e){}})()",
+                    null
+            );
+        }
+        if ("camera".equals(initialUploadTab) && Build.VERSION.SDK_INT >= 23) {
             List<String> missing = new ArrayList<>();
             if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
                 missing.add(Manifest.permission.CAMERA);
@@ -849,7 +940,10 @@ public class MainActivity extends Activity {
         }
         Intent intent = new Intent(MainActivity.this, CameraActivity.class);
         intent.putExtra("launch_mode", cleanMode);
+        intent.putExtra("initial_upload_tab", initialUploadTab);
+        intent.putExtra("initial_picker_tab", cleanMode);
         startActivityForResult(intent, NATIVE_CAMERA_REQUEST);
+        overridePendingTransition(0, 0);
     }
 
     private void launchOemSystemCamera(String mode, String target) {
@@ -879,7 +973,82 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void launchNativeMediaPicker(@Nullable String initialTab, boolean appendPhotos) {
+        String tab = initialTab != null ? initialTab : "video";
+        if (webView != null) {
+            webView.evaluateJavascript(
+                    "(function(){try{" +
+                    "window.__banterLoreEnteringNativeStudio=true;" +
+                    "var p=window.location.pathname||'';" +
+                    "if(p!=='/upload/media'&&typeof window.__banterLoreNavigate==='function'){" +
+                    "  window.__banterLoreNavigate('/upload/media');" +
+                    "}" +
+                    "}catch(e){}})()",
+                    null
+            );
+        }
+        if (!appendPhotos) {
+            Intent intent = new Intent(MainActivity.this, CameraActivity.class);
+            intent.putExtra("launch_mode", tab);
+            intent.putExtra("initial_upload_tab", "media");
+            intent.putExtra("initial_picker_tab", tab);
+            startActivityForResult(intent, NATIVE_CAMERA_REQUEST);
+            overridePendingTransition(0, 0);
+            return;
+        }
+        Intent intent = new Intent(MainActivity.this, MediaPickerActivity.class);
+        intent.putExtra("initial_tab", tab);
+        intent.putExtra("append_photos", true);
+        startActivityForResult(intent, NATIVE_MEDIA_PICKER_REQUEST);
+        overridePendingTransition(0, 0);
+    }
+
+    private void deliverNativeWordsPublish(String text, String bgKey) {
+        if (text == null || text.trim().isEmpty()) return;
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("text", text.trim());
+            payload.put("bgKey", (bgKey != null && !bgKey.trim().isEmpty()) ? bgKey.trim() : "ember");
+            final String quoted = JSONObject.quote(payload.toString());
+            runOnUiThread(() -> {
+                if (webView == null) return;
+                try {
+                    webView.onResume();
+                    webView.resumeTimers();
+                } catch (Exception ignored) {}
+                String js = "(function(){try{" +
+                        "window.__banterLoreEnteringNativeStudio=false;" +
+                        "var p=window.location.pathname||'';" +
+                        "if(p.indexOf('/upload')===0&&typeof window.__banterLoreNavigate==='function'){" +
+                        "  window.__banterLoreNavigate('/',{replace:true});" +
+                        "}" +
+                        "var d=JSON.parse(" + quoted + ");" +
+                        "window.__banterLorePendingWordsPublish=d;" +
+                        "if(typeof window.__banterLorePublishWordsPost==='function'){" +
+                        "  window.__banterLorePendingWordsPublish=null;" +
+                        "  window.__banterLorePublishWordsPost(d.text, d.bgKey);" +
+                        "}else{" +
+                        "  window.dispatchEvent(new CustomEvent('banterlore:publish-words',{detail:d}));" +
+                        "}" +
+                        "}catch(e){console.warn('publishWords err',e);}})()";
+                webView.evaluateJavascript(js, null);
+            });
+        } catch (Exception e) {
+            Log.e("BanterLoreWords", "deliverNativeWordsPublish error", e);
+        }
+    }
+
     private void deliverNativeCameraResult(String target, String mediaType, List<String> fileNames) {
+        deliverNativeCameraResult(target, mediaType, fileNames, "camera", false);
+    }
+
+    private void deliverNativeCameraResult(
+            String target,
+            String mediaType,
+            List<String> fileNames,
+            String source,
+            boolean append
+    ) {
         if (fileNames == null || fileNames.isEmpty()) return;
         try {
             JSONArray urls = new JSONArray();
@@ -890,19 +1059,29 @@ public class MainActivity extends Activity {
             }
             if (urls.length() == 0) return;
             JSONObject payload = new JSONObject();
-            payload.put("target", (target != null && !target.isEmpty()) ? target : "upload");
+            payload.put("target", (target != null && !target.isEmpty()) ? target : "media");
             payload.put("mediaType", "photo".equalsIgnoreCase(mediaType) ? "photo" : "video");
+            payload.put("source", source != null ? source : "camera");
+            payload.put("append", append);
             payload.put("urls", urls);
             payload.put("captureId", "cap_" + System.currentTimeMillis());
             String quoted = JSONObject.quote(payload.toString());
             runOnUiThread(() -> {
                 if (webView == null) return;
+                try {
+                    webView.onResume();
+                    webView.resumeTimers();
+                } catch (Exception ignored) {}
                 String js = "(function(){try{var d=JSON.parse(" + quoted + ");" +
+                        "window.__banterLorePendingNativeCameraResult=d;" +
+                        "window.dispatchEvent(new CustomEvent('upload-mode-switch',{detail:'media'}));" +
+                        "var p=window.location.pathname||'';" +
+                        "var onMedia=(p==='/upload/media'||p==='/upload/video'||p==='/upload/photo'||p==='/upload/photos');" +
+                        "if(!onMedia && typeof window.__banterLoreNavigate==='function'){" +
+                        "  window.__banterLoreNavigate('/upload/media');" +
+                        "}" +
                         "if(typeof window.__banterLoreOnNativeCameraResult==='function'){" +
-                        "  window.__banterLorePendingNativeCameraResult=null;" +
                         "  window.__banterLoreOnNativeCameraResult(d);" +
-                        "}else{" +
-                        "  window.__banterLorePendingNativeCameraResult=d;" +
                         "}" +
                         "window.dispatchEvent(new CustomEvent('banterlore:native-camera-result',{detail:d}));" +
                         "}catch(e){console.warn('nativeCameraResult err',e);}})()";
@@ -983,8 +1162,22 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == NATIVE_CAMERA_REQUEST) {
             if (resultCode == RESULT_OK && data != null) {
+                String wordsText = data.getStringExtra("publish_words_text");
+                if (wordsText != null && !wordsText.trim().isEmpty()) {
+                    String wordsBg = data.getStringExtra("publish_words_bg");
+                    deliverNativeWordsPublish(wordsText.trim(), wordsBg != null ? wordsBg : "ember");
+                    return;
+                }
                 String switchTab = data.getStringExtra("switch_upload_tab");
                 if (switchTab != null && !switchTab.isEmpty()) {
+                    if ("media".equalsIgnoreCase(switchTab)) {
+                        launchNativeMediaPicker("video", false);
+                        return;
+                    }
+                    if ("words".equalsIgnoreCase(switchTab)) {
+                        launchNativeCameraActivity("words", "upload");
+                        return;
+                    }
                     final String quotedTab = JSONObject.quote(switchTab);
                     runOnUiThread(() -> {
                         if (webView != null) {
@@ -1002,6 +1195,7 @@ public class MainActivity extends Activity {
                     return;
                 }
                 String mediaType = data.getStringExtra("media_type");
+                String source = data.getStringExtra("source");
                 ArrayList<String> filePaths = data.getStringArrayListExtra("file_paths");
                 if (filePaths != null && !filePaths.isEmpty()) {
                     try {
@@ -1016,7 +1210,13 @@ public class MainActivity extends Activity {
                             }
                         }
                         if (!names.isEmpty()) {
-                            deliverNativeCameraResult(pendingNativeCameraTarget, mediaType, names);
+                            deliverNativeCameraResult(
+                                    pendingNativeCameraTarget,
+                                    mediaType,
+                                    names,
+                                    (source != null && !source.isEmpty()) ? source : "camera",
+                                    false
+                            );
                         }
                     } catch (Exception e) {
                         Log.e("BanterLoreCamera", "Error collecting native camera files", e);
@@ -1026,11 +1226,46 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (webView != null) {
                         webView.evaluateJavascript(
-                                "(function(){try{window.dispatchEvent(new CustomEvent('banterlore:camera-cancelled'));}catch(e){}})()",
+                                "(function(){try{" +
+                                "window.__banterLoreEnteringNativeStudio=false;" +
+                                "window.dispatchEvent(new CustomEvent('banterlore:camera-cancelled'));" +
+                                "var p=window.location.pathname||'';" +
+                                "if(p.indexOf('/upload')===0&&typeof window.__banterLoreNavigate==='function'){" +
+                                "  window.__banterLoreNavigate('/',{replace:true});" +
+                                "}" +
+                                "}catch(e){}})()",
                                 null
                         );
                     }
                 });
+            }
+            return;
+        }
+
+        if (requestCode == NATIVE_MEDIA_PICKER_REQUEST) {
+            if (resultCode == RESULT_OK && data != null) {
+                String mediaType = data.getStringExtra("media_type");
+                boolean appendPhotos = data.getBooleanExtra("append_photos", false);
+                ArrayList<String> filePaths = data.getStringArrayListExtra("file_paths");
+                if (filePaths != null && !filePaths.isEmpty()) {
+                    try {
+                        File capturesRoot = new File(getCacheDir(), "native_captures").getCanonicalFile();
+                        String rootPrefix = capturesRoot.getCanonicalPath() + File.separator;
+                        List<String> names = new ArrayList<>();
+                        for (String p : filePaths) {
+                            if (p == null) continue;
+                            File f = new File(p).getCanonicalFile();
+                            if (f.exists() && f.length() > 0L && f.getCanonicalPath().startsWith(rootPrefix)) {
+                                names.add(f.getName());
+                            }
+                        }
+                        if (!names.isEmpty()) {
+                            deliverNativeCameraResult("media", mediaType, names, "picker", appendPhotos);
+                        }
+                    } catch (Exception e) {
+                        Log.e("BanterLorePicker", "Error collecting native picker files", e);
+                    }
+                }
             }
             return;
         }
@@ -1179,10 +1414,25 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             backInvokedCallback = this::handleHardwareBackPress;
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY,
                     backInvokedCallback
             );
         }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        if (event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_BACK) {
+            if (event.getAction() == android.view.KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                return true;
+            }
+            if (event.getAction() == android.view.KeyEvent.ACTION_UP && !event.isCanceled()) {
+                handleHardwareBackPress();
+                return true;
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     private void handleHardwareBackPress() {
@@ -1198,11 +1448,11 @@ public class MainActivity extends Activity {
                 "    if (origin && origin !== cur) {" +
                 "      window.__banterLorePreviousRoute = null;" +
                 "      sessionStorage.removeItem('banterlore_deep_link_origin');" +
-                "      window.history.pushState({}, '', origin);" +
+                "      window.history.replaceState({}, '', origin);" +
                 "      window.dispatchEvent(new PopStateEvent('popstate'));" +
                 "      return 'handled';" +
                 "    }" +
-                "    window.history.pushState({}, '', '/');" +
+                "    window.history.replaceState({}, '', '/');" +
                 "    window.dispatchEvent(new PopStateEvent('popstate'));" +
                 "    return 'handled';" +
                 "  }" +
@@ -1416,7 +1666,90 @@ public class MainActivity extends Activity {
             if (uri != null) {
                 String scheme = uri.getScheme();
                 String host = uri.getHost();
-                if ("mailto".equalsIgnoreCase(scheme) || "tel".equalsIgnoreCase(scheme)) {
+                String rawUrl = uri.toString();
+                if ("banterlore".equalsIgnoreCase(scheme)) {
+                    try {
+                        if (view.getContext() instanceof MainActivity) {
+                            MainActivity act = (MainActivity) view.getContext();
+                            Intent synthetic = new Intent(Intent.ACTION_VIEW, uri);
+                            String route = act.resolveDeepLinkRoute(synthetic);
+                            if (route != null && !route.trim().isEmpty()) {
+                                act.executeRouteNavigation(route);
+                                return true;
+                            }
+                        }
+                    } catch (Exception e) {
+                        Log.w("BanterLoreBridge", "Cannot handle banterlore URI: " + rawUrl, e);
+                    }
+                    return true;
+                }
+                if ("market".equalsIgnoreCase(scheme)) {
+                    try {
+                        Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        view.getContext().startActivity(intent);
+                        return true;
+                    } catch (Exception e) {
+                        String q = uri.getQuery();
+                        String fallback = "https://play.google.com/store/apps/details" + (q != null && !q.isEmpty() ? "?" + q : "?id=com.banterlore.app");
+                        try {
+                            Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(fallback));
+                            webIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            view.getContext().startActivity(webIntent);
+                        } catch (Exception ignored) {}
+                        return true;
+                    }
+                }
+                if ("intent".equalsIgnoreCase(scheme)) {
+                    try {
+                        Intent parsedIntent = Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME);
+                        parsedIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        if (parsedIntent.getData() != null && "banterlore".equalsIgnoreCase(parsedIntent.getData().getScheme())) {
+                            if (view.getContext() instanceof MainActivity) {
+                                MainActivity act = (MainActivity) view.getContext();
+                                String route = act.resolveDeepLinkRoute(parsedIntent);
+                                if (route != null && !route.trim().isEmpty()) {
+                                    act.executeRouteNavigation(route);
+                                    return true;
+                                }
+                            }
+                        }
+                        if (parsedIntent.resolveActivity(view.getContext().getPackageManager()) != null) {
+                            view.getContext().startActivity(parsedIntent);
+                            return true;
+                        }
+                        String fallbackUrl = parsedIntent.getStringExtra("browser_fallback_url");
+                        if (fallbackUrl != null && !fallbackUrl.trim().isEmpty()) {
+                            Intent fbIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl));
+                            fbIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            view.getContext().startActivity(fbIntent);
+                            return true;
+                        }
+                        String pkg = parsedIntent.getPackage();
+                        if (pkg != null && !pkg.trim().isEmpty()) {
+                            try {
+                                Intent marketIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + pkg));
+                                marketIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                view.getContext().startActivity(marketIntent);
+                                return true;
+                            } catch (Exception ignored) {}
+                        }
+                    } catch (Exception e) {
+                        Log.w("BanterLoreBridge", "Cannot handle intent URI: " + rawUrl, e);
+                    }
+                    return true;
+                }
+                if ("mailto".equalsIgnoreCase(scheme)
+                        || "tel".equalsIgnoreCase(scheme)
+                        || "whatsapp".equalsIgnoreCase(scheme)
+                        || "fb".equalsIgnoreCase(scheme)
+                        || "fb-messenger".equalsIgnoreCase(scheme)
+                        || "instagram".equalsIgnoreCase(scheme)
+                        || "snssdk1233".equalsIgnoreCase(scheme)
+                        || "tiktok".equalsIgnoreCase(scheme)
+                        || "tg".equalsIgnoreCase(scheme)
+                        || "twitter".equalsIgnoreCase(scheme)
+                        || "snapchat".equalsIgnoreCase(scheme)) {
                     try {
                         Intent intent = new Intent(Intent.ACTION_VIEW, uri);
                         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -1426,8 +1759,8 @@ public class MainActivity extends Activity {
                     }
                     return true;
                 }
-                // External browser links (e.g., https://banterlore.app/menu for buying coins)
-                // should open in the user's browser so livestream PiP activates cleanly.
+                // External browser links (e.g., https://banterlore.app/menu or Play Store links)
+                // should open in the user's browser or target app cleanly.
                 if (request.isForMainFrame()
                         && ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
                         && host != null
@@ -1504,6 +1837,29 @@ public class MainActivity extends Activity {
                     return new WebResourceResponse("application/json", "UTF-8", 200, "OK", headers,
                             new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));
                 }
+                if (path.contains("/__native_capture__/")) {
+                    int idx = path.indexOf("/__native_capture__/");
+                    String fname = Uri.decode(path.substring(idx + "/__native_capture__/".length()));
+                    int qIdx = fname.indexOf('?');
+                    if (qIdx >= 0) fname = fname.substring(0, qIdx);
+                    while (fname.startsWith("/")) fname = fname.substring(1);
+                    if (!fname.isEmpty()) {
+                        try {
+                            File rootDir = new File(view.getContext().getCacheDir(), "native_captures").getCanonicalFile();
+                            File targetFile = new File(rootDir, fname).getCanonicalFile();
+                            if (targetFile.getCanonicalPath().startsWith(rootDir.getCanonicalPath() + File.separator) && targetFile.isFile()) {
+                                return serveLocalFileWithRangeSupport(targetFile, request, false);
+                            }
+                        } catch (Exception ignored) {}
+                    }
+                }
+
+                if (url != null && path.contains("/user-posts/")) {
+                    File cachedUpload = getUploadedMediaCacheFile(view.getContext(), url.toString());
+                    if (cachedUpload != null && cachedUpload.isFile() && cachedUpload.length() > 0L) {
+                        return serveLocalFileWithRangeSupport(cachedUpload, request, true);
+                    }
+                }
             }
 
             WebResourceResponse response = loader.shouldInterceptRequest(request.getUrl());
@@ -1520,6 +1876,69 @@ public class MainActivity extends Activity {
                 response.setResponseHeaders(headers);
             }
             return response;
+        }
+
+        private static WebResourceResponse serveLocalFileWithRangeSupport(
+                File targetFile,
+                WebResourceRequest request,
+                boolean immutableCache
+        ) {
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Access-Control-Allow-Origin", "*");
+            headers.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+            headers.put("Access-Control-Allow-Headers", "*");
+            headers.put("Accept-Ranges", "bytes");
+            headers.put("Cache-Control", immutableCache ? "public, max-age=31536000, immutable" : "private, max-age=3600");
+
+            String lower = targetFile.getName().toLowerCase(java.util.Locale.US);
+            String mime = "application/octet-stream";
+            if (lower.endsWith(".mp4")) mime = "video/mp4";
+            else if (lower.endsWith(".webm")) mime = "video/webm";
+            else if (lower.endsWith(".mov")) mime = "video/quicktime";
+            else if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) mime = "image/jpeg";
+            else if (lower.endsWith(".webp")) mime = "image/webp";
+            else if (lower.endsWith(".png")) mime = "image/png";
+
+            try {
+                long totalLen = targetFile.length();
+                String rangeHeader = null;
+                if (request != null && request.getRequestHeaders() != null) {
+                    for (Map.Entry<String, String> entry : request.getRequestHeaders().entrySet()) {
+                        if (entry.getKey() != null && "range".equalsIgnoreCase(entry.getKey())) {
+                            rangeHeader = entry.getValue();
+                            break;
+                        }
+                    }
+                }
+
+                if (rangeHeader != null && rangeHeader.startsWith("bytes=") && totalLen > 0) {
+                    String spec = rangeHeader.substring(6).trim();
+                    int dash = spec.indexOf('-');
+                    if (dash >= 0) {
+                        String startStr = spec.substring(0, dash).trim();
+                        String endStr = spec.substring(dash + 1).trim();
+                        long start = startStr.isEmpty() ? 0L : Long.parseLong(startStr);
+                        long end = endStr.isEmpty() ? (totalLen - 1L) : Long.parseLong(endStr);
+                        if (start < 0L) start = 0L;
+                        if (end >= totalLen) end = totalLen - 1L;
+                        if (start <= end) {
+                            long contentLen = end - start + 1L;
+                            FileInputStream fis = new FileInputStream(targetFile);
+                            if (start > 0L) {
+                                fis.getChannel().position(start);
+                            }
+                            headers.put("Content-Range", "bytes " + start + "-" + end + "/" + totalLen);
+                            headers.put("Content-Length", String.valueOf(contentLen));
+                            return new WebResourceResponse(mime, null, 206, "Partial Content", headers, fis);
+                        }
+                    }
+                }
+
+                headers.put("Content-Length", String.valueOf(totalLen));
+                return new WebResourceResponse(mime, null, 200, "OK", headers, new FileInputStream(targetFile));
+            } catch (Exception e) {
+                return new WebResourceResponse("text/plain", "UTF-8", 500, "Error", headers, new ByteArrayInputStream(new byte[0]));
+            }
         }
 
         @Override
@@ -1572,29 +1991,12 @@ public class MainActivity extends Activity {
             }
             if (routeToDeliver != null && !routeToDeliver.trim().isEmpty()) {
                 final String finalRoute = routeToDeliver;
-                activity.pendingNotificationRoute = null;
-                InstallReferrerHelper.consumePendingRoute(activity);
-                view.postDelayed(() -> activity.executeRouteNavigation(finalRoute), 450);
+                view.postDelayed(() -> activity.executeRouteNavigation(finalRoute), 150);
+                view.postDelayed(() -> activity.executeRouteNavigation(finalRoute), 600);
+                view.postDelayed(() -> activity.executeRouteNavigation(finalRoute), 1400);
             }
-            String script = "(function() {" +
-                "if (window.__banterLoreNativeEnhancementsActive) return;" +
-                "window.__banterLoreNativeEnhancementsActive = true;" +
-                "document.addEventListener('click', function(e) {" +
-                "  var backdrop = e.target.closest('[role=\"dialog\"], .modal, .dropdown-menu, [data-modal], [data-menu], .fixed.inset-0');" +
-                "  if (backdrop && (e.target === backdrop || e.target.classList.contains('bg-black/50') || e.target.classList.contains('bg-black/70') || e.target.classList.contains('bg-neutral-950/80'))) {" +
-                "    var closeBtn = backdrop.querySelector('button[aria-label*=\"Close\"], button.close, svg, .close-btn');" +
-                "    if (closeBtn) { closeBtn.click(); } else { backdrop.style.display = 'none'; }" +
-                "  }" +
-                "}, true);" +
-                "window.addEventListener('keydown', function(e) {" +
-                "  if (e.key === 'Escape') {" +
-                "    window.dispatchEvent(new CustomEvent('banterlore-hierarchical-back'));" +
-                "    document.querySelectorAll('[role=\"dialog\"], .modal, .dropdown-menu').forEach(function(m) { m.style.display = 'none'; });" +
-                "  }" +
-                "});" +
-                "console.log('BanterLore Native UI Enhancements Enforced');" +
-                "})();";
-            view.evaluateJavascript(script, null);
+            // Do not mutate modal display styles directly from native; React state & Radix DismissableLayer
+            // handle Escape/back and backdrop clicks cleanly without leaving body pointer-events locked.
         }
 
         private static double getFallbackRatePerKsh(String code) {
@@ -1712,29 +2114,344 @@ public class MainActivity extends Activity {
             }
         }
 
+        private boolean isPackageInstalled(String pkg) {
+            try {
+                getPackageManager().getPackageInfo(pkg, 0);
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        private String firstInstalledPackage(String... pkgs) {
+            for (String p : pkgs) {
+                if (p != null && isPackageInstalled(p)) return p;
+            }
+            return null;
+        }
+
+        private void copyTextQuietly(String text) {
+            try {
+                if (text == null || text.trim().isEmpty()) return;
+                ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (clipboard != null) {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("BanterLore", text));
+                }
+            } catch (Exception ignored) {}
+        }
+
+        @Nullable
+        private Uri writeShareMediaDataUrlToCache(@Nullable String mediaDataUrl) {
+            if (mediaDataUrl == null || !mediaDataUrl.startsWith("data:")) return null;
+            try {
+                int commaIdx = mediaDataUrl.indexOf(',');
+                if (commaIdx < 0) return null;
+                String header = mediaDataUrl.substring(5, commaIdx);
+                String body = mediaDataUrl.substring(commaIdx + 1);
+                byte[] bytes = header.contains("base64")
+                        ? android.util.Base64.decode(body, android.util.Base64.DEFAULT)
+                        : Uri.decode(body).getBytes(StandardCharsets.UTF_8);
+                String ext = header.contains("jpeg") || header.contains("jpg") ? ".jpg" : ".png";
+                File dir = new File(getCacheDir(), "native_captures");
+                if (!dir.exists()) dir.mkdirs();
+                File outFile = new File(dir, "share_card_" + System.currentTimeMillis() + ext);
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    fos.write(bytes);
+                }
+                return FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".fileprovider", outFile);
+            } catch (Exception e) {
+                Log.w("BanterLoreBridge", "Failed writing share media card: " + e.getMessage());
+                return null;
+            }
+        }
+
+        private boolean tryStartIntent(Intent intent) {
+            try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (intent.resolveActivity(getPackageManager()) != null) {
+                    startActivity(intent);
+                    return true;
+                }
+            } catch (Exception ignored) {}
+            return false;
+        }
+
         @JavascriptInterface
         public void openSocialApp(String appKey, String text, String url) {
-            runOnUiThread(() -> {
-                try {
-                    String fullText = (text != null ? text + " " : "") + (url != null ? url : "");
-                    Intent intent;
-                    if ("whatsapp".equals(appKey) || "wa-status".equals(appKey)) {
-                        intent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://api.whatsapp.com/send?text=" + Uri.encode(fullText)));
-                    } else if ("facebook".equals(appKey) || "fb-feed".equals(appKey) || "fb-story".equals(appKey) || "fb-msg".equals(appKey)) {
-                        intent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.facebook.com/sharer/sharer.php?u=" + Uri.encode(url != null ? url : "https://banterlore.app")));
-                    } else if ("instagram".equals(appKey) || "ig-dm".equals(appKey) || "ig-story".equals(appKey)) {
-                        intent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/"));
-                    } else if ("tiktok".equals(appKey)) {
-                        intent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.tiktok.com/"));
-                    } else {
-                        intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url != null ? url : "https://banterlore.app"));
+            openSocialAppWithMedia(appKey, text, url, null);
+        }
+
+        @JavascriptInterface
+        public void openSocialAppWithMedia(String appKey, String text, String url, String mediaDataUrl) {
+            final String key = appKey != null ? appKey.trim().toLowerCase(java.util.Locale.US) : "";
+            final String cleanText = text != null ? text.trim() : "";
+            final String cleanUrl = (url != null && !url.trim().isEmpty()) ? url.trim() : "https://banterlore.app";
+            final String shareMessage = cleanText.isEmpty() ? cleanUrl : (cleanText + "\n" + cleanUrl);
+
+            new Thread(() -> {
+                final Uri mediaUri = writeShareMediaDataUrlToCache(mediaDataUrl);
+                runOnUiThread(() -> {
+                    try {
+                        copyTextQuietly(shareMessage);
+
+                        if ("whatsapp".equals(key) || "wa-status".equals(key)) {
+                            String pkg = firstInstalledPackage("com.whatsapp", "com.whatsapp.w4b");
+                            if (pkg != null) {
+                                Intent send = new Intent(Intent.ACTION_SEND);
+                                send.setPackage(pkg);
+                                if (mediaUri != null) {
+                                    send.setType("image/*");
+                                    send.putExtra(Intent.EXTRA_STREAM, mediaUri);
+                                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                } else {
+                                    send.setType("text/plain");
+                                }
+                                send.putExtra(Intent.EXTRA_TEXT, shareMessage);
+                                if (tryStartIntent(send)) return;
+                            }
+                            if (tryStartIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("whatsapp://send?text=" + Uri.encode(shareMessage))))) return;
+                            tryStartIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("https://api.whatsapp.com/send?text=" + Uri.encode(shareMessage))));
+                            return;
+                        }
+
+                        if ("fb-story".equals(key)) {
+                            String pkg = firstInstalledPackage("com.facebook.katana", "com.facebook.lite");
+                            if (pkg != null) {
+                                Intent story = new Intent("com.facebook.stories.ADD_TO_STORY");
+                                story.setPackage(pkg);
+                                story.putExtra("com_facebook_story_content_url", cleanUrl);
+                                if (mediaUri != null) {
+                                    story.setDataAndType(mediaUri, "image/png");
+                                    story.putExtra("interactive_asset_uri", mediaUri);
+                                    story.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                } else {
+                                    story.setType("image/*");
+                                }
+                                if (tryStartIntent(story)) return;
+
+                                Intent send = new Intent(Intent.ACTION_SEND);
+                                send.setPackage(pkg);
+                                if (mediaUri != null) {
+                                    send.setType("image/*");
+                                    send.putExtra(Intent.EXTRA_STREAM, mediaUri);
+                                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                } else {
+                                    send.setType("text/plain");
+                                }
+                                send.putExtra(Intent.EXTRA_TEXT, shareMessage);
+                                if (tryStartIntent(send)) return;
+                            }
+                            tryStartIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.facebook.com/sharer/sharer.php?u=" + Uri.encode(cleanUrl) + "&quote=" + Uri.encode(cleanText))));
+                            return;
+                        }
+
+                        if ("facebook".equals(key) || "fb-feed".equals(key)) {
+                            String pkg = firstInstalledPackage("com.facebook.katana", "com.facebook.lite");
+                            if (pkg != null) {
+                                Intent send = new Intent(Intent.ACTION_SEND);
+                                send.setPackage(pkg);
+                                if (mediaUri != null) {
+                                    send.setType("image/*");
+                                    send.putExtra(Intent.EXTRA_STREAM, mediaUri);
+                                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                    send.putExtra(Intent.EXTRA_TEXT, shareMessage);
+                                } else {
+                                    send.setType("text/plain");
+                                    send.putExtra(Intent.EXTRA_TEXT, cleanUrl);
+                                }
+                                if (tryStartIntent(send)) return;
+                            }
+                            if (tryStartIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("fb://facewebmodal/f?href=" + Uri.encode(cleanUrl))))) return;
+                            tryStartIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.facebook.com/sharer/sharer.php?u=" + Uri.encode(cleanUrl) + "&quote=" + Uri.encode(cleanText))));
+                            return;
+                        }
+
+                        if ("fb-msg".equals(key) || "messenger".equals(key)) {
+                            String pkg = firstInstalledPackage("com.facebook.orca", "com.facebook.mlite");
+                            if (pkg != null) {
+                                Intent send = new Intent(Intent.ACTION_SEND);
+                                send.setPackage(pkg);
+                                if (mediaUri != null) {
+                                    send.setType("image/*");
+                                    send.putExtra(Intent.EXTRA_STREAM, mediaUri);
+                                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                } else {
+                                    send.setType("text/plain");
+                                }
+                                send.putExtra(Intent.EXTRA_TEXT, shareMessage);
+                                if (tryStartIntent(send)) return;
+                            }
+                            if (tryStartIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("fb-messenger://share?link=" + Uri.encode(cleanUrl))))) return;
+                            tryStartIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.facebook.com/dialog/send?link=" + Uri.encode(cleanUrl) + "&app_id=291494419107518&redirect_uri=" + Uri.encode(cleanUrl))));
+                            return;
+                        }
+
+                        if ("ig-story".equals(key)) {
+                            String pkg = firstInstalledPackage("com.instagram.android");
+                            if (pkg != null) {
+                                Intent story = new Intent("com.instagram.share.ADD_TO_STORY");
+                                story.setPackage(pkg);
+                                story.putExtra("content_url", cleanUrl);
+                                if (mediaUri != null) {
+                                    story.setDataAndType(mediaUri, "image/png");
+                                    story.putExtra("interactive_asset_uri", mediaUri);
+                                    story.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                } else {
+                                    story.setType("image/*");
+                                }
+                                if (tryStartIntent(story)) return;
+
+                                if (tryStartIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("instagram://story-camera")).setPackage(pkg))) return;
+
+                                Intent send = new Intent(Intent.ACTION_SEND);
+                                send.setPackage(pkg);
+                                send.setType(mediaUri != null ? "image/*" : "text/plain");
+                                if (mediaUri != null) {
+                                    send.putExtra(Intent.EXTRA_STREAM, mediaUri);
+                                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                }
+                                send.putExtra(Intent.EXTRA_TEXT, shareMessage);
+                                if (tryStartIntent(send)) return;
+                            }
+                            tryStartIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/")));
+                            return;
+                        }
+
+                        if ("ig-feed".equals(key) || "instagram".equals(key)) {
+                            String pkg = firstInstalledPackage("com.instagram.android");
+                            if (pkg != null) {
+                                if (mediaUri != null) {
+                                    Intent feed = new Intent("com.instagram.share.ADD_TO_FEED");
+                                    feed.setPackage(pkg);
+                                    feed.setType("image/*");
+                                    feed.putExtra(Intent.EXTRA_STREAM, mediaUri);
+                                    feed.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                    if (tryStartIntent(feed)) return;
+                                }
+                                Intent send = new Intent(Intent.ACTION_SEND);
+                                send.setPackage(pkg);
+                                send.setType(mediaUri != null ? "image/*" : "text/plain");
+                                if (mediaUri != null) {
+                                    send.putExtra(Intent.EXTRA_STREAM, mediaUri);
+                                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                }
+                                send.putExtra(Intent.EXTRA_TEXT, shareMessage);
+                                if (tryStartIntent(send)) return;
+                                Intent launch = getPackageManager().getLaunchIntentForPackage(pkg);
+                                if (launch != null && tryStartIntent(launch)) return;
+                            }
+                            if (tryStartIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("instagram://app")))) return;
+                            tryStartIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/")));
+                            return;
+                        }
+
+                        if ("ig-dm".equals(key)) {
+                            String pkg = firstInstalledPackage("com.instagram.android");
+                            if (pkg != null) {
+                                Toast.makeText(MainActivity.this, "Link copied! Pick a chat on Instagram to paste.", Toast.LENGTH_SHORT).show();
+                                if (tryStartIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("instagram://direct-inbox")).setPackage(pkg))) return;
+                                Intent send = new Intent(Intent.ACTION_SEND);
+                                send.setPackage(pkg);
+                                send.setType("text/plain");
+                                send.putExtra(Intent.EXTRA_TEXT, shareMessage);
+                                if (tryStartIntent(send)) return;
+                                Intent launch = getPackageManager().getLaunchIntentForPackage(pkg);
+                                if (launch != null && tryStartIntent(launch)) return;
+                            }
+                            tryStartIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/direct/inbox/")));
+                            return;
+                        }
+
+                        if ("tiktok-msg".equals(key)) {
+                            String pkg = firstInstalledPackage("com.zhiliaoapp.musically", "com.ss.android.ugc.trill");
+                            if (pkg != null) {
+                                Toast.makeText(MainActivity.this, "Link copied! Paste in TikTok Messages.", Toast.LENGTH_SHORT).show();
+                                if (tryStartIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("snssdk1233://chat")).setPackage(pkg))) return;
+                                if (tryStartIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("snssdk1233://messages")).setPackage(pkg))) return;
+                                if (tryStartIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("tiktok://messages")).setPackage(pkg))) return;
+                                Intent send = new Intent(Intent.ACTION_SEND);
+                                send.setPackage(pkg);
+                                send.setType("text/plain");
+                                send.putExtra(Intent.EXTRA_TEXT, shareMessage);
+                                if (tryStartIntent(send)) return;
+                                Intent launch = getPackageManager().getLaunchIntentForPackage(pkg);
+                                if (launch != null && tryStartIntent(launch)) return;
+                            }
+                            tryStartIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.tiktok.com/messages")));
+                            return;
+                        }
+
+                        if ("tiktok".equals(key)) {
+                            String pkg = firstInstalledPackage("com.zhiliaoapp.musically", "com.ss.android.ugc.trill");
+                            if (pkg != null) {
+                                Intent send = new Intent(Intent.ACTION_SEND);
+                                send.setPackage(pkg);
+                                if (mediaUri != null) {
+                                    send.setType("image/*");
+                                    send.putExtra(Intent.EXTRA_STREAM, mediaUri);
+                                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                } else {
+                                    send.setType("text/plain");
+                                }
+                                send.putExtra(Intent.EXTRA_TEXT, shareMessage);
+                                if (tryStartIntent(send)) return;
+                                if (tryStartIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("snssdk1233://feed")).setPackage(pkg))) return;
+                                Intent launch = getPackageManager().getLaunchIntentForPackage(pkg);
+                                if (launch != null && tryStartIntent(launch)) return;
+                            }
+                            tryStartIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.tiktok.com/")));
+                            return;
+                        }
+
+                        if ("x".equals(key) || "twitter".equals(key)) {
+                            String pkg = firstInstalledPackage("com.twitter.android");
+                            if (pkg != null) {
+                                Intent send = new Intent(Intent.ACTION_SEND);
+                                send.setPackage(pkg);
+                                send.setType("text/plain");
+                                send.putExtra(Intent.EXTRA_TEXT, shareMessage);
+                                if (tryStartIntent(send)) return;
+                            }
+                            tryStartIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("https://twitter.com/intent/tweet?text=" + Uri.encode(cleanText) + "&url=" + Uri.encode(cleanUrl))));
+                            return;
+                        }
+
+                        if ("telegram".equals(key)) {
+                            String pkg = firstInstalledPackage("org.telegram.messenger", "org.telegram.plus", "org.thunderdog.challegram");
+                            if (pkg != null) {
+                                Intent send = new Intent(Intent.ACTION_SEND);
+                                send.setPackage(pkg);
+                                send.setType("text/plain");
+                                send.putExtra(Intent.EXTRA_TEXT, shareMessage);
+                                if (tryStartIntent(send)) return;
+                            }
+                            tryStartIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/share/url?url=" + Uri.encode(cleanUrl) + "&text=" + Uri.encode(cleanText))));
+                            return;
+                        }
+
+                        if ("snap".equals(key) || "snapchat".equals(key)) {
+                            String pkg = firstInstalledPackage("com.snapchat.android");
+                            if (pkg != null) {
+                                Intent send = new Intent(Intent.ACTION_SEND);
+                                send.setPackage(pkg);
+                                send.setType(mediaUri != null ? "image/*" : "text/plain");
+                                if (mediaUri != null) {
+                                    send.putExtra(Intent.EXTRA_STREAM, mediaUri);
+                                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                }
+                                send.putExtra(Intent.EXTRA_TEXT, shareMessage);
+                                if (tryStartIntent(send)) return;
+                            }
+                            tryStartIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.snapchat.com/scan?attachmentUrl=" + Uri.encode(cleanUrl))));
+                            return;
+                        }
+
+                        tryStartIntent(new Intent(Intent.ACTION_VIEW, Uri.parse(cleanUrl)));
+                    } catch (Exception e) {
+                        Log.e("BanterLoreBridge", "openSocialAppWithMedia error: " + e.getMessage());
                     }
-                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    startActivity(intent);
-                } catch (Exception e) {
-                    Log.e("BanterLoreBridge", "openSocialApp error: " + e.getMessage());
-                }
-            });
+                });
+            }).start();
         }
 
         @JavascriptInterface
@@ -1795,6 +2512,16 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void startNativeCameraStudio(String mode, String target) {
             runOnUiThread(() -> launchNativeCameraActivity(mode, target));
+        }
+
+        @JavascriptInterface
+        public void openNativeMediaPicker(String tab) {
+            runOnUiThread(() -> launchNativeMediaPicker(tab, false));
+        }
+
+        @JavascriptInterface
+        public void openNativeMediaPicker(String tab, boolean appendPhotos) {
+            runOnUiThread(() -> launchNativeMediaPicker(tab, appendPhotos));
         }
 
         @JavascriptInterface
@@ -2051,6 +2778,43 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void registerUploadedMediaAlias(String remoteUrl, String localCaptureUrl) {
+            if (remoteUrl == null || remoteUrl.trim().isEmpty() || localCaptureUrl == null || localCaptureUrl.trim().isEmpty()) {
+                return;
+            }
+            try {
+                int idx = localCaptureUrl.indexOf("/__native_capture__/");
+                String fname = idx >= 0
+                        ? Uri.decode(localCaptureUrl.substring(idx + "/__native_capture__/".length()))
+                        : localCaptureUrl.trim();
+                int qIdx = fname.indexOf('?');
+                if (qIdx >= 0) fname = fname.substring(0, qIdx);
+                while (fname.startsWith("/")) fname = fname.substring(1);
+                if (fname.isEmpty()) return;
+
+                File capturesDir = new File(getCacheDir(), "native_captures").getCanonicalFile();
+                File srcFile = new File(capturesDir, fname).getCanonicalFile();
+                if (!srcFile.getCanonicalPath().startsWith(capturesDir.getCanonicalPath() + File.separator) || !srcFile.isFile()) {
+                    return;
+                }
+
+                File dstFile = getUploadedMediaCacheTarget(MainActivity.this, remoteUrl.trim(), srcFile.getName());
+                if (dstFile == null) return;
+                dstFile.getParentFile().mkdirs();
+                try (FileInputStream fis = new FileInputStream(srcFile);
+                     FileOutputStream fos = new FileOutputStream(dstFile)) {
+                    byte[] buf = new byte[32768];
+                    int r;
+                    while ((r = fis.read(buf)) > 0) {
+                        fos.write(buf, 0, r);
+                    }
+                }
+            } catch (Exception e) {
+                Log.w("BanterLoreCache", "registerUploadedMediaAlias notice: " + e.getMessage());
+            }
+        }
+
+        @JavascriptInterface
         public String prepareStagedUploadFile(String fileKey) {
             return WorkUploadScheduler.prepareStagedUploadFile(MainActivity.this, fileKey);
         }
@@ -2197,6 +2961,26 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void scanContactRecommendations() {
             com.banterlore.app.recommendations.ContactRecommendationManager.INSTANCE.scanAndRecommend(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean isOnboardingCompleted(String userId) {
+            return com.banterlore.app.recommendations.ContactRecommendationManager.INSTANCE.isOnboardingCompleted(MainActivity.this, userId);
+        }
+
+        @JavascriptInterface
+        public void markOnboardingCompleted(String userId) {
+            com.banterlore.app.recommendations.ContactRecommendationManager.INSTANCE.markOnboardingCompleted(MainActivity.this, userId);
+        }
+
+        @JavascriptInterface
+        public boolean hasCompletedContactSyncForAccount(String userId) {
+            return com.banterlore.app.recommendations.ContactRecommendationManager.INSTANCE.hasCompletedForAccount(MainActivity.this, userId);
+        }
+
+        @JavascriptInterface
+        public void markContactSyncCompletedForAccount(String userId) {
+            com.banterlore.app.recommendations.ContactRecommendationManager.INSTANCE.markCompletedForAccount(MainActivity.this, userId);
         }
 
         @JavascriptInterface
@@ -2500,4 +3284,62 @@ public class MainActivity extends Activity {
             }
         }
     }
+
+    private static String normalizeUploadCacheKey(String remoteUrl) {
+        if (remoteUrl == null || remoteUrl.trim().isEmpty()) return null;
+        String clean = remoteUrl.trim();
+        int q = clean.indexOf('?');
+        if (q >= 0) clean = clean.substring(0, q);
+        int h = clean.indexOf('#');
+        if (h >= 0) clean = clean.substring(0, h);
+        int marker = clean.indexOf("/user-posts/");
+        String keyPart = marker >= 0 ? clean.substring(marker + "/user-posts/".length()) : clean;
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(keyPart.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 16 && i < digest.length; i++) {
+                sb.append(String.format(java.util.Locale.US, "%02x", digest[i]));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return String.valueOf(Math.abs(keyPart.hashCode()));
+        }
+    }
+
+    private static File getUploadedMediaCacheTarget(Context context, String remoteUrl, String sourceFileName) {
+        String key = normalizeUploadCacheKey(remoteUrl);
+        if (key == null) return null;
+        String ext = ".mp4";
+        String candidate = (sourceFileName != null && !sourceFileName.isEmpty()) ? sourceFileName : remoteUrl;
+        if (candidate != null) {
+            int q = candidate.indexOf('?');
+            if (q >= 0) candidate = candidate.substring(0, q);
+            String lower = candidate.toLowerCase(java.util.Locale.US);
+            if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) ext = ".jpg";
+            else if (lower.endsWith(".webp")) ext = ".webp";
+            else if (lower.endsWith(".png")) ext = ".png";
+            else if (lower.endsWith(".webm")) ext = ".webm";
+            else if (lower.endsWith(".mov")) ext = ".mov";
+            else if (lower.endsWith(".mp4")) ext = ".mp4";
+        }
+        File cacheDir = new File(context.getCacheDir(), "uploaded_media_cache");
+        return new File(cacheDir, key + ext);
+    }
+
+    private static File getUploadedMediaCacheFile(Context context, String remoteUrl) {
+        String key = normalizeUploadCacheKey(remoteUrl);
+        if (key == null) return null;
+        File cacheDir = new File(context.getCacheDir(), "uploaded_media_cache");
+        if (!cacheDir.isDirectory()) return null;
+        String[] exts = new String[]{".mp4", ".jpg", ".webp", ".png", ".webm", ".mov"};
+        for (String ext : exts) {
+            File f = new File(cacheDir, key + ext);
+            if (f.isFile() && f.length() > 0L) {
+                return f;
+            }
+        }
+        return null;
+    }
 }
+

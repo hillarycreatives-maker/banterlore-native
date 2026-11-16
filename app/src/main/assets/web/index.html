@@ -211,6 +211,127 @@
     <meta property="al:android:url" content="banterlore://" />
     <link rel="alternate" href="android-app://com.banterlore.app/https/banterlore.app" />
 
+    <!-- BanterLore External Shared Link -> Installed App or Google Play Deferred Deep-Link Redirector -->
+    <script>
+      (function() {
+        try {
+          var ua = navigator.userAgent || "";
+          var host = window.location.hostname || "";
+          // 1. Never run inside the native BanterLore Android WebView or for social preview bots
+          var isNativeApp =
+            host === "appassets.androidplatform.net" ||
+            !!(window.AndroidBridge && window.AndroidBridge.isAndroidApp) ||
+            /BanterLoreAndroid/i.test(ua);
+          var isCrawler = /facebookexternalhit|WhatsApp|Twitterbot|TelegramBot|Slackbot|Discordbot|LinkedInBot|Googlebot|bingbot|Pinterest/i.test(ua);
+          if (isNativeApp || isCrawler || !/Android/i.test(ua)) return;
+
+          // 2. Normalize the shared URL into its canonical in-app route + optional invite ref
+          var pathname = window.location.pathname || "/";
+          var search = window.location.search || "";
+          var sp = new URLSearchParams(search);
+          var inviteRef = sp.get("ref") || sp.get("invite") || sp.get("inviter") || "";
+          var canonicalRoute = "";
+
+          if (pathname.indexOf("/s/post/") === 0) {
+            canonicalRoute = "/post/" + pathname.slice("/s/post/".length) + search;
+          } else if (pathname.indexOf("/s/song/") === 0) {
+            canonicalRoute = "/song/" + pathname.slice("/s/song/".length) + search;
+          } else if (pathname.indexOf("/s/profile/") === 0) {
+            canonicalRoute = "/user/" + pathname.slice("/s/profile/".length) + search;
+          } else if (pathname.indexOf("/s/comic/") === 0) {
+            canonicalRoute = "/comic/" + pathname.slice("/s/comic/".length) + search;
+          } else if (pathname.indexOf("/s/live/") === 0) {
+            canonicalRoute = "/live/" + pathname.slice("/s/live/".length) + search;
+          } else if (pathname.indexOf("/s/sound/") === 0) {
+            canonicalRoute = "/sound/" + pathname.slice("/s/sound/".length) + search;
+          } else if (pathname.indexOf("/s/story/") === 0) {
+            var sid = pathname.slice("/s/story/".length);
+            canonicalRoute = "/messages?story_id=" + encodeURIComponent(sid);
+          } else if (pathname.indexOf("/s/group/") === 0) {
+            var gid = pathname.slice("/s/group/".length);
+            var code = sp.get("code") || "";
+            canonicalRoute = "/messages?group_invite=" + encodeURIComponent(gid) + (code ? "&code=" + encodeURIComponent(code) : "");
+          } else if (pathname.indexOf("/profile/") === 0) {
+            canonicalRoute = "/user/" + pathname.slice("/profile/".length) + search;
+          } else if (/^\/(post|song|user|comic|live|sound|hashtag|join)(\/|$)/i.test(pathname) || pathname.indexOf("/shop/product/") === 0) {
+            canonicalRoute = pathname + search;
+          } else if (pathname === "/" && search) {
+            if (sp.get("post")) canonicalRoute = "/post/" + sp.get("post");
+            else if (sp.get("song")) canonicalRoute = "/song/" + sp.get("song");
+            else if (sp.get("user") || sp.get("profile")) canonicalRoute = "/user/" + (sp.get("user") || sp.get("profile"));
+            else if (sp.get("live")) canonicalRoute = "/live/" + sp.get("live");
+            else if (sp.get("sound")) canonicalRoute = "/sound/" + sp.get("sound");
+            else if (sp.get("group_invite") || sp.get("group")) {
+              var g = sp.get("group_invite") || sp.get("group");
+              var c = sp.get("code") || "";
+              canonicalRoute = "/messages?group_invite=" + encodeURIComponent(g) + (c ? "&code=" + encodeURIComponent(c) : "");
+            } else if (inviteRef) {
+              canonicalRoute = "/join?ref=" + encodeURIComponent(inviteRef);
+            }
+          }
+
+          if (!canonicalRoute) return;
+
+          // Avoid duplicate auto-redirect loops in the same tab session
+          var dedupKey = "bl_andro_autodl_" + canonicalRoute;
+          try {
+            if (sessionStorage.getItem(dedupKey) === "1") return;
+            sessionStorage.setItem(dedupKey, "1");
+            localStorage.setItem("banterlore_deferred_deeplink", "https://banterlore.app" + canonicalRoute);
+            if (inviteRef) localStorage.setItem("banterlore_pending_invite_ref", inviteRef);
+          } catch (e) {}
+
+          var pkg = "com.banterlore.app";
+          var referrerString = "route=" + encodeURIComponent(canonicalRoute) + (inviteRef ? "&ref=" + encodeURIComponent(inviteRef) : "");
+          var playStoreUrl = "https://play.google.com/store/apps/details?id=" + pkg + "&referrer=" + encodeURIComponent(referrerString);
+          var marketIntentUrl =
+            "intent://details?id=" + pkg + "&referrer=" + encodeURIComponent(referrerString) +
+            "#Intent;scheme=market;package=com.android.vending;S.browser_fallback_url=" + encodeURIComponent(playStoreUrl) + ";end";
+          var appIntentUrl =
+            "intent://open?route=" + encodeURIComponent(canonicalRoute) +
+            (inviteRef ? "&ref=" + encodeURIComponent(inviteRef) : "") +
+            "#Intent;scheme=banterlore;package=" + pkg +
+            ";S.browser_fallback_url=" + encodeURIComponent(playStoreUrl) + ";end";
+
+          var appOpened = false;
+          var markAppOpened = function() {
+            if (document.hidden) appOpened = true;
+          };
+          document.addEventListener("visibilitychange", markAppOpened);
+          window.addEventListener("pagehide", function() { appOpened = true; });
+          window.addEventListener("blur", function() { appOpened = true; });
+
+          // Expose helper so UI buttons or ShareRedirect can also invoke it
+          window.__banterLoreOpenAppOrPlayStore = function(customRoute) {
+            var rt = customRoute || canonicalRoute || "/";
+            var refStr = "route=" + encodeURIComponent(rt) + (inviteRef ? "&ref=" + encodeURIComponent(inviteRef) : "");
+            var psUrl = "https://play.google.com/store/apps/details?id=" + pkg + "&referrer=" + encodeURIComponent(refStr);
+            var intUrl =
+              "intent://open?route=" + encodeURIComponent(rt) +
+              (inviteRef ? "&ref=" + encodeURIComponent(inviteRef) : "") +
+              "#Intent;scheme=banterlore;package=" + pkg +
+              ";S.browser_fallback_url=" + encodeURIComponent(psUrl) + ";end";
+            window.location.href = intUrl;
+          };
+
+          // Step A: Attempt to open the installed BanterLore app via Android intent://
+          // Standard Android browsers (Chrome, Samsung, Brave) automatically follow S.browser_fallback_url to Play Store if not installed.
+          window.location.href = appIntentUrl;
+
+          // Step B: Fallback for strict social in-app browsers (Instagram, TikTok, Facebook) that ignore S.browser_fallback_url
+          setTimeout(function() {
+            if (!appOpened && !document.hidden) {
+              try {
+                window.location.href = marketIntentUrl;
+              } catch (e) {
+                window.location.href = playStoreUrl;
+              }
+            }
+          }, 1250);
+        } catch (err) {}
+      })();
+    </script>
+
     <!-- OneSignal Push SDK -->
     <script>
       (function() {
@@ -339,6 +460,7 @@
   <link rel="modulepreload" href="/assets/vendor-framer-DK7bNqiV.js">
   <link rel="modulepreload" href="/assets/vendor-supabase-f4bNl52y.js">
   <link rel="modulepreload" href="/assets/vendor-firebase-CGblQaaN.js">
+  <link rel="modulepreload" href="/assets/UploadDashboard-CxqQSQMa.js">
   <link rel="stylesheet" href="/assets/index-C3n_mMuA.css">
 </head>
 

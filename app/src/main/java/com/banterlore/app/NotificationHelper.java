@@ -39,7 +39,8 @@ public class NotificationHelper {
     public static final String CHANNEL_SOCIAL = "banterlore_social_channel";
     public static final String CHANNEL_FRIENDS = "banterlore_friends";
     public static final String CHANNEL_COLLABORATIONS = "banterlore_collaborations";
-    public static final String CHANNEL_RECOMMENDATIONS = "banterlore_recommendations";
+    public static final String CHANNEL_RECOMMENDATIONS = "banterlore_recommendations_high_v2";
+    private static final String CHANNEL_RECOMMENDATIONS_LEGACY = "banterlore_recommendations";
     public static final String CHANNEL_CENTER = "banterlore_center_channel";
     public static final String CHANNEL_INSPIRATION = "banterlore_inspiration_channel";
 
@@ -118,14 +119,18 @@ public class NotificationHelper {
             socialChannel.setShowBadge(true);
             manager.createNotificationChannel(socialChannel);
 
-            // 5. Recommendations & Contacts (Suggestions, profiles you may know from contacts)
+            // 5. Recommendations & Contacts (High priority heads-up banner for contact discovery)
+            try {
+                manager.deleteNotificationChannel(CHANNEL_RECOMMENDATIONS_LEGACY);
+            } catch (Exception ignored) {}
             NotificationChannel recommendationsChannel = new NotificationChannel(
                     CHANNEL_RECOMMENDATIONS,
                     "Recommendations & Contacts",
-                    NotificationManager.IMPORTANCE_DEFAULT
+                    NotificationManager.IMPORTANCE_HIGH
             );
             recommendationsChannel.setDescription("Recommended posts, trending creators, and profiles you may know from contacts");
             recommendationsChannel.enableVibration(true);
+            recommendationsChannel.setVibrationPattern(new long[]{0, 220, 120, 220});
             recommendationsChannel.enableLights(true);
             recommendationsChannel.setLightColor(BRAND_COLOR_PRIMARY);
             recommendationsChannel.setShowBadge(true);
@@ -349,19 +354,21 @@ public class NotificationHelper {
         final String subText = determineSubText(channelId, type);
         final String category = determineCategory(channelId);
 
+        final String finalType = TextUtils.isEmpty(type) ? "activity" : type.trim();
+
         if (!TextUtils.isEmpty(imageUrl)) {
             // Asynchronously fetch image for rich visual largeIcon
             IMAGE_LOADER_EXECUTOR.execute(() -> {
                 Bitmap loadedBitmap = fetchBitmap(imageUrl);
                 MAIN_HANDLER.post(() -> dispatchNotification(
                         context, finalTitle, finalMessage, notificationId, finalRoute,
-                        channelId, subText, category, loadedBitmap
+                        channelId, finalType, subText, category, imageUrl, loadedBitmap
                 ));
             });
         } else {
             dispatchNotification(
                     context, finalTitle, finalMessage, notificationId, finalRoute,
-                    channelId, subText, category, null
+                    channelId, finalType, subText, category, null, null
             );
         }
     }
@@ -374,8 +381,10 @@ public class NotificationHelper {
             int notificationId,
             String route,
             String channelId,
+            String rawType,
             String subText,
             String category,
+            String rawImageUrl,
             Bitmap optionalBitmap
     ) {
         Intent intent = new Intent(context, MainActivity.class);
@@ -392,6 +401,11 @@ public class NotificationHelper {
         );
 
         Bitmap largeIcon = optionalBitmap != null ? optionalBitmap : getBrandedLargeIcon(context);
+        boolean isHighPriority = CHANNEL_MESSAGES.equals(channelId)
+                || CHANNEL_SOCIAL.equals(channelId)
+                || CHANNEL_RECOMMENDATIONS.equals(channelId)
+                || CHANNEL_FRIENDS.equals(channelId)
+                || CHANNEL_COLLABORATIONS.equals(channelId);
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(R.mipmap.ic_launcher)
@@ -408,8 +422,9 @@ public class NotificationHelper {
                 .setContentIntent(pendingIntent)
                 .setAutoCancel(true)
                 .setCategory(category)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setGroup("com.banterlore.app." + channelId)
-                .setPriority(CHANNEL_MESSAGES.equals(channelId) || CHANNEL_SOCIAL.equals(channelId)
+                .setPriority(isHighPriority
                         ? NotificationCompat.PRIORITY_HIGH
                         : NotificationCompat.PRIORITY_DEFAULT)
                 .setDefaults(NotificationCompat.DEFAULT_ALL);
@@ -423,7 +438,7 @@ public class NotificationHelper {
         }
 
         // Automatically store in Notification Center history so users can revisit anytime
-        saveNotificationRecord(context, "push_" + notificationId, title, message, route, channelId, channelId, null);
+        saveNotificationRecord(context, "push_" + notificationId, title, message, route, rawType, channelId, rawImageUrl);
     }
 
     private static String determineChannel(String type, String title, String route) {

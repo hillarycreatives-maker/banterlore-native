@@ -92,8 +92,11 @@ function getAppGlyph(key) {
     case "fb-feed": return "f";
     case "fb-story": return "fS";
     case "fb-msg": return "M";
-    case "ig-dm": return "IG";
+    case "ig-feed": return "IG";
+    case "ig-dm": return "DM";
     case "ig-story": return "iS";
+    case "tiktok": return "TT";
+    case "tiktok-msg": return "TM";
     case "x": return "X";
     case "snap": return "S";
     case "telegram": return "T";
@@ -344,7 +347,8 @@ export function BanterShareSheet(props) {
     displayName,
     onSilenceAll,
     onRequireAuth,
-    isHiddenUser
+    isHiddenUser,
+    allowGuestExternal = false
   } = props;
 
   const [friendsList, setFriendsList] = React.useState([]);
@@ -425,17 +429,19 @@ export function BanterShareSheet(props) {
     return () => window.clearInterval(id);
   }, [open, cooldownUntil, user && user.id]);
 
-  // Auth-gate: close immediately and trigger login flow if opened while logged out
+  const canShowSheet = isAuthenticated || !!allowGuestExternal;
+
+  // Auth-gate: close immediately and trigger login flow if opened while logged out (unless guest external share enabled)
   React.useEffect(() => {
-    if (open && !isAuthenticated) {
+    if (open && !canShowSheet) {
       onClose && onClose();
       onRequireAuth && onRequireAuth();
     }
-  }, [open, isAuthenticated, onClose, onRequireAuth]);
+  }, [open, canShowSheet, onClose, onRequireAuth]);
 
   // Stop all playing video/audio when opening and prevent background playback while open
   React.useEffect(() => {
-    if (!open || !isAuthenticated) return;
+    if (!open || !canShowSheet) return;
     stopAllPlayingMedia(onSilenceAll);
     const t1 = window.setTimeout(() => stopAllPlayingMedia(onSilenceAll), 60);
     const t2 = window.setTimeout(() => stopAllPlayingMedia(onSilenceAll), 220);
@@ -453,11 +459,11 @@ export function BanterShareSheet(props) {
       window.clearTimeout(t2);
       document.removeEventListener("play", onAnyMediaPlay, true);
     };
-  }, [open, isAuthenticated, onSilenceAll]);
+  }, [open, canShowSheet, onSilenceAll]);
 
   // Dedicated full-page mode: hide top and bottom navbars & lock underlying scroll while Share page is open
   React.useEffect(() => {
-    if (!open || !isAuthenticated || typeof document === "undefined") return;
+    if (!open || !canShowSheet || typeof document === "undefined") return;
     const styleId = "banterlore-share-page-style";
     if (!document.getElementById(styleId)) {
       const styleEl = document.createElement("style");
@@ -473,11 +479,11 @@ export function BanterShareSheet(props) {
       document.body.classList.remove("banterlore-share-page-open");
       document.body.style.overflow = prevOverflow;
     };
-  }, [open, isAuthenticated]);
+  }, [open, canShowSheet]);
 
   // Android hardware back & Escape key close handler
   React.useEffect(() => {
-    if (!open || !isAuthenticated) return;
+    if (!open || !canShowSheet) return;
     const onHierBack = (ev) => {
       ev.preventDefault();
       onClose && onClose();
@@ -491,11 +497,13 @@ export function BanterShareSheet(props) {
     };
     window.addEventListener("banterlore-hierarchical-back", onHierBack);
     window.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("banterlore-hierarchical-back", onHierBack);
       window.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [open, isAuthenticated, onClose]);
+  }, [open, canShowSheet, onClose]);
 
   // Load Real Friends, Past Friends, Directory Users & Online Presence (authenticated only)
   React.useEffect(() => {
@@ -927,7 +935,7 @@ export function BanterShareSheet(props) {
     return dedupUsers(combined);
   }, [directoryList, remoteSearchList, filteredFriends, matchesSearch, qBare]);
 
-  if (!open || !isAuthenticated) return null;
+  if (!open || !canShowSheet) return null;
 
   const formatCountdown = (sec) => {
     const m = Math.floor(sec / 60);
@@ -1102,8 +1110,8 @@ export function BanterShareSheet(props) {
           className: "flex items-start gap-3.5 overflow-x-auto px-4 scrollbar-none",
           style: { WebkitOverflowScrolling: "touch" }
         },
-        // 1. Download button moved here from the 3 dots menu
-        h(
+        // 1. Download button (hidden for text-only / profile shares)
+        (canDownload || downloadsLocked || contentType !== "profile") && h(
           "button",
           {
             type: "button",
@@ -1141,7 +1149,7 @@ export function BanterShareSheet(props) {
           {
             type: "button",
             onClick: () => {
-              if (!isAuthenticated) {
+              if (!isAuthenticated && !allowGuestExternal) {
                 onClose && onClose();
                 onRequireAuth && onRequireAuth();
                 return;
@@ -1173,7 +1181,7 @@ export function BanterShareSheet(props) {
               key: app.key,
               type: "button",
               onClick: () => {
-                if (!isAuthenticated) {
+                if (!isAuthenticated && !allowGuestExternal) {
                   onClose && onClose();
                   onRequireAuth && onRequireAuth();
                   return;
@@ -1207,7 +1215,7 @@ export function BanterShareSheet(props) {
           {
             type: "button",
             onClick: () => {
-              if (!isAuthenticated) {
+              if (!isAuthenticated && !allowGuestExternal) {
                 onClose && onClose();
                 onRequireAuth && onRequireAuth();
                 return;

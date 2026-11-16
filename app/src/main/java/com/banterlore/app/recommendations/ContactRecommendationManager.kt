@@ -8,50 +8,93 @@ import com.banterlore.app.utils.ContactsHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
 object ContactRecommendationManager {
     private const val TAG = "ContactRecommendation"
     private const val PREFS = "banterlore_contact_recommendations"
-    private const val NOTIFIED_KEY = "notified_user_ids"
+    private const val RUNTIME_PREFS = "banterlore_native_runtime"
+    private const val NOTIFIED_KEY_PREFIX = "notified_user_ids_"
+    private const val SYNCED_ACCOUNT_PREFIX = "synced_account_"
+
+    fun hasCompletedForAccount(context: Context, userId: String?): Boolean {
+        if (userId.isNullOrBlank()) return false
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return prefs.getBoolean("$SYNCED_ACCOUNT_PREFIX$userId", false)
+    }
+
+    fun markCompletedForAccount(context: Context, userId: String?) {
+        if (userId.isNullOrBlank()) return
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean("$SYNCED_ACCOUNT_PREFIX$userId", true).apply()
+    }
+
+    fun isOnboardingCompleted(context: Context, userId: String?): Boolean {
+        if (userId.isNullOrBlank()) return false
+        val prefs = context.applicationContext.getSharedPreferences(RUNTIME_PREFS, Context.MODE_PRIVATE)
+        return prefs.getBoolean("onboarding_completed_$userId", false)
+    }
+
+    fun markOnboardingCompleted(context: Context, userId: String?) {
+        if (userId.isNullOrBlank()) return
+        val prefs = context.applicationContext.getSharedPreferences(RUNTIME_PREFS, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean("onboarding_completed_$userId", true).apply()
+    }
 
     fun scanAndRecommend(context: Context) {
         val appContext = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                // 1. Fetch address book contacts
+                SupabaseClient.init(appContext)
+                val userToken = SupabaseClient.currentUserToken
+                val myId = SupabaseClient.currentUserId
+                if (userToken.isNullOrBlank() || myId.isNullOrBlank()) {
+                    Log.d(TAG, "Skipping contact recommendation scan: user not authenticated")
+                    return@launch
+                }
+
+                // Only run after onboarding has finished, and strictly once per account
+                if (!isOnboardingCompleted(appContext, myId)) {
+                    Log.d(TAG, "Skipping contact recommendation scan: onboarding not completed for $myId")
+                    return@launch
+                }
+                if (hasCompletedForAccount(appContext, myId)) {
+                    Log.d(TAG, "Skipping contact recommendation scan: already synced once for account $myId")
+                    return@launch
+                }
+
                 val contacts = ContactsHelper.getAddressBookContacts(appContext)
                 if (contacts.isEmpty()) {
                     Log.d(TAG, "No device contacts available or permission not yet granted")
                     return@launch
                 }
 
-                // Map clean phone suffix (last 8-9 digits) -> contact name
+                // Map clean phone suffix (last 9 and last 8 digits) -> contact name
                 val phoneToName = mutableMapOf<String, String>()
+                val suffixSet = linkedSetOf<String>()
                 for (contact in contacts) {
                     val digits = contact.phoneNumber.replace("[^0-9]".toRegex(), "")
                     if (digits.length >= 7) {
-                        val suffix = digits.takeLast(8)
-                        phoneToName[suffix] = contact.name
+                        val s9 = if (digits.length >= 9) digits.takeLast(9) else digits
+                        val s8 = if (digits.length >= 8) digits.takeLast(8) else digits
+                        phoneToName[s9] = contact.name
+                        phoneToName[s8] = contact.name
+                        suffixSet.add(s9)
+                        if (s8 != s9) suffixSet.add(s8)
                     }
                 }
 
-                if (phoneToName.isEmpty()) return@launch
+                if (suffixSet.isEmpty()) return@launch
 
-                val userToken = SupabaseClient.currentUserToken
-                if (userToken.isNullOrBlank()) {
-                    Log.d(TAG, "Skipping contact recommendation scan: user not authenticated")
-                    return@launch
-                }
-
-                // 2. Match phone suffixes server-side via match_phone_contacts RPC (never exposes raw phone_number column)
                 val suffixesJson = JSONArray()
-                phoneToName.keys.take(500).forEach { suffixesJson.put(it) }
+                suffixSet.take(500).forEach { suffixesJson.put(it) }
                 val rpcPayload = JSONObject().put("p_suffixes", suffixesJson).toString()
-                val mediaType = okhttp3.MediaType.Companion.run { "application/json; charset=utf-8".toMediaType() }
-                val reqBody = okhttp3.RequestBody.Companion.run { rpcPayload.toRequestBody(mediaType) }
+                val mediaType = "application/json; charset=utf-8".toMediaType()
+                val reqBody = rpcPayload.toRequestBody(mediaType)
 
                 val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/rpc/match_phone_contacts"
                 val request = Request.Builder()
@@ -66,55 +109,60 @@ object ContactRecommendationManager {
                     .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
                     .build()
 
-                val response = client.newCall(request).execute()
-                if (!response.isSuccessful) {
-                    Log.w(TAG, "Failed to match phone contacts via RPC: ${response.code}")
-                    return@launch
+                val profilesArray = client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        Log.w(TAG, "Failed to match phone contacts via RPC: ${response.code}")
+                        return@launch
+                    }
+                    val bodyString = response.body?.string() ?: return@launch
+                    JSONArray(bodyString)
                 }
 
-                val bodyString = response.body?.string() ?: return@launch
-                val profilesArray = JSONArray(bodyString)
-
                 val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                val notifiedSet = prefs.getStringSet(NOTIFIED_KEY, mutableSetOf())?.toMutableSet() ?: mutableSetOf()
-                val myId = SupabaseClient.currentUserId ?: ""
+                val notifiedKey = "$NOTIFIED_KEY_PREFIX$myId"
+                val notifiedSet = prefs.getStringSet(notifiedKey, mutableSetOf())?.toMutableSet() ?: mutableSetOf()
 
                 var matchCount = 0
                 for (i in 0 until profilesArray.length()) {
                     val profile = profilesArray.getJSONObject(i)
-                    val userId = profile.optString("user_id", "")
-                    if (userId.isEmpty() || userId == myId || notifiedSet.contains(userId)) continue
+                    val matchedUserId = profile.optString("user_id", "")
+                    if (matchedUserId.isEmpty() || matchedUserId == myId || notifiedSet.contains(matchedUserId)) continue
 
                     val suffix = profile.optString("matched_suffix", "")
-                    val contactName = phoneToName[suffix]
-                    if (contactName != null) {
-                        val displayName = profile.optString("display_name", contactName)
-                        val avatarUrl = profile.optString("avatar_url", "")
+                    val contactName = phoneToName[suffix] ?: phoneToName[suffix.takeLast(8)] ?: profile.optString("display_name", "A contact")
+                    val displayName = profile.optString("display_name", contactName)
+                    val avatarUrl = profile.optString("avatar_url", "")
 
-                        // Send push notification & store in notification center
-                        val title = "Profile you may know from your contacts"
-                        val message = "$contactName ($displayName) is on BanterLore. Tap to view profile."
-                        val route = "/user/$userId"
-                        val notifId = Math.abs((userId + System.currentTimeMillis()).hashCode())
-
-                        NotificationHelper.showNotification(
-                            appContext,
-                            title,
-                            message,
-                            notifId,
-                            route,
-                            "contact_recommendation",
-                            avatarUrl
-                        )
-
-                        notifiedSet.add(userId)
-                        matchCount++
-                        if (matchCount >= 5) break // Do not overwhelm at once
+                    val label = if (displayName.isNotBlank() && !displayName.equals(contactName, ignoreCase = true)) {
+                        "$contactName ($displayName)"
+                    } else {
+                        contactName
                     }
+                    val title = "$contactName is on BanterLore"
+                    val message = "$label is on BanterLore! Tap here to view them."
+                    val route = "/user/$matchedUserId"
+                    val notifId = kotlin.math.abs(("contact_$matchedUserId").hashCode())
+
+                    NotificationHelper.showNotification(
+                        appContext,
+                        title,
+                        message,
+                        notifId,
+                        route,
+                        "contact_recommendation",
+                        avatarUrl
+                    )
+
+                    notifiedSet.add(matchedUserId)
+                    matchCount++
+                    if (matchCount >= 5) break
                 }
 
-                prefs.edit().putStringSet(NOTIFIED_KEY, notifiedSet).apply()
-                Log.d(TAG, "Contact recommendation scan completed. Matched and notified: $matchCount")
+                prefs.edit()
+                    .putStringSet(notifiedKey, notifiedSet)
+                    .putBoolean("$SYNCED_ACCOUNT_PREFIX$myId", true)
+                    .apply()
+                Log.d(TAG, "Contact recommendation scan completed for $myId. Matched and notified: $matchCount")
 
             } catch (e: Exception) {
                 Log.e(TAG, "Error in contact recommendation scan", e)

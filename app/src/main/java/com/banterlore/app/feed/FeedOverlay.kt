@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
@@ -16,8 +17,12 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -35,12 +40,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,6 +55,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.random.Random
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FeedOverlay(
     post: FeedPost,
@@ -55,6 +63,7 @@ fun FeedOverlay(
     onOpenProfile: (String) -> Unit,
     repository: SupabaseFeedRepository,
     onSelectRecentPost: (CreatorRecentPost) -> Unit,
+    fromProfile: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -494,62 +503,301 @@ fun FeedOverlay(
                     )
                 }
 
-                DropdownMenu(
-                    expanded = isMoreMenuOpen,
-                    onDismissRequest = { isMoreMenuOpen = false },
+            }
+        }
+    }
+
+    if (isMoreMenuOpen) {
+        BackHandler(enabled = true) {
+            isMoreMenuOpen = false
+        }
+        val shareUrl = "https://banterlore.app/post/${post.id}"
+        val shareCaption = post.caption.ifBlank { "Watch this on BanterLore" }
+        val isCreator = repository.isCurrentUser(post.userId)
+        val showCreatorControlsHorizontally = fromProfile && isCreator
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+        ModalBottomSheet(
+            onDismissRequest = { isMoreMenuOpen = false },
+            sheetState = sheetState,
+            containerColor = Color(0xFF14141B),
+            contentColor = Color.White,
+            dragHandle = {
+                Box(
                     modifier = Modifier
-                        .background(Color(0xFF22222E))
-                        .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(12.dp))
+                        .fillMaxWidth()
+                        .padding(top = 10.dp, start = 16.dp, end = 8.dp, bottom = 4.dp)
                 ) {
-                    DropdownMenuItem(
-                        text = { Text("Copy Link", color = Color.White) },
-                        leadingIcon = { Icon(Icons.Default.ContentCopy, null, tint = Color.White) },
-                        onClick = {
-                            clipboardManager.setText(AnnotatedString("https://banterlore.app/post/${post.id}"))
-                            Toast.makeText(context, "Link copied to clipboard", Toast.LENGTH_SHORT).show()
-                            isMoreMenuOpen = false
-                        }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .width(42.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color.White.copy(alpha = 0.25f))
                     )
-                    DropdownMenuItem(
-                        text = { Text("Share to WhatsApp", color = Color.White) },
-                        leadingIcon = { Icon(Icons.Default.Share, null, tint = Color(0xFF25D366)) },
-                        onClick = {
-                            val intent = Intent(Intent.ACTION_VIEW).apply {
-                                data = Uri.parse("https://api.whatsapp.com/send?text=${Uri.encode("Check this on BanterLore: https://banterlore.app/post/${post.id}")}")
-                            }
-                            try {
-                                context.startActivity(intent)
-                            } catch (e: Exception) {
-                                Toast.makeText(context, "WhatsApp not installed", Toast.LENGTH_SHORT).show()
-                            }
-                            isMoreMenuOpen = false
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Report", color = Color(0xFFFF5252)) },
-                        leadingIcon = { Icon(Icons.Default.Flag, null, tint = Color(0xFFFF5252)) },
-                        onClick = {
-                            Toast.makeText(context, "Post reported for review.", Toast.LENGTH_SHORT).show()
-                            isMoreMenuOpen = false
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Block Creator", color = Color(0xFFFF5252)) },
-                        leadingIcon = { Icon(Icons.Default.Block, null, tint = Color(0xFFFF5252)) },
-                        onClick = {
-                            Toast.makeText(context, "Creator blocked.", Toast.LENGTH_SHORT).show()
-                            isMoreMenuOpen = false
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Not Interested", color = Color.White.copy(alpha = 0.7f)) },
-                        leadingIcon = { Icon(Icons.Default.VisibilityOff, null, tint = Color.White.copy(alpha = 0.7f)) },
-                        onClick = {
-                            Toast.makeText(context, "We will show fewer posts like this.", Toast.LENGTH_SHORT).show()
-                            isMoreMenuOpen = false
-                        }
-                    )
+                    IconButton(
+                        onClick = { isMoreMenuOpen = false },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .size(48.dp)
+                            .testTag("more_menu_close_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close options menu",
+                            tint = Color.White
+                        )
+                    }
                 }
+            }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    text = "Share to Apps",
+                    color = Color.White.copy(alpha = 0.72f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+
+                val destinations = listOf(
+                    Triple("whatsapp", "WhatsApp", Color(0xFF25D366)),
+                    Triple("wa-status", "WA Status", Color(0xFF128C7E)),
+                    Triple("fb-feed", "FB Post", Color(0xFF1877F2)),
+                    Triple("fb-story", "FB Story", Color(0xFF4267B2)),
+                    Triple("fb-msg", "Messenger", Color(0xFF0084FF)),
+                    Triple("ig-feed", "IG Post", Color(0xFFE1306C)),
+                    Triple("ig-story", "IG Story", Color(0xFFC13584)),
+                    Triple("ig-dm", "IG DM", Color(0xFF833AB4)),
+                    Triple("tiktok", "TikTok", Color(0xFF111111)),
+                    Triple("tiktok-msg", "TikTok DM", Color(0xFFFE2C55)),
+                    Triple("x", "X", Color(0xFF222222)),
+                    Triple("telegram", "Telegram", Color(0xFF26A5E4)),
+                    Triple("snap", "Snapchat", Color(0xFFD4C900)),
+                    Triple("copy", "Copy Link", Color(0xFF333344))
+                )
+
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(destinations) { (key, label, accent) ->
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .widthIn(min = 56.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    if (key == "copy") {
+                                        clipboardManager.setText(AnnotatedString(shareUrl))
+                                        Toast.makeText(context, "Link copied to clipboard", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        openNativeSocialDestination(context, key, shareCaption, shareUrl)
+                                    }
+                                    isMoreMenuOpen = false
+                                }
+                                .padding(vertical = 6.dp, horizontal = 4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(accent)
+                                    .border(1.dp, Color.White.copy(alpha = 0.2f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = when (key) {
+                                        "whatsapp" -> "WA"
+                                        "wa-status" -> "ST"
+                                        "fb-feed" -> "f"
+                                        "fb-story" -> "fS"
+                                        "fb-msg" -> "M"
+                                        "ig-feed" -> "IG"
+                                        "ig-story" -> "iS"
+                                        "ig-dm" -> "DM"
+                                        "tiktok" -> "TT"
+                                        "tiktok-msg" -> "TM"
+                                        "x" -> "X"
+                                        "telegram" -> "TG"
+                                        "snap" -> "SC"
+                                        else -> "🔗"
+                                    },
+                                    color = if (key == "snap") Color.Black else Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = label,
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+
+                if (showCreatorControlsHorizontally) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Creator Controls",
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            OverlaySheetActionTile(
+                                icon = Icons.Default.Lock,
+                                label = "Lock Downloads",
+                                tint = Color.White,
+                                onClick = {
+                                    coroutineScope.launch {
+                                        val ok = repository.toggleDownloadsLocked(post.id, true)
+                                        Toast.makeText(context, if (ok) "Downloads locked" else "Could not update", Toast.LENGTH_SHORT).show()
+                                    }
+                                    isMoreMenuOpen = false
+                                }
+                            )
+                            OverlaySheetActionTile(
+                                icon = Icons.Default.CommentsDisabled,
+                                label = "Toggle Comments",
+                                tint = Color.White,
+                                onClick = {
+                                    coroutineScope.launch {
+                                        val ok = repository.toggleCommentsDisabled(post.id, true)
+                                        Toast.makeText(context, if (ok) "Comments updated" else "Could not update", Toast.LENGTH_SHORT).show()
+                                    }
+                                    isMoreMenuOpen = false
+                                }
+                            )
+                            OverlaySheetActionTile(
+                                icon = Icons.Default.Delete,
+                                label = "Delete Post",
+                                tint = Color(0xFFFF5252),
+                                onClick = {
+                                    coroutineScope.launch {
+                                        val ok = repository.deletePost(post.id)
+                                        Toast.makeText(context, if (ok) "Post deleted" else "Could not delete post", Toast.LENGTH_SHORT).show()
+                                    }
+                                    isMoreMenuOpen = false
+                                }
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Media Controls",
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            OverlaySheetActionTile(
+                                icon = Icons.Default.BookmarkBorder,
+                                label = "Save Favorite",
+                                tint = Color.White,
+                                onClick = {
+                                    coroutineScope.launch {
+                                        val ok = repository.toggleFavorite(post.id, true)
+                                        Toast.makeText(context, if (ok) "Added to Favorites" else "Could not save favorite", Toast.LENGTH_SHORT).show()
+                                    }
+                                    isMoreMenuOpen = false
+                                }
+                            )
+                            OverlaySheetActionTile(
+                                icon = Icons.Default.ContentCopy,
+                                label = "Copy Link",
+                                tint = Color.White,
+                                onClick = {
+                                    clipboardManager.setText(AnnotatedString(shareUrl))
+                                    Toast.makeText(context, "Link copied to clipboard", Toast.LENGTH_SHORT).show()
+                                    isMoreMenuOpen = false
+                                }
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Media Controls",
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OverlaySheetActionTile(
+                            icon = Icons.Default.BookmarkBorder,
+                            label = "Save to Favorites",
+                            tint = Color.White,
+                            onClick = {
+                                coroutineScope.launch {
+                                    val ok = repository.toggleFavorite(post.id, true)
+                                    Toast.makeText(context, if (ok) "Added to Favorites" else "Could not save favorite", Toast.LENGTH_SHORT).show()
+                                }
+                                isMoreMenuOpen = false
+                            }
+                        )
+                        OverlaySheetActionTile(
+                            icon = Icons.Default.VisibilityOff,
+                            label = "Not Interested",
+                            tint = Color.White.copy(alpha = 0.85f),
+                            onClick = {
+                                coroutineScope.launch {
+                                    repository.setContentInterest(post.id, "not_interested")
+                                    Toast.makeText(context, "We will show fewer posts like this.", Toast.LENGTH_SHORT).show()
+                                }
+                                isMoreMenuOpen = false
+                            }
+                        )
+                        OverlaySheetActionTile(
+                            icon = Icons.Default.Flag,
+                            label = "Report Post",
+                            tint = Color(0xFFFF5252),
+                            onClick = {
+                                coroutineScope.launch {
+                                    val ok = repository.reportPost(post.id)
+                                    Toast.makeText(context, if (ok) "Post reported for review." else "Report submitted.", Toast.LENGTH_SHORT).show()
+                                }
+                                isMoreMenuOpen = false
+                            }
+                        )
+                        if (!isCreator) {
+                            OverlaySheetActionTile(
+                                icon = Icons.Default.Block,
+                                label = "Block Creator",
+                                tint = Color(0xFFFF5252),
+                                onClick = {
+                                    coroutineScope.launch {
+                                        val ok = repository.blockUser(post.userId)
+                                        Toast.makeText(context, if (ok) "Creator blocked." else "Could not block creator.", Toast.LENGTH_SHORT).show()
+                                    }
+                                    isMoreMenuOpen = false
+                                }
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
             }
         }
     }
@@ -569,10 +817,126 @@ fun FeedOverlay(
     VirtualGiftShopDialog(
         isOpen = isGiftShopOpen,
         onDismiss = { isGiftShopOpen = false },
-        onSendGift = { gift ->
+        onSendGift = { _ ->
             onPostUpdated(post.copy(giftsCount = post.giftsCount + 1))
         }
     )
+}
+
+@Composable
+private fun OverlaySheetActionTile(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF20202A))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+private fun openNativeSocialDestination(context: Context, key: String, caption: String, url: String) {
+    val message = if (caption.isNotBlank()) "$caption\n$url" else url
+    val pm = context.packageManager
+    fun firstInstalled(vararg pkgs: String): String? = pkgs.firstOrNull { pkg ->
+        try { pm.getPackageInfo(pkg, 0); true } catch (_: Exception) { false }
+    }
+    fun tryIntent(intent: Intent): Boolean = try {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (intent.resolveActivity(pm) != null) {
+            context.startActivity(intent)
+            true
+        } else false
+    } catch (_: Exception) { false }
+
+    when (key) {
+        "whatsapp", "wa-status" -> {
+            val pkg = firstInstalled("com.whatsapp", "com.whatsapp.w4b")
+            if (pkg != null && tryIntent(Intent(Intent.ACTION_SEND).apply {
+                    setPackage(pkg); type = "text/plain"; putExtra(Intent.EXTRA_TEXT, message)
+                })) return
+            tryIntent(Intent(Intent.ACTION_VIEW, Uri.parse("https://api.whatsapp.com/send?text=${Uri.encode(message)}")))
+        }
+        "fb-story", "fb-feed" -> {
+            val pkg = firstInstalled("com.facebook.katana", "com.facebook.lite")
+            if (pkg != null) {
+                if (key == "fb-story" && tryIntent(Intent("com.facebook.stories.ADD_TO_STORY").apply {
+                        setPackage(pkg); putExtra("com_facebook_story_content_url", url); type = "image/*"
+                    })) return
+                if (tryIntent(Intent(Intent.ACTION_SEND).apply {
+                        setPackage(pkg); type = "text/plain"; putExtra(Intent.EXTRA_TEXT, url)
+                    })) return
+            }
+            tryIntent(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.facebook.com/sharer/sharer.php?u=${Uri.encode(url)}")))
+        }
+        "fb-msg" -> {
+            val pkg = firstInstalled("com.facebook.orca", "com.facebook.mlite")
+            if (pkg != null && tryIntent(Intent(Intent.ACTION_SEND).apply {
+                    setPackage(pkg); type = "text/plain"; putExtra(Intent.EXTRA_TEXT, message)
+                })) return
+            tryIntent(Intent(Intent.ACTION_VIEW, Uri.parse("fb-messenger://share?link=${Uri.encode(url)}")))
+        }
+        "ig-story", "ig-feed", "ig-dm" -> {
+            val pkg = firstInstalled("com.instagram.android")
+            if (pkg != null) {
+                if (key == "ig-story" && tryIntent(Intent(Intent.ACTION_VIEW, Uri.parse("instagram://story-camera")).setPackage(pkg))) return
+                if (key == "ig-dm" && tryIntent(Intent(Intent.ACTION_VIEW, Uri.parse("instagram://direct-inbox")).setPackage(pkg))) return
+                if (tryIntent(Intent(Intent.ACTION_SEND).apply {
+                        setPackage(pkg); type = "text/plain"; putExtra(Intent.EXTRA_TEXT, message)
+                    })) return
+            }
+            tryIntent(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/")))
+        }
+        "tiktok", "tiktok-msg" -> {
+            val pkg = firstInstalled("com.zhiliaoapp.musically", "com.ss.android.ugc.trill")
+            if (pkg != null) {
+                if (key == "tiktok-msg" && tryIntent(Intent(Intent.ACTION_VIEW, Uri.parse("snssdk1233://chat")).setPackage(pkg))) return
+                if (tryIntent(Intent(Intent.ACTION_SEND).apply {
+                        setPackage(pkg); type = "text/plain"; putExtra(Intent.EXTRA_TEXT, message)
+                    })) return
+            }
+            tryIntent(Intent(Intent.ACTION_VIEW, Uri.parse(if (key == "tiktok-msg") "https://www.tiktok.com/messages" else "https://www.tiktok.com/")))
+        }
+        "x" -> {
+            val pkg = firstInstalled("com.twitter.android")
+            if (pkg != null && tryIntent(Intent(Intent.ACTION_SEND).apply {
+                    setPackage(pkg); type = "text/plain"; putExtra(Intent.EXTRA_TEXT, message)
+                })) return
+            tryIntent(Intent(Intent.ACTION_VIEW, Uri.parse("https://twitter.com/intent/tweet?text=${Uri.encode(caption)}&url=${Uri.encode(url)}")))
+        }
+        "telegram" -> {
+            val pkg = firstInstalled("org.telegram.messenger", "org.telegram.plus")
+            if (pkg != null && tryIntent(Intent(Intent.ACTION_SEND).apply {
+                    setPackage(pkg); type = "text/plain"; putExtra(Intent.EXTRA_TEXT, message)
+                })) return
+            tryIntent(Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/share/url?url=${Uri.encode(url)}&text=${Uri.encode(caption)}")))
+        }
+        "snap" -> {
+            val pkg = firstInstalled("com.snapchat.android")
+            if (pkg != null && tryIntent(Intent(Intent.ACTION_SEND).apply {
+                    setPackage(pkg); type = "text/plain"; putExtra(Intent.EXTRA_TEXT, message)
+                })) return
+            tryIntent(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.snapchat.com/scan?attachmentUrl=${Uri.encode(url)}")))
+        }
+    }
 }
 
 @Composable

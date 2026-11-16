@@ -23,6 +23,10 @@ object InstallReferrerHelper {
         val appContext = context.applicationContext
         val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (prefs.getBoolean(KEY_CHECKED, false)) {
+            val unconsumed = prefs.getString(KEY_PENDING_ROUTE, null)?.takeIf { it.isNotBlank() }
+            if (unconsumed != null) {
+                onDeferredRouteReady?.invoke(unconsumed)
+            }
             return
         }
 
@@ -111,10 +115,15 @@ object InstallReferrerHelper {
 
     fun parseReferrerToRoute(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
-        val decoded = try {
-            URLDecoder.decode(raw.trim(), "UTF-8")
-        } catch (_: Exception) {
-            raw.trim()
+        var decoded = raw.trim()
+        // Decode up to 2 times in case an in-app browser double-encoded the Play Store referrer parameter
+        repeat(2) {
+            if (decoded.contains("%")) {
+                try {
+                    val next = URLDecoder.decode(decoded, "UTF-8").trim()
+                    if (next.isNotBlank()) decoded = next
+                } catch (_: Exception) {}
+            }
         }
 
         // Ignore default Play organic UTM strings with no app target
@@ -132,16 +141,15 @@ object InstallReferrerHelper {
 
         // Parse key=value pairs (e.g. "route=/join?ref=123" or "ref=123" or "post=uuid")
         val fakeUri = Uri.parse("https://banterlore.app/?$decoded")
-        val routeParam = fakeUri.getQueryParameter("route")
+        val routeParam = fakeUri.getQueryParameter("route") ?: fakeUri.getQueryParameter("deep_link")
         if (!routeParam.isNullOrBlank()) {
-            return extractRouteFromUri(routeParam) ?: normalizeRoute(routeParam)
-        }
-
-        val refParam = fakeUri.getQueryParameter("ref")
-            ?: fakeUri.getQueryParameter("invite")
-            ?: fakeUri.getQueryParameter("inviter")
-        if (!refParam.isNullOrBlank()) {
-            return "/join?ref=${Uri.encode(refParam.trim())}"
+            var cleanRouteParam = routeParam.trim()
+            if (cleanRouteParam.contains("%")) {
+                try {
+                    cleanRouteParam = URLDecoder.decode(cleanRouteParam, "UTF-8").trim()
+                } catch (_: Exception) {}
+            }
+            return extractRouteFromUri(cleanRouteParam) ?: normalizeRoute(cleanRouteParam)
         }
 
         val postId = fakeUri.getQueryParameter("post")
@@ -156,11 +164,33 @@ object InstallReferrerHelper {
         val comicId = fakeUri.getQueryParameter("comic")
         if (!comicId.isNullOrBlank()) return "/comic/${comicId.trim()}"
 
+        val liveId = fakeUri.getQueryParameter("live")
+        if (!liveId.isNullOrBlank()) return "/live/${liveId.trim()}"
+
+        val soundId = fakeUri.getQueryParameter("sound")
+        if (!soundId.isNullOrBlank()) return "/sound/${soundId.trim()}"
+
+        val hashtag = fakeUri.getQueryParameter("hashtag")
+        if (!hashtag.isNullOrBlank()) return "/hashtag/${Uri.encode(hashtag.trim())}"
+
+        val productId = fakeUri.getQueryParameter("product")
+        if (!productId.isNullOrBlank()) return "/shop/product/${productId.trim()}"
+
+        val storyId = fakeUri.getQueryParameter("story") ?: fakeUri.getQueryParameter("story_id")
+        if (!storyId.isNullOrBlank()) return "/messages?story_id=${Uri.encode(storyId.trim())}"
+
         val groupId = fakeUri.getQueryParameter("group") ?: fakeUri.getQueryParameter("group_invite")
         if (!groupId.isNullOrBlank()) {
             val codeParam = fakeUri.getQueryParameter("code")
             val codeSuffix = if (!codeParam.isNullOrBlank()) "&code=${Uri.encode(codeParam.trim())}" else ""
             return "/messages?group_invite=${Uri.encode(groupId.trim())}$codeSuffix"
+        }
+
+        val refParam = fakeUri.getQueryParameter("ref")
+            ?: fakeUri.getQueryParameter("invite")
+            ?: fakeUri.getQueryParameter("inviter")
+        if (!refParam.isNullOrBlank()) {
+            return "/join?ref=${Uri.encode(refParam.trim())}"
         }
 
         val utmContent = fakeUri.getQueryParameter("utm_content")
@@ -177,6 +207,10 @@ object InstallReferrerHelper {
             val query = uri.query
             if ("banterlore".equals(uri.scheme, ignoreCase = true)) {
                 val host = uri.host ?: ""
+                if ("open".equals(host, ignoreCase = true)) {
+                    val r = uri.getQueryParameter("route")
+                    if (!r.isNullOrBlank()) return normalizeRoute(r)
+                }
                 val combined = if (host.isNotBlank()) "/$host$path" else path
                 val full = if (!query.isNullOrBlank()) "$combined?$query" else combined
                 return normalizeRoute(full)
@@ -185,13 +219,16 @@ object InstallReferrerHelper {
                 val full = if (!query.isNullOrBlank()) "$path?$query" else path
                 return normalizeRoute(full)
             }
+            if (!query.isNullOrBlank()) {
+                return parseReferrerToRoute(query)
+            }
             null
         } catch (_: Exception) {
             null
         }
     }
 
-    private fun normalizeRoute(route: String): String {
+    fun normalizeRoute(route: String): String {
         val trimmed = route.trim()
         val withSlash = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
         return when {
@@ -199,6 +236,12 @@ object InstallReferrerHelper {
             withSlash.startsWith("/s/post/") -> "/post/" + withSlash.removePrefix("/s/post/")
             withSlash.startsWith("/s/song/") -> "/song/" + withSlash.removePrefix("/s/song/")
             withSlash.startsWith("/s/comic/") -> "/comic/" + withSlash.removePrefix("/s/comic/")
+            withSlash.startsWith("/s/live/") -> "/live/" + withSlash.removePrefix("/s/live/")
+            withSlash.startsWith("/s/sound/") -> "/sound/" + withSlash.removePrefix("/s/sound/")
+            withSlash.startsWith("/s/story/") -> {
+                val sid = withSlash.removePrefix("/s/story/").substringBefore('?')
+                "/messages?story_id=${Uri.encode(sid.trim())}"
+            }
             withSlash.startsWith("/s/group/") -> {
                 val rest = withSlash.removePrefix("/s/group/")
                 val qIdx = rest.indexOf('?')
@@ -220,12 +263,22 @@ object InstallReferrerHelper {
             try {
                 val uri = Uri.parse("https://banterlore.app$parsedRoute")
                 val r = uri.getQueryParameter("ref")
+                    ?: uri.getQueryParameter("invite")
+                    ?: uri.getQueryParameter("inviter")
                 if (!r.isNullOrBlank()) return r.trim()
             } catch (_: Exception) {}
         }
         return try {
-            val uri = Uri.parse("https://banterlore.app/?$rawReferrer")
-            uri.getQueryParameter("ref")?.trim()?.takeIf { it.isNotBlank() }
+            var dec = rawReferrer.trim()
+            if (dec.contains("%")) {
+                try { dec = URLDecoder.decode(dec, "UTF-8") } catch (_: Exception) {}
+            }
+            val uri = Uri.parse("https://banterlore.app/?$dec")
+            (uri.getQueryParameter("ref")
+                ?: uri.getQueryParameter("invite")
+                ?: uri.getQueryParameter("inviter"))
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
         } catch (_: Exception) {
             null
         }

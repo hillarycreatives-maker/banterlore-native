@@ -42,7 +42,6 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material3.Button
@@ -83,13 +82,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.banterlore.app.MainActivity
-import com.banterlore.app.player.NativeFeedActivity
-import com.banterlore.app.upload.MediaPreparationHelper
+import com.banterlore.app.recommendations.ContactRecommendationManager
 import com.banterlore.app.upload.SupabaseClient
-import com.banterlore.app.utils.ContactsHelper
 import com.banterlore.app.utils.HapticsHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -148,7 +144,6 @@ class OnboardingActivity : ComponentActivity() {
 
         var countryCode by remember { mutableStateOf("+1") }
         var phoneNumber by remember { mutableStateOf("") }
-        var contactsMatchedCount by remember { mutableIntStateOf(0) }
 
         var selectedDomain by remember { mutableStateOf("Music") }
         val selectedInterests = remember { mutableStateListOf<String>() }
@@ -193,21 +188,6 @@ class OnboardingActivity : ComponentActivity() {
             if (uri != null) {
                 avatarUri = uri
                 HapticsHelper.trigger(context, HapticsHelper.HapticType.LIGHT_TICK)
-            }
-        }
-
-        // Contacts Permission Launcher
-        val contactsPermissionLauncher = rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.RequestPermission()
-        ) { isGranted ->
-            if (isGranted) {
-                coroutineScope.launch(Dispatchers.IO) {
-                    val contacts = ContactsHelper.getAddressBookContacts(context)
-                    withContext(Dispatchers.Main) {
-                        contactsMatchedCount = contacts.size
-                        Toast.makeText(context, "Synced ${contacts.size} contacts for friend matching!", Toast.LENGTH_SHORT).show()
-                    }
-                }
             }
         }
 
@@ -459,16 +439,16 @@ class OnboardingActivity : ComponentActivity() {
                 }
             }
 
-            // Step 4: Phone number input & Contact Matching
+            // Step 4: Recovery Phone Number (contact sync runs strictly AFTER onboarding completes)
             if (currentStep == 4) {
                 Text(
-                    text = "Phone Number & Contacts",
+                    text = "Recovery Phone Number",
                     fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
                     color = ComposeColor.White
                 )
                 Text(
-                    text = "Used as your account recovery phone number and to find friends on BanterLore. You can update it later in the Editing Center.",
+                    text = "Used as your account recovery phone number. You can update it later in Settings.",
                     fontSize = 13.sp,
                     color = ComposeColor.Gray,
                     modifier = Modifier.padding(top = 4.dp, bottom = 24.dp)
@@ -503,34 +483,6 @@ class OnboardingActivity : ComponentActivity() {
                             focusedBorderColor = ComposeColor(0xFFFF3B5C),
                             unfocusedBorderColor = ComposeColor.DarkGray
                         )
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(20.dp))
-
-                Button(
-                    onClick = {
-                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
-                            contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
-                        } else {
-                            coroutineScope.launch(Dispatchers.IO) {
-                                val contacts = ContactsHelper.getAddressBookContacts(context)
-                                withContext(Dispatchers.Main) {
-                                    contactsMatchedCount = contacts.size
-                                    Toast.makeText(context, "Matched ${contacts.size} contacts!", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = ComposeColor(0xFF22222E)),
-                    modifier = Modifier.fillMaxWidth().testTag("onboarding_sync_contacts_button")
-                ) {
-                    Icon(Icons.Default.Contacts, contentDescription = null, tint = ComposeColor(0xFFFF3B5C))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (contactsMatchedCount > 0) "Synced ($contactsMatchedCount contacts)" else "Sync Contacts for Friend Discovery",
-                        color = ComposeColor.White,
-                        fontSize = 13.sp
                     )
                 }
             }
@@ -704,22 +656,23 @@ class OnboardingActivity : ComponentActivity() {
                                 .putString("display_name", displayName)
                                 .putString("username", username)
                                 .putString("phone_number", formattedPhone)
+                                .putBoolean("onboarding_completed_$userId", true)
                                 .apply()
+                            ContactRecommendationManager.markOnboardingCompleted(context, userId)
 
                             val success = SupabaseClient.updateProfile(userId, profileUpdate)
                             withContext(Dispatchers.Main) {
                                 isSubmitting = false
-                                if (success) {
-                                    Toast.makeText(context, "Welcome to BanterLore!", Toast.LENGTH_SHORT).show()
-                                    // Transition directly to the Live Feed
-                                    val feedIntent = Intent(context, NativeFeedActivity::class.java)
-                                    startActivity(feedIntent)
-                                    finish()
-                                } else {
-                                    // Proceed to main feed even on network glitch
-                                    Toast.makeText(context, "Profile saved!", Toast.LENGTH_SHORT).show()
-                                    finish()
+                                Toast.makeText(
+                                    context,
+                                    if (success) "Welcome to BanterLore!" else "Profile saved!",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                val mainIntent = Intent(context, MainActivity::class.java).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                                 }
+                                startActivity(mainIntent)
+                                finish()
                             }
                         }
                     }

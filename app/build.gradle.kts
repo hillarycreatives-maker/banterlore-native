@@ -74,8 +74,8 @@ android {
         applicationId = "com.banterlore.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = ciVersionCode ?: 18
-        versionName = "1.18"
+        versionCode = ciVersionCode ?: 19
+        versionName = "1.19"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

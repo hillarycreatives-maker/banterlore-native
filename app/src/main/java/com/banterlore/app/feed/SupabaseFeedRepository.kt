@@ -440,6 +440,160 @@ class SupabaseFeedRepository(private val context: Context) {
         songs
     }
 
+    suspend fun reportPost(postId: String, reason: String = "inappropriate"): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val token = authToken()
+            val json = JSONObject().apply {
+                put("reporter_id", currentUserId)
+                put("content_id", postId)
+                put("content_type", "post")
+                put("reason", reason)
+            }
+            val body = json.toString().toRequestBody("application/json".toMediaType())
+            val req = Request.Builder()
+                .url("$supabaseUrl/rest/v1/reports")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $token")
+                .post(body)
+                .build()
+            client.newCall(req).execute().use { it.isSuccessful }
+        } catch (e: Exception) {
+            Log.e("SupabaseFeed", "Error reporting post: ${e.message}")
+            false
+        }
+    }
+
+    suspend fun blockUser(blockedUserId: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            if (blockedUserId.isBlank() || blockedUserId == currentUserId) return@withContext false
+            val token = authToken()
+            val json = JSONObject().apply {
+                put("blocker_id", currentUserId)
+                put("blocked_id", blockedUserId)
+            }
+            val body = json.toString().toRequestBody("application/json".toMediaType())
+            val req = Request.Builder()
+                .url("$supabaseUrl/rest/v1/user_blocks")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $token")
+                .addHeader("Prefer", "resolution=merge-duplicates")
+                .post(body)
+                .build()
+            client.newCall(req).execute().use { it.isSuccessful }
+        } catch (e: Exception) {
+            Log.e("SupabaseFeed", "Error blocking user: ${e.message}")
+            false
+        }
+    }
+
+    suspend fun toggleFavorite(postId: String, shouldFavorite: Boolean, contentType: String = "post"): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val token = authToken()
+            if (shouldFavorite) {
+                val json = JSONObject().apply {
+                    put("user_id", currentUserId)
+                    put("post_id", postId)
+                    put("content_type", contentType)
+                }
+                val res = SupabaseClient.insertRow("post_favorites", json, token)
+                if (res != null) return@withContext true
+                val resolvedPid = SupabaseClient.resolveProfileId(currentUserId, token)
+                if (!resolvedPid.isNullOrBlank() && resolvedPid != currentUserId) {
+                    json.put("user_id", resolvedPid)
+                    return@withContext SupabaseClient.insertRow("post_favorites", json, token) != null
+                }
+                false
+            } else {
+                val url = "$supabaseUrl/rest/v1/post_favorites?user_id=eq.$currentUserId&post_id=eq.$postId"
+                val req = Request.Builder()
+                    .url(url)
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $token")
+                    .delete()
+                    .build()
+                client.newCall(req).execute().use { it.isSuccessful }
+            }
+        } catch (e: Exception) {
+            Log.e("SupabaseFeed", "Error toggling favorite: ${e.message}")
+            false
+        }
+    }
+
+    suspend fun setContentInterest(postId: String, interest: String = "not_interested", contentType: String = "post"): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val token = authToken()
+            val json = JSONObject().apply {
+                put("user_id", currentUserId)
+                put("content_id", postId)
+                put("content_type", contentType)
+                put("interest", interest)
+            }
+            val body = json.toString().toRequestBody("application/json".toMediaType())
+            val req = Request.Builder()
+                .url("$supabaseUrl/rest/v1/user_content_interest")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $token")
+                .addHeader("Prefer", "resolution=merge-duplicates")
+                .post(body)
+                .build()
+            client.newCall(req).execute().use { it.isSuccessful }
+        } catch (e: Exception) {
+            Log.e("SupabaseFeed", "Error setting content interest: ${e.message}")
+            false
+        }
+    }
+
+    suspend fun toggleDownloadsLocked(postId: String, locked: Boolean): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val token = authToken()
+            val body = JSONObject().apply { put("downloads_locked", locked) }.toString()
+                .toRequestBody("application/json".toMediaType())
+            val req = Request.Builder()
+                .url("$supabaseUrl/rest/v1/user_posts?id=eq.$postId")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $token")
+                .patch(body)
+                .build()
+            client.newCall(req).execute().use { it.isSuccessful }
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    suspend fun toggleCommentsDisabled(postId: String, disabled: Boolean): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val token = authToken()
+            val body = JSONObject().apply { put("comments_disabled", disabled) }.toString()
+                .toRequestBody("application/json".toMediaType())
+            val req = Request.Builder()
+                .url("$supabaseUrl/rest/v1/user_posts?id=eq.$postId")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $token")
+                .patch(body)
+                .build()
+            client.newCall(req).execute().use { it.isSuccessful }
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    suspend fun deletePost(postId: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val token = authToken()
+            val req = Request.Builder()
+                .url("$supabaseUrl/rest/v1/user_posts?id=eq.$postId")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $token")
+                .delete()
+                .build()
+            client.newCall(req).execute().use { it.isSuccessful }
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    fun isCurrentUser(userId: String): Boolean = userId == currentUserId
+
     private fun getFallbackPosts(): List<FeedPost> {
         return emptyList()
     }

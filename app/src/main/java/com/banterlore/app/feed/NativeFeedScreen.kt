@@ -208,7 +208,21 @@ fun NativeFeedScreen(
                                 posts = posts.map { if (it.id == updatedPost.id) updatedPost else it }
                             },
                             onOpenProfile = { userId ->
-                                Toast.makeText(context, "Opening profile @$userId", Toast.LENGTH_SHORT).show()
+                                try {
+                                    val profileIntent = android.content.Intent(
+                                        context,
+                                        com.banterlore.app.MainActivity::class.java
+                                    ).apply {
+                                        action = android.content.Intent.ACTION_VIEW
+                                        data = android.net.Uri.parse("banterlore://profile/$userId")
+                                        flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                                            android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                            android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                    }
+                                    context.startActivity(profileIntent)
+                                } catch (e: Exception) {
+                                    Toast.makeText(context, "Unable to open profile", Toast.LENGTH_SHORT).show()
+                                }
                             },
                             repository = repository,
                             onSelectRecentPost = { recentPost ->
