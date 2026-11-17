@@ -64,6 +64,17 @@ object WorkUploadScheduler {
     fun hasActivePostUpload(context: Context): Boolean {
         try {
             val appCtx = context.applicationContext
+            val workInfos = try {
+                WorkManager.getInstance(appCtx).getWorkInfosByTag("banterlore_post_upload").get()
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val wmActive = workInfos.any {
+                it.state == androidx.work.WorkInfo.State.RUNNING ||
+                    it.state == androidx.work.WorkInfo.State.ENQUEUED ||
+                    it.state == androidx.work.WorkInfo.State.BLOCKED
+            }
+
             val prefs = appCtx.getSharedPreferences(UploadWorker.PREFS_UPLOAD_EVENTS, Context.MODE_PRIVATE)
             val obj = try {
                 org.json.JSONObject(prefs.getString(KEY_ACTIVE_POST_UPLOADS, "{}") ?: "{}")
@@ -71,13 +82,15 @@ object WorkUploadScheduler {
                 org.json.JSONObject()
             }
             val now = System.currentTimeMillis()
+            // When WorkManager reports no active post jobs, only honor very recent (< 15s) markers to cover enqueue race
+            val maxAgeMs = if (wmActive) ACTIVE_UPLOAD_TTL_MS else 15_000L
             var changed = false
             val activeIds = mutableListOf<String>()
             val keys = obj.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
                 val ts = obj.optLong(k, 0L)
-                if (now - ts in 0..ACTIVE_UPLOAD_TTL_MS) {
+                if (now - ts in 0..maxAgeMs) {
                     activeIds.add(k)
                 } else {
                     changed = true
@@ -88,10 +101,7 @@ object WorkUploadScheduler {
                 activeIds.forEach { cleaned.put(it, obj.optLong(it, now)) }
                 prefs.edit().putString(KEY_ACTIVE_POST_UPLOADS, cleaned.toString()).apply()
             }
-            if (activeIds.isNotEmpty()) return true
-
-            val workInfos = WorkManager.getInstance(appCtx).getWorkInfosByTag("banterlore_post_upload").get()
-            if (workInfos.any { it.state == androidx.work.WorkInfo.State.RUNNING || it.state == androidx.work.WorkInfo.State.ENQUEUED || it.state == androidx.work.WorkInfo.State.BLOCKED }) {
+            if (wmActive || activeIds.isNotEmpty()) {
                 return true
             }
         } catch (e: Exception) {

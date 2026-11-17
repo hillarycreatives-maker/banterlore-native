@@ -38,6 +38,8 @@ object PlayStoreUpdateManager {
     private var appUpdateManager: AppUpdateManager? = null
     private var installStateUpdatedListener: InstallStateUpdatedListener? = null
     private var hasPromptedThisSession = false
+    private var lastCheckElapsedMs = 0L
+    private const val CHECK_COOLDOWN_MS = 60_000L
 
     private fun dp(context: Context, value: Int): Int {
         return TypedValue.applyDimension(
@@ -52,7 +54,12 @@ object PlayStoreUpdateManager {
      */
     fun checkForUpdates(activity: Activity) {
         try {
-            val manager = appUpdateManager ?: AppUpdateManagerFactory.create(activity).also {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (lastCheckElapsedMs > 0L && now - lastCheckElapsedMs < CHECK_COOLDOWN_MS) {
+                return
+            }
+            lastCheckElapsedMs = now
+            val manager = appUpdateManager ?: AppUpdateManagerFactory.create(activity.applicationContext).also {
                 appUpdateManager = it
             }
 
@@ -309,7 +316,7 @@ object PlayStoreUpdateManager {
      * Prompts the user to complete the installation after a background download completes.
      */
     private fun showCompleteUpdatePrompt(activity: Activity, manager: AppUpdateManager) {
-        if (activity.isFinishing) return
+        if (activity.isFinishing || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1 && activity.isDestroyed)) return
         val dialog = Dialog(activity)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         val rootCard = LinearLayout(activity).apply {

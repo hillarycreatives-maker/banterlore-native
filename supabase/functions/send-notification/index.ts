@@ -55,9 +55,13 @@ const APPROVED_ROUTE_PREFIXES = [
   "/song/",
   "/comic/",
   "/user/",
+  "/hashtag/",
+  "/sound/",
+  "/unavailable-song/",
   "/search",
   "/explore",
   "/stories",
+  "/story/",
   "/settings/",
   "/messages/settings",
   "/admin",
@@ -65,8 +69,20 @@ const APPROVED_ROUTE_PREFIXES = [
 
 const RATE_LIMITS: Record<string, { windowSeconds: number; maxRequests: number }> = {
   direct_message: { windowSeconds: 60, maxRequests: 30 },
+  follow: { windowSeconds: 60, maxRequests: 60 },
+  like: { windowSeconds: 60, maxRequests: 90 },
+  comment: { windowSeconds: 60, maxRequests: 40 },
+  comment_like: { windowSeconds: 60, maxRequests: 90 },
+  comment_reply: { windowSeconds: 60, maxRequests: 40 },
+  repost: { windowSeconds: 60, maxRequests: 40 },
+  banter_share: { windowSeconds: 60, maxRequests: 40 },
   song_request: { windowSeconds: 300, maxRequests: 10 },
   contact_match: { windowSeconds: 300, maxRequests: 30 },
+  friend_post: { windowSeconds: 300, maxRequests: 30 },
+  friend_activity: { windowSeconds: 300, maxRequests: 30 },
+  trend_alert: { windowSeconds: 300, maxRequests: 25 },
+  suggestion: { windowSeconds: 300, maxRequests: 25 },
+  daily_highlight: { windowSeconds: 3600, maxRequests: 10 },
   staff_event: { windowSeconds: 60, maxRequests: 40 },
   admin_announcement: { windowSeconds: 300, maxRequests: 20 },
   admin_broadcast: { windowSeconds: 3600, maxRequests: 3 },
@@ -520,6 +536,376 @@ async function verifyEventAuthorization(params: {
       return { ok: true, canonicalActionUrl: actionUrl || "/notifications", auditAction: null };
     }
 
+    case "follow": {
+      if (recipients.length !== 1) {
+        return { ok: false, status: 403, error: "Follow notification requires a single recipient" };
+      }
+      const recipient = recipients[0];
+      if (caller.callerIds.includes(recipient.authUserId)) {
+        return { ok: false, status: 403, error: "Cannot notify yourself for following" };
+      }
+      if (await isBlockedPair(caller.callerIds, recipient.allIds)) {
+        return { ok: false, status: 403, error: "Notification blocked by user privacy rules" };
+      }
+      const { data: fRow } = await supabaseAdmin
+        .from("follows")
+        .select("id")
+        .in("follower_id", caller.callerIds)
+        .in("following_id", recipient.allIds)
+        .limit(1)
+        .maybeSingle();
+
+      if (!fRow) {
+        return { ok: false, status: 403, error: "Verified follow record not found" };
+      }
+
+      return {
+        ok: true,
+        canonicalActionUrl: actionUrl || `/user/${caller.callerAuthId}`,
+        auditAction: null,
+      };
+    }
+
+    case "like": {
+      if (recipients.length !== 1) {
+        return { ok: false, status: 403, error: "Like notification requires a single recipient" };
+      }
+      const recipient = recipients[0];
+      if (caller.callerIds.includes(recipient.authUserId)) {
+        return { ok: false, status: 403, error: "Cannot notify yourself for a like" };
+      }
+      if (!eventId || !UUID_RE.test(eventId)) {
+        return { ok: false, status: 400, error: "Like notification requires a valid post or track eventId" };
+      }
+      if (await isBlockedPair(caller.callerIds, recipient.allIds)) {
+        return { ok: false, status: 403, error: "Notification blocked by user privacy rules" };
+      }
+
+      const [{ data: reactByContent }, { data: reactByPost }, { data: postRow }, { data: songRow }] = await Promise.all([
+        supabaseAdmin
+          .from("reactions")
+          .select("id")
+          .eq("content_id", eventId)
+          .in("user_id", caller.callerIds)
+          .limit(1)
+          .maybeSingle(),
+        supabaseAdmin
+          .from("reactions")
+          .select("id")
+          .eq("post_id", eventId)
+          .in("user_id", caller.callerIds)
+          .limit(1)
+          .maybeSingle(),
+        supabaseAdmin.from("user_posts").select("id, user_id").eq("id", eventId).maybeSingle(),
+        supabaseAdmin.from("posted_songs").select("id, user_id").eq("id", eventId).maybeSingle(),
+      ]);
+
+      const reactRow = reactByContent || reactByPost;
+      const ownerId = postRow?.user_id || songRow?.user_id || null;
+      if (!reactRow || !ownerId || !recipient.allIds.includes(String(ownerId))) {
+        return { ok: false, status: 403, error: "Verified like and content owner not found" };
+      }
+
+      const fallbackRoute = songRow ? `/song/${eventId}` : `/post/${eventId}`;
+      return {
+        ok: true,
+        canonicalActionUrl: actionUrl || fallbackRoute,
+        auditAction: null,
+      };
+    }
+
+    case "repost": {
+      if (recipients.length !== 1) {
+        return { ok: false, status: 403, error: "Repost notification requires a single recipient" };
+      }
+      const recipient = recipients[0];
+      if (caller.callerIds.includes(recipient.authUserId)) {
+        return { ok: false, status: 403, error: "Cannot notify yourself for a repost" };
+      }
+      if (!eventId || !UUID_RE.test(eventId)) {
+        return { ok: false, status: 400, error: "Repost notification requires a valid post or track eventId" };
+      }
+      if (await isBlockedPair(caller.callerIds, recipient.allIds)) {
+        return { ok: false, status: 403, error: "Notification blocked by user privacy rules" };
+      }
+
+      const [{ data: repostRow }, { data: postRow }, { data: songRow }] = await Promise.all([
+        supabaseAdmin
+          .from("reposts")
+          .select("id")
+          .eq("post_id", eventId)
+          .in("user_id", caller.callerIds)
+          .limit(1)
+          .maybeSingle(),
+        supabaseAdmin.from("user_posts").select("id, user_id").eq("id", eventId).maybeSingle(),
+        supabaseAdmin.from("posted_songs").select("id, user_id").eq("id", eventId).maybeSingle(),
+      ]);
+
+      const ownerId = postRow?.user_id || songRow?.user_id || null;
+      if (!repostRow || !ownerId || !recipient.allIds.includes(String(ownerId))) {
+        return { ok: false, status: 403, error: "Verified repost and content owner not found" };
+      }
+
+      const fallbackRoute = songRow ? `/song/${eventId}` : `/post/${eventId}`;
+      return {
+        ok: true,
+        canonicalActionUrl: actionUrl || fallbackRoute,
+        auditAction: null,
+      };
+    }
+
+    case "comment": {
+      if (recipients.length !== 1) {
+        return { ok: false, status: 403, error: "Comment notification requires a single recipient" };
+      }
+      const recipient = recipients[0];
+      if (caller.callerIds.includes(recipient.authUserId)) {
+        return { ok: false, status: 403, error: "Cannot notify yourself for a comment" };
+      }
+      if (!eventId || !UUID_RE.test(eventId)) {
+        return { ok: false, status: 400, error: "Comment notification requires a valid content eventId" };
+      }
+      if (await isBlockedPair(caller.callerIds, recipient.allIds)) {
+        return { ok: false, status: 403, error: "Notification blocked by user privacy rules" };
+      }
+
+      const [{ data: cRowByPost }, { data: cRowByMedia }, { data: postRow }, { data: songRow }, { data: storyRow }] = await Promise.all([
+        supabaseAdmin
+          .from("comments")
+          .select("id, parent_id")
+          .eq("post_id", eventId)
+          .in("user_id", caller.callerIds)
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+        supabaseAdmin
+          .from("comments")
+          .select("id, parent_id")
+          .eq("media_id", eventId)
+          .in("user_id", caller.callerIds)
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+        supabaseAdmin.from("user_posts").select("id, user_id").eq("id", eventId).maybeSingle(),
+        supabaseAdmin.from("posted_songs").select("id, user_id").eq("id", eventId).maybeSingle(),
+        supabaseAdmin.from("stories").select("id, user_id, author_id").eq("id", eventId).maybeSingle(),
+      ]);
+
+      const cRow = cRowByPost || cRowByMedia;
+      if (!cRow) {
+        return { ok: false, status: 403, error: "Verified comment record not found" };
+      }
+
+      let validRecipient = false;
+      const contentOwner = postRow?.user_id || songRow?.user_id || storyRow?.user_id || storyRow?.author_id || null;
+      if (contentOwner && recipient.allIds.includes(String(contentOwner))) {
+        validRecipient = true;
+      } else if (cRow.parent_id) {
+        const { data: parentComment } = await supabaseAdmin
+          .from("comments")
+          .select("user_id")
+          .eq("id", cRow.parent_id)
+          .maybeSingle();
+        if (parentComment?.user_id && recipient.allIds.includes(String(parentComment.user_id))) {
+          validRecipient = true;
+        }
+      }
+
+      if (!validRecipient) {
+        return { ok: false, status: 403, error: "Comment recipient is neither content owner nor replied author" };
+      }
+
+      const fallbackRoute = songRow
+        ? `/song/${eventId}`
+        : storyRow
+        ? `/messages?story_id=${eventId}`
+        : `/post/${eventId}`;
+
+      return {
+        ok: true,
+        canonicalActionUrl: actionUrl || fallbackRoute,
+        auditAction: null,
+      };
+    }
+
+    case "comment_like": {
+      if (recipients.length !== 1) {
+        return { ok: false, status: 403, error: "Comment like notification requires a single recipient" };
+      }
+      const recipient = recipients[0];
+      if (caller.callerIds.includes(recipient.authUserId)) {
+        return { ok: false, status: 403, error: "Cannot notify yourself for liking your own comment" };
+      }
+      if (!eventId || !UUID_RE.test(eventId)) {
+        return { ok: false, status: 400, error: "Comment like notification requires a valid comment or post eventId" };
+      }
+      if (await isBlockedPair(caller.callerIds, recipient.allIds)) {
+        return { ok: false, status: 403, error: "Notification blocked by user privacy rules" };
+      }
+
+      const { data: commentRow } = await supabaseAdmin
+        .from("comments")
+        .select("id, user_id, post_id, media_id")
+        .eq("id", eventId)
+        .maybeSingle();
+
+      if (commentRow && !recipient.allIds.includes(String(commentRow.user_id))) {
+        return { ok: false, status: 403, error: "Recipient does not own the liked comment" };
+      }
+
+      const targetPostId = commentRow?.post_id || commentRow?.media_id || eventId;
+      const fallbackRoute = `/post/${targetPostId}?comment=${eventId}`;
+      return {
+        ok: true,
+        canonicalActionUrl: actionUrl || fallbackRoute,
+        auditAction: null,
+      };
+    }
+
+    case "comment_reply": {
+      if (recipients.length !== 1) {
+        return { ok: false, status: 403, error: "Comment reply notification requires a single recipient" };
+      }
+      const recipient = recipients[0];
+      if (caller.callerIds.includes(recipient.authUserId)) {
+        return { ok: false, status: 403, error: "Cannot notify yourself for replying to your own comment" };
+      }
+      if (!eventId || !UUID_RE.test(eventId)) {
+        return { ok: false, status: 400, error: "Comment reply notification requires a valid comment or post eventId" };
+      }
+      if (await isBlockedPair(caller.callerIds, recipient.allIds)) {
+        return { ok: false, status: 403, error: "Notification blocked by user privacy rules" };
+      }
+
+      const { data: commentRow } = await supabaseAdmin
+        .from("comments")
+        .select("id, user_id, post_id, media_id, parent_id")
+        .eq("id", eventId)
+        .maybeSingle();
+
+      const targetPostId = commentRow?.post_id || commentRow?.media_id || eventId;
+      const fallbackRoute = `/post/${targetPostId}?comment=${eventId}`;
+      return {
+        ok: true,
+        canonicalActionUrl: actionUrl || fallbackRoute,
+        auditAction: null,
+      };
+    }
+
+    case "banter_share": {
+      if (recipients.length !== 1) {
+        return { ok: false, status: 403, error: "Banter share notification requires the single post owner" };
+      }
+      const recipient = recipients[0];
+      if (caller.callerIds.includes(recipient.authUserId)) {
+        return { ok: false, status: 403, error: "Cannot notify yourself when bantering your own post" };
+      }
+      if (!eventId || !UUID_RE.test(eventId)) {
+        return { ok: false, status: 400, error: "Banter share notification requires a valid post or song eventId" };
+      }
+      if (await isBlockedPair(caller.callerIds, recipient.allIds)) {
+        return { ok: false, status: 403, error: "Notification blocked by user privacy rules" };
+      }
+
+      const tenMinAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+      const [{ data: dmShare }, { data: postRow }, { data: songRow }] = await Promise.all([
+        supabaseAdmin
+          .from("direct_messages")
+          .select("id")
+          .in("sender_id", caller.callerIds)
+          .gte("created_at", tenMinAgo)
+          .limit(1)
+          .maybeSingle(),
+        supabaseAdmin.from("user_posts").select("id, user_id").eq("id", eventId).maybeSingle(),
+        supabaseAdmin.from("posted_songs").select("id, user_id").eq("id", eventId).maybeSingle(),
+      ]);
+
+      const ownerId = postRow?.user_id || songRow?.user_id || null;
+      if (!dmShare || !ownerId || !recipient.allIds.includes(String(ownerId))) {
+        return { ok: false, status: 403, error: "Verified banter share and content owner not found" };
+      }
+
+      const fallbackRoute = songRow ? `/song/${eventId}` : `/post/${eventId}`;
+      return {
+        ok: true,
+        canonicalActionUrl: actionUrl || fallbackRoute,
+        auditAction: null,
+      };
+    }
+
+    case "friend_post":
+    case "friend_activity": {
+      if (recipients.length === 0) {
+        return { ok: false, status: 400, error: "At least one recipient is required" };
+      }
+      const isSelfSync = recipients.length === 1 && recipients[0].authUserId === caller.callerAuthId;
+      if (!isSelfSync && !caller.isPlatformAdmin) {
+        if (!eventId || !UUID_RE.test(eventId)) {
+          return { ok: false, status: 400, error: "friend_post requires a valid post or song eventId" };
+        }
+        const [{ data: postRow }, { data: songRow }] = await Promise.all([
+          supabaseAdmin.from("user_posts").select("id, user_id").eq("id", eventId).maybeSingle(),
+          supabaseAdmin.from("posted_songs").select("id, user_id").eq("id", eventId).maybeSingle(),
+        ]);
+        const ownerId = postRow?.user_id || songRow?.user_id || null;
+        if (!ownerId || !caller.callerIds.includes(String(ownerId))) {
+          return { ok: false, status: 403, error: "Only the post author may broadcast friend_post alerts to followers" };
+        }
+      }
+      const fallbackRoute = eventId && UUID_RE.test(eventId) ? `/post/${eventId}` : "/notifications";
+      return {
+        ok: true,
+        canonicalActionUrl: actionUrl || fallbackRoute,
+        auditAction: null,
+      };
+    }
+
+    case "trend_alert": {
+      if (recipients.length === 0) {
+        return { ok: false, status: 400, error: "At least one recipient is required" };
+      }
+      const isSelfSync = recipients.length === 1 && recipients[0].authUserId === caller.callerAuthId;
+      if (!isSelfSync && !caller.isPlatformAdmin) {
+        return { ok: false, status: 403, error: "Trend alerts may only target the signed-in user or be sent by admins" };
+      }
+      // Enforce unwatched post check when eventId is a post UUID
+      if (eventId && UUID_RE.test(eventId) && recipients.length === 1) {
+        const target = recipients[0];
+        const { data: watchedRow } = await supabaseAdmin
+          .from("post_views")
+          .select("id")
+          .eq("post_id", eventId)
+          .in("viewer_id", target.allIds)
+          .limit(1)
+          .maybeSingle();
+        if (watchedRow) {
+          return { ok: false, status: 409, error: "Recipient has already watched this trending post" };
+        }
+      }
+      const fallbackRoute = eventId && UUID_RE.test(eventId) ? `/post/${eventId}` : "/search";
+      return {
+        ok: true,
+        canonicalActionUrl: actionUrl || fallbackRoute,
+        auditAction: null,
+      };
+    }
+
+    case "suggestion":
+    case "daily_highlight": {
+      if (recipients.length === 0) {
+        return { ok: false, status: 400, error: "At least one recipient is required" };
+      }
+      const isSelfSync = recipients.length === 1 && recipients[0].authUserId === caller.callerAuthId;
+      if (!isSelfSync && !caller.isPlatformAdmin) {
+        return { ok: false, status: 403, error: "Suggestion and daily highlight alerts may only target the signed-in user or be sent by admins" };
+      }
+      return {
+        ok: true,
+        canonicalActionUrl: actionUrl || "/notifications",
+        auditAction: null,
+      };
+    }
+
     default:
       return {
         ok: false,
@@ -584,6 +970,467 @@ async function insertBatchWithRetry(rows: Record<string, unknown>[], maxAttempts
     }
   }
   throw new Error(lastError?.message || "Failed inserting notification recipient batch");
+}
+
+function base64UrlEncode(input: Uint8Array | string): string {
+  const bytes = typeof input === "string" ? new TextEncoder().encode(input) : input;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function pemToArrayBuffer(pem: string): ArrayBuffer {
+  const clean = pem
+    .replace(/-----BEGIN [A-Z ]+-----/g, "")
+    .replace(/-----END [A-Z ]+-----/g, "")
+    .replace(/\s+/g, "");
+  const binary = atob(clean);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+async function getFcmAccessToken(serviceAccount: {
+  client_email: string;
+  private_key: string;
+  token_uri?: string;
+}): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  const header = base64UrlEncode(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+  const claimSet = base64UrlEncode(
+    JSON.stringify({
+      iss: serviceAccount.client_email,
+      scope: "https://www.googleapis.com/auth/firebase.messaging",
+      aud: serviceAccount.token_uri || "https://oauth2.googleapis.com/token",
+      exp: now + 3600,
+      iat: now,
+    })
+  );
+  const signingInput = `${header}.${claimSet}`;
+  const key = await crypto.subtle.importKey(
+    "pkcs8",
+    pemToArrayBuffer(serviceAccount.private_key),
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sig = await crypto.subtle.sign(
+    "RSASSA-PKCS1-v1_5",
+    key,
+    new TextEncoder().encode(signingInput)
+  );
+  const jwt = `${signingInput}.${base64UrlEncode(new Uint8Array(sig))}`;
+
+  const tokenResp = await fetch(serviceAccount.token_uri || "https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      assertion: jwt,
+    }),
+  });
+  const tokenJson = await tokenResp.json();
+  if (!tokenResp.ok || !tokenJson?.access_token) {
+    throw new Error(`FCM OAuth error: ${JSON.stringify(tokenJson)}`);
+  }
+  return String(tokenJson.access_token);
+}
+
+async function sendFcmBackgroundPushes(params: {
+  recipientAuthIds: string[];
+  title: string;
+  body: string;
+  route: string;
+  eventType: string;
+  notificationId?: string | null;
+  dedupKey?: string | null;
+  imageUrl?: string | null;
+}): Promise<void> {
+  const rawSa = Deno.env.get("FCM_SERVICE_ACCOUNT_JSON");
+  if (!rawSa || !rawSa.trim() || params.recipientAuthIds.length === 0) {
+    return;
+  }
+
+  let sa: { project_id?: string; client_email?: string; private_key?: string; token_uri?: string };
+  try {
+    sa = JSON.parse(rawSa);
+  } catch (e) {
+    console.warn("[send-notification] Invalid FCM_SERVICE_ACCOUNT_JSON secret:", e);
+    return;
+  }
+
+  if (!sa.project_id || !sa.client_email || !sa.private_key) {
+    console.warn("[send-notification] Incomplete FCM service account JSON");
+    return;
+  }
+
+  const targetIds = params.recipientAuthIds.slice(0, 500);
+  const [{ data: tokenRows }, { data: profileRows }] = await Promise.all([
+    supabaseAdmin
+      .from("user_fcm_tokens")
+      .select("id, user_id, fcm_token, account_email, account_handle, account_name")
+      .in("user_id", targetIds),
+    supabaseAdmin
+      .from("profiles")
+      .select("user_id, username, display_name")
+      .in("user_id", targetIds),
+  ]);
+
+  if (!tokenRows || tokenRows.length === 0) {
+    return;
+  }
+
+  const profileByUid = new Map<string, { username: string; display_name: string }>();
+  for (const p of profileRows || []) {
+    if (p?.user_id) {
+      profileByUid.set(String(p.user_id), {
+        username: String(p.username || ""),
+        display_name: String(p.display_name || ""),
+      });
+    }
+  }
+
+  let accessToken: string;
+  try {
+    accessToken = await getFcmAccessToken({
+      client_email: sa.client_email,
+      private_key: sa.private_key,
+      token_uri: sa.token_uri,
+    });
+  } catch (e) {
+    console.warn("[send-notification] Failed obtaining FCM access token:", e);
+    return;
+  }
+
+  const endpoint = `https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`;
+  const staleTokenIds: string[] = [];
+
+  await Promise.all(
+    tokenRows.map(async (row: any) => {
+      const uid = String(row.user_id || "");
+      const prof = profileByUid.get(uid);
+      const handle = String(row.account_handle || prof?.username || "");
+      const displayName = String(row.account_name || prof?.display_name || "");
+      const email = String(row.account_email || "");
+
+      const dataPayload: Record<string, string> = {
+        title: params.title,
+        body: params.body,
+        route: params.route || "/notifications",
+        type: params.eventType || "activity",
+        target_user_id: uid,
+      };
+      if (handle) dataPayload.target_handle = handle;
+      if (displayName) dataPayload.target_display_name = displayName;
+      if (email) dataPayload.target_email = email;
+      if (params.notificationId) dataPayload.notification_id = String(params.notificationId);
+      if (params.dedupKey) dataPayload.dedup_key = String(params.dedupKey);
+      if (params.imageUrl) dataPayload.image_url = String(params.imageUrl);
+
+      try {
+        const resp = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            message: {
+              token: row.fcm_token,
+              android: {
+                priority: "HIGH",
+              },
+              data: dataPayload,
+            },
+          }),
+        });
+        if (!resp.ok) {
+          const errText = await resp.text();
+          if (errText.includes("UNREGISTERED") || errText.includes("INVALID_ARGUMENT")) {
+            staleTokenIds.push(String(row.id));
+          } else {
+            console.warn("[send-notification] FCM push warning:", resp.status, errText);
+          }
+        }
+      } catch (err) {
+        console.warn("[send-notification] FCM network warning:", err);
+      }
+    })
+  );
+
+  if (staleTokenIds.length > 0) {
+    await supabaseAdmin.from("user_fcm_tokens").delete().in("id", staleTokenIds);
+  }
+}
+
+function formatGroupedActorsServer(names: string[], totalCount: number): string {
+  const clean = Array.from(new Set(names.map((n) => String(n || "").trim()).filter(Boolean)));
+  const count = Math.max(totalCount, clean.length, 1);
+  if (clean.length === 0) {
+    return count > 1 ? `${count} people` : "Someone";
+  }
+  if (count === 1 || clean.length === 1) {
+    return count > 1 ? `${clean[0]} and ${count - 1} ${count - 1 === 1 ? "other" : "others"}` : clean[0];
+  }
+  if (count === 2 && clean.length >= 2) {
+    return `${clean[0]} and ${clean[1]}`;
+  }
+  if (count === 3 && clean.length >= 3) {
+    return `${clean[0]}, ${clean[1]} and ${clean[2]}`;
+  }
+  if (clean.length >= 3) {
+    const others = Math.max(1, count - 3);
+    return `${clean[0]}, ${clean[1]}, ${clean[2]} and ${others} ${others === 1 ? "other" : "others"}`;
+  }
+  const others = Math.max(1, count - 2);
+  return `${clean[0]}, ${clean[1]} and ${others} ${others === 1 ? "other" : "others"}`;
+}
+
+function extractPostIdFromRoute(route: string | null): string | null {
+  if (!route) return null;
+  const m = route.match(/\/(?:post|song|comic)\/([0-9a-f-]{36})/i);
+  return m ? m[1] : null;
+}
+
+function extractCommentIdFromRoute(route: string | null): string | null {
+  if (!route) return null;
+  const m = route.match(/[?&]comment=([0-9a-f-]{36})/i);
+  return m ? m[1] : null;
+}
+
+async function filterOutMutedRecipients(params: {
+  recipientAuthIds: string[];
+  eventType: string;
+  callerIds: string[];
+  eventId: string | null;
+  actionUrl: string | null;
+}): Promise<string[]> {
+  const { recipientAuthIds, eventType, callerIds, eventId, actionUrl } = params;
+  if (recipientAuthIds.length === 0 || eventType === "admin_broadcast" || eventType === "admin_announcement") {
+    return recipientAuthIds;
+  }
+
+  try {
+    const { data: muteRows } = await supabaseAdmin
+      .from("user_notification_mutes")
+      .select("user_id, mute_type, target_id")
+      .in("user_id", recipientAuthIds);
+
+    if (!muteRows || muteRows.length === 0) {
+      return recipientAuthIds;
+    }
+
+    const postId = extractPostIdFromRoute(actionUrl) || (eventId && UUID_RE.test(eventId) ? eventId : null);
+    const commentId =
+      extractCommentIdFromRoute(actionUrl) ||
+      ((eventType === "comment_like" || eventType === "comment_reply") && eventId && UUID_RE.test(eventId) ? eventId : null);
+
+    const categoryAliases = new Set<string>([eventType.toLowerCase()]);
+    if (eventType === "repost" || eventType === "banter_share") categoryAliases.add("share");
+    if (eventType === "friend_post") categoryAliases.add("friend_activity");
+    if (eventType === "friend_activity") categoryAliases.add("friend_post");
+
+    const mutedUsers = new Set<string>();
+    for (const row of muteRows) {
+      const uid = String(row.user_id || "");
+      const mType = String(row.mute_type || "").toLowerCase();
+      const tId = String(row.target_id || "").trim();
+      if (!uid || !tId) continue;
+
+      if (mType === "category" && (categoryAliases.has(tId.toLowerCase()) || tId.toLowerCase() === "all")) {
+        mutedUsers.add(uid);
+      } else if (mType === "user" && callerIds.includes(tId)) {
+        mutedUsers.add(uid);
+      } else if (mType === "post" && postId && tId === postId) {
+        mutedUsers.add(uid);
+      } else if (mType === "comment" && commentId && tId === commentId) {
+        mutedUsers.add(uid);
+      }
+    }
+
+    return recipientAuthIds.filter((id) => !mutedUsers.has(id));
+  } catch (e) {
+    console.warn("[send-notification] Mute filter warning:", e);
+    return recipientAuthIds;
+  }
+}
+
+async function resolveGroupedSocialCopy(params: {
+  eventType: string;
+  eventId: string | null;
+  recipientAuthId: string;
+  callerAuthId: string;
+  fallbackTitle: string;
+  fallbackMessage: string;
+  actionUrl: string | null;
+}): Promise<{
+  isGrouped: boolean;
+  title: string;
+  message: string;
+  groupTargetKey: string | null;
+}> {
+  const { eventType, eventId, recipientAuthId, callerAuthId, fallbackTitle, fallbackMessage, actionUrl } = params;
+  const groupable = new Set(["like", "comment", "comment_like", "comment_reply", "repost", "follow"]);
+  if (!groupable.has(eventType)) {
+    return { isGrouped: false, title: fallbackTitle, message: fallbackMessage, groupTargetKey: null };
+  }
+
+  try {
+    let actorIds: string[] = [callerAuthId];
+    let actionPhrase = "interacted with your post";
+    let headerLabel = "New Activity";
+    let targetKey = eventId || recipientAuthId;
+
+    if (eventType === "like" && eventId && UUID_RE.test(eventId)) {
+      const [{ data: byContent }, { data: byPost }] = await Promise.all([
+        supabaseAdmin
+          .from("reactions")
+          .select("user_id, created_at")
+          .eq("content_id", eventId)
+          .order("created_at", { ascending: false })
+          .limit(200),
+        supabaseAdmin
+          .from("reactions")
+          .select("user_id, created_at")
+          .eq("post_id", eventId)
+          .order("created_at", { ascending: false })
+          .limit(200),
+      ]);
+      const combined = [...(byContent || []), ...(byPost || [])];
+      actorIds = [
+        callerAuthId,
+        ...combined.map((r: any) => String(r.user_id || "")).filter((id) => id && id !== recipientAuthId),
+      ];
+      actionPhrase = actionUrl?.startsWith("/song/") ? "liked your track" : "liked your post";
+      headerLabel = "Post Likes";
+    } else if (eventType === "comment" && eventId && UUID_RE.test(eventId)) {
+      const [{ data: byPost }, { data: byMedia }] = await Promise.all([
+        supabaseAdmin
+          .from("comments")
+          .select("user_id, created_at")
+          .eq("post_id", eventId)
+          .order("created_at", { ascending: false })
+          .limit(200),
+        supabaseAdmin
+          .from("comments")
+          .select("user_id, created_at")
+          .eq("media_id", eventId)
+          .order("created_at", { ascending: false })
+          .limit(200),
+      ]);
+      const combined = [...(byPost || []), ...(byMedia || [])];
+      actorIds = [
+        callerAuthId,
+        ...combined.map((r: any) => String(r.user_id || "")).filter((id) => id && id !== recipientAuthId),
+      ];
+      actionPhrase = "commented on your post";
+      headerLabel = "Post Comments";
+    } else if (eventType === "comment_like" && eventId && UUID_RE.test(eventId)) {
+      const { data: cReacts } = await supabaseAdmin
+        .from("reactions")
+        .select("user_id, created_at")
+        .eq("content_id", eventId)
+        .order("created_at", { ascending: false })
+        .limit(200);
+      actorIds = [
+        callerAuthId,
+        ...(cReacts || []).map((r: any) => String(r.user_id || "")).filter((id) => id && id !== recipientAuthId),
+      ];
+      actionPhrase = "liked your comment";
+      headerLabel = "Comment Likes";
+    } else if (eventType === "comment_reply" && eventId && UUID_RE.test(eventId)) {
+      const { data: cReplies } = await supabaseAdmin
+        .from("comments")
+        .select("user_id, created_at")
+        .eq("parent_id", eventId)
+        .order("created_at", { ascending: false })
+        .limit(200);
+      actorIds = [
+        callerAuthId,
+        ...(cReplies || []).map((r: any) => String(r.user_id || "")).filter((id) => id && id !== recipientAuthId),
+      ];
+      actionPhrase = "replied to your comment";
+      headerLabel = "Comment Replies";
+    } else if (eventType === "repost" && eventId && UUID_RE.test(eventId)) {
+      const { data: reposts } = await supabaseAdmin
+        .from("reposts")
+        .select("user_id, created_at")
+        .eq("post_id", eventId)
+        .order("created_at", { ascending: false })
+        .limit(200);
+      actorIds = [
+        callerAuthId,
+        ...(reposts || []).map((r: any) => String(r.user_id || "")).filter((id) => id && id !== recipientAuthId),
+      ];
+      actionPhrase = "reposted your post";
+      headerLabel = "Reposts";
+    } else if (eventType === "follow") {
+      targetKey = recipientAuthId;
+      const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+      const { data: follows } = await supabaseAdmin
+        .from("follows")
+        .select("follower_id, created_at")
+        .eq("following_id", recipientAuthId)
+        .gte("created_at", since)
+        .order("created_at", { ascending: false })
+        .limit(200);
+      actorIds = [
+        callerAuthId,
+        ...(follows || []).map((r: any) => String(r.follower_id || "")).filter((id) => id && id !== recipientAuthId),
+      ];
+      actionPhrase = "started following you";
+      headerLabel = "New Followers";
+    }
+
+    const uniqueActors = Array.from(new Set(actorIds.filter(Boolean)));
+    if (uniqueActors.length <= 1) {
+      return {
+        isGrouped: false,
+        title: fallbackTitle,
+        message: fallbackMessage,
+        groupTargetKey: `${eventType}:${recipientAuthId}:${targetKey}`,
+      };
+    }
+
+    const topIds = uniqueActors.slice(0, 6);
+    const [{ data: byUid }, { data: byPid }] = await Promise.all([
+      supabaseAdmin.from("profiles").select("id, user_id, display_name, username").in("user_id", topIds),
+      supabaseAdmin.from("profiles").select("id, user_id, display_name, username").in("id", topIds),
+    ]);
+
+    const nameMap = new Map<string, string>();
+    for (const p of [...(byUid || []), ...(byPid || [])]) {
+      const nm = String(p?.display_name || p?.username || "").trim();
+      if (!nm) continue;
+      if (p?.user_id) nameMap.set(String(p.user_id), nm);
+      if (p?.id) nameMap.set(String(p.id), nm);
+    }
+
+    const orderedNames: string[] = [];
+    for (const id of uniqueActors) {
+      const nm = nameMap.get(id);
+      if (nm && !orderedNames.includes(nm)) {
+        orderedNames.push(nm);
+      }
+      if (orderedNames.length >= 3) break;
+    }
+
+    const actorSummary = formatGroupedActorsServer(orderedNames, uniqueActors.length);
+    const groupedSentence = `${actorSummary} ${actionPhrase}.`;
+    return {
+      isGrouped: true,
+      title: headerLabel,
+      message: groupedSentence,
+      groupTargetKey: `${eventType}:${recipientAuthId}:${targetKey}`,
+    };
+  } catch (e) {
+    console.warn("[send-notification] Grouped actor resolution warning:", e);
+    return { isGrouped: false, title: fallbackTitle, message: fallbackMessage, groupTargetKey: null };
+  }
 }
 
 serve(async (req: Request) => {
@@ -682,8 +1529,20 @@ serve(async (req: Request) => {
       effectiveEventType === "admin_broadcast" ||
       effectiveEventType === "admin_announcement" ||
       effectiveEventType === "direct_message" ||
+      effectiveEventType === "follow" ||
+      effectiveEventType === "like" ||
+      effectiveEventType === "comment" ||
+      effectiveEventType === "comment_like" ||
+      effectiveEventType === "comment_reply" ||
+      effectiveEventType === "repost" ||
+      effectiveEventType === "banter_share" ||
       effectiveEventType === "song_request" ||
-      effectiveEventType === "contact_match"
+      effectiveEventType === "contact_match" ||
+      effectiveEventType === "friend_post" ||
+      effectiveEventType === "friend_activity" ||
+      effectiveEventType === "trend_alert" ||
+      effectiveEventType === "suggestion" ||
+      effectiveEventType === "daily_highlight"
         ? effectiveEventType
         : "staff_event";
 
@@ -692,30 +1551,142 @@ serve(async (req: Request) => {
       return jsonResponse({ error: "Rate limit exceeded for notifications. Please wait before trying again." }, 429);
     }
 
-    const recipientAuthIds =
+    const initialRecipientIds =
       effectiveEventType === "admin_broadcast"
         ? await fetchAllBroadcastRecipientIds()
         : resolvedRecipients.map((r) => r.authUserId);
 
+    const recipientAuthIds = await filterOutMutedRecipients({
+      recipientAuthIds: initialRecipientIds,
+      eventType: effectiveEventType,
+      callerIds: caller.callerIds,
+      eventId,
+      actionUrl: authz.canonicalActionUrl,
+    });
+
     if (recipientAuthIds.length === 0) {
-      return jsonResponse({ error: "No eligible recipients found" }, 400);
+      return jsonResponse({
+        success: true,
+        muted: true,
+        recipients: 0,
+        sent: 0,
+      });
+    }
+
+    let finalTitle = rawTitle;
+    let finalMessage = rawMessage;
+    let groupSummaryKey: string | null = null;
+
+    if (recipientAuthIds.length === 1) {
+      const grouped = await resolveGroupedSocialCopy({
+        eventType: effectiveEventType,
+        eventId,
+        recipientAuthId: recipientAuthIds[0],
+        callerAuthId: caller.callerAuthId,
+        fallbackTitle: rawTitle,
+        fallbackMessage: rawMessage,
+        actionUrl: authz.canonicalActionUrl,
+      });
+      finalTitle = grouped.title;
+      finalMessage = grouped.message;
+      groupSummaryKey = grouped.groupTargetKey;
+
+      // If an unread notification already exists for this target & eventType, update it in-place with the grouped copy
+      if (grouped.isGrouped && groupSummaryKey) {
+        const groupDedupe = `group:${groupSummaryKey}`.slice(0, 180);
+        const { data: existingGroupNotif } = await supabaseAdmin
+          .from("notifications")
+          .select("id")
+          .eq("dedupe_key", groupDedupe)
+          .maybeSingle();
+
+        if (existingGroupNotif?.id) {
+          const nowIso = new Date().toISOString();
+          await Promise.all([
+            supabaseAdmin
+              .from("notifications")
+              .update({
+                title: finalTitle,
+                message: finalMessage,
+                original_message: finalMessage,
+                action_url: authz.canonicalActionUrl,
+                sender_id: caller.callerAuthId,
+                created_at: nowIso,
+              })
+              .eq("id", existingGroupNotif.id),
+            supabaseAdmin
+              .from("user_notifications")
+              .upsert(
+                {
+                  user_id: recipientAuthIds[0],
+                  notification_id: existingGroupNotif.id,
+                  is_read: false,
+                  personalized_message: finalMessage,
+                  created_at: nowIso,
+                },
+                { onConflict: "notification_id,user_id" }
+              ),
+          ]);
+
+          await sendFcmBackgroundPushes({
+            recipientAuthIds,
+            title: finalTitle,
+            body: finalMessage,
+            route: authz.canonicalActionUrl || "/notifications",
+            eventType: effectiveEventType,
+            notificationId: String(existingGroupNotif.id),
+            dedupKey: `group_${groupSummaryKey}_${Date.now()}`,
+            imageUrl: payload?.imageUrl ? String(payload.imageUrl) : null,
+          });
+
+          return jsonResponse({
+            success: true,
+            grouped: true,
+            notificationId: existingGroupNotif.id,
+            recipients: 1,
+            sent: 1,
+          });
+        }
+      }
     }
 
     // Build duplicate-prevention key scoped to caller + event + recipients
-    const rawDedupe = payload?.dedupeKey
-      ? String(payload.dedupeKey).trim().slice(0, 120)
-      : eventId
-      ? `${effectiveEventType}:${caller.callerAuthId}:${eventId}:${recipientAuthIds.join(",")}`.slice(0, 200)
-      : null;
+    // For grouped social notifications, use the group key if 2+ actors exist
+    const rawDedupe =
+      groupSummaryKey && finalTitle !== rawTitle
+        ? `group:${groupSummaryKey}`.slice(0, 180)
+        : effectiveEventType === "banter_share" && eventId
+        ? `banter_share:${caller.callerAuthId}:${eventId}:${recipientAuthIds.join(",")}`.slice(0, 200)
+        : payload?.dedupeKey
+        ? String(payload.dedupeKey).trim().slice(0, 120)
+        : payload?.dedupe_key
+        ? String(payload.dedupe_key).trim().slice(0, 120)
+        : eventId
+        ? `${effectiveEventType}:${caller.callerAuthId}:${eventId}:${recipientAuthIds.join(",")}`.slice(0, 200)
+        : null;
 
     if (rawDedupe) {
       const { data: existingNotif } = await supabaseAdmin
         .from("notifications")
-        .select("id")
+        .select("id, created_at")
         .eq("dedupe_key", rawDedupe)
         .maybeSingle();
 
       if (existingNotif?.id) {
+        const createdMs = existingNotif.created_at ? new Date(existingNotif.created_at).getTime() : 0;
+        const justCreatedByTrigger = createdMs > 0 && Date.now() - createdMs < 90 * 1000;
+        if (payload?.dispatchFcm === true || justCreatedByTrigger) {
+          await sendFcmBackgroundPushes({
+            recipientAuthIds,
+            title: finalTitle,
+            body: finalMessage,
+            route: authz.canonicalActionUrl || "/notifications",
+            eventType: effectiveEventType,
+            notificationId: String(existingNotif.id),
+            dedupKey: `notif_${existingNotif.id}`,
+            imageUrl: payload?.imageUrl ? String(payload.imageUrl) : null,
+          });
+        }
         return jsonResponse({
           success: true,
           deduplicated: true,
@@ -729,8 +1700,8 @@ serve(async (req: Request) => {
     // Atomic single-transaction creation for <= 1,000 recipients
     if (recipientAuthIds.length <= 1000) {
       const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc("create_notification_atomic", {
-        p_title: rawTitle,
-        p_message: rawMessage,
+        p_title: finalTitle,
+        p_message: finalMessage,
         p_action_url: authz.canonicalActionUrl,
         p_target_type: effectiveEventType === "admin_broadcast" ? "all" : "specific",
         p_target_user_ids: effectiveEventType === "admin_broadcast" ? null : recipientAuthIds,
@@ -762,9 +1733,24 @@ serve(async (req: Request) => {
         throw new Error(rpcErr.message || "Failed atomic notification creation");
       }
 
+      const fcmNotificationId = rpcRes?.notification_id ? String(rpcRes.notification_id) : null;
+      const wasDedup = Boolean(rpcRes?.deduplicated);
+      if (!wasDedup) {
+        await sendFcmBackgroundPushes({
+          recipientAuthIds,
+          title: finalTitle,
+          body: finalMessage,
+          route: authz.canonicalActionUrl || "/notifications",
+          eventType: effectiveEventType,
+          notificationId: fcmNotificationId,
+          dedupKey: effectiveEventType === "direct_message" && eventId ? `dm_${eventId}` : fcmNotificationId ? `notif_${fcmNotificationId}` : rawDedupe,
+          imageUrl: payload?.imageUrl ? String(payload.imageUrl) : null,
+        });
+      }
+
       return jsonResponse({
         success: true,
-        deduplicated: Boolean(rpcRes?.deduplicated),
+        deduplicated: wasDedup,
         notificationId: rpcRes?.notification_id,
         recipients: Number(rpcRes?.inserted_count || recipientAuthIds.length),
         sent: Number(rpcRes?.inserted_count || recipientAuthIds.length),
@@ -814,6 +1800,17 @@ serve(async (req: Request) => {
         title: rawTitle,
         action_url: authz.canonicalActionUrl,
         metadata: { status: "delivered", batch_size: BATCH_SIZE },
+      });
+
+      await sendFcmBackgroundPushes({
+        recipientAuthIds,
+        title: rawTitle,
+        body: rawMessage,
+        route: authz.canonicalActionUrl || "/notifications",
+        eventType: effectiveEventType,
+        notificationId: String(notifRow.id),
+        dedupKey: `notif_${notifRow.id}`,
+        imageUrl: payload?.imageUrl ? String(payload.imageUrl) : null,
       });
 
       return jsonResponse({

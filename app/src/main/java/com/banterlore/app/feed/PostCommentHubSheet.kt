@@ -28,6 +28,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -36,6 +37,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -45,11 +47,14 @@ fun PostCommentHubSheet(
     onDismiss: () -> Unit,
     onLikePost: () -> Unit,
     onRepostPost: () -> Unit,
+    onCommentAdded: () -> Unit = {},
     onSelectRecentPost: (CreatorRecentPost) -> Unit,
     repository: SupabaseFeedRepository
 ) {
     if (!isOpen) return
 
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTab by remember { mutableIntStateOf(0) } // 0: Comments, 1: Recent Posts
     var comments by remember { mutableStateOf<List<PostComment>>(emptyList()) }
@@ -57,6 +62,36 @@ fun PostCommentHubSheet(
     var commentInputText by remember { mutableStateOf("") }
     var isSubmittingComment by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
+
+    fun submitComment() {
+        val text = commentInputText.trim()
+        if (text.isEmpty() || isSubmittingComment) return
+        val hasToken = !com.banterlore.app.upload.SupabaseClient.currentUserToken.isNullOrBlank()
+        if (!hasToken) {
+            android.widget.Toast.makeText(context, "Please sign in to post a comment.", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        commentInputText = ""
+        focusManager.clearFocus()
+        isSubmittingComment = true
+        val optimisticId = "local-${System.currentTimeMillis()}"
+        val optimistic = PostComment(
+            id = optimisticId,
+            postId = post.id,
+            userId = com.banterlore.app.upload.SupabaseClient.currentUserId ?: "current_user",
+            username = com.banterlore.app.upload.SupabaseClient.currentUserHandle ?: "you",
+            displayName = com.banterlore.app.upload.SupabaseClient.currentUserName ?: "You",
+            text = text,
+            timeAgo = "just now"
+        )
+        comments = listOf(optimistic) + comments
+        onCommentAdded()
+        coroutineScope.launch {
+            val saved = repository.addComment(post.id, text)
+            comments = comments.map { if (it.id == optimisticId) saved else it }
+            isSubmittingComment = false
+        }
+    }
 
     LaunchedEffect(post.id) {
         comments = repository.getComments(post.id)
@@ -387,23 +422,7 @@ fun PostCommentHubSheet(
                                     ),
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                                     keyboardActions = KeyboardActions(
-                                        onSend = {
-                                            if (commentInputText.isNotBlank() && !isSubmittingComment) {
-                                                val text = commentInputText.trim()
-                                                commentInputText = ""
-                                                focusManager.clearFocus()
-                                                val optimistic = PostComment(
-                                                    id = "local-${System.currentTimeMillis()}",
-                                                    postId = post.id,
-                                                    userId = "current_user",
-                                                    username = com.banterlore.app.upload.SupabaseClient.currentUserHandle ?: "you",
-                                                    displayName = com.banterlore.app.upload.SupabaseClient.currentUserName ?: "You",
-                                                    text = text,
-                                                    timeAgo = "just now"
-                                                )
-                                                comments = listOf(optimistic) + comments
-                                            }
-                                        }
+                                        onSend = { submitComment() }
                                     ),
                                     decorationBox = { innerTextField ->
                                         if (commentInputText.isEmpty()) {
@@ -419,27 +438,29 @@ fun PostCommentHubSheet(
 
                                 Spacer(modifier = Modifier.width(8.dp))
 
-                                // Sign in / Send Pill Action Button
-                                val actionLabel = if (commentInputText.isNotBlank()) "Send" else "Sign in"
+                                val isSignedIn = !com.banterlore.app.upload.SupabaseClient.currentUserToken.isNullOrBlank()
+                                val actionLabel = if (commentInputText.isNotBlank() || isSignedIn) "Send" else "Sign in"
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(16.dp))
                                         .background(Color(0xFFFEE2E2))
                                         .clickable {
-                                            if (commentInputText.isNotBlank() && !isSubmittingComment) {
-                                                val text = commentInputText.trim()
-                                                commentInputText = ""
-                                                focusManager.clearFocus()
-                                                val optimistic = PostComment(
-                                                    id = "local-${System.currentTimeMillis()}",
-                                                    postId = post.id,
-                                                    userId = "current_user",
-                                                    username = com.banterlore.app.upload.SupabaseClient.currentUserHandle ?: "you",
-                                                    displayName = com.banterlore.app.upload.SupabaseClient.currentUserName ?: "You",
-                                                    text = text,
-                                                    timeAgo = "just now"
-                                                )
-                                                comments = listOf(optimistic) + comments
+                                            if (commentInputText.isNotBlank()) {
+                                                submitComment()
+                                            } else if (!isSignedIn) {
+                                                try {
+                                                    val authIntent = android.content.Intent(
+                                                        context,
+                                                        com.banterlore.app.MainActivity::class.java
+                                                    ).apply {
+                                                        action = android.content.Intent.ACTION_VIEW
+                                                        data = android.net.Uri.parse("banterlore://open?route=/auth")
+                                                        flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                                                            android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                                            android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                                    }
+                                                    context.startActivity(authIntent)
+                                                } catch (_: Exception) {}
                                             }
                                         }
                                         .padding(horizontal = 12.dp, vertical = 6.dp)

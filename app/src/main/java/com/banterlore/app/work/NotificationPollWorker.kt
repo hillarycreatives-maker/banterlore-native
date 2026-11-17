@@ -6,9 +6,12 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.banterlore.app.NotificationHelper
 import com.banterlore.app.upload.SupabaseClient
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
+import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
@@ -34,12 +37,26 @@ class NotificationPollWorker(
         }
 
         try {
+            syncPersonalSocialAlerts(token)
             pollUnreadDirectMessages(userId, token)
             pollUnreadUserNotifications(userId, token)
         } catch (e: Exception) {
             Log.w(TAG, "Notification poll notice: ${e.message}")
         }
         return Result.success()
+    }
+
+    private fun syncPersonalSocialAlerts(token: String) {
+        try {
+            val payload = JSONObject().put("p_watched_post_ids", JSONArray()).toString()
+            val req = Request.Builder()
+                .url("${SupabaseClient.SUPABASE_URL}/rest/v1/rpc/sync_personal_social_alerts")
+                .addHeader("apikey", SupabaseClient.ANON_KEY)
+                .addHeader("Authorization", "Bearer $token")
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            client.newCall(req).execute().close()
+        } catch (_: Exception) {}
     }
 
     private fun pollUnreadDirectMessages(userId: String, token: String) {

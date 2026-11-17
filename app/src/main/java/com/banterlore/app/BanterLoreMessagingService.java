@@ -24,6 +24,12 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
                 .edit()
                 .putString(TOKEN_KEY, token)
                 .apply();
+        try {
+            android.content.Intent i = new android.content.Intent("com.banterlore.app.FCM_TOKEN_UPDATED");
+            i.putExtra("token", token);
+            i.setPackage(getPackageName());
+            sendBroadcast(i);
+        } catch (Exception ignored) {}
     }
 
     @Override
@@ -101,7 +107,13 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
             imageUrl = message.getNotification().getImageUrl().toString();
         }
 
-        // 5. Deduplicate against Realtime/Poll worker using message_id / dm_id / notification_id
+        // 5. Resolve Target Account Info (for logged-out & multi-account switching)
+        String targetUserId = data.get("target_user_id");
+        String targetEmail = data.get("target_email");
+        String targetHandle = data.get("target_handle");
+        String targetDisplayName = data.get("target_display_name");
+
+        // 6. Deduplicate against Realtime/Poll worker using message_id / dm_id / notification_id
         String dedupKey = data.get("dedup_key");
         if (TextUtils.isEmpty(dedupKey)) {
             String dmId = data.get("dm_id");
@@ -120,7 +132,19 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
         int notificationId = !TextUtils.isEmpty(dedupKey)
                 ? Math.abs(dedupKey.hashCode())
                 : Math.abs((title + body + System.currentTimeMillis()).hashCode());
-        NotificationHelper.showNotification(this, title, body, notificationId, route, type, imageUrl);
+        NotificationHelper.showNotification(
+                this,
+                title,
+                body,
+                notificationId,
+                route,
+                type,
+                imageUrl,
+                targetUserId,
+                targetEmail,
+                targetHandle,
+                targetDisplayName
+        );
     }
 
     public static String getStoredToken(Context context) {

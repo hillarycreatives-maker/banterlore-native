@@ -18,6 +18,18 @@ object Mp4FastStart {
 
     private const val TAG = "Mp4FastStart"
 
+    private fun logD(msg: String) {
+        try { Log.d(TAG, msg) } catch (_: Throwable) {}
+    }
+
+    private fun logW(msg: String) {
+        try { Log.w(TAG, msg) } catch (_: Throwable) {}
+    }
+
+    private fun logE(msg: String, t: Throwable) {
+        try { Log.e(TAG, msg, t) } catch (_: Throwable) {}
+    }
+
     fun optimize(inputFile: File, outputFile: File): Boolean {
         if (!inputFile.exists() || inputFile.length() < 16) {
             return false
@@ -84,13 +96,19 @@ object Mp4FastStart {
 
                 // If moov is already before mdat, the file is already fast-start optimized
                 if (moovOffset in 0..<mdatOffset) {
-                    Log.d(TAG, "File is already fast-start optimized (moov before mdat)")
+                    logD("File is already fast-start optimized (moov before mdat)")
                     inputFile.copyTo(outputFile, overwrite = true)
                     return true
                 }
 
-                if (moovOffset == -1L || mdatOffset == -1L || moovSize <= 0) {
-                    Log.w(TAG, "Could not find moov or mdat atoms in input video")
+                if (moovOffset == -1L || mdatOffset == -1L || moovSize <= 0L) {
+                    logW("Could not find moov or mdat atoms in input video")
+                    inputFile.copyTo(outputFile, overwrite = true)
+                    return true
+                }
+
+                if (moovSize > 64L * 1024L * 1024L) {
+                    logW("moov atom exceeds 64MB safety limit ($moovSize bytes), copying input")
                     inputFile.copyTo(outputFile, overwrite = true)
                     return true
                 }
@@ -98,39 +116,57 @@ object Mp4FastStart {
                 // Read entire moov atom into ByteBuffer
                 inChannel.position(moovOffset)
                 val moovBytes = ByteArray(moovSize.toInt())
-                val moovBuffer = ByteBuffer.wrap(moovBytes).order(ByteOrder.BIG_ENDIAN)
-                inChannel.read(moovBuffer)
-                moovBuffer.flip()
+                val moovBuffer = ByteBuffer.wrap(moovBytes)
+                while (moovBuffer.hasRemaining()) {
+                    val r = inChannel.read(moovBuffer)
+                    if (r < 0) break
+                }
+                if (moovBuffer.hasRemaining()) {
+                    logW("Incomplete moov read, copying input")
+                    inputFile.copyTo(outputFile, overwrite = true)
+                    return false
+                }
 
-                // Patch chunk offsets in moov (stco / co64)
+                // Patch chunk offsets in moov (stco / co64) using structural MP4 container parsing
                 patchChunkOffsets(moovBytes, moovSize)
 
                 // Write optimized MP4:
-                // 1. ftyp
+                // 1. ftyp (if present)
                 // 2. patched moov
-                // 3. mdat and everything else
+                // 3. remaining atoms excluding ftyp and original moov
                 FileOutputStream(outputFile).use { fos ->
                     val outChannel = fos.channel
 
-                    // Write ftyp
-                    if (ftypSize > 0) {
-                        inChannel.transferTo(ftypOffset, ftypSize, outChannel)
+                    if (ftypSize > 0L) {
+                        transferFully(inChannel, ftypOffset, ftypSize, outChannel)
                     }
 
-                    // Write moov
-                    outChannel.write(ByteBuffer.wrap(moovBytes))
+                    val moovOutBuf = ByteBuffer.wrap(moovBytes)
+                    while (moovOutBuf.hasRemaining()) {
+                        outChannel.write(moovOutBuf)
+                    }
 
-                    // Write mdat and the rest (excluding original moov position)
-                    var currentReadPos = ftypSize
+                    val ftypEnd = if (ftypSize > 0L) ftypOffset + ftypSize else -1L
+                    var currentReadPos = 0L
                     while (currentReadPos < fileLength) {
+                        if (ftypSize > 0L && currentReadPos >= ftypOffset && currentReadPos < ftypEnd) {
+                            currentReadPos = ftypEnd
+                            continue
+                        }
                         if (currentReadPos == moovOffset) {
                             currentReadPos += moovSize
                             continue
                         }
-                        val nextMoov = if (moovOffset > currentReadPos) moovOffset else fileLength
-                        val bytesToTransfer = nextMoov - currentReadPos
-                        if (bytesToTransfer > 0) {
-                            inChannel.transferTo(currentReadPos, bytesToTransfer, outChannel)
+                        var nextBoundary = fileLength
+                        if (ftypSize > 0L && ftypOffset > currentReadPos && ftypOffset < nextBoundary) {
+                            nextBoundary = ftypOffset
+                        }
+                        if (moovOffset > currentReadPos && moovOffset < nextBoundary) {
+                            nextBoundary = moovOffset
+                        }
+                        val bytesToTransfer = nextBoundary - currentReadPos
+                        if (bytesToTransfer > 0L) {
+                            transferFully(inChannel, currentReadPos, bytesToTransfer, outChannel)
                             currentReadPos += bytesToTransfer
                         } else {
                             break
@@ -138,11 +174,11 @@ object Mp4FastStart {
                     }
                 }
 
-                Log.d(TAG, "Fast-start relocation complete! File written to ${outputFile.name}")
+                logD("Fast-start relocation complete! File written to ${outputFile.name}")
                 return true
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Error performing fast-start optimization", e)
+            logE("Error performing fast-start optimization", e)
             try {
                 inputFile.copyTo(outputFile, overwrite = true)
             } catch (_: Exception) {}
@@ -150,63 +186,107 @@ object Mp4FastStart {
         }
     }
 
+    private fun transferFully(
+        inChannel: FileChannel,
+        position: Long,
+        count: Long,
+        outChannel: FileChannel
+    ) {
+        var transferred = 0L
+        while (transferred < count) {
+            val step = inChannel.transferTo(position + transferred, count - transferred, outChannel)
+            if (step <= 0L) {
+                // Fallback buffered copy if transferTo stalls
+                val buf = ByteBuffer.allocate(minOf(256L * 1024L, count - transferred).toInt())
+                inChannel.position(position + transferred)
+                val read = inChannel.read(buf)
+                if (read <= 0) break
+                buf.flip()
+                while (buf.hasRemaining()) {
+                    outChannel.write(buf)
+                }
+                transferred += read.toLong()
+            } else {
+                transferred += step
+            }
+        }
+    }
+
+    private val containerAtoms = setOf(
+        "moov", "trak", "mdia", "minf", "dinf", "stbl", "edts", "udta", "meta", "mvex"
+    )
+
     /**
-     * Recursively traverses atom structures inside moov to adjust stco and co64 chunk tables.
+     * Recursively traverses container boxes inside moov to adjust stco and co64 chunk tables
+     * without risk of corrupting arbitrary payload bytes.
      */
     private fun patchChunkOffsets(moovData: ByteArray, moovShift: Long) {
-        var idx = 0
-        val end = moovData.size - 8
-        val buf = ByteBuffer.wrap(moovData).order(ByteOrder.BIG_ENDIAN)
+        val header = ByteBuffer.wrap(moovData).order(ByteOrder.BIG_ENDIAN)
+        val rootSizeU32 = if (moovData.size >= 8) header.getInt(0).toLong() and 0xFFFFFFFFL else 0L
+        val rootHeaderSize = if (rootSizeU32 == 1L && moovData.size >= 16) 16 else 8
+        patchContainerRange(moovData, rootHeaderSize, moovData.size, moovShift)
+    }
 
-        while (idx < end) {
-            // Check for 'stco' (32-bit chunk offset atom)
-            if (moovData[idx] == 's'.code.toByte() &&
-                moovData[idx + 1] == 't'.code.toByte() &&
-                moovData[idx + 2] == 'c'.code.toByte() &&
-                moovData[idx + 3] == 'o'.code.toByte()
-            ) {
-                // stco atom format:
-                // 4 bytes: size (at idx - 4)
-                // 4 bytes: 'stco'
-                // 1 byte: version
-                // 3 bytes: flags
-                // 4 bytes: entry_count
-                // N * 4 bytes: chunk offsets
-                val entryCountIdx = idx + 8
-                if (entryCountIdx + 4 <= moovData.size) {
+    private fun patchContainerRange(
+        moovData: ByteArray,
+        start: Int,
+        end: Int,
+        moovShift: Long
+    ) {
+        val buf = ByteBuffer.wrap(moovData).order(ByteOrder.BIG_ENDIAN)
+        var pos = start
+        while (pos + 8 <= end) {
+            val sizeU32 = buf.getInt(pos).toLong() and 0xFFFFFFFFL
+            val boxType = String(moovData, pos + 4, 4, Charsets.US_ASCII)
+            var headerSize = 8
+            val boxLenLong = when (sizeU32) {
+                1L -> {
+                    if (pos + 16 > end) break
+                    headerSize = 16
+                    buf.getLong(pos + 8)
+                }
+                0L -> (end - pos).toLong()
+                else -> sizeU32
+            }
+            if (boxLenLong < headerSize || pos + boxLenLong > end) break
+            val boxLen = boxLenLong.toInt()
+            val boxEnd = pos + boxLen
+
+            when {
+                boxType in containerAtoms -> {
+                    // 'meta' has 4-byte version/flags after the header unless it's already a sub-box check
+                    val childStart = if (boxType == "meta" && pos + headerSize + 4 <= boxEnd) {
+                        pos + headerSize + 4
+                    } else {
+                        pos + headerSize
+                    }
+                    patchContainerRange(moovData, childStart, boxEnd, moovShift)
+                }
+                boxType == "stco" && boxLen >= headerSize + 8 -> {
+                    val entryCountIdx = pos + headerSize + 4
                     val entryCount = buf.getInt(entryCountIdx)
                     var offsetIdx = entryCountIdx + 4
                     for (i in 0 until entryCount) {
-                        if (offsetIdx + 4 > moovData.size) break
+                        if (offsetIdx + 4 > boxEnd) break
                         val currentOffset = buf.getInt(offsetIdx).toLong() and 0xFFFFFFFFL
-                        val newOffset = currentOffset + moovShift
-                        buf.putInt(offsetIdx, newOffset.toInt())
+                        buf.putInt(offsetIdx, (currentOffset + moovShift).toInt())
                         offsetIdx += 4
                     }
                 }
-            }
-
-            // Check for 'co64' (64-bit chunk offset atom)
-            if (moovData[idx] == 'c'.code.toByte() &&
-                moovData[idx + 1] == 'o'.code.toByte() &&
-                moovData[idx + 2] == '6'.code.toByte() &&
-                moovData[idx + 3] == '4'.code.toByte()
-            ) {
-                val entryCountIdx = idx + 8
-                if (entryCountIdx + 4 <= moovData.size) {
+                boxType == "co64" && boxLen >= headerSize + 8 -> {
+                    val entryCountIdx = pos + headerSize + 4
                     val entryCount = buf.getInt(entryCountIdx)
                     var offsetIdx = entryCountIdx + 4
                     for (i in 0 until entryCount) {
-                        if (offsetIdx + 8 > moovData.size) break
+                        if (offsetIdx + 8 > boxEnd) break
                         val currentOffset = buf.getLong(offsetIdx)
-                        val newOffset = currentOffset + moovShift
-                        buf.putLong(offsetIdx, newOffset)
+                        buf.putLong(offsetIdx, currentOffset + moovShift)
                         offsetIdx += 8
                     }
                 }
             }
 
-            idx++
+            pos = boxEnd
         }
     }
 }

@@ -105,6 +105,10 @@ public class MainActivity extends Activity {
     private WebViewAssetLoader assetLoader;
     private String pendingAuthCallback;
     private String pendingNotificationRoute;
+    private String pendingNotificationTargetUserId;
+    private String pendingNotificationTargetEmail;
+    private String pendingNotificationTargetHandle;
+    private String pendingNotificationTargetDisplayName;
     private ValueCallback<Uri[]> pendingFileCallback;
     private Uri pendingCaptureUri;
     private PermissionRequest pendingWebPermissionRequest;
@@ -149,6 +153,8 @@ public class MainActivity extends Activity {
             if (savedOemTarget != null) pendingOemCameraTarget = savedOemTarget;
             String savedNativeTarget = savedInstanceState.getString("pending_native_camera_target");
             if (savedNativeTarget != null) pendingNativeCameraTarget = savedNativeTarget;
+            String savedNativeMode = savedInstanceState.getString("pending_native_camera_mode");
+            if (savedNativeMode != null) pendingNativeCameraMode = savedNativeMode;
         }
         if (pendingCaptureUri == null) {
             String persistedUri = getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
@@ -282,6 +288,7 @@ public class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
         NotificationHelper.createNotificationChannels(this);
+        initFcmTokenRegistration();
         splashHandler.postDelayed(this::requestNativePermissions, 3200L);
         registerUploadCompletionReceiver();
         registerBackNavigationCallback();
@@ -292,6 +299,11 @@ public class MainActivity extends Activity {
                     if (pendingNotificationRoute == null || pendingNotificationRoute.trim().isEmpty()) {
                         pendingNotificationRoute = deferredRoute;
                         executeRouteNavigation(deferredRoute);
+                        if (webView != null) {
+                            webView.postDelayed(() -> executeRouteNavigation(deferredRoute), 150);
+                            webView.postDelayed(() -> executeRouteNavigation(deferredRoute), 600);
+                            webView.postDelayed(() -> executeRouteNavigation(deferredRoute), 1400);
+                        }
                     }
                 }
             });
@@ -307,6 +319,32 @@ public class MainActivity extends Activity {
             }
         }
         PlayStoreUpdateManager.INSTANCE.checkForUpdates(this);
+    }
+
+    private void initFcmTokenRegistration() {
+        try {
+            com.google.firebase.messaging.FirebaseMessaging.getInstance().getToken()
+                    .addOnSuccessListener(token -> {
+                        if (token != null && !token.trim().isEmpty()) {
+                            getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
+                                    .edit()
+                                    .putString("fcm_token", token.trim())
+                                    .apply();
+                            runOnUiThread(() -> {
+                                if (webView != null) {
+                                    String safeToken = JSONObject.quote(token.trim());
+                                    webView.evaluateJavascript(
+                                            "(function(){try{window.dispatchEvent(new CustomEvent('banterlore:fcm-token',{detail:{token:" + safeToken + "}}));}catch(e){}})()",
+                                            null
+                                    );
+                                }
+                            });
+                        }
+                    })
+                    .addOnFailureListener(err -> Log.w("BanterLoreFCM", "FCM getToken skipped: " + err.getMessage()));
+        } catch (Throwable err) {
+            Log.w("BanterLoreFCM", "FCM initialization skipped: " + err.getMessage());
+        }
     }
 
     private void registerUploadCompletionReceiver() {
@@ -508,11 +546,20 @@ public class MainActivity extends Activity {
         String route = resolveDeepLinkRoute(intent);
         if (route == null || route.trim().isEmpty()) return;
 
+        pendingNotificationTargetUserId = intent.getStringExtra("target_user_id");
+        pendingNotificationTargetEmail = intent.getStringExtra("target_email");
+        pendingNotificationTargetHandle = intent.getStringExtra("target_handle");
+        pendingNotificationTargetDisplayName = intent.getStringExtra("target_display_name");
+
         pendingNotificationRoute = route;
         executeRouteNavigation(route);
         intent.removeExtra("notification_route");
         intent.removeExtra("route");
         intent.removeExtra("url");
+        intent.removeExtra("target_user_id");
+        intent.removeExtra("target_email");
+        intent.removeExtra("target_handle");
+        intent.removeExtra("target_display_name");
         intent.setData(null);
     }
 
@@ -722,6 +769,10 @@ public class MainActivity extends Activity {
         final String safe = JSONObject.quote(targetRoute);
         final String pendingRef = InstallReferrerHelper.getPendingInviteRef(this);
         final String safeRef = JSONObject.quote(pendingRef != null ? pendingRef : "");
+        final String safeTargetUserId = JSONObject.quote(pendingNotificationTargetUserId != null ? pendingNotificationTargetUserId : "");
+        final String safeTargetEmail = JSONObject.quote(pendingNotificationTargetEmail != null ? pendingNotificationTargetEmail : "");
+        final String safeTargetHandle = JSONObject.quote(pendingNotificationTargetHandle != null ? pendingNotificationTargetHandle : "");
+        final String safeTargetDisplay = JSONObject.quote(pendingNotificationTargetDisplayName != null ? pendingNotificationTargetDisplayName : "");
 
         if (targetRoute.contains("/live") || targetRoute.contains("live-hub")) {
             isWatchingLiveStream = true;
@@ -732,13 +783,22 @@ public class MainActivity extends Activity {
         String js = "(function(){" +
                 "var p=" + safe + ";" +
                 "var ref=" + safeRef + ";" +
+                "var tUid=" + safeTargetUserId + ";" +
+                "var tEmail=" + safeTargetEmail + ";" +
+                "var tHandle=" + safeTargetHandle + ";" +
+                "var tDisplay=" + safeTargetDisplay + ";" +
                 "if(ref){try{localStorage.setItem('banterlore_pending_invite_ref',ref);window.dispatchEvent(new CustomEvent('banterlore:invite_congrats_check',{detail:{ref:ref}}));}catch(eR){}}" +
                 "if(!p) return;" +
                 "try {" +
+                "  if(tUid && typeof window.__banterLoreHandleNotificationTap === 'function') {" +
+                "    window.__banterLoreHandleNotificationTap({route:p,targetUserId:tUid,targetEmail:tEmail,targetHandle:tHandle,targetDisplayName:tDisplay});" +
+                "    return;" +
+                "  }" +
                 "  var current = window.location.pathname + window.location.search;" +
                 "  if(current === p) { return; }" +
                 "  window.__banterLorePreviousRoute = current;" +
                 "  window.__banterLorePendingRoute = p;" +
+                "  if(tUid){window.__banterLorePendingNotifTarget={route:p,targetUserId:tUid,targetEmail:tEmail,targetHandle:tHandle,targetDisplayName:tDisplay};}" +
                 "  try { sessionStorage.setItem('banterlore_deep_link_origin', current); } catch(e0) {}" +
                 "  if(typeof window.__banterLoreNavigate === 'function') {" +
                 "    window.__banterLoreNavigate(p);" +
@@ -890,6 +950,9 @@ public class MainActivity extends Activity {
         }
         if (pendingNativeCameraTarget != null) {
             outState.putString("pending_native_camera_target", pendingNativeCameraTarget);
+        }
+        if (pendingNativeCameraMode != null) {
+            outState.putString("pending_native_camera_mode", pendingNativeCameraMode);
         }
     }
 
@@ -1362,6 +1425,7 @@ public class MainActivity extends Activity {
         }
         if (!"banterlore".equalsIgnoreCase(data.getScheme()) || !"auth-callback".equalsIgnoreCase(data.getHost())) return;
         pendingAuthCallback = data.toString();
+        intent.setData(null);
         deliverPendingAuthCallback();
     }
 
@@ -1380,6 +1444,16 @@ public class MainActivity extends Activity {
 
     public void syncOnboardedNameWithWebClient(WebView view) {
         if (view == null) return;
+        SupabaseClient.init(this);
+        String activeUserId = SupabaseClient.getCurrentUserId();
+        String activeToken = SupabaseClient.getCurrentUserToken();
+        if (activeUserId == null || activeUserId.trim().isEmpty() || activeToken == null || activeToken.trim().isEmpty()) {
+            view.evaluateJavascript(
+                    "(function(){window.__banterLoreOnboardedDisplayName=null;window.__banterLoreOnboardedUsername=null;window.__banterLoreOnboardedPhone=null;})();",
+                    null
+            );
+            return;
+        }
         SharedPreferences prefs = getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE);
         String dName = prefs.getString("display_name", "");
         String uName = prefs.getString("username", "");
@@ -1913,23 +1987,39 @@ public class MainActivity extends Activity {
 
                 if (rangeHeader != null && rangeHeader.startsWith("bytes=") && totalLen > 0) {
                     String spec = rangeHeader.substring(6).trim();
+                    int commaIdx = spec.indexOf(',');
+                    if (commaIdx >= 0) {
+                        spec = spec.substring(0, commaIdx).trim();
+                    }
                     int dash = spec.indexOf('-');
                     if (dash >= 0) {
                         String startStr = spec.substring(0, dash).trim();
                         String endStr = spec.substring(dash + 1).trim();
-                        long start = startStr.isEmpty() ? 0L : Long.parseLong(startStr);
-                        long end = endStr.isEmpty() ? (totalLen - 1L) : Long.parseLong(endStr);
-                        if (start < 0L) start = 0L;
-                        if (end >= totalLen) end = totalLen - 1L;
-                        if (start <= end) {
-                            long contentLen = end - start + 1L;
-                            FileInputStream fis = new FileInputStream(targetFile);
-                            if (start > 0L) {
-                                fis.getChannel().position(start);
+                        try {
+                            long start;
+                            long end;
+                            if (startStr.isEmpty() && !endStr.isEmpty()) {
+                                long suffixLen = Long.parseLong(endStr);
+                                start = Math.max(0L, totalLen - suffixLen);
+                                end = totalLen - 1L;
+                            } else {
+                                start = startStr.isEmpty() ? 0L : Long.parseLong(startStr);
+                                end = endStr.isEmpty() ? (totalLen - 1L) : Long.parseLong(endStr);
                             }
-                            headers.put("Content-Range", "bytes " + start + "-" + end + "/" + totalLen);
-                            headers.put("Content-Length", String.valueOf(contentLen));
-                            return new WebResourceResponse(mime, null, 206, "Partial Content", headers, fis);
+                            if (start < 0L) start = 0L;
+                            if (end >= totalLen) end = totalLen - 1L;
+                            if (start <= end) {
+                                long contentLen = end - start + 1L;
+                                FileInputStream fis = new FileInputStream(targetFile);
+                                if (start > 0L) {
+                                    fis.getChannel().position(start);
+                                }
+                                headers.put("Content-Range", "bytes " + start + "-" + end + "/" + totalLen);
+                                headers.put("Content-Length", String.valueOf(contentLen));
+                                return new WebResourceResponse(mime, null, 206, "Partial Content", headers, fis);
+                            }
+                        } catch (NumberFormatException ignored) {
+                            // Fall through to full 200 response on malformed Range header
                         }
                     }
                 }
@@ -2460,11 +2550,6 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public String getFcmToken() {
-            return BanterLoreMessagingService.getStoredToken(MainActivity.this);
-        }
-
-        @JavascriptInterface
         public void requestNotificationPermission() {
             runOnUiThread(() -> {
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
@@ -2697,12 +2782,27 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void setUserSession(String userId, String accessToken, String email, String username, String displayName) {
+            if (userId == null || userId.trim().isEmpty() || accessToken == null || accessToken.trim().isEmpty()) {
+                clearUserSession();
+                return;
+            }
             SupabaseClient.persistSession(MainActivity.this, userId, accessToken, displayName, username);
         }
 
         @JavascriptInterface
         public void setUserSessionWithRefresh(String userId, String accessToken, String refreshToken, String email, String username, String displayName) {
+            if (userId == null || userId.trim().isEmpty() || accessToken == null || accessToken.trim().isEmpty()) {
+                clearUserSession();
+                return;
+            }
             SupabaseClient.persistSession(MainActivity.this, userId, accessToken, displayName, username, refreshToken);
+        }
+
+        @JavascriptInterface
+        public void clearUserSession() {
+            pendingAuthCallback = null;
+            SupabaseClient.clearSession(MainActivity.this);
+            NotificationHelper.setCurrentAccountInfo(MainActivity.this, "", "", "");
         }
 
         @JavascriptInterface
@@ -2924,6 +3024,21 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void deleteStoredPushNotification(String id) {
+            NotificationHelper.deleteStoredNotification(MainActivity.this, id);
+        }
+
+        @JavascriptInterface
+        public void setNotificationMutesJson(String mutesJson) {
+            NotificationHelper.setNotificationMutesJson(MainActivity.this, mutesJson);
+        }
+
+        @JavascriptInterface
+        public String getNotificationMutesJson() {
+            return NotificationHelper.getNotificationMutesJson(MainActivity.this);
+        }
+
+        @JavascriptInterface
         public void triggerFriendActivityNotification(String friendName, String action, String postId) {
             String name = (friendName != null && !friendName.trim().isEmpty()) ? friendName.trim() : "A friend";
             String title;
@@ -3015,6 +3130,26 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void setPendingInviteRef(String ref) {
             InstallReferrerHelper.setPendingInviteRef(MainActivity.this, ref);
+        }
+
+        @JavascriptInterface
+        public String getFcmToken() {
+            String t = BanterLoreMessagingService.getStoredToken(MainActivity.this);
+            return t != null ? t : "";
+        }
+
+        @JavascriptInterface
+        public void setCurrentAccountInfo(String userId, String email, String handle) {
+            NotificationHelper.setCurrentAccountInfo(MainActivity.this, userId, email, handle);
+        }
+
+        @JavascriptInterface
+        public void clearPendingNotificationTarget() {
+            MainActivity.this.pendingNotificationRoute = null;
+            MainActivity.this.pendingNotificationTargetUserId = null;
+            MainActivity.this.pendingNotificationTargetEmail = null;
+            MainActivity.this.pendingNotificationTargetHandle = null;
+            MainActivity.this.pendingNotificationTargetDisplayName = null;
         }
 
         @JavascriptInterface

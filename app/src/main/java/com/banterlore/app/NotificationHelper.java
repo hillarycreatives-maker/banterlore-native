@@ -188,8 +188,14 @@ public class NotificationHelper {
 
             org.json.JSONObject item = new org.json.JSONObject();
             String finalId = !TextUtils.isEmpty(id) ? id : "notif_" + System.currentTimeMillis() + "_" + (int)(Math.random() * 1000);
+            String cleanTitle = title != null ? title.replace("🎭", "").trim() : "BanterLore";
+            if ("Time for a laugh!".equalsIgnoreCase(cleanTitle)) {
+                cleanTitle = "Time for a Laugh on BanterLore";
+            }
+            String activeUid = getCurrentAccountId(context);
             item.put("id", finalId);
-            item.put("title", title != null ? title : "BanterLore");
+            item.put("user_id", activeUid != null ? activeUid : "");
+            item.put("title", cleanTitle);
             item.put("message", message != null ? message : "");
             item.put("action_url", route != null ? route : "/notifications");
             item.put("route", route != null ? route : "/notifications");
@@ -217,7 +223,24 @@ public class NotificationHelper {
     public static String getStoredNotificationsJson(Context context) {
         try {
             android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
-            return prefs.getString(KEY_STORED_NOTIFS, "[]");
+            String raw = prefs.getString(KEY_STORED_NOTIFS, "[]");
+            String activeUid = getCurrentAccountId(context);
+            org.json.JSONArray arr = new org.json.JSONArray(raw);
+            org.json.JSONArray filtered = new org.json.JSONArray();
+            for (int i = 0; i < arr.length(); i++) {
+                org.json.JSONObject obj = arr.optJSONObject(i);
+                if (obj == null) continue;
+                String itemUid = obj.optString("user_id", "");
+                if (!TextUtils.isEmpty(activeUid) && !TextUtils.isEmpty(itemUid) && !activeUid.equals(itemUid)) {
+                    continue;
+                }
+                String t = obj.optString("title", "");
+                if (t.contains("🎭") || "Time for a laugh!".equalsIgnoreCase(t.trim())) {
+                    obj.put("title", "Time for a Laugh on BanterLore");
+                }
+                filtered.put(obj);
+            }
+            return filtered.toString();
         } catch (Exception e) {
             return "[]";
         }
@@ -238,6 +261,86 @@ public class NotificationHelper {
         } catch (Exception ignored) {}
     }
 
+    public static void deleteStoredNotification(Context context, String notifId) {
+        if (TextUtils.isEmpty(notifId)) return;
+        try {
+            android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
+            String existingJson = prefs.getString(KEY_STORED_NOTIFS, "[]");
+            org.json.JSONArray array = new org.json.JSONArray(existingJson);
+            org.json.JSONArray updated = new org.json.JSONArray();
+            for (int i = 0; i < array.length(); i++) {
+                org.json.JSONObject item = array.optJSONObject(i);
+                if (item != null && !notifId.equals(item.optString("id"))) {
+                    updated.put(item);
+                }
+            }
+            prefs.edit().putString(KEY_STORED_NOTIFS, updated.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
+    private static final String KEY_NOTIFICATION_MUTES = "user_notification_mutes_json";
+
+    public static void setNotificationMutesJson(Context context, String mutesJson) {
+        try {
+            String uid = getCurrentAccountId(context);
+            String key = !TextUtils.isEmpty(uid) ? KEY_NOTIFICATION_MUTES + "_" + uid : KEY_NOTIFICATION_MUTES;
+            context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(key, !TextUtils.isEmpty(mutesJson) ? mutesJson : "[]")
+                    .apply();
+        } catch (Exception ignored) {}
+    }
+
+    public static String getNotificationMutesJson(Context context) {
+        try {
+            String uid = getCurrentAccountId(context);
+            String key = !TextUtils.isEmpty(uid) ? KEY_NOTIFICATION_MUTES + "_" + uid : KEY_NOTIFICATION_MUTES;
+            return context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE)
+                    .getString(key, "[]");
+        } catch (Exception e) {
+            return "[]";
+        }
+    }
+
+    public static boolean isNotificationMuted(Context context, String type, String route, String title, String message) {
+        try {
+            String raw = getNotificationMutesJson(context);
+            if (TextUtils.isEmpty(raw) || "[]".equals(raw.trim())) return false;
+            org.json.JSONArray arr = new org.json.JSONArray(raw);
+            if (arr.length() == 0) return false;
+
+            String r = route != null ? route : "";
+            String t = ((type != null ? type : "") + " " + (title != null ? title : "") + " " + (message != null ? message : "")).toLowerCase();
+
+            for (int i = 0; i < arr.length(); i++) {
+                org.json.JSONObject m = arr.optJSONObject(i);
+                if (m == null) continue;
+                String muteType = m.optString("mute_type", "");
+                String targetId = m.optString("target_id", "");
+                if (TextUtils.isEmpty(muteType) || TextUtils.isEmpty(targetId)) continue;
+
+                if ("post".equalsIgnoreCase(muteType) || "comment".equalsIgnoreCase(muteType)) {
+                    if (r.contains(targetId)) return true;
+                } else if ("user".equalsIgnoreCase(muteType)) {
+                    if (r.contains(targetId)) return true;
+                } else if ("category".equalsIgnoreCase(muteType)) {
+                    String cat = targetId.toLowerCase();
+                    if ("comment_like".equals(cat) && t.contains("liked your comment")) return true;
+                    if ("comment_reply".equals(cat) && t.contains("replied to your comment")) return true;
+                    if ("like".equals(cat) && (t.contains("liked your post") || t.contains("liked your song"))) return true;
+                    if ("comment".equals(cat) && t.contains("commented on your")) return true;
+                    if ("share".equals(cat) && (t.contains("reposted") || t.contains("shared your"))) return true;
+                    if ("follow".equals(cat) && t.contains("following you")) return true;
+                    if ("friend".equals(cat) && (t.contains("friend") || t.contains("shared a new post") || t.contains("released a new song"))) return true;
+                    if ("trend".equals(cat) && t.contains("trending")) return true;
+                    if ("suggest".equals(cat) && (t.contains("group") || t.contains("suggested"))) return true;
+                    if ("daily_highlight".equals(cat) && t.contains("time for a laugh")) return true;
+                }
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
     public static void markAllNotificationsAsRead(Context context) {
         try {
             android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
@@ -252,6 +355,36 @@ public class NotificationHelper {
 
     private static final String KEY_NOTIFIED_IDS = "notified_dedup_ids";
     private static final String KEY_ACTIVE_CHAT_PARTNER = "active_chat_partner";
+    private static final String KEY_CURRENT_ACCOUNT_ID = "current_account_id";
+    private static final String KEY_CURRENT_ACCOUNT_EMAIL = "current_account_email";
+    private static final String KEY_CURRENT_ACCOUNT_HANDLE = "current_account_handle";
+
+    public static void setCurrentAccountInfo(Context context, String userId, String email, String handle) {
+        try {
+            android.content.SharedPreferences.Editor editor = context
+                    .getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE)
+                    .edit();
+            if (TextUtils.isEmpty(userId)) {
+                editor.remove(KEY_CURRENT_ACCOUNT_ID)
+                      .remove(KEY_CURRENT_ACCOUNT_EMAIL)
+                      .remove(KEY_CURRENT_ACCOUNT_HANDLE);
+            } else {
+                editor.putString(KEY_CURRENT_ACCOUNT_ID, userId.trim())
+                      .putString(KEY_CURRENT_ACCOUNT_EMAIL, email != null ? email.trim() : "")
+                      .putString(KEY_CURRENT_ACCOUNT_HANDLE, handle != null ? handle.trim() : "");
+            }
+            editor.apply();
+        } catch (Exception ignored) {}
+    }
+
+    public static String getCurrentAccountId(Context context) {
+        try {
+            return context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE)
+                    .getString(KEY_CURRENT_ACCOUNT_ID, null);
+        } catch (Exception e) {
+            return null;
+        }
+    }
 
     public static synchronized boolean wasAlreadyNotified(Context context, String dedupKey) {
         if (TextUtils.isEmpty(dedupKey)) return false;
@@ -345,30 +478,113 @@ public class NotificationHelper {
             String type,
             String imageUrl
     ) {
+        showNotification(context, title, message, notificationId, route, type, imageUrl, null, null, null, null);
+    }
+
+    private static int resolveGroupedNotificationId(int fallbackId, String type, String title, String route, String targetUserId) {
+        try {
+            String r = route != null ? route : "";
+            String t = ((type != null ? type : "") + " " + (title != null ? title : "")).toLowerCase();
+            int qIdx = r.indexOf('?');
+            String basePath = qIdx >= 0 ? r.substring(0, qIdx) : r;
+            String commentId = null;
+            if (qIdx >= 0) {
+                try {
+                    Uri u = Uri.parse("https://banterlore.app" + r);
+                    commentId = u.getQueryParameter("comment");
+                } catch (Exception ignored) {}
+            }
+            String groupAction = null;
+            if (t.contains("comment_like") || t.contains("liked your comment")) groupAction = "comment_like";
+            else if (t.contains("comment_reply") || t.contains("replied")) groupAction = "comment_reply";
+            else if (t.contains("like")) groupAction = "like";
+            else if (t.contains("comment")) groupAction = "comment";
+            else if (t.contains("repost") || t.contains("share")) groupAction = "share";
+
+            if (groupAction != null && (basePath.startsWith("/post/") || basePath.startsWith("/song/") || basePath.startsWith("/story/"))) {
+                String key = "grp_" + (targetUserId != null ? targetUserId : "") + "_" + groupAction + "_" + basePath + (commentId != null ? "_" + commentId : "");
+                return Math.abs(key.hashCode());
+            }
+        } catch (Exception ignored) {}
+        return fallbackId;
+    }
+
+    @SuppressLint("MissingPermission")
+    public static void showNotification(
+            Context context,
+            String title,
+            String message,
+            int notificationId,
+            String route,
+            String type,
+            String imageUrl,
+            String targetUserId,
+            String targetEmail,
+            String targetHandle,
+            String targetDisplayName
+    ) {
         createNotificationChannels(context);
 
-        final String finalTitle = TextUtils.isEmpty(title) ? "BanterLore" : title.trim();
-        final String finalMessage = TextUtils.isEmpty(message) ? "You have a new update." : message.trim();
+        final String rawCleanTitle = TextUtils.isEmpty(title) ? "BanterLore" : title.replace("🎭", "").trim();
+        final String finalTitle = "Time for a laugh!".equalsIgnoreCase(rawCleanTitle)
+                ? "Time for a Laugh on BanterLore"
+                : rawCleanTitle;
+        final String baseMessage = TextUtils.isEmpty(message) ? "You have a new update." : message.trim();
         final String finalRoute = sanitizeRoute(route, type, finalTitle);
-        final String channelId = determineChannel(type, finalTitle, finalRoute);
-        final String subText = determineSubText(channelId, type);
-        final String category = determineCategory(channelId);
 
+        if (isNotificationMuted(context, type, finalRoute, finalTitle, baseMessage)) {
+            Log.d(TAG, "Skipping muted notification: " + finalTitle + " (" + finalRoute + ")");
+            return;
+        }
+
+        final String channelId = determineChannel(type, finalTitle, finalRoute);
+        final String baseSubText = determineSubText(channelId, type);
+        final String category = determineCategory(channelId);
         final String finalType = TextUtils.isEmpty(type) ? "activity" : type.trim();
 
+        final String cleanTargetId = !TextUtils.isEmpty(targetUserId) ? targetUserId.trim() : "";
+        final String cleanTargetEmail = !TextUtils.isEmpty(targetEmail) ? targetEmail.trim() : "";
+        final String cleanTargetHandle = !TextUtils.isEmpty(targetHandle) ? targetHandle.trim() : "";
+        final String cleanTargetDisplay = !TextUtils.isEmpty(targetDisplayName) ? targetDisplayName.trim() : "";
+        final int effectiveNotifId = resolveGroupedNotificationId(notificationId, finalType, finalTitle, finalRoute, cleanTargetId);
+
+        String currentUid = getCurrentAccountId(context);
+        boolean hasTargetAccount = !TextUtils.isEmpty(cleanTargetId);
+        boolean isLoggedOutOrDifferent = hasTargetAccount && (TextUtils.isEmpty(currentUid) || !cleanTargetId.equals(currentUid));
+
+        String accountLabel = "";
+        if (!TextUtils.isEmpty(cleanTargetHandle)) {
+            accountLabel = cleanTargetHandle.startsWith("@") ? cleanTargetHandle : "@" + cleanTargetHandle;
+        } else if (!TextUtils.isEmpty(cleanTargetEmail)) {
+            accountLabel = cleanTargetEmail;
+        } else if (!TextUtils.isEmpty(cleanTargetDisplay)) {
+            accountLabel = cleanTargetDisplay;
+        }
+
+        final String finalSubText = (isLoggedOutOrDifferent && !TextUtils.isEmpty(accountLabel))
+                ? ("BanterLore • For " + accountLabel)
+                : (!TextUtils.isEmpty(accountLabel) && TextUtils.isEmpty(currentUid)
+                    ? ("BanterLore • For " + accountLabel)
+                    : baseSubText);
+
+        final String finalMessage = (isLoggedOutOrDifferent && !TextUtils.isEmpty(accountLabel) && !baseMessage.contains(accountLabel))
+                ? ("[" + accountLabel + "] " + baseMessage)
+                : baseMessage;
+
         if (!TextUtils.isEmpty(imageUrl)) {
-            // Asynchronously fetch image for rich visual largeIcon
             IMAGE_LOADER_EXECUTOR.execute(() -> {
                 Bitmap loadedBitmap = fetchBitmap(imageUrl);
                 MAIN_HANDLER.post(() -> dispatchNotification(
-                        context, finalTitle, finalMessage, notificationId, finalRoute,
-                        channelId, finalType, subText, category, imageUrl, loadedBitmap
+                        context, finalTitle, finalMessage, effectiveNotifId, finalRoute,
+                        channelId, finalType, finalSubText, category, imageUrl, loadedBitmap,
+                        cleanTargetId, cleanTargetEmail, cleanTargetHandle, cleanTargetDisplay
                 ));
             });
         } else {
             dispatchNotification(
-                    context, finalTitle, finalMessage, notificationId, finalRoute,
-                    channelId, finalType, subText, category, null, null
+                    context, finalTitle, finalMessage, effectiveNotifId, finalRoute,
+                    channelId, finalType, finalSubText, category, null, null,
+                    cleanTargetId, cleanTargetEmail, cleanTargetHandle, cleanTargetDisplay
             );
         }
     }
@@ -385,11 +601,19 @@ public class NotificationHelper {
             String subText,
             String category,
             String rawImageUrl,
-            Bitmap optionalBitmap
+            Bitmap optionalBitmap,
+            String targetUserId,
+            String targetEmail,
+            String targetHandle,
+            String targetDisplayName
     ) {
         Intent intent = new Intent(context, MainActivity.class);
         intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         intent.putExtra("notification_route", route);
+        if (!TextUtils.isEmpty(targetUserId)) intent.putExtra("target_user_id", targetUserId);
+        if (!TextUtils.isEmpty(targetEmail)) intent.putExtra("target_email", targetEmail);
+        if (!TextUtils.isEmpty(targetHandle)) intent.putExtra("target_handle", targetHandle);
+        if (!TextUtils.isEmpty(targetDisplayName)) intent.putExtra("target_display_name", targetDisplayName);
         intent.setAction(Intent.ACTION_VIEW);
         intent.setData(Uri.parse("banterlore://open?route=" + Uri.encode(route) + "&t=" + System.currentTimeMillis()));
 
@@ -408,10 +632,11 @@ public class NotificationHelper {
                 || CHANNEL_COLLABORATIONS.equals(channelId);
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, channelId)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_stat_banterlore)
                 .setLargeIcon(largeIcon)
                 .setColor(BRAND_COLOR_PRIMARY)
                 .setColorized(false)
+                .setTicker("BanterLore • " + title)
                 .setContentTitle(title)
                 .setContentText(message)
                 .setSubText(subText)
@@ -421,6 +646,7 @@ public class NotificationHelper {
                         .setSummaryText(subText))
                 .setContentIntent(pendingIntent)
                 .setAutoCancel(true)
+                .setOnlyAlertOnce(false)
                 .setCategory(category)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setGroup("com.banterlore.app." + channelId)
@@ -428,6 +654,70 @@ public class NotificationHelper {
                         ? NotificationCompat.PRIORITY_HIGH
                         : NotificationCompat.PRIORITY_DEFAULT)
                 .setDefaults(NotificationCompat.DEFAULT_ALL);
+
+        // Attach inline Direct Reply (RemoteInput) ONLY for direct messages AND ONLY when the recipient account is currently logged in
+        boolean isDirectMessageRoute = CHANNEL_MESSAGES.equals(channelId)
+                && route != null
+                && route.startsWith("/messages/")
+                && !route.contains("group_invite=")
+                && !route.contains("story_id=");
+        if (isDirectMessageRoute) {
+            String partnerId = route.substring("/messages/".length());
+            int qIdx = partnerId.indexOf('?');
+            if (qIdx >= 0) partnerId = partnerId.substring(0, qIdx);
+            int hIdx = partnerId.indexOf('#');
+            if (hIdx >= 0) partnerId = partnerId.substring(0, hIdx);
+            int sIdx = partnerId.indexOf('/');
+            if (sIdx >= 0) partnerId = partnerId.substring(0, sIdx);
+            partnerId = partnerId.trim();
+
+            com.banterlore.app.upload.SupabaseClient.init(context);
+            String currentUid = getCurrentAccountId(context);
+            if (TextUtils.isEmpty(currentUid)) {
+                currentUid = com.banterlore.app.upload.SupabaseClient.getCurrentUserId();
+            }
+            String currentToken = com.banterlore.app.upload.SupabaseClient.getCurrentUserToken();
+            boolean isTargetAccountLoggedIn = !TextUtils.isEmpty(currentUid)
+                    && !TextUtils.isEmpty(currentToken)
+                    && (TextUtils.isEmpty(targetUserId) || targetUserId.equals(currentUid));
+
+            if (isTargetAccountLoggedIn && !TextUtils.isEmpty(partnerId) && !partnerId.equals(currentUid)) {
+                androidx.core.app.RemoteInput remoteInput = new androidx.core.app.RemoteInput.Builder(DirectReplyReceiver.KEY_TEXT_REPLY)
+                        .setLabel("Reply to " + title)
+                        .build();
+
+                Intent replyIntent = new Intent(context, DirectReplyReceiver.class);
+                replyIntent.setAction("com.banterlore.app.ACTION_DIRECT_REPLY");
+                replyIntent.putExtra(DirectReplyReceiver.EXTRA_PARTNER_ID, partnerId);
+                replyIntent.putExtra(DirectReplyReceiver.EXTRA_PARTNER_NAME, title);
+                replyIntent.putExtra(DirectReplyReceiver.EXTRA_NOTIFICATION_ID, notificationId);
+                replyIntent.putExtra(DirectReplyReceiver.EXTRA_TARGET_USER_ID, !TextUtils.isEmpty(targetUserId) ? targetUserId : currentUid);
+                replyIntent.putExtra(DirectReplyReceiver.EXTRA_ROUTE, route);
+
+                int replyFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    replyFlags |= PendingIntent.FLAG_MUTABLE;
+                }
+                PendingIntent replyPendingIntent = PendingIntent.getBroadcast(
+                        context,
+                        Math.abs(("reply_" + notificationId + "_" + partnerId).hashCode()),
+                        replyIntent,
+                        replyFlags
+                );
+
+                NotificationCompat.Action replyAction = new NotificationCompat.Action.Builder(
+                        R.drawable.ic_stat_banterlore,
+                        "Reply",
+                        replyPendingIntent
+                )
+                        .addRemoteInput(remoteInput)
+                        .setAllowGeneratedReplies(true)
+                        .setShowsUserInterface(false)
+                        .build();
+
+                builder.addAction(replyAction);
+            }
+        }
 
         if (Build.VERSION.SDK_INT < 33 ||
                 androidx.core.content.ContextCompat.checkSelfPermission(
@@ -468,10 +758,10 @@ public class NotificationHelper {
         }
 
         // 4. Recommendations & Contacts (Profiles you may know from contacts, recommended posts)
-        if (t.contains("recommend") || t.contains("contact") || t.contains("suggest")
+        if (t.contains("recommend") || t.contains("contact") || t.contains("suggest") || t.contains("trend")
                 || titleLower.contains("contacts") || titleLower.contains("may know")
                 || titleLower.contains("profile you may know") || titleLower.contains("recommended for you")
-                || titleLower.contains("trending for you")) {
+                || titleLower.contains("trending")) {
             return CHANNEL_RECOMMENDATIONS;
         }
 
@@ -479,7 +769,7 @@ public class NotificationHelper {
         if (t.contains("like") || t.contains("comment") || t.contains("repost")
                 || t.contains("react") || t.contains("share")
                 || t.contains("follow") || t.contains("social")
-                || titleLower.contains("liked") || titleLower.contains("commented")
+                || titleLower.contains("liked") || titleLower.contains("commented") || titleLower.contains("replied")
                 || titleLower.contains("reposted") || titleLower.contains("shared")
                 || titleLower.contains("started following") || routeLower.startsWith("/post/")
                 || routeLower.startsWith("/song/")) {
@@ -496,13 +786,13 @@ public class NotificationHelper {
     }
 
     private static String determineSubText(String channelId, String type) {
-        if (CHANNEL_MESSAGES.equals(channelId)) return "Messages";
-        if (CHANNEL_FRIENDS.equals(channelId)) return "Friends";
-        if (CHANNEL_COLLABORATIONS.equals(channelId)) return "Collaborations";
-        if (CHANNEL_RECOMMENDATIONS.equals(channelId)) return "You May Know";
-        if (CHANNEL_SOCIAL.equals(channelId)) return "Activity";
-        if (CHANNEL_INSPIRATION.equals(channelId)) return "Inspiration";
-        return "Updates";
+        if (CHANNEL_MESSAGES.equals(channelId)) return "BanterLore • Messages";
+        if (CHANNEL_FRIENDS.equals(channelId)) return "BanterLore • Friends";
+        if (CHANNEL_COLLABORATIONS.equals(channelId)) return "BanterLore • Collaborations";
+        if (CHANNEL_RECOMMENDATIONS.equals(channelId)) return "BanterLore • Trending";
+        if (CHANNEL_SOCIAL.equals(channelId)) return "BanterLore • Activity";
+        if (CHANNEL_INSPIRATION.equals(channelId)) return "BanterLore • Highlights";
+        return "BanterLore • Updates";
     }
 
     private static String determineCategory(String channelId) {

@@ -121,6 +121,25 @@ object SupabaseClient {
         editor.apply()
     }
 
+    @JvmStatic
+    fun clearSession(context: Context) {
+        currentUserId = null
+        currentUserToken = null
+        currentRefreshToken = null
+        currentUserName = null
+        currentUserHandle = null
+        profileIdCache.clear()
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove("user_id")
+            .remove("access_token")
+            .remove("refresh_token")
+            .remove("display_name")
+            .remove("username")
+            .remove("phone_number")
+            .commit()
+    }
+
     suspend fun refreshAccessToken(context: Context?): String? = withContext(Dispatchers.IO) {
         if (context != null) init(context)
         val rt = currentRefreshToken?.takeIf { it.isNotBlank() } ?: return@withContext null
@@ -509,31 +528,46 @@ object SupabaseClient {
 
     private val profileIdCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-    suspend fun resolveProfileId(userId: String?, authTokenOverride: String? = null): String? = withContext(Dispatchers.IO) {
+    suspend fun resolveProfileId(
+        userId: String?,
+        authTokenOverride: String? = null,
+        context: Context? = null
+    ): String? = withContext(Dispatchers.IO) {
         if (userId.isNullOrBlank()) return@withContext null
         profileIdCache[userId]?.let { return@withContext it }
+        if (context != null) init(context)
 
-        val token = authTokenOverride?.takeIf { it.isNotBlank() } ?: currentUserToken ?: ANON_KEY
+        var token = authTokenOverride?.takeIf { it.isNotBlank() } ?: currentUserToken ?: ANON_KEY
         try {
             val lookupUrl = "$SUPABASE_URL/rest/v1/profiles?or=(user_id.eq.$userId,id.eq.$userId)&select=id,user_id&limit=1"
-            val req = Request.Builder()
-                .url(lookupUrl)
-                .addHeader("apikey", ANON_KEY)
-                .addHeader("Authorization", "Bearer $token")
-                .build()
+            for (attempt in 0..1) {
+                val req = Request.Builder()
+                    .url(lookupUrl)
+                    .addHeader("apikey", ANON_KEY)
+                    .addHeader("Authorization", "Bearer $token")
+                    .build()
 
-            httpClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val body = resp.body?.string() ?: "[]"
-                    val arr = JSONArray(body)
-                    if (arr.length() > 0) {
-                        val id = arr.getJSONObject(0).optString("id", "")
-                        if (id.isNotBlank()) {
-                            profileIdCache[userId] = id
-                            return@withContext id
+                var retryLookup = false
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string() ?: "[]"
+                        val arr = JSONArray(body)
+                        if (arr.length() > 0) {
+                            val id = arr.getJSONObject(0).optString("id", "")
+                            if (id.isNotBlank()) {
+                                profileIdCache[userId] = id
+                                return@withContext id
+                            }
+                        }
+                    } else if (attempt == 0 && (resp.code == 401 || resp.code == 403) && context != null) {
+                        val refreshed = refreshAccessToken(context)
+                        if (!refreshed.isNullOrBlank() && refreshed != token) {
+                            token = refreshed
+                            retryLookup = true
                         }
                     }
                 }
+                if (!retryLookup) break
             }
 
             // Profile row doesn't exist yet — create a minimal row so FK constraints against profiles(id) succeed
@@ -572,6 +606,13 @@ object SupabaseClient {
                             profileIdCache[userId] = id
                             return@withContext id
                         }
+                    } else if ((createResp.code == 401 || createResp.code == 403) && attempt == 0 && context != null) {
+                        val refreshed = refreshAccessToken(context)
+                        if (!refreshed.isNullOrBlank() && refreshed != token) {
+                            token = refreshed
+                        } else {
+                            shouldBreak = true
+                        }
                     } else if (createResp.code != 409) {
                         Log.w(TAG, "resolveProfileId auto-create returned ${createResp.code}: $createBody")
                         shouldBreak = true
@@ -585,66 +626,110 @@ object SupabaseClient {
         return@withContext null
     }
 
-    suspend fun updateProfile(userId: String, profileJson: JSONObject): Boolean = withContext(Dispatchers.IO) {
+    suspend fun updateProfile(
+        userId: String,
+        profileJson: JSONObject,
+        context: Context? = null
+    ): Boolean = withContext(Dispatchers.IO) {
         try {
-            val token = currentUserToken ?: ANON_KEY
-            val checkReq = Request.Builder()
-                .url("$SUPABASE_URL/rest/v1/profiles?user_id=eq.$userId&select=id&limit=1")
-                .addHeader("apikey", ANON_KEY)
-                .addHeader("Authorization", "Bearer $token")
-                .build()
+            if (context != null) init(context)
+            var token = currentUserToken ?: ANON_KEY
+            val checkUrl = "$SUPABASE_URL/rest/v1/profiles?user_id=eq.$userId&select=id&limit=1"
 
             var existingId: String? = null
-            httpClient.newCall(checkReq).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val arr = JSONArray(resp.body?.string() ?: "[]")
-                    if (arr.length() > 0) {
-                        existingId = arr.getJSONObject(0).optString("id", "").takeIf { it.isNotBlank() }
+            for (attempt in 0..1) {
+                val checkReq = Request.Builder()
+                    .url(checkUrl)
+                    .addHeader("apikey", ANON_KEY)
+                    .addHeader("Authorization", "Bearer $token")
+                    .build()
+
+                var retryCheck = false
+                httpClient.newCall(checkReq).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val arr = JSONArray(resp.body?.string() ?: "[]")
+                        if (arr.length() > 0) {
+                            existingId = arr.getJSONObject(0).optString("id", "").takeIf { it.isNotBlank() }
+                        }
+                    } else if (attempt == 0 && (resp.code == 401 || resp.code == 403) && context != null) {
+                        val refreshed = refreshAccessToken(context)
+                        if (!refreshed.isNullOrBlank() && refreshed != token) {
+                            token = refreshed
+                            retryCheck = true
+                        }
                     }
                 }
+                if (!retryCheck) break
             }
 
             if (existingId != null) {
                 profileIdCache[userId] = existingId!!
                 val body = profileJson.toString().toRequestBody("application/json".toMediaType())
-                val request = Request.Builder()
-                    .url("$SUPABASE_URL/rest/v1/profiles?user_id=eq.$userId")
-                    .addHeader("apikey", ANON_KEY)
-                    .addHeader("Authorization", "Bearer $token")
-                    .addHeader("Content-Type", "application/json")
-                    .addHeader("Prefer", "resolution=merge-duplicates")
-                    .patch(body)
-                    .build()
+                for (attempt in 0..1) {
+                    val request = Request.Builder()
+                        .url("$SUPABASE_URL/rest/v1/profiles?user_id=eq.$userId")
+                        .addHeader("apikey", ANON_KEY)
+                        .addHeader("Authorization", "Bearer $token")
+                        .addHeader("Content-Type", "application/json")
+                        .addHeader("Prefer", "resolution=merge-duplicates")
+                        .patch(body)
+                        .build()
 
-                httpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        Log.e(TAG, "updateProfile PATCH failed code=${response.code}: ${response.body?.string()}")
+                    var retryPatch = false
+                    httpClient.newCall(request).execute().use { response ->
+                        if (response.isSuccessful) {
+                            return@withContext true
+                        }
+                        if (attempt == 0 && (response.code == 401 || response.code == 403) && context != null) {
+                            val refreshed = refreshAccessToken(context)
+                            if (!refreshed.isNullOrBlank() && refreshed != token) {
+                                token = refreshed
+                                retryPatch = true
+                            }
+                        }
+                        if (!retryPatch) {
+                            Log.e(TAG, "updateProfile PATCH failed code=${response.code}: ${response.body?.string()}")
+                            return@withContext false
+                        }
                     }
-                    return@withContext response.isSuccessful
                 }
+                return@withContext false
             } else {
                 val insertJson = JSONObject(profileJson.toString())
                 insertJson.put("user_id", userId)
                 val body = insertJson.toString().toRequestBody("application/json".toMediaType())
-                val request = Request.Builder()
-                    .url("$SUPABASE_URL/rest/v1/profiles")
-                    .addHeader("apikey", ANON_KEY)
-                    .addHeader("Authorization", "Bearer $token")
-                    .addHeader("Content-Type", "application/json")
-                    .addHeader("Prefer", "return=representation")
-                    .post(body)
-                    .build()
-                httpClient.newCall(request).execute().use { response ->
-                    val respStr = response.body?.string() ?: ""
-                    if (response.isSuccessful) {
-                        val arr = if (respStr.trim().startsWith("[")) JSONArray(respStr) else null
-                        val newId = arr?.optJSONObject(0)?.optString("id", "")
-                        if (!newId.isNullOrBlank()) profileIdCache[userId] = newId
-                        return@withContext true
+                for (attempt in 0..1) {
+                    val request = Request.Builder()
+                        .url("$SUPABASE_URL/rest/v1/profiles")
+                        .addHeader("apikey", ANON_KEY)
+                        .addHeader("Authorization", "Bearer $token")
+                        .addHeader("Content-Type", "application/json")
+                        .addHeader("Prefer", "return=representation")
+                        .post(body)
+                        .build()
+                    var retryPost = false
+                    httpClient.newCall(request).execute().use { response ->
+                        val respStr = response.body?.string() ?: ""
+                        if (response.isSuccessful) {
+                            val arr = if (respStr.trim().startsWith("[")) JSONArray(respStr) else null
+                            val newId = arr?.optJSONObject(0)?.optString("id", "")
+                            if (!newId.isNullOrBlank()) profileIdCache[userId] = newId
+                            return@withContext true
+                        }
+                        if (attempt == 0 && (response.code == 401 || response.code == 403) && context != null) {
+                            val refreshed = refreshAccessToken(context)
+                            if (!refreshed.isNullOrBlank() && refreshed != token) {
+                                token = refreshed
+                                retryPost = true
+                            }
+                        }
+                        if (!retryPost) {
+                            Log.e(TAG, "updateProfile POST failed code=${response.code}: $respStr")
+                            return@withContext false
+                        }
                     }
-                    Log.e(TAG, "updateProfile POST failed code=${response.code}: $respStr")
-                    return@withContext false
                 }
+                return@withContext false
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error updating profile: ${e.message}")

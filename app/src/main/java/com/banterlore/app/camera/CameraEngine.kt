@@ -14,6 +14,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
 import android.media.CamcorderProfile
 import android.media.ExifInterface
 import android.media.MediaCodec
@@ -29,16 +30,23 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.util.Size
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraControl
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.CameraState
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.FileOutputOptions
@@ -52,11 +60,10 @@ import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import com.banterlore.app.upload.Mp4FastStart
 import java.io.File
 import java.io.FileOutputStream
-import java.io.RandomAccessFile
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -75,9 +82,10 @@ class CameraEngine(
     private val fallbackRecordingActive = AtomicBoolean(false)
     private val fallbackRecordingPaused = AtomicBoolean(false)
     private var fallbackRecordingThread: Thread? = null
-    private var isTorchOn = true
+    // Flashlight stays OFF until the user switches it ON, then persists until user toggles OFF or closes camera/app
+    private var isTorchOn = false
     private var hardwareTorchActive = false
-    private var photoFlashMode = ImageCapture.FLASH_MODE_ON
+    private var photoFlashMode = ImageCapture.FLASH_MODE_OFF
     // Default to Front Camera as requested
     private var cameraLensFacing = CameraSelector.LENS_FACING_FRONT
     private var isPhotoMode = false
@@ -85,16 +93,18 @@ class CameraEngine(
     private var currentZoomPreset: Int = 0
     private var onZoomChangedListener: ((Float, Float, Float) -> Unit)? = null
     private var isBound = false
+    private val isReleased = AtomicBoolean(false)
 
     private var echoCanceler: AcousticEchoCanceler? = null
     private var noiseSuppressor: NoiseSuppressor? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
     init {
-        // Use COMPATIBLE (TextureView) so previewView.bitmap is always available for snapshots & fallback video
-        // and the surface remains stable across layout/tab transitions.
+        // Keep COMPATIBLE (TextureView) clipped cleanly in Compose so overlays never tear across tab switches
         previewView.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         previewView.scaleType = PreviewView.ScaleType.FILL_CENTER
+        previewView.clipChildren = true
+        previewView.clipToOutline = true
     }
 
     fun startCamera(initialPhotoMode: Boolean = false, onReady: () -> Unit = {}) {
@@ -134,6 +144,77 @@ class CameraEngine(
         }
     }
 
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun <T> applyCamera2QualityOptions(
+        extender: Camera2Interop.Extender<T>,
+        lensFacing: Int,
+        forVideo: Boolean
+    ) {
+        if (isRunningOnEmulator()) return
+        try {
+            val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return
+            val targetFacing = if (lensFacing == CameraSelector.LENS_FACING_FRONT) {
+                CameraCharacteristics.LENS_FACING_FRONT
+            } else {
+                CameraCharacteristics.LENS_FACING_BACK
+            }
+            val camId = manager.cameraIdList.firstOrNull { id ->
+                manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == targetFacing
+            } ?: return
+            val chars = manager.getCameraCharacteristics(camId)
+
+            val afModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf()
+            val desiredAf = if (forVideo) {
+                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+            } else {
+                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+            }
+            if (desiredAf in afModes) {
+                extender.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, desiredAf)
+            } else if (CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE in afModes) {
+                extender.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AF_MODE,
+                    CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                )
+            }
+
+            val edgeModes = chars.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES) ?: intArrayOf()
+            if (CaptureRequest.EDGE_MODE_HIGH_QUALITY in edgeModes) {
+                extender.setCaptureRequestOption(
+                    CaptureRequest.EDGE_MODE,
+                    CaptureRequest.EDGE_MODE_HIGH_QUALITY
+                )
+            }
+
+            val nrModes = chars.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES) ?: intArrayOf()
+            if (CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY in nrModes) {
+                extender.setCaptureRequestOption(
+                    CaptureRequest.NOISE_REDUCTION_MODE,
+                    CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+                )
+            }
+
+            val aberrationModes = chars.get(CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES) ?: intArrayOf()
+            if (CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY in aberrationModes) {
+                extender.setCaptureRequestOption(
+                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
+                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
+                )
+            }
+
+            if (forVideo) {
+                val stabModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES) ?: intArrayOf()
+                if (CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON in stabModes) {
+                    extender.setCaptureRequestOption(
+                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                    )
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private fun bindCameraUseCases() {
         val provider = cameraProvider ?: return
@@ -159,37 +240,61 @@ class CameraEngine(
             .requireLensFacing(lensToUse)
             .build()
 
-        // 1. Wide 16:9 Hardware Preview so the camera fills the wide screen naturally without heavy cropping
-        val preview = Preview.Builder()
-            .setTargetAspectRatio(AspectRatio.RATIO_16_9)
+        val highResSelector = ResolutionSelector.Builder()
+            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+            .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+            .build()
+
+        // 1. Sharp Full-Resolution 16:9 Preview with Camera2 ISP Detail Tuning
+        val previewBuilder = Preview.Builder()
+            .setResolutionSelector(highResSelector)
+        applyCamera2QualityOptions(Camera2Interop.Extender(previewBuilder), lensToUse, forVideo = !isPhotoMode)
+        val preview = previewBuilder
             .build()
             .apply {
                 setSurfaceProvider(previewView.surfaceProvider)
             }
 
-        // 2. Photo Capture (16:9 wide to match preview)
-        val newImageCapture = ImageCapture.Builder()
-            .setTargetAspectRatio(AspectRatio.RATIO_16_9)
-            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-            .setJpegQuality(95)
-            .setFlashMode(photoFlashMode)
-            .build()
+        // 2. Maximum-Quality Full-Resolution Photo Capture
+        val imageCaptureBuilder = ImageCapture.Builder()
+            .setResolutionSelector(highResSelector)
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .setJpegQuality(98)
+            .setFlashMode(ImageCapture.FLASH_MODE_OFF)
+        applyCamera2QualityOptions(Camera2Interop.Extender(imageCaptureBuilder), lensToUse, forVideo = false)
+        val newImageCapture = imageCaptureBuilder.build()
 
-        // 3. Hardware VideoCapture only when supported by the camera's EncoderProfiles
+        // 3. Hardware FHD/UHD VideoCapture when supported by the camera's EncoderProfiles
         val canUseHardwareVideoRecorder = supportsCameraXVideoRecorder(context, lensToUse)
 
         var bound = false
         if (canUseHardwareVideoRecorder) {
             try {
                 val qualitySelector = QualitySelector.fromOrderedList(
-                    listOf(Quality.HD, Quality.SD),
-                    FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)
+                    listOf(Quality.FHD, Quality.UHD, Quality.HD, Quality.SD),
+                    FallbackStrategy.lowerQualityOrHigherThan(Quality.HD)
                 )
                 val recorder = Recorder.Builder()
                     .setQualitySelector(qualitySelector)
-                    .setTargetVideoEncodingBitRate(2_500_000)
+                    .setTargetVideoEncodingBitRate(8_000_000)
+                    .setAspectRatio(AspectRatio.RATIO_16_9)
                     .build()
-                val newVideoCapture = VideoCapture.Builder(recorder).build()
+
+                val stabilizationSupported = try {
+                    val infoForSelector = cameraSelector.filter(provider.availableCameraInfos).firstOrNull()
+                    infoForSelector != null && Recorder.getVideoCapabilities(infoForSelector).isStabilizationSupported
+                } catch (_: Throwable) {
+                    false
+                }
+
+                val videoCaptureBuilder = VideoCapture.Builder(recorder)
+                    .apply {
+                        if (stabilizationSupported) {
+                            setVideoStabilizationEnabled(true)
+                        }
+                    }
+                applyCamera2QualityOptions(Camera2Interop.Extender(videoCaptureBuilder), lensToUse, forVideo = true)
+                val newVideoCapture = videoCaptureBuilder.build()
 
                 try {
                     camera = provider.bindToLifecycle(
@@ -260,10 +365,34 @@ class CameraEngine(
                     onZoomChangedListener?.invoke(displayZoom, 0f, z.maxZoomRatio.coerceAtLeast(4f))
                 }
             }
+            // Re-assert user's persistent flashlight toggle every time hardware camera opens
+            cameraInfo?.cameraState?.observe(lifecycleOwner) { camState ->
+                if (camState.type == CameraState.Type.OPEN && isTorchOn) {
+                    reassertTorchIfNeeded()
+                }
+            }
             notifyZoomState()
             applyFlashAndExposureState()
+            triggerCenterAutoFocus()
             initAudioEnhancements()
         }
+    }
+
+    private fun triggerCenterAutoFocus() {
+        val ctrl = cameraControl ?: return
+        if (isRunningOnEmulator()) return
+        try {
+            val w = previewView.width.takeIf { it > 0 } ?: 1080
+            val h = previewView.height.takeIf { it > 0 } ?: 1920
+            val factory = SurfaceOrientedMeteringPointFactory(w.toFloat(), h.toFloat())
+            val action = FocusMeteringAction.Builder(
+                factory.createPoint(w * 0.5f, h * 0.5f),
+                FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE or FocusMeteringAction.FLAG_AWB
+            )
+                .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                .build()
+            ctrl.startFocusAndMetering(action)
+        } catch (_: Exception) {}
     }
 
     private fun isRunningOnEmulator(): Boolean {
@@ -351,30 +480,46 @@ class CameraEngine(
             if (info.hasFlashUnit()) {
                 ctrl.enableTorch(isTorchOn)
                 hardwareTorchActive = isTorchOn
+            } else {
+                hardwareTorchActive = false
             }
+            // Keep ImageCapture flash OFF while continuous torch is active so capture HAL doesn't shut off torch
+            imageCapture?.flashMode = ImageCapture.FLASH_MODE_OFF
+            photoFlashMode = ImageCapture.FLASH_MODE_OFF
+
             val expState = info.exposureState
             if (expState.isExposureCompensationSupported) {
                 val range = expState.exposureCompensationRange
-                val targetIndex = if (isFrontCamera() && isTorchOn) {
-                    (range.upper / 3).coerceIn(range.lower, range.upper)
-                } else {
-                    0.coerceIn(range.lower, range.upper)
-                }
-                ctrl.setExposureCompensationIndex(targetIndex)
+                // Keep natural balanced exposure (0) to avoid high-ISO noise and motion blur
+                ctrl.setExposureCompensationIndex(0.coerceIn(range.lower, range.upper))
             }
         } catch (e: Exception) {
             Log.w("CameraEngine", "Could not apply flash/exposure state: ${e.message}")
         }
     }
 
+    fun reassertTorchIfNeeded() {
+        if (!isTorchOn || isRunningOnEmulator()) return
+        val ctrl = cameraControl ?: return
+        val info = cameraInfo ?: return
+        try {
+            if (info.hasFlashUnit()) {
+                hardwareTorchActive = true
+                ctrl.enableTorch(true)
+            }
+        } catch (_: Exception) {}
+    }
+
     fun setPhotoMode(photoMode: Boolean) {
         if (isPhotoMode == photoMode) return
         isPhotoMode = photoMode
-        // Only rebind if we don't already have the required use case bound
+        // Only rebind if the required use case isn't already bound
         if (photoMode && imageCapture == null && !isRunningOnEmulator()) {
             bindCameraUseCases()
         } else if (!photoMode && videoCapture == null && supportsCameraXVideoRecorder(context, cameraLensFacing)) {
             bindCameraUseCases()
+        } else {
+            reassertTorchIfNeeded()
         }
     }
 
@@ -410,8 +555,8 @@ class CameraEngine(
 
     fun setFlashEnabled(enabled: Boolean, onDone: (Boolean) -> Unit = {}) {
         isTorchOn = enabled
-        photoFlashMode = if (enabled) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
-        imageCapture?.flashMode = photoFlashMode
+        photoFlashMode = ImageCapture.FLASH_MODE_OFF
+        imageCapture?.flashMode = ImageCapture.FLASH_MODE_OFF
         val ctrl = cameraControl
         val info = cameraInfo
         if (!isRunningOnEmulator() && ctrl != null && info != null && info.hasFlashUnit()) {
@@ -438,8 +583,12 @@ class CameraEngine(
 
     fun getPhotoFlashMode(): Int = photoFlashMode
 
-    fun turnOffTorch(onDone: () -> Unit = {}) {
+    fun turnOffTorch(clearUserPreference: Boolean = false, onDone: () -> Unit = {}) {
+        if (clearUserPreference) {
+            isTorchOn = false
+        }
         if (isRunningOnEmulator() || !hardwareTorchActive) {
+            hardwareTorchActive = false
             onDone()
             return
         }
@@ -550,7 +699,7 @@ class CameraEngine(
         return try {
             val bmp = previewView.bitmap ?: return false
             outputFile.parentFile?.mkdirs()
-            val maxDim = 1440
+            val maxDim = 2560
             val w = bmp.width.coerceAtLeast(1)
             val h = bmp.height.coerceAtLeast(1)
             val scaled = if (w > maxDim || h > maxDim) {
@@ -560,7 +709,7 @@ class CameraEngine(
                 bmp
             }
             outputFile.outputStream().use { out ->
-                scaled.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                scaled.compress(Bitmap.CompressFormat.JPEG, 95, out)
             }
             outputFile.exists() && outputFile.length() > 0L
         } catch (_: Exception) {
@@ -579,9 +728,17 @@ class CameraEngine(
             val rawH = boundsOpts.outHeight
             if (rawW <= 0 || rawH <= 0) return
 
-            val maxDim = 1440
+            val maxDim = 2560
+            val needsOrientationTransform = orientation != ExifInterface.ORIENTATION_NORMAL &&
+                orientation != ExifInterface.ORIENTATION_UNDEFINED
+
+            // If sensor already produced crisp JPEG within 2560px and orientation is normal, keep raw sensor JPEG untouched
+            if (!needsOrientationTransform && rawW <= maxDim && rawH <= maxDim) {
+                return
+            }
+
             var sampleSize = 1
-            while ((rawW / sampleSize) > maxDim * 2 || (rawH / sampleSize) > maxDim * 2) {
+            while ((rawW / sampleSize) > maxDim * 2 && (rawH / sampleSize) > maxDim * 2) {
                 sampleSize *= 2
             }
 
@@ -628,7 +785,7 @@ class CameraEngine(
 
             val tmpFile = File(file.parentFile, "${file.name}.opt.tmp")
             FileOutputStream(tmpFile).use { fos ->
-                finalBmp.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+                finalBmp.compress(Bitmap.CompressFormat.JPEG, 95, fos)
             }
             if (finalBmp !== decoded) {
                 try { finalBmp.recycle() } catch (_: Exception) {}
@@ -648,122 +805,11 @@ class CameraEngine(
         }
     }
 
-    /**
-     * Relocates the MP4 'moov' atom before 'mdat' (qt-faststart) and updates 'stco'/'co64' chunk offsets
-     * so recorded videos begin playing on the very first HTTP packet without multiple loads or buffering.
-     */
     private fun ensureFastStartMp4(file: File) {
         if (!file.exists() || file.length() < 64L) return
         val tmpFile = File(file.parentFile, "${file.name}.faststart.tmp")
         try {
-            data class Mp4Box(val type: String, val offset: Long, val size: Long)
-
-            val topBoxes = ArrayList<Mp4Box>()
-            RandomAccessFile(file, "r").use { raf ->
-                val fileLen = raf.length()
-                var pos = 0L
-                val headerBuf = ByteArray(8)
-                while (pos + 8 <= fileLen) {
-                    raf.seek(pos)
-                    raf.readFully(headerBuf)
-                    val bb = ByteBuffer.wrap(headerBuf).order(ByteOrder.BIG_ENDIAN)
-                    val sizeU32 = bb.int.toLong() and 0xFFFFFFFFL
-                    val type = String(headerBuf, 4, 4, Charsets.ISO_8859_1)
-                    val boxSize = when (sizeU32) {
-                        1L -> {
-                            if (pos + 16 > fileLen) break
-                            raf.readLong()
-                        }
-                        0L -> fileLen - pos
-                        else -> sizeU32
-                    }
-                    if (boxSize < 8L || pos + boxSize > fileLen) break
-                    topBoxes.add(Mp4Box(type, pos, boxSize))
-                    pos += boxSize
-                }
-
-                val moovIdx = topBoxes.indexOfFirst { it.type == "moov" }
-                val mdatIdx = topBoxes.indexOfFirst { it.type == "mdat" }
-                if (moovIdx <= 0 || mdatIdx < 0 || moovIdx < mdatIdx) {
-                    // Already fast-start ('moov' is before 'mdat')
-                    return
-                }
-
-                val moovBox = topBoxes[moovIdx]
-                if (moovBox.size > 32 * 1024 * 1024L) return // safety guard
-                val moovBytes = ByteArray(moovBox.size.toInt())
-                raf.seek(moovBox.offset)
-                raf.readFully(moovBytes)
-
-                val shiftDelta = moovBox.size
-                val containerTypes = setOf("moov", "trak", "mdia", "minf", "dinf", "stbl", "edts", "udta")
-
-                fun patchMoovOffsets(buf: ByteArray, start: Int, end: Int) {
-                    var p = start
-                    val bb = ByteBuffer.wrap(buf).order(ByteOrder.BIG_ENDIAN)
-                    while (p + 8 <= end) {
-                        val sz = bb.getInt(p).toLong() and 0xFFFFFFFFL
-                        val tp = String(buf, p + 4, 4, Charsets.ISO_8859_1)
-                        val boxLen = if (sz == 0L) (end - p) else sz.toInt()
-                        if (boxLen < 8 || p + boxLen > end) break
-                        when {
-                            tp in containerTypes -> {
-                                patchMoovOffsets(buf, p + 8, p + boxLen)
-                            }
-                            tp == "stco" && boxLen >= 16 -> {
-                                val count = bb.getInt(p + 12)
-                                var entryPos = p + 16
-                                for (i in 0 until count) {
-                                    if (entryPos + 4 > p + boxLen) break
-                                    val oldOffset = bb.getInt(entryPos).toLong() and 0xFFFFFFFFL
-                                    bb.putInt(entryPos, (oldOffset + shiftDelta).toInt())
-                                    entryPos += 4
-                                }
-                            }
-                            tp == "co64" && boxLen >= 16 -> {
-                                val count = bb.getInt(p + 12)
-                                var entryPos = p + 16
-                                for (i in 0 until count) {
-                                    if (entryPos + 8 > p + boxLen) break
-                                    val oldOffset = bb.getLong(entryPos)
-                                    bb.putLong(entryPos, oldOffset + shiftDelta)
-                                    entryPos += 8
-                                }
-                            }
-                        }
-                        p += boxLen
-                    }
-                }
-
-                patchMoovOffsets(moovBytes, 8, moovBytes.size)
-
-                FileOutputStream(tmpFile).use { fos ->
-                    val copyBuf = ByteArray(64 * 1024)
-                    fun copyRange(offset: Long, length: Long) {
-                        raf.seek(offset)
-                        var rem = length
-                        while (rem > 0) {
-                            val toRead = minOf(rem, copyBuf.size.toLong()).toInt()
-                            val r = raf.read(copyBuf, 0, toRead)
-                            if (r <= 0) break
-                            fos.write(copyBuf, 0, r)
-                            rem -= r
-                        }
-                    }
-
-                    for ((idx, box) in topBoxes.withIndex()) {
-                        if (idx == mdatIdx) {
-                            // Write patched 'moov' immediately before 'mdat'
-                            fos.write(moovBytes)
-                        }
-                        if (idx != moovIdx) {
-                            copyRange(box.offset, box.size)
-                        }
-                    }
-                }
-            }
-
-            if (tmpFile.exists() && tmpFile.length() == file.length()) {
+            if (Mp4FastStart.optimize(file, tmpFile) && tmpFile.exists() && tmpFile.length() > 0L) {
                 if (!tmpFile.renameTo(file)) {
                     tmpFile.copyTo(file, overwrite = true)
                     tmpFile.delete()
@@ -772,7 +818,7 @@ class CameraEngine(
                 tmpFile.delete()
             }
         } catch (e: Exception) {
-            Log.w("CameraEngine", "FastStart MP4 optimization notice: ${e.message}")
+            Log.w("CameraEngine", "FastStart MP4 notice: ${e.message}")
             try { tmpFile.delete() } catch (_: Exception) {}
         }
     }
@@ -785,6 +831,7 @@ class CameraEngine(
         val cap = imageCapture
         if (cap == null) {
             if (capturePreviewSnapshot(outputFile)) {
+                reassertTorchIfNeeded()
                 onSaved(outputFile)
             } else {
                 onError("Photo capture not ready")
@@ -792,6 +839,8 @@ class CameraEngine(
             return
         }
         outputFile.parentFile?.mkdirs()
+        // Keep flashMode OFF while continuous torch is active so capture HAL never turns off user's flashlight
+        cap.flashMode = ImageCapture.FLASH_MODE_OFF
         val metadata = ImageCapture.Metadata().apply {
             isReversedHorizontal = isFrontCamera()
         }
@@ -804,15 +853,20 @@ class CameraEngine(
             ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                    reassertTorchIfNeeded()
                     Thread {
                         optimizeCapturedPhotoFile(outputFile)
                         mainHandler.post {
-                            onSaved(outputFile)
+                            if (!isReleased.get()) {
+                                reassertTorchIfNeeded()
+                                onSaved(outputFile)
+                            }
                         }
                     }.start()
                 }
 
                 override fun onError(exception: ImageCaptureException) {
+                    reassertTorchIfNeeded()
                     // Fallback to direct viewfinder snapshot if hardware capture fails
                     if (capturePreviewSnapshot(outputFile)) {
                         onSaved(outputFile)
@@ -833,6 +887,7 @@ class CameraEngine(
         onFinalized: (Boolean) -> Unit
     ) {
         outputFile.parentFile?.mkdirs()
+        reassertTorchIfNeeded()
         val cap = videoCapture
         if (cap != null) {
             val fileOutputOptions = FileOutputOptions.Builder(outputFile).build()
@@ -841,20 +896,29 @@ class CameraEngine(
 
             activeRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
                 when (event) {
+                    is VideoRecordEvent.Start -> reassertTorchIfNeeded()
                     is VideoRecordEvent.Pause -> onPaused()
-                    is VideoRecordEvent.Resume -> onResumed()
+                    is VideoRecordEvent.Resume -> {
+                        reassertTorchIfNeeded()
+                        onResumed()
+                    }
                     is VideoRecordEvent.Finalize -> {
                         activeRecording = null
+                        reassertTorchIfNeeded()
                         val ok = !event.hasError() && outputFile.exists() && outputFile.length() > 0L
                         if (ok) {
                             Thread {
                                 ensureFastStartMp4(outputFile)
                                 mainHandler.post {
-                                    onFinalized(true)
+                                    if (!isReleased.get()) {
+                                        onFinalized(true)
+                                    }
                                 }
                             }.start()
                         } else {
-                            onFinalized(false)
+                            if (!isReleased.get()) {
+                                onFinalized(false)
+                            }
                         }
                     }
                 }
@@ -1037,18 +1101,21 @@ class CameraEngine(
                 } catch (muxErr: Exception) {
                     Log.w("CameraEngine", "MP4 muxing notice: ${muxErr.message}")
                 } finally {
-                    if (!muxerStarted) {
-                        try { muxer?.release() } catch (_: Exception) {}
+                    if (muxerStarted) {
+                        try { muxer?.stop() } catch (_: Exception) {}
                     }
+                    try { muxer?.release() } catch (_: Exception) {}
                 }
             }
 
             val ok = outputFile.exists() && outputFile.length() > 0L
-            if (ok) {
+            if (ok && !isReleased.get()) {
                 ensureFastStartMp4(outputFile)
             }
             mainHandler.post {
-                onFinalized(ok)
+                if (!isReleased.get()) {
+                    onFinalized(ok)
+                }
             }
         }.apply {
             name = "BanterLoreFallbackRecorder"
@@ -1082,12 +1149,17 @@ class CameraEngine(
     fun isRecording(): Boolean = activeRecording != null || fallbackRecordingActive.get()
 
     fun release() {
+        isReleased.set(true)
         fallbackRecordingActive.set(false)
         fallbackRecordingPaused.set(false)
         try {
             activeRecording?.stop()
         } catch (_: Exception) {}
         activeRecording = null
+        turnOffTorch(clearUserPreference = true)
+        try {
+            cameraProvider?.unbindAll()
+        } catch (_: Exception) {}
         try {
             echoCanceler?.release()
             noiseSuppressor?.release()

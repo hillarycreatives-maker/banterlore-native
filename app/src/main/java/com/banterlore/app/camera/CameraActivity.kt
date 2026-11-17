@@ -84,10 +84,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
@@ -95,6 +95,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -104,7 +105,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import com.banterlore.app.utils.HapticsHelper
 import java.io.File
 import java.util.Locale
@@ -191,14 +194,6 @@ class CameraActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.light(AndroidColor.WHITE, AndroidColor.WHITE),
-            navigationBarStyle = SystemBarStyle.light(AndroidColor.WHITE, AndroidColor.WHITE)
-        )
-        super.onCreate(savedInstanceState)
-
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-
         val launchModeRaw = intent.getStringExtra("launch_mode")?.lowercase(Locale.US) ?: "video"
         val initialUploadTabRaw = intent.getStringExtra("initial_upload_tab")?.lowercase(Locale.US)
             ?: when (launchModeRaw) {
@@ -209,11 +204,20 @@ class CameraActivity : ComponentActivity() {
         val initialPickerTabRaw = intent.getStringExtra("initial_picker_tab")?.lowercase(Locale.US)
             ?: if (launchModeRaw == "photo" || launchModeRaw == "photos") "photo" else "video"
 
-        if (initialUploadTabRaw == "camera") {
-            ensureCameraAudioPermissions()
-        }
+        enableEdgeToEdge(
+            statusBarStyle = if (initialUploadTabRaw == "camera") {
+                SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(AndroidColor.WHITE, AndroidColor.WHITE)
+            },
+            navigationBarStyle = SystemBarStyle.light(AndroidColor.WHITE, AndroidColor.WHITE)
+        )
+        super.onCreate(savedInstanceState)
+
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         setContent {
+            val hostView = LocalView.current
             MaterialTheme(
                 colorScheme = lightColorScheme(
                     primary = StudioRed,
@@ -232,13 +236,20 @@ class CameraActivity : ComponentActivity() {
                     initialMode = if (launchModeRaw == "photo" || launchModeRaw == "photos") "photo" else "video",
                     initialPickerTabIndex = if (initialPickerTabRaw == "photo" || initialPickerTabRaw == "photos") 1 else 0,
                     onRequestCameraPermissions = { ensureCameraAudioPermissions() },
+                    onUpdateStatusBarLightIcons = { useLightIcons ->
+                        try {
+                            WindowCompat.getInsetsController(window, hostView).isAppearanceLightStatusBars = !useLightIcons
+                        } catch (_: Exception) {}
+                    },
                     onCancel = {
+                        cameraEngine?.turnOffTorch(clearUserPreference = true)
                         setResult(Activity.RESULT_CANCELED)
                         finish()
                         @Suppress("DEPRECATION")
                         overridePendingTransition(0, 0)
                     },
                     onComplete = { mediaType, files, source ->
+                        cameraEngine?.turnOffTorch(clearUserPreference = true)
                         val resultIntent = Intent().apply {
                             putExtra("media_type", mediaType)
                             putExtra("source", source)
@@ -250,6 +261,7 @@ class CameraActivity : ComponentActivity() {
                         overridePendingTransition(0, 0)
                     },
                     onPublishWords = { text, bgKey ->
+                        cameraEngine?.turnOffTorch(clearUserPreference = true)
                         val resultIntent = Intent().apply {
                             putExtra("publish_words_text", text)
                             putExtra("publish_words_bg", bgKey)
@@ -260,6 +272,7 @@ class CameraActivity : ComponentActivity() {
                         overridePendingTransition(0, 0)
                     },
                     onOpenOemCamera = { mode ->
+                        cameraEngine?.turnOffTorch(clearUserPreference = true)
                         val resultIntent = Intent().apply {
                             putExtra("open_oem_camera", mode)
                         }
@@ -292,18 +305,20 @@ class CameraActivity : ComponentActivity() {
         }
     }
 
-    override fun onPause() {
-        cameraEngine?.turnOffTorch()
-        super.onPause()
+    override fun onResume() {
+        super.onResume()
+        cameraEngine?.reassertTorchIfNeeded()
     }
 
     override fun onStop() {
-        cameraEngine?.turnOffTorch()
+        if (isFinishing) {
+            cameraEngine?.turnOffTorch(clearUserPreference = true)
+        }
         super.onStop()
     }
 
     override fun onDestroy() {
-        cameraEngine?.turnOffTorch()
+        cameraEngine?.turnOffTorch(clearUserPreference = true)
         cameraEngine?.release()
         super.onDestroy()
     }
@@ -315,6 +330,7 @@ fun CameraStudioScreen(
     initialMode: String,
     initialPickerTabIndex: Int,
     onRequestCameraPermissions: () -> Unit,
+    onUpdateStatusBarLightIcons: (Boolean) -> Unit,
     onCancel: () -> Unit,
     onComplete: (mediaType: String, files: List<File>, source: String) -> Unit,
     onPublishWords: (text: String, bgKey: String) -> Unit,
@@ -343,7 +359,7 @@ fun CameraStudioScreen(
     var isPaused by remember { mutableStateOf(false) }
     var elapsedSec by remember { mutableLongStateOf(0L) }
     var isFrontCamera by remember { mutableStateOf(true) }
-    var isTorchOn by remember { mutableStateOf(true) }
+    var isTorchOn by remember { mutableStateOf(false) }
     var engineRef by remember { mutableStateOf<CameraEngine?>(null) }
 
     var zoomRatio by remember { mutableFloatStateOf(1f) }
@@ -355,26 +371,34 @@ fun CameraStudioScreen(
     var viewfinderSize by remember { mutableStateOf(IntSize.Zero) }
     var shutterFlash by remember { mutableStateOf(false) }
     var isCapturingPhoto by remember { mutableStateOf(false) }
+    var isFinalizingVideo by remember { mutableStateOf(false) }
+    var discardNextFinalizedVideo by remember { mutableStateOf(false) }
+    var hasPromptedCameraPerms by remember { mutableStateOf(false) }
 
     // Multi-photo capture list so user can take as many photos as they want before continuing
     val capturedPhotos = remember { mutableStateListOf<File>() }
 
     // Words composer state preserved seamlessly across tab switches
     var wordsText by remember { mutableStateOf("") }
-    var selectedWordsBgKey by remember { mutableStateOf(WORDS_BG_PRESETS.first().key) } // Pre-picked "ember"
+    var selectedWordsBgKey by remember { mutableStateOf(WORDS_BG_PRESETS.first().key) }
 
-    // Request camera permissions when switching to Camera tab
+    // Keep status bar icons crisp against the live full-bleed camera vs white Media/Words screens
     LaunchedEffect(activeUploadTab) {
+        onUpdateStatusBarLightIcons(activeUploadTab == "camera")
         if (activeUploadTab == "camera") {
             engineRef?.ensureCameraBound()
-            onRequestCameraPermissions()
+            engineRef?.reassertTorchIfNeeded()
+            if (!hasPromptedCameraPerms) {
+                hasPromptedCameraPerms = true
+                onRequestCameraPermissions()
+            }
         } else {
-            engineRef?.turnOffTorch()
+            // Only relax screen brightness while reading Media/Words; keep user's flashlight preference active
             onUpdateScreenBrightness(false)
         }
     }
 
-    // Boost front screen fill-light brightness when flash is ON and front camera is active on Camera tab
+    // Boost front screen fill-light brightness when flashlight is ON and front camera is active on Camera tab
     LaunchedEffect(activeUploadTab, isTorchOn, isFrontCamera) {
         onUpdateScreenBrightness(activeUploadTab == "camera" && isTorchOn && isFrontCamera)
     }
@@ -387,6 +411,8 @@ fun CameraStudioScreen(
                 elapsedSec += 1L
                 if (elapsedSec >= MAX_VIDEO_DURATION_SECONDS) {
                     Toast.makeText(context, "Maximum 3:00 video length reached", Toast.LENGTH_SHORT).show()
+                    isFinalizingVideo = true
+                    discardNextFinalizedVideo = false
                     engineRef?.stopRecording()
                     isRecording = false
                     isPaused = false
@@ -412,30 +438,35 @@ fun CameraStudioScreen(
         }
     }
 
+    // Never turn off flashlight on pause or transient dialogs; re-assert on resume and turn off only on close/dispose
     DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE ||
-                event == androidx.lifecycle.Lifecycle.Event.ON_STOP ||
-                event == androidx.lifecycle.Lifecycle.Event.ON_DESTROY
-            ) {
-                engineRef?.turnOffTorch()
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && activeUploadTab == "camera") {
+                engineRef?.reassertTorchIfNeeded()
+            } else if (event == androidx.lifecycle.Lifecycle.Event.ON_DESTROY) {
+                engineRef?.turnOffTorch(clearUserPreference = true)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             onUpdateScreenBrightness(false)
-            engineRef?.turnOffTorch()
+            engineRef?.turnOffTorch(clearUserPreference = true)
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
     BackHandler {
         when {
+            isFinalizingVideo -> {
+                // Ignore back while finalizing the MP4 header
+            }
             isRecording -> {
+                discardNextFinalizedVideo = true
                 engineRef?.stopRecording()
                 isRecording = false
                 isPaused = false
                 elapsedSec = 0L
+                Toast.makeText(context, "Recording discarded", Toast.LENGTH_SHORT).show()
             }
             activeUploadTab != "camera" -> {
                 // Returning back from MEDIA or WORDS always brings the user back to the CAMERA tab
@@ -450,32 +481,138 @@ fun CameraStudioScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(StudioWhite)
-            .statusBarsPadding()
+            .background(if (activeUploadTab == "camera") Color.Black else StudioWhite)
             .navigationBarsPadding()
             .testTag("upload_studio_root")
     ) {
         // Main active area (MEDIA | CAMERA | WORDS) rendered in the exact same space with zero twitch.
-        // Keep the Camera Studio Column persistently mounted so switching tabs never detaches PreviewView.
+        // Keep Camera viewfinder persistently mounted and strictly clipped so it never covers overlay controls.
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(StudioWhite)
+                .background(if (activeUploadTab == "camera") Color.Black else StudioWhite)
+                .clipToBounds()
         ) {
-            // Pure-White Camera Studio (kept mounted so PreviewView surface never disconnects on tab switch)
-            Column(
+            // Full-Bleed Live Camera Capture Area (zero white blocks, zero white side borders)
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(StudioWhite)
+                    .background(Color.Black)
+                    .clipToBounds()
                     .testTag("camera_screen")
             ) {
-                // Compact White Top Bar: Close (X), Recording Timer / Photo Count Badge, Flash (no duplicate camera button)
+                // 1. Live Edge-to-Edge Camera Preview filling top-to-bottom above the MEDIA|CAMERA|WORDS bar
+                AndroidView(
+                    factory = { ctx ->
+                        val previewView = PreviewView(ctx).apply {
+                            layoutParams = FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            clipChildren = true
+                            clipToOutline = true
+                        }
+                        val engine = CameraEngine(ctx, lifecycleOwner, previewView)
+                        engine.setZoomObserver { cur, min, max ->
+                            zoomRatio = cur
+                            minZoomRatio = min
+                            maxZoomRatio = max
+                        }
+                        engine.startCamera(initialPhotoMode = currentMode == "photo") {
+                            engineRef = engine
+                            isFrontCamera = engine.isFrontCamera()
+                            isTorchOn = engine.isTorchEnabled()
+                            selectedZoomPreset = engine.getZoomPreset()
+                            onEngineReady(engine)
+                        }
+                        previewView
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clipToBounds()
+                        .onSizeChanged { viewfinderSize = it }
+                        .pointerInput(engineRef) {
+                            detectTransformGestures { _, _, zoom, _ ->
+                                if (zoom != 1f) {
+                                    engineRef?.multiplyZoom(zoom)
+                                    selectedZoomPreset = engineRef?.getZoomPreset() ?: selectedZoomPreset
+                                }
+                            }
+                        }
+                        .pointerInput(engineRef, viewfinderSize) {
+                            detectTapGestures { offset ->
+                                focusPoint = offset
+                                if (viewfinderSize.width > 0 && viewfinderSize.height > 0) {
+                                    engineRef?.focusAt(offset.x, offset.y, viewfinderSize.width, viewfinderSize.height)
+                                }
+                            }
+                        }
+                )
+
+                // Top subtle dark gradient scrim so status bar & floating icons remain readable on bright scenes
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(128.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Black.copy(alpha = 0.50f), Color.Transparent)
+                            )
+                        )
+                        .zIndex(1f)
+                )
+
+                // Bottom subtle dark gradient scrim behind floating camera controls
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(230.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.56f))
+                            )
+                        )
+                        .zIndex(1f)
+                )
+
+                // Tap-to-focus animated indicator ring
+                focusPoint?.let { pt ->
+                    val halfPx = with(density) { 32.dp.toPx() }
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset((pt.x - halfPx).roundToInt(), (pt.y - halfPx).roundToInt()) }
+                            .size(64.dp)
+                            .border(2.dp, StudioRed, RoundedCornerShape(14.dp))
+                            .background(StudioRed.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                            .zIndex(2f)
+                    )
+                }
+
+                // Brief shutter flash feedback
+                val flashAlpha by animateFloatAsState(
+                    if (shutterFlash) (if (isTorchOn) 0.90f else 0.60f) else 0f,
+                    label = "shutterFlash"
+                )
+                if (flashAlpha > 0.01f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.White.copy(alpha = flashAlpha))
+                            .zIndex(2f)
+                    )
+                }
+
+                // 2. Floating Top Bar Overlay: Close (X), Status Badge, Prominent Flashlight Toggle Button
                 Column(
                     modifier = Modifier
+                        .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .background(StudioWhite)
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                        .statusBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .zIndex(4f),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     if (isRecording) {
@@ -483,11 +620,11 @@ fun CameraStudioScreen(
                             progress = { (elapsedSec.toFloat() / MAX_VIDEO_DURATION_SECONDS.toFloat()).coerceIn(0f, 1f) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(bottom = 6.dp)
+                                .padding(bottom = 8.dp)
                                 .height(5.dp)
                                 .clip(CircleShape),
                             color = StudioRed,
-                            trackColor = StudioChipBg
+                            trackColor = Color.White.copy(alpha = 0.28f)
                         )
                     }
 
@@ -496,31 +633,34 @@ fun CameraStudioScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        // Left: Close (X) button floating over camera
                         IconButton(
                             onClick = {
                                 if (isRecording) {
+                                    discardNextFinalizedVideo = true
                                     engineRef?.stopRecording()
                                 }
                                 onCancel()
                             },
                             modifier = Modifier
                                 .size(48.dp)
-                                .background(StudioChipBg, CircleShape)
+                                .background(Color.Black.copy(alpha = 0.45f), CircleShape)
+                                .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                                 .testTag("camera_close_button")
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = "Close Camera", tint = StudioInk)
+                            Icon(Icons.Default.Close, contentDescription = "Close Camera", tint = Color.White)
                         }
 
-                        // Center status badge on white theme
+                        // Center: Recording timer / mode pill
                         Row(
                             modifier = Modifier
-                                .background(StudioChipBg, CircleShape)
+                                .background(Color.Black.copy(alpha = 0.45f), CircleShape)
                                 .border(
                                     1.dp,
-                                    if (isRecording) StudioRed.copy(alpha = 0.65f) else StudioHairline,
+                                    if (isRecording) StudioRed.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.22f),
                                     CircleShape
                                 )
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                                .padding(horizontal = 14.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
@@ -543,144 +683,62 @@ fun CameraStudioScreen(
                                     isRecording -> "${formatMinutesAndSeconds(elapsedSec)} / 03:00"
                                     currentMode == "video" -> "00:00 / 03:00 MAX"
                                     capturedPhotos.isNotEmpty() -> "${capturedPhotos.size} PHOTO${if (capturedPhotos.size > 1) "S" else ""} CAPTURED"
-                                    else -> "PHOTO CAMERA"
+                                    else -> "PHOTO"
                                 },
-                                color = StudioInk,
+                                color = Color.White,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
 
-                        // Right slot: Flash control only (removed redundant camera icon inside camera)
-                        IconButton(
-                            onClick = {
-                                val eng = engineRef ?: return@IconButton
-                                eng.toggleTorch { newState -> isTorchOn = newState }
-                                HapticsHelper.trigger(context, HapticsHelper.HapticType.LIGHT_TICK)
-                            },
+                        // Right: Prominent Flashlight ON/OFF Button (stays ON until turned off or camera/app closes)
+                        Row(
                             modifier = Modifier
-                                .size(48.dp)
+                                .height(48.dp)
+                                .clip(CircleShape)
                                 .background(
-                                    if (isTorchOn) Color(0xFFFFF3C4) else StudioChipBg,
-                                    CircleShape
+                                    if (isTorchOn) Color(0xFFF59E0B) else Color.Black.copy(alpha = 0.45f)
                                 )
                                 .border(
                                     1.dp,
-                                    if (isTorchOn) Color(0xFFF59E0B) else StudioHairline,
+                                    if (isTorchOn) Color(0xFFFDE68A) else Color.White.copy(alpha = 0.22f),
                                     CircleShape
                                 )
-                                .testTag("camera_flash_button")
+                                .clickable {
+                                    val eng = engineRef ?: return@clickable
+                                    eng.toggleTorch { newState -> isTorchOn = newState }
+                                    HapticsHelper.trigger(context, HapticsHelper.HapticType.LIGHT_TICK)
+                                }
+                                .padding(horizontal = 14.dp)
+                                .testTag("camera_flash_button"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            val icon = if (isTorchOn) Icons.Default.FlashOn else Icons.Default.FlashOff
-                            val tint = if (isTorchOn) Color(0xFFD97706) else StudioInk
-                            Icon(icon, contentDescription = "Flash Control", tint = tint)
+                            Icon(
+                                imageVector = if (isTorchOn) Icons.Default.FlashOn else Icons.Default.FlashOff,
+                                contentDescription = if (isTorchOn) "Turn Flashlight Off" else "Turn Flashlight On",
+                                tint = if (isTorchOn) Color(0xFF1F1300) else Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (isTorchOn) "ON" else "OFF",
+                                color = if (isTorchOn) Color(0xFF1F1300) else Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
                         }
                     }
-                }
 
-                // Wide Edge-to-Edge Camera Viewfinder (No borders, no side margins)
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .background(Color.Black)
-                ) {
-                    AndroidView(
-                        factory = { ctx ->
-                            val previewView = PreviewView(ctx).apply {
-                                layoutParams = FrameLayout.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT
-                                )
-                            }
-                            val engine = CameraEngine(ctx, lifecycleOwner, previewView)
-                            engine.setZoomObserver { cur, min, max ->
-                                zoomRatio = cur
-                                minZoomRatio = min
-                                maxZoomRatio = max
-                            }
-                            engine.startCamera(initialPhotoMode = currentMode == "photo") {
-                                engineRef = engine
-                                isFrontCamera = engine.isFrontCamera()
-                                isTorchOn = engine.isTorchEnabled()
-                                selectedZoomPreset = engine.getZoomPreset()
-                                onEngineReady(engine)
-                            }
-                            previewView
-                        },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .onSizeChanged { viewfinderSize = it }
-                            .pointerInput(engineRef) {
-                                detectTransformGestures { _, _, zoom, _ ->
-                                    if (zoom != 1f) {
-                                        engineRef?.multiplyZoom(zoom)
-                                        selectedZoomPreset = engineRef?.getZoomPreset() ?: selectedZoomPreset
-                                    }
-                                }
-                            }
-                            .pointerInput(engineRef, viewfinderSize) {
-                                detectTapGestures { offset ->
-                                    focusPoint = offset
-                                    if (viewfinderSize.width > 0 && viewfinderSize.height > 0) {
-                                        engineRef?.focusAt(offset.x, offset.y, viewfinderSize.width, viewfinderSize.height)
-                                    }
-                                }
-                            }
-                    )
-
-                    // Front Camera Studio Soft Fill-Light Ring when Flashlight is ON
-                    if (isTorchOn && isFrontCamera) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .border(
-                                    width = 14.dp,
-                                    brush = Brush.verticalGradient(
-                                        listOf(
-                                            Color(0x66FFF8E7),
-                                            Color(0x44FFF8E7),
-                                            Color(0x66FFF8E7)
-                                        )
-                                    ),
-                                    shape = RectangleShape
-                                )
-                        )
-                    }
-
-                    // Tap-to-focus animated indicator ring
-                    focusPoint?.let { pt ->
-                        val halfPx = with(density) { 32.dp.toPx() }
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset((pt.x - halfPx).roundToInt(), (pt.y - halfPx).roundToInt()) }
-                                .size(64.dp)
-                                .border(2.dp, StudioRed, RoundedCornerShape(14.dp))
-                                .background(StudioRed.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
-                        )
-                    }
-
-                    // Brief shutter flash feedback
-                    val flashAlpha by animateFloatAsState(
-                        if (shutterFlash) (if (isTorchOn) 0.92f else 0.65f) else 0f,
-                        label = "shutterFlash"
-                    )
-                    if (flashAlpha > 0.01f) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.White.copy(alpha = flashAlpha))
-                        )
-                    }
-
-                    // Multi-photo captured tray overlay at top of viewfinder when user has taken photos
+                    // Multi-photo captured tray floating neatly below top header when user has taken photos
                     if (currentMode == "photo" && capturedPhotos.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(10.dp))
                         Row(
                             modifier = Modifier
-                                .align(Alignment.TopCenter)
                                 .fillMaxWidth()
-                                .background(StudioWhite.copy(alpha = 0.94f))
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.Black.copy(alpha = 0.58f))
+                                .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(16.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -702,8 +760,8 @@ fun CameraStudioScreen(
                                         modifier = Modifier
                                             .size(50.dp)
                                             .clip(RoundedCornerShape(10.dp))
-                                            .background(StudioChipBg)
-                                            .border(1.dp, StudioHairline, RoundedCornerShape(10.dp))
+                                            .background(Color.Black.copy(alpha = 0.4f))
+                                            .border(1.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
                                     ) {
                                         if (thumbBitmap != null) {
                                             Image(
@@ -718,7 +776,7 @@ fun CameraStudioScreen(
                                                 .align(Alignment.TopEnd)
                                                 .padding(2.dp)
                                                 .size(18.dp)
-                                                .background( Color.Black.copy(alpha = 0.68f), CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.72f), CircleShape)
                                                 .clickable {
                                                     capturedPhotos.remove(photoFile)
                                                     try { photoFile.delete() } catch (_: Exception) {}
@@ -766,15 +824,24 @@ fun CameraStudioScreen(
                             }
                         }
                     }
+                }
 
-                    // Zoom Quick Pills floating at bottom of viewfinder: 0x (default unzoomed wide) | 1x | 2x | 4x
+                // 3. Floating Bottom Camera Controls directly over the live camera preview (zero white block)
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(bottom = 14.dp)
+                        .zIndex(4f),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    // Zoom Quick Pills: 0x (default unzoomed wide) | 1x | 2x | 4x
                     val zoomPresets = remember { listOf(0, 1, 2, 4) }
                     Row(
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 12.dp)
-                            .background(StudioWhite.copy(alpha = 0.92f), CircleShape)
-                            .border(1.dp, StudioHairline, CircleShape)
+                            .padding(bottom = 10.dp)
+                            .background(Color.Black.copy(alpha = 0.45f), CircleShape)
+                            .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
                             .padding(horizontal = 6.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -790,34 +857,26 @@ fun CameraStudioScreen(
                                         engineRef?.setZoomPreset(stop)
                                         HapticsHelper.trigger(context, HapticsHelper.HapticType.LIGHT_TICK)
                                     }
-                                    .padding(horizontal = 11.dp, vertical = 5.dp)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
                                     .testTag("camera_zoom_${stop}x")
                             ) {
                                 Text(
                                     text = "${stop}x",
-                                    color = if (isSelected) Color.White else StudioInk,
+                                    color = Color.White,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
                         }
                     }
-                }
 
-                // White Bottom Camera Control Deck: VIDEO | PHOTO selector + Shutter & Flip
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(StudioWhite)
-                        .padding(top = 8.dp, bottom = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
+                    // VIDEO | PHOTO Mode Selector floating over camera
                     if (!isRecording) {
                         Row(
                             modifier = Modifier
-                                .padding(bottom = 8.dp)
-                                .background(StudioChipBg, CircleShape)
-                                .border(1.dp, StudioHairline, CircleShape)
+                                .padding(bottom = 12.dp)
+                                .background(Color.Black.copy(alpha = 0.45f), CircleShape)
+                                .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
                                 .padding(4.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -838,20 +897,20 @@ fun CameraStudioScreen(
                                                 HapticsHelper.trigger(context, HapticsHelper.HapticType.TAB_SWITCH)
                                             }
                                         }
-                                        .padding(horizontal = 18.dp, vertical = 6.dp)
+                                        .padding(horizontal = 18.dp, vertical = 7.dp)
                                         .testTag("camera_mode_$modeKey"),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
                                         imageVector = modeIcon,
                                         contentDescription = label,
-                                        tint = if (selected) Color.White else StudioInkMuted,
+                                        tint = Color.White,
                                         modifier = Modifier.size(15.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = label,
-                                        color = if (selected) Color.White else StudioInk,
+                                        color = Color.White,
                                         fontSize = 12.sp,
                                         fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold
                                     )
@@ -860,11 +919,11 @@ fun CameraStudioScreen(
                         }
                     }
 
-                    // Main Action Controls Row (Pause/Resume | Shutter | Flip Camera)
+                    // Main Action Controls Row (Pause/Resume | Shutter | Flip Camera) floating over camera
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 28.dp, vertical = 2.dp),
+                            .padding(horizontal = 28.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -884,33 +943,34 @@ fun CameraStudioScreen(
                                     },
                                     modifier = Modifier
                                         .size(50.dp)
-                                        .background(StudioChipBg, CircleShape)
-                                        .border(1.dp, StudioHairline, CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.50f), CircleShape)
+                                        .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
                                         .testTag("camera_pause_resume_button")
                                 ) {
                                     Icon(
                                         imageVector = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
                                         contentDescription = if (isPaused) "Resume Recording" else "Pause Recording",
-                                        tint = StudioInk
+                                        tint = Color.White
                                     )
                                 }
                             }
                         }
 
-                        // Center Shutter / Record Button
+                        // Center Shutter / Record Button with crisp white ring directly over live preview
                         Box(
                             modifier = Modifier
-                                .size(76.dp)
-                                .border(4.dp, StudioRed, CircleShape)
+                                .size(78.dp)
+                                .border(4.dp, Color.White, CircleShape)
                                 .padding(6.dp)
                                 .clip(if (isRecording) RoundedCornerShape(16.dp) else CircleShape)
                                 .background(
                                     when {
-                                        currentMode == "photo" -> if (isCapturingPhoto) StudioRed.copy(alpha = 0.45f) else StudioRed
+                                        currentMode == "photo" -> if (isCapturingPhoto) StudioRed.copy(alpha = 0.55f) else StudioRed
+                                        isFinalizingVideo -> StudioRed.copy(alpha = 0.55f)
                                         else -> StudioRed
                                     }
                                 )
-                                .clickable(enabled = !isCapturingPhoto) {
+                                .clickable(enabled = !isCapturingPhoto && !isFinalizingVideo) {
                                     val eng = engineRef ?: return@clickable
                                     HapticsHelper.trigger(context, HapticsHelper.HapticType.SHUTTER)
                                     if (currentMode == "photo") {
@@ -921,7 +981,6 @@ fun CameraStudioScreen(
                                             outputFile = outPhoto,
                                             onSaved = { saved ->
                                                 isCapturingPhoto = false
-                                                // Append to capturedPhotos so the user can capture as many photos as they want!
                                                 capturedPhotos.add(saved)
                                             },
                                             onError = { errMsg ->
@@ -931,11 +990,14 @@ fun CameraStudioScreen(
                                         )
                                     } else {
                                         if (isRecording) {
+                                            isFinalizingVideo = true
+                                            discardNextFinalizedVideo = false
                                             eng.stopRecording()
                                             isRecording = false
                                             isPaused = false
                                         } else {
                                             elapsedSec = 0L
+                                            discardNextFinalizedVideo = false
                                             val outVid = File(capturesDir, "bl_video_${System.currentTimeMillis()}.mp4")
                                             isRecording = true
                                             isPaused = false
@@ -946,8 +1008,13 @@ fun CameraStudioScreen(
                                                 onFinalized = { success ->
                                                     isRecording = false
                                                     isPaused = false
+                                                    isFinalizingVideo = false
+                                                    if (discardNextFinalizedVideo) {
+                                                        discardNextFinalizedVideo = false
+                                                        try { outVid.delete() } catch (_: Exception) {}
+                                                        return@startRecording
+                                                    }
                                                     if (success && outVid.exists() && outVid.length() > 0L) {
-                                                        // Seamlessly send recorded video straight to the Final Post Publishing page (same route as gallery videos)
                                                         onComplete("video", listOf(outVid), "camera")
                                                     } else {
                                                         try { outVid.delete() } catch (_: Exception) {}
@@ -978,7 +1045,7 @@ fun CameraStudioScreen(
                             }
                         }
 
-                        // Right slot: Flip Camera (Front <-> Back)
+                        // Right slot: Flip Camera (Front <-> Back) floating over preview
                         IconButton(
                             onClick = {
                                 engineRef?.flipCamera { front ->
@@ -989,11 +1056,11 @@ fun CameraStudioScreen(
                             },
                             modifier = Modifier
                                 .size(50.dp)
-                                .background(StudioChipBg, CircleShape)
-                                .border(1.dp, StudioHairline, CircleShape)
+                                .background(Color.Black.copy(alpha = 0.45f), CircleShape)
+                                .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                                 .testTag("camera_flip_button")
                         ) {
-                            Icon(Icons.Default.Cameraswitch, contentDescription = "Switch Camera", tint = StudioInk)
+                            Icon(Icons.Default.Cameraswitch, contentDescription = "Switch Camera", tint = Color.White)
                         }
                     }
                 }
@@ -1004,6 +1071,8 @@ fun CameraStudioScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(StudioWhite)
+                        .statusBarsPadding()
+                        .zIndex(5f)
                 ) {
                     MediaPickerScreen(
                         initialTabIndex = initialPickerTabIndex,
@@ -1026,6 +1095,8 @@ fun CameraStudioScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(StudioWhite)
+                        .statusBarsPadding()
+                        .zIndex(5f)
                 ) {
                     FacebookWordsComposer(
                         text = wordsText,

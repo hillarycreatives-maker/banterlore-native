@@ -23,7 +23,12 @@ object DeviceFingerprintHelper {
         try {
             val mediaDrm = MediaDrm(WIDEVINE_UUID)
             val drmDeviceId = mediaDrm.getPropertyByteArray(MediaDrm.PROPERTY_DEVICE_UNIQUE_ID)
-            mediaDrm.close()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                mediaDrm.close()
+            } else {
+                @Suppress("DEPRECATION")
+                mediaDrm.release()
+            }
 
             if (drmDeviceId != null && drmDeviceId.isNotEmpty()) {
                 val rawId = Base64.encodeToString(drmDeviceId, Base64.NO_WRAP)

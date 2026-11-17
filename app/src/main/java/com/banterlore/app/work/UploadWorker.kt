@@ -57,6 +57,11 @@ class UploadWorker(
         }
     }
 
+    private fun latestAuthToken(initialAuthToken: String?): String? {
+        return SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() }
+            ?: initialAuthToken?.takeIf { it.isNotBlank() }
+    }
+
     private fun inferVideoExtAndMime(path: String): Pair<String, String> {
         val lower = path.lowercase()
         return when {
@@ -272,10 +277,11 @@ class UploadWorker(
         }
 
         broadcastProgress(uploadId, "profile", mediaType, caption, 94, "processing")
-        val jwtSub = SupabaseClient.extractJwtSub(authToken ?: SupabaseClient.currentUserToken)
+        val latestToken = latestAuthToken(authToken)
+        val jwtSub = SupabaseClient.extractJwtSub(latestToken)
         val primaryUserId = jwtSub ?: userId
-        val resolvedProfileId = SupabaseClient.resolveProfileId(primaryUserId, authToken)
-            ?: SupabaseClient.resolveProfileId(userId, authToken)
+        val resolvedProfileId = SupabaseClient.resolveProfileId(primaryUserId, latestToken, applicationContext)
+            ?: SupabaseClient.resolveProfileId(userId, latestToken, applicationContext)
             ?: primaryUserId
         val specTagsArray = parseTagsArray(tagsJsonStr)
         val postPayload = JSONObject().apply {
@@ -297,15 +303,16 @@ class UploadWorker(
         }
 
         suspend fun tryInsertWithColumnFallback(base: JSONObject): SupabaseClient.RowInsertResult {
-            var res = SupabaseClient.insertRowDetailed(applicationContext, "user_posts", base, authToken)
+            val tokenNow = latestAuthToken(authToken)
+            var res = SupabaseClient.insertRowDetailed(applicationContext, "user_posts", base, tokenNow)
             if (res.data != null) return res
             if (res.errorBody.contains("PGRST204") || res.errorBody.contains("specialization_tags", ignoreCase = true) || res.errorBody.contains("column", ignoreCase = true)) {
                 val stripped = JSONObject(base.toString()).apply { remove("specialization_tags") }
-                res = SupabaseClient.insertRowDetailed(applicationContext, "user_posts", stripped, authToken)
+                res = SupabaseClient.insertRowDetailed(applicationContext, "user_posts", stripped, latestAuthToken(authToken))
                 if (res.data != null) return res
                 if (res.errorBody.contains("moderation_status", ignoreCase = true)) {
                     stripped.remove("moderation_status")
-                    res = SupabaseClient.insertRowDetailed(applicationContext, "user_posts", stripped, authToken)
+                    res = SupabaseClient.insertRowDetailed(applicationContext, "user_posts", stripped, latestAuthToken(authToken))
                     if (res.data != null) return res
                 }
             }
@@ -314,7 +321,7 @@ class UploadWorker(
                     remove("sound_id")
                     remove("specialization_tags")
                 }
-                res = SupabaseClient.insertRowDetailed(applicationContext, "user_posts", noSound, authToken)
+                res = SupabaseClient.insertRowDetailed(applicationContext, "user_posts", noSound, latestAuthToken(authToken))
             }
             return res
         }
@@ -356,7 +363,7 @@ class UploadWorker(
         }
 
         if (soundId.isNotEmpty()) {
-            SupabaseClient.incrementSoundUseCount(soundId, authToken)
+            SupabaseClient.incrementSoundUseCount(soundId, latestAuthToken(authToken))
         }
 
         // Clean up staged files and cached R2 state after DB insert succeeds
@@ -441,7 +448,8 @@ class UploadWorker(
             }
         }
 
-        val resolvedProfileId = SupabaseClient.resolveProfileId(userId, authToken) ?: userId
+        val songToken = latestAuthToken(authToken)
+        val resolvedProfileId = SupabaseClient.resolveProfileId(userId, songToken, applicationContext) ?: userId
         val row = JSONObject().apply {
             put("user_id", userId)
             put("title", title)
@@ -450,10 +458,10 @@ class UploadWorker(
             put("image_url", coverUrl ?: JSONObject.NULL)
             put("genre", genre)
         }
-        var insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, authToken)
+        var insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, songToken)
         if (insertRes.data == null && insertRes.errorBody.contains("23503") && resolvedProfileId != userId) {
             row.put("user_id", resolvedProfileId)
-            insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, authToken)
+            insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, latestAuthToken(authToken))
         }
         if (insertRes.data == null) {
             return if (!insertRes.isPermanentError && runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else {
@@ -565,7 +573,8 @@ class UploadWorker(
             }
         }
 
-        val resolvedProfileId = SupabaseClient.resolveProfileId(userId, authToken) ?: userId
+        val vsongToken = latestAuthToken(authToken)
+        val resolvedProfileId = SupabaseClient.resolveProfileId(userId, vsongToken, applicationContext) ?: userId
         val row = JSONObject().apply {
             put("user_id", userId)
             put("title", title)
@@ -575,10 +584,10 @@ class UploadWorker(
             put("image_url", coverUrl ?: JSONObject.NULL)
             put("genre", genre)
         }
-        var insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, authToken)
+        var insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, vsongToken)
         if (insertRes.data == null && insertRes.errorBody.contains("23503") && resolvedProfileId != userId) {
             row.put("user_id", resolvedProfileId)
-            insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, authToken)
+            insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, latestAuthToken(authToken))
         }
         if (insertRes.data == null) {
             return if (!insertRes.isPermanentError && runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else {
@@ -619,15 +628,30 @@ class UploadWorker(
             val f = File(path)
             if (!f.exists() || f.length() == 0L) continue
             val isVid = path.endsWith(".mp4", ignoreCase = true) || path.endsWith(".webm", ignoreCase = true) || path.endsWith(".mov", ignoreCase = true)
-            val (ext, mime) = if (isVid) inferVideoExtAndMime(path) else ("webp" to "image/webp")
+            var fileToUpload = f
+            var preparedTempFile: File? = null
+            val (ext, mime) = if (isVid) {
+                inferVideoExtAndMime(path)
+            } else if (f.name.endsWith(".gif", ignoreCase = true)) {
+                "gif" to "image/gif"
+            } else {
+                if (!f.name.endsWith(".webp", ignoreCase = true)) {
+                    preparedTempFile = MediaPreparationHelper.prepareImageFileForUpload(applicationContext, f, 1440)
+                    if (preparedTempFile != null) {
+                        fileToUpload = preparedTempFile
+                    }
+                }
+                "webp" to "image/webp"
+            }
             val res = SupabaseClient.uploadFileToBucketDetailed(
                 context = applicationContext,
                 bucket = "media-uploads",
                 path = "shop/$userId/${ts}_$idx.$ext",
-                file = f,
+                file = fileToUpload,
                 mimeType = mime,
-                authTokenOverride = authToken
+                authTokenOverride = latestAuthToken(authToken)
             )
+            preparedTempFile?.delete()
             if (res.publicUrl.isNullOrBlank()) {
                 saveCachedUploadState(uploadId, uploadedUrls, null)
                 return if (!res.isPermanentError && runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else {

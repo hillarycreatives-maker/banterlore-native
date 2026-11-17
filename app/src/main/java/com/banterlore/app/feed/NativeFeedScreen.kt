@@ -207,6 +207,9 @@ fun NativeFeedScreen(
                             onPostUpdated = { updatedPost ->
                                 posts = posts.map { if (it.id == updatedPost.id) updatedPost else it }
                             },
+                            onPostDeleted = { deletedPostId ->
+                                posts = posts.filterNot { it.id == deletedPostId }
+                            },
                             onOpenProfile = { userId ->
                                 try {
                                     val profileIntent = android.content.Intent(

@@ -60,6 +60,7 @@ import kotlin.random.Random
 fun FeedOverlay(
     post: FeedPost,
     onPostUpdated: (FeedPost) -> Unit,
+    onPostDeleted: (String) -> Unit = {},
     onOpenProfile: (String) -> Unit,
     repository: SupabaseFeedRepository,
     onSelectRecentPost: (CreatorRecentPost) -> Unit,
@@ -668,24 +669,40 @@ fun FeedOverlay(
                             )
                             OverlaySheetActionTile(
                                 icon = Icons.Default.Lock,
-                                label = "Lock Downloads",
+                                label = if (post.downloadsLocked) "Unlock Downloads" else "Lock Downloads",
                                 tint = Color.White,
                                 onClick = {
+                                    val nextLocked = !post.downloadsLocked
                                     coroutineScope.launch {
-                                        val ok = repository.toggleDownloadsLocked(post.id, true)
-                                        Toast.makeText(context, if (ok) "Downloads locked" else "Could not update", Toast.LENGTH_SHORT).show()
+                                        val ok = repository.toggleDownloadsLocked(post.id, nextLocked)
+                                        if (ok) {
+                                            onPostUpdated(post.copy(downloadsLocked = nextLocked))
+                                        }
+                                        Toast.makeText(
+                                            context,
+                                            if (ok) (if (nextLocked) "Downloads locked" else "Downloads unlocked") else "Could not update",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
                                     }
                                     isMoreMenuOpen = false
                                 }
                             )
                             OverlaySheetActionTile(
                                 icon = Icons.Default.CommentsDisabled,
-                                label = "Toggle Comments",
+                                label = if (post.commentsDisabled) "Enable Comments" else "Disable Comments",
                                 tint = Color.White,
                                 onClick = {
+                                    val nextDisabled = !post.commentsDisabled
                                     coroutineScope.launch {
-                                        val ok = repository.toggleCommentsDisabled(post.id, true)
-                                        Toast.makeText(context, if (ok) "Comments updated" else "Could not update", Toast.LENGTH_SHORT).show()
+                                        val ok = repository.toggleCommentsDisabled(post.id, nextDisabled)
+                                        if (ok) {
+                                            onPostUpdated(post.copy(commentsDisabled = nextDisabled))
+                                        }
+                                        Toast.makeText(
+                                            context,
+                                            if (ok) (if (nextDisabled) "Comments disabled" else "Comments enabled") else "Could not update",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
                                     }
                                     isMoreMenuOpen = false
                                 }
@@ -697,6 +714,9 @@ fun FeedOverlay(
                                 onClick = {
                                     coroutineScope.launch {
                                         val ok = repository.deletePost(post.id)
+                                        if (ok) {
+                                            onPostDeleted(post.id)
+                                        }
                                         Toast.makeText(context, if (ok) "Post deleted" else "Could not delete post", Toast.LENGTH_SHORT).show()
                                     }
                                     isMoreMenuOpen = false
@@ -809,6 +829,9 @@ fun FeedOverlay(
         onDismiss = { isCommentSheetOpen = false },
         onLikePost = triggerLike,
         onRepostPost = triggerRepost,
+        onCommentAdded = {
+            onPostUpdated(post.copy(commentsCount = post.commentsCount + 1))
+        },
         onSelectRecentPost = onSelectRecentPost,
         repository = repository
     )

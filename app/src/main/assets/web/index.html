@@ -135,7 +135,12 @@
     <meta property="og:site_name" content="BanterLore" />
     <meta property="og:title" content="BanterLore – Music Distribution, Live Streaming & Creator Video Platform" />
     <meta property="og:description" content="BanterLore is a music distribution, short-form video, and interactive livestreaming platform created by popular web and app developer Hillary Werunga, popularly known as hillarycreatives." />
-    <meta property="og:image" content="https://storage.googleapis.com/gpt-engineer-file-uploads/PnlyScDAeVhiUc1CpGdodm82WdF2/social-images/social-1776241414547-1775729376069_(1).webp" />
+    <meta property="og:image" content="https://banterlore.app/app-icon.png" />
+    <meta property="og:image:secure_url" content="https://banterlore.app/app-icon.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="512" />
+    <meta property="og:image:height" content="512" />
+    <meta property="og:image:alt" content="BanterLore" />
     <meta property="og:url" content="https://banterlore.app" />
 
     <!-- Twitter Card -->
@@ -144,7 +149,8 @@
     <meta name="twitter:creator" content="@hillarycreatives" />
     <meta name="twitter:title" content="BanterLore – Music Distribution, Live Streaming & Creator Video Platform" />
     <meta name="twitter:description" content="BanterLore is a music distribution, short-form video, and interactive livestreaming platform created by popular web and app developer Hillary Werunga, popularly known as hillarycreatives." />
-    <meta name="twitter:image" content="https://storage.googleapis.com/gpt-engineer-file-uploads/PnlyScDAeVhiUc1CpGdodm82WdF2/social-images/social-1776241414547-1775729376069_(1).webp" />
+    <meta name="twitter:image" content="https://banterlore.app/app-icon.png" />
+    <meta name="twitter:image:alt" content="BanterLore" />
 
     <!-- Schema.org Structured Data (JSON-LD) for Google Search, Knowledge Graph & AI Overviews -->
     <script type="application/ld+json">
@@ -517,7 +523,7 @@
             var cleanRoute = route;
             if (cleanRoute.startsWith('http://') || cleanRoute.startsWith('https://')) {
               var url = new URL(cleanRoute);
-              cleanRoute = url.pathname + url.search;
+              cleanRoute = url.pathname + url.search + (url.hash || '');
             }
             if (window.history && window.history.pushState) {
               window.history.pushState({}, '', cleanRoute);
@@ -536,16 +542,196 @@
           }
         });
 
-        // 2. Real-Time Push Notification Bridge
+        var lastHandledTapKey = '';
+        var lastHandledTapAt = 0;
+        var activeSwitchTimer = null;
+
+        function removeSwitchOverlay() {
+          if (activeSwitchTimer) {
+            clearInterval(activeSwitchTimer);
+            activeSwitchTimer = null;
+          }
+          var existing = document.getElementById('banterlore-account-switch-overlay');
+          if (existing && existing.parentNode) {
+            existing.parentNode.removeChild(existing);
+          }
+        }
+
+        function performAccountSwitch(client, isLoggedIn, route, targetEmail, targetHandle, targetDisplayName, targetUserId) {
+          try {
+            if (route) localStorage.setItem('banterlore_post_login_route', route);
+            localStorage.setItem('banterlore_switch_target_account', JSON.stringify({
+              userId: targetUserId || '',
+              email: targetEmail || '',
+              handle: targetHandle || '',
+              displayName: targetDisplayName || ''
+            }));
+          } catch(e) {}
+
+          try {
+            if (window.AndroidBridge && typeof window.AndroidBridge.clearPendingNotificationTarget === 'function') {
+              window.AndroidBridge.clearPendingNotificationTarget();
+            }
+          } catch(e) {}
+
+          var finishNav = function() {
+            var params = new URLSearchParams();
+            if (targetEmail) params.set('switch_email', targetEmail);
+            if (targetHandle) params.set('switch_handle', targetHandle);
+            if (route) params.set('returnTo', route);
+            var qs = params.toString();
+            window.__banterLoreNavigate('/auth' + (qs ? '?' + qs : ''));
+          };
+
+          if (isLoggedIn && client && client.auth) {
+            Promise.resolve(client.auth.signOut({ scope: 'local' }))
+              .catch(function(){})
+              .finally(function() {
+                try {
+                  if (window.google && window.google.accounts && window.google.accounts.id && typeof window.google.accounts.id.disableAutoSelect === 'function') {
+                    window.google.accounts.id.disableAutoSelect();
+                  }
+                } catch(e) {}
+                try {
+                  if (window.AndroidBridge && typeof window.AndroidBridge.clearUserSession === 'function') {
+                    window.AndroidBridge.clearUserSession();
+                  } else if (window.AndroidBridge && typeof window.AndroidBridge.setCurrentAccountInfo === 'function') {
+                    window.AndroidBridge.setCurrentAccountInfo('', '', '');
+                  }
+                } catch(e) {}
+                finishNav();
+              });
+          } else {
+            finishNav();
+          }
+        }
+
+        window.__banterLoreHandleNotificationTap = async function(payload) {
+          try {
+            if (!payload || !payload.route) return;
+            var route = String(payload.route);
+            var targetUserId = payload.targetUserId ? String(payload.targetUserId).trim() : '';
+            var targetEmail = payload.targetEmail ? String(payload.targetEmail).trim() : '';
+            var targetHandle = payload.targetHandle ? String(payload.targetHandle).trim() : '';
+            var targetDisplayName = payload.targetDisplayName ? String(payload.targetDisplayName).trim() : '';
+
+            var dedupKey = route + '|' + targetUserId;
+            var now = Date.now();
+            if (dedupKey === lastHandledTapKey && now - lastHandledTapAt < 3500) {
+              return;
+            }
+            lastHandledTapKey = dedupKey;
+            lastHandledTapAt = now;
+
+            var client = window.__banterLoreSupabase;
+            if (!client || !client.auth) {
+              window.__banterLorePendingNotifTarget = payload;
+              setTimeout(function() {
+                lastHandledTapAt = 0;
+                window.__banterLoreHandleNotificationTap(payload);
+              }, 600);
+              return;
+            }
+
+            var res = await client.auth.getSession();
+            var sessionUser = res && res.data && res.data.session && res.data.session.user;
+            var currentUserId = sessionUser ? String(sessionUser.id) : '';
+
+            if (!targetUserId || (currentUserId && currentUserId === targetUserId)) {
+              try {
+                if (window.AndroidBridge && typeof window.AndroidBridge.clearPendingNotificationTarget === 'function') {
+                  window.AndroidBridge.clearPendingNotificationTarget();
+                }
+              } catch(e) {}
+              window.__banterLoreNavigate(route);
+              return;
+            }
+
+            // Logged out OR logged into a DIFFERENT account -> show 3-second countdown modal & switch
+            removeSwitchOverlay();
+            var label = targetHandle
+              ? ('@' + targetHandle.replace(/^@/, ''))
+              : (targetEmail || targetDisplayName || 'this account');
+            var emailNote = targetEmail ? (' (' + targetEmail + ')') : '';
+            var isLoggedInDifferent = Boolean(currentUserId);
+
+            var overlay = document.createElement('div');
+            overlay.id = 'banterlore-account-switch-overlay';
+            overlay.style.cssText = 'position:fixed;inset:0;z-index:999999;background:rgba(0,0,0,0.72);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:20px;font-family:Inter,system-ui,sans-serif;';
+
+            var card = document.createElement('div');
+            card.style.cssText = 'width:100%;max-width:360px;background:#ffffff;color:#111827;border-radius:20px;padding:22px;box-shadow:0 24px 48px rgba(0,0,0,0.35);border:1px solid #e5e7eb;text-align:center;';
+
+            var badge = document.createElement('div');
+            badge.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;padding:6px 12px;border-radius:999px;background:#fff1f2;color:#e11d48;font-size:11px;font-weight:700;letter-spacing:0.04em;text-transform:uppercase;margin-bottom:12px;';
+            badge.textContent = isLoggedInDifferent ? 'Account Switch Required' : 'Login Required';
+
+            var heading = document.createElement('h3');
+            heading.style.cssText = 'margin:0 0 8px 0;font-size:17px;font-weight:800;color:#0f172a;';
+            heading.textContent = isLoggedInDifferent ? ('Switch to ' + label) : ('Log in as ' + label);
+
+            var msg = document.createElement('p');
+            msg.style.cssText = 'margin:0 0 16px 0;font-size:13px;line-height:1.5;color:#4b5563;';
+            msg.textContent = isLoggedInDifferent
+              ? ('You are about to log out from your current account and log into ' + label + emailNote + '.')
+              : ('You are about to log into ' + label + emailNote + ' to open this notification.');
+
+            var timerBox = document.createElement('div');
+            timerBox.style.cssText = 'margin:0 auto 16px auto;padding:10px 14px;border-radius:12px;background:#f3f4f6;color:#111827;font-size:14px;font-weight:700;';
+            var remaining = 3;
+            timerBox.textContent = 'Opening Google account chooser in ' + remaining + 's...';
+
+            var cancelBtn = document.createElement('button');
+            cancelBtn.type = 'button';
+            cancelBtn.style.cssText = 'width:100%;padding:10px 14px;border-radius:12px;border:1px solid #d1d5db;background:#ffffff;color:#374151;font-size:13px;font-weight:600;cursor:pointer;';
+            cancelBtn.textContent = 'Cancel';
+            cancelBtn.onclick = function() {
+              removeSwitchOverlay();
+              try {
+                if (typeof window.__banterLoreClearAuthPending === 'function') {
+                  window.__banterLoreClearAuthPending();
+                }
+                if (window.AndroidBridge && typeof window.AndroidBridge.clearPendingNotificationTarget === 'function') {
+                  window.AndroidBridge.clearPendingNotificationTarget();
+                }
+              } catch(e) {}
+            };
+
+            card.appendChild(badge);
+            card.appendChild(heading);
+            card.appendChild(msg);
+            card.appendChild(timerBox);
+            card.appendChild(cancelBtn);
+            overlay.appendChild(card);
+            document.body.appendChild(overlay);
+
+            activeSwitchTimer = setInterval(function() {
+              remaining -= 1;
+              if (remaining <= 0) {
+                removeSwitchOverlay();
+                performAccountSwitch(client, isLoggedInDifferent, route, targetEmail, targetHandle, targetDisplayName, targetUserId);
+              } else {
+                timerBox.textContent = 'Opening Google account chooser in ' + remaining + 's...';
+              }
+            }, 1000);
+          } catch(err) {
+            console.warn('[PushRouter] Notification tap handler error:', err);
+          }
+        };
+
+        // 2. Real-Time Push Notification & FCM Token Bridge
         var notifiedIds = new Set();
-        var isListening = false;
+        var activeChannelUserId = null;
+        var notifChannel = null;
+        var msgChannel = null;
+        var authBound = false;
 
         function sanitizeActionUrl(url) {
           if (!url) return '/notifications';
           try {
             if (url.startsWith('http://') || url.startsWith('https://')) {
               var parsed = new URL(url);
-              return parsed.pathname + parsed.search;
+              return parsed.pathname + parsed.search + (parsed.hash || '');
             }
             return url;
           } catch(e) {
@@ -553,40 +739,172 @@
           }
         }
 
+        async function syncAccountAndFcmToken(client, user, overrideToken, sessionObj) {
+          try {
+            if (!user || !user.id) {
+              if (window.AndroidBridge && typeof window.AndroidBridge.setCurrentAccountInfo === 'function') {
+                window.AndroidBridge.setCurrentAccountInfo('', '', '');
+              }
+              return;
+            }
+            var sess = sessionObj || null;
+            if (!sess && client && client.auth && typeof client.auth.getSession === 'function') {
+              var sRes = await client.auth.getSession().catch(function(){ return null; });
+              sess = sRes && sRes.data && sRes.data.session;
+            }
+            var profRes = await client.from('profiles').select('username, display_name').eq('user_id', user.id).maybeSingle();
+            var prof = profRes && profRes.data;
+            var handle = (prof && prof.username) || (user.user_metadata && user.user_metadata.username) || '';
+            var displayName = (prof && prof.display_name) || (user.user_metadata && (user.user_metadata.full_name || user.user_metadata.name)) || '';
+            var email = user.email || '';
+
+            if (window.AndroidBridge && typeof window.AndroidBridge.setCurrentAccountInfo === 'function') {
+              window.AndroidBridge.setCurrentAccountInfo(user.id, email, handle);
+            }
+            if (sess && sess.access_token && window.AndroidBridge) {
+              if (typeof window.AndroidBridge.setUserSessionWithRefresh === 'function') {
+                window.AndroidBridge.setUserSessionWithRefresh(user.id, sess.access_token, sess.refresh_token || '', email, handle, displayName);
+              } else if (typeof window.AndroidBridge.setUserSession === 'function') {
+                window.AndroidBridge.setUserSession(user.id, sess.access_token, email, handle, displayName);
+              }
+            }
+
+            var fcmToken = overrideToken || (window.AndroidBridge && typeof window.AndroidBridge.getFcmToken === 'function' ? window.AndroidBridge.getFcmToken() : '');
+            if (fcmToken && fcmToken.trim()) {
+              await client.rpc('upsert_user_fcm_token', {
+                p_fcm_token: fcmToken.trim(),
+                p_email: email || null,
+                p_handle: handle || null,
+                p_display_name: displayName || null
+              }).catch(function(){});
+            }
+          } catch(e) {}
+        }
+
+        function teardownChannels(client) {
+          activeChannelUserId = null;
+          try {
+            if (notifChannel) { client.removeChannel(notifChannel); notifChannel = null; }
+            if (msgChannel) { client.removeChannel(msgChannel); msgChannel = null; }
+          } catch(e) {}
+        }
+
         function initNotificationListener() {
-          if (isListening || !window.AndroidBridge || typeof window.AndroidBridge.showPushNotification !== 'function') {
+          var client = window.__banterLoreSupabase;
+          if (!client || !client.auth) {
+            setTimeout(initNotificationListener, 800);
             return;
           }
 
-          var client = window.__banterLoreSupabase;
-          if (!client || !client.auth) {
-            setTimeout(initNotificationListener, 1000);
-            return;
+          if (window.__banterLorePendingNotifTarget) {
+            var pending = window.__banterLorePendingNotifTarget;
+            window.__banterLorePendingNotifTarget = null;
+            window.__banterLoreHandleNotificationTap(pending);
+          }
+
+          if (!authBound) {
+            authBound = true;
+            window.addEventListener('banterlore:fcm-token', function(ev) {
+              var tok = ev && ev.detail && ev.detail.token;
+              if (!tok) return;
+              client.auth.getSession().then(function(r) {
+                var sess = r && r.data && r.data.session;
+                var u = sess && sess.user;
+                if (u) syncAccountAndFcmToken(client, u, tok, sess);
+              });
+            });
+
+            client.auth.onAuthStateChange(function(evt, session) {
+              var u = session && session.user;
+              if (u && u.id) {
+                syncAccountAndFcmToken(client, u, null, session);
+                setupChannels(u);
+              } else {
+                teardownChannels(client);
+                try {
+                  if (window.AndroidBridge && typeof window.AndroidBridge.clearUserSession === 'function') {
+                    window.AndroidBridge.clearUserSession();
+                  } else if (window.AndroidBridge && typeof window.AndroidBridge.setCurrentAccountInfo === 'function') {
+                    window.AndroidBridge.setCurrentAccountInfo('', '', '');
+                  }
+                } catch(e) {}
+              }
+            });
           }
 
           client.auth.getSession().then(function(res) {
-            var user = res && res.data && res.data.session && res.data.session.user;
-            if (!user) {
-              client.auth.onAuthStateChange(function(evt, session) {
-                if (session && session.user) {
-                  setupChannels(session.user);
+            var sess = res && res.data && res.data.session;
+            var user = sess && sess.user;
+            if (user && user.id) {
+              syncAccountAndFcmToken(client, user, null, sess);
+              setupChannels(user);
+            } else {
+              try {
+                if (window.AndroidBridge && typeof window.AndroidBridge.setCurrentAccountInfo === 'function') {
+                  window.AndroidBridge.setCurrentAccountInfo('', '', '');
                 }
-              });
-              return;
+              } catch(e) {}
             }
-            setupChannels(user);
           });
         }
 
         function setupChannels(user) {
-          if (isListening || !user || !user.id) return;
-          isListening = true;
+          if (!user || !user.id || activeChannelUserId === user.id) return;
           var client = window.__banterLoreSupabase;
           if (!client) return;
+          teardownChannels(client);
+          activeChannelUserId = user.id;
 
-          // Channel A: In-App Notifications (Likes, comments, shares, announcements, email-forwarded alerts)
+          if (!window.AndroidBridge || typeof window.AndroidBridge.showPushNotification !== 'function') {
+            return;
+          }
+
+          // Sync user's granular notification mutes & run user-relative social/trending/daily alerts
+          (async function syncMutesAndPersonalAlerts() {
+            try {
+              var mutesRes = await client.rpc('get_user_notification_mutes');
+              if (mutesRes && Array.isArray(mutesRes.data)) {
+                localStorage.setItem('banterlore_notification_mutes_v1', JSON.stringify(mutesRes.data));
+                if (window.AndroidBridge && typeof window.AndroidBridge.setNotificationMutesJson === 'function') {
+                  window.AndroidBridge.setNotificationMutesJson(JSON.stringify(mutesRes.data));
+                }
+              } else {
+                var cachedMutes = localStorage.getItem('banterlore_notification_mutes_v1');
+                if (cachedMutes && window.AndroidBridge && typeof window.AndroidBridge.setNotificationMutesJson === 'function') {
+                  window.AndroidBridge.setNotificationMutesJson(cachedMutes);
+                }
+              }
+            } catch (e) {}
+
+            try {
+              var lastSyncKey = 'banterlore_last_personal_alert_sync_' + user.id;
+              var lastSync = parseInt(localStorage.getItem(lastSyncKey) || '0', 10) || 0;
+              if (Date.now() - lastSync > 10 * 60 * 1000) {
+                localStorage.setItem(lastSyncKey, String(Date.now()));
+                var watchedIdsArr = [];
+                if (typeof window.__banterLoreGetWatchedPostIds === 'function') {
+                  var wSet = window.__banterLoreGetWatchedPostIds();
+                  if (wSet && typeof wSet.forEach === 'function') {
+                    wSet.forEach(function(id) {
+                      if (id && /^[0-9a-f-]{36}$/i.test(String(id))) watchedIdsArr.push(String(id));
+                    });
+                  }
+                }
+                var syncRes = await client.rpc('sync_personal_social_alerts', {
+                  p_watched_post_ids: watchedIdsArr.slice(-150)
+                });
+                var createdList = (syncRes && syncRes.data && Array.isArray(syncRes.data.created)) ? syncRes.data.created : [];
+                var genCount = Number((syncRes && syncRes.data && syncRes.data.generated) || createdList.length || 0);
+                if (genCount > 0) {
+                  window.dispatchEvent(new CustomEvent('banterlore:unread-updated'));
+                }
+              }
+            } catch (e) {}
+          })();
+
+          // Channel A: In-App Notifications (Likes, comments, comment likes/replies, shares, follows, verification, friend activity, trending, suggestions, announcements)
           try {
-            client.channel('rt-push-notifications-' + user.id)
+            notifChannel = client.channel('rt-push-notifications-' + user.id)
               .on('postgres_changes', {
                 event: 'INSERT',
                 schema: 'public',
@@ -595,7 +913,9 @@
               }, async function(payload) {
                 try {
                   var row = payload.new;
-                  if (!row || !row.id || notifiedIds.has(row.id)) return;
+                  if (!row || !row.id) return;
+                  window.dispatchEvent(new CustomEvent('banterlore:unread-updated'));
+                  if (notifiedIds.has(row.id)) return;
                   notifiedIds.add(row.id);
 
                   var notifId = row.notification_id;
@@ -616,18 +936,27 @@
                   var lowerBody = (body || '').toLowerCase();
                   var type = 'center';
 
-                  if (lowerTitle.includes('just shared') || lowerTitle.includes('new post') || lowerTitle.includes('posted') ||
-                      lowerTitle.includes('friend') || lowerBody.includes('friend') ||
+                  if (lowerTitle.includes('trending on banterlore') || lowerTitle.includes('trending')) {
+                    // Never notify on a trending post the user has already watched locally
+                    var postMatch = (actionUrl || '').match(/\/post\/([0-9a-fA-F-]{16,})/);
+                    if (postMatch && postMatch[1] && typeof window.__banterLoreGetWatchedPostIds === 'function') {
+                      var watchedSet = window.__banterLoreGetWatchedPostIds();
+                      if (watchedSet && watchedSet.has(postMatch[1])) return;
+                    }
+                    type = 'social';
+                  } else if (lowerTitle.includes('just shared') || lowerTitle.includes('new post') || lowerTitle.includes('posted') ||
+                      lowerTitle.includes('new song') || lowerTitle.includes('friend') || lowerBody.includes('friend') ||
                       (lowerTitle.includes('liked') && (lowerTitle.includes('friend') || lowerBody.includes('friend')))) {
                     type = 'friend_activity';
                   } else if (lowerTitle.includes('tagged') || lowerTitle.includes('collaborator') || lowerTitle.includes('collab') ||
                              lowerTitle.includes('mention') || lowerBody.includes('tagged you') || lowerBody.includes('collaborator')) {
                     type = 'collaboration';
                   } else if (lowerTitle.includes('contacts') || lowerTitle.includes('may know') || lowerTitle.includes('recommend') ||
-                             lowerBody.includes('from your contacts')) {
+                             lowerTitle.includes('suggested') || lowerBody.includes('from your contacts')) {
                     type = 'contact_recommendation';
                   } else if (lowerTitle.includes('like') || lowerTitle.includes('react') || lowerTitle.includes('comment') ||
-                      lowerTitle.includes('repost') || lowerTitle.includes('share') || lowerTitle.includes('follow') ||
+                      lowerTitle.includes('replied') || lowerTitle.includes('repost') || lowerTitle.includes('share') ||
+                      lowerTitle.includes('banter') || lowerTitle.includes('follow') || lowerTitle.includes('verified') ||
                       actionUrl.includes('/post/') || actionUrl.includes('/song/')) {
                     type = 'social';
                   } else if (lowerTitle.includes('daily') || lowerTitle.includes('inspiration') || lowerTitle.includes('laugh')) {
@@ -635,6 +964,9 @@
                     if (actionUrl === '/notifications') actionUrl = '/';
                   }
 
+                  var dedupKey = 'notif_' + row.id;
+                  if (window.AndroidBridge.wasNotificationShown && window.AndroidBridge.wasNotificationShown(dedupKey)) return;
+                  if (window.AndroidBridge.markNotificationShown) window.AndroidBridge.markNotificationShown(dedupKey);
                   window.AndroidBridge.showPushNotification(title, body, actionUrl, type, null);
                 } catch (err) {
                   console.warn('[PushRouter] Error routing in-app notification:', err);
@@ -645,9 +977,9 @@
             console.warn('[PushRouter] Error subscribing to notifications:', e);
           }
 
-          // Channel B: Direct & Group Messages
+          // Channel B: Direct Messages
           try {
-            client.channel('rt-push-messages-' + user.id)
+            msgChannel = client.channel('rt-push-messages-' + user.id)
               .on('postgres_changes', {
                 event: 'INSERT',
                 schema: 'public',
@@ -656,14 +988,20 @@
               }, async function(payload) {
                 try {
                   var msg = payload.new;
-                  if (!msg || !msg.id || notifiedIds.has('msg_' + msg.id)) return;
+                  if (!msg || !msg.id) return;
+                  window.dispatchEvent(new CustomEvent('banterlore:unread-updated'));
+                  if (notifiedIds.has('msg_' + msg.id)) return;
                   notifiedIds.add('msg_' + msg.id);
 
                   var senderId = msg.sender_id;
                   var currentPath = window.location.pathname + window.location.search;
-                  var chatRoute = '/messages?chat=' + senderId;
+                  var chatRoute = '/messages/' + senderId;
 
                   if (currentPath.includes(senderId)) return;
+
+                  var dedupKey = 'dm_' + msg.id;
+                  if (window.AndroidBridge.wasNotificationShown && window.AndroidBridge.wasNotificationShown(dedupKey)) return;
+                  if (window.AndroidBridge.markNotificationShown) window.AndroidBridge.markNotificationShown(dedupKey);
 
                   var senderName = 'New Message';
                   var avatarUrl = null;
@@ -675,7 +1013,7 @@
                     }
                   }
 
-                  var messageText = msg.content || msg.message || 'Sent you a message';
+                  var messageText = msg.message || msg.content || 'Sent you a message';
                   window.AndroidBridge.showPushNotification(senderName, messageText, chatRoute, 'message', avatarUrl);
                 } catch (err) {
                   console.warn('[PushRouter] Error routing message notification:', err);
@@ -690,7 +1028,7 @@
         if (document.readyState === 'loading') {
           document.addEventListener('DOMContentLoaded', initNotificationListener);
         } else {
-          setTimeout(initNotificationListener, 500);
+          setTimeout(initNotificationListener, 300);
         }
       })();
     </script>

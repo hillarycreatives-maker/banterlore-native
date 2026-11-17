@@ -1,0 +1,21 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Signature BanterLore 'b' silhouette with inner speech-bubble cutout (evenOdd) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M4.2,3.8C4.2,2.47 5.27,1.4 6.6,1.4C7.93,1.4 9.0,2.47 9.0,3.8L9.0,6.65C10.22,5.98 11.64,5.6 13.15,5.6C17.82,5.6 21.5,9.05 21.5,13.4C21.5,17.75 17.82,21.2 13.15,21.2C11.16,21.2 9.33,20.55 7.9,19.46L4.95,21.45C4.52,21.74 3.95,21.36 4.06,20.85L4.2,19.9L4.2,3.8ZM13.0,9.3C10.35,9.3 8.2,11.12 8.2,13.38C8.2,14.37 8.62,15.28 9.32,15.98L8.45,17.48C8.32,17.7 8.55,17.96 8.78,17.86L10.68,17.02C11.38,17.3 12.17,17.46 13.0,17.46C15.65,17.46 17.8,15.64 17.8,13.38C17.8,11.12 15.65,9.3 13.0,9.3Z" />
+    <!-- Three signature banter dots inside the speech bubble cutout -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M10.4,13.38m-1.05,0a1.05,1.05 0,1 1,2.1 0a1.05,1.05 0,1 1,-2.1 0" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M13.0,13.38m-1.05,0a1.05,1.05 0,1 1,2.1 0a1.05,1.05 0,1 1,-2.1 0" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M15.6,13.38m-1.05,0a1.05,1.05 0,1 1,2.1 0a1.05,1.05 0,1 1,-2.1 0" />
+</vector>

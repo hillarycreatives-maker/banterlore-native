@@ -8,9 +8,11 @@ import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -28,8 +30,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -85,6 +89,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.banterlore.app.MainActivity
 import com.banterlore.app.recommendations.ContactRecommendationManager
+import com.banterlore.app.upload.MediaPreparationHelper
 import com.banterlore.app.upload.SupabaseClient
 import com.banterlore.app.utils.HapticsHelper
 import kotlinx.coroutines.Dispatchers
@@ -98,16 +103,23 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 class OnboardingActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.BLACK),
+            navigationBarStyle = SystemBarStyle.dark(Color.BLACK)
+        )
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.BLACK
-        window.navigationBarColor = Color.BLACK
+        SupabaseClient.init(this)
 
-        val userId = intent.getStringExtra("user_id") ?: "current_user"
+        val userId = intent.getStringExtra("user_id")
+            ?.takeIf { it.isNotBlank() }
+            ?: SupabaseClient.currentUserId?.takeIf { it.isNotBlank() }
+            ?: "current_user"
         SupabaseClient.currentUserId = userId
 
         setContent {
@@ -195,6 +207,8 @@ class OnboardingActivity : ComponentActivity() {
             modifier = Modifier
                 .fillMaxSize()
                 .background(ComposeColor(0xFF0F0F12))
+                .statusBarsPadding()
+                .navigationBarsPadding()
                 .imePadding()
                 .padding(24.dp)
                 .verticalScroll(rememberScrollState()),
@@ -375,7 +389,9 @@ class OnboardingActivity : ComponentActivity() {
                 )
 
                 val formattedDate = birthDateMillis?.let {
-                    SimpleDateFormat("MMM dd, yyyy", Locale.getDefault()).format(Date(it))
+                    SimpleDateFormat("MMM dd, yyyy", Locale.getDefault()).apply {
+                        timeZone = TimeZone.getTimeZone("UTC")
+                    }.format(Date(it))
                 } ?: "Select your Date of Birth"
 
                 Surface(
@@ -420,11 +436,22 @@ class OnboardingActivity : ComponentActivity() {
                                     val selected = datePickerState.selectedDateMillis
                                     if (selected != null) {
                                         birthDateMillis = selected
-                                        // Enforce 18+
-                                        val cal18YearsAgo = Calendar.getInstance().apply {
-                                            add(Calendar.YEAR, -18)
+                                        // Material3 DatePicker returns UTC midnight; compare against UTC 18-years-ago midnight
+                                        val selectedCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                                            timeInMillis = selected
                                         }
-                                        isUnderageError = selected > cal18YearsAgo.timeInMillis
+                                        val nowLocal = Calendar.getInstance()
+                                        val cutoffUtc = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                                            set(
+                                                nowLocal.get(Calendar.YEAR) - 18,
+                                                nowLocal.get(Calendar.MONTH),
+                                                nowLocal.get(Calendar.DAY_OF_MONTH),
+                                                23,
+                                                59,
+                                                59
+                                            )
+                                        }
+                                        isUnderageError = selectedCal.timeInMillis > cutoffUtc.timeInMillis
                                     }
                                     showDatePicker = false
                                 }
@@ -620,27 +647,37 @@ class OnboardingActivity : ComponentActivity() {
                         coroutineScope.launch(Dispatchers.IO) {
                             var uploadedAvatarUrl = ""
                             avatarUri?.let { uri ->
+                                var preparedAvatar: File? = null
                                 try {
-                                    val tempFile = File(context.cacheDir, "avatar_${System.currentTimeMillis()}.webp")
-                                    context.contentResolver.openInputStream(uri)?.use { input ->
-                                        tempFile.outputStream().use { output -> input.copyTo(output) }
+                                    preparedAvatar = MediaPreparationHelper.prepareImageForUpload(context, uri, 512)
+                                    val fileToUpload = preparedAvatar
+                                    if (fileToUpload != null && fileToUpload.exists() && fileToUpload.length() > 0L) {
+                                        uploadedAvatarUrl = SupabaseClient.uploadFileToBucketDetailed(
+                                            context = context,
+                                            bucket = "media-uploads",
+                                            path = "avatars/$userId/${fileToUpload.name}",
+                                            file = fileToUpload,
+                                            mimeType = "image/webp"
+                                        ).publicUrl ?: ""
                                     }
-                                    uploadedAvatarUrl = SupabaseClient.uploadFileToBucket(
-                                        "media-uploads",
-                                        "avatars/$userId/${tempFile.name}",
-                                        tempFile,
-                                        "image/webp"
-                                    ) ?: ""
-                                } catch (_: Exception) {}
+                                } catch (_: Exception) {
+                                } finally {
+                                    try { preparedAvatar?.delete() } catch (_: Exception) {}
+                                }
                             }
 
+                            val trimmedDisplayName = displayName.trim()
+                            val normalizedUsername = username.trim().lowercase(Locale.US)
                             val formattedPhone = "${countryCode.trim()}${phoneNumber.trim().replace(" ", "")}"
                             val normalizedDomain = selectedDomain.trim()
+                            val dobFormatted = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                                timeZone = TimeZone.getTimeZone("UTC")
+                            }.format(Date(birthDateMillis ?: 0L))
                             val profileUpdate = JSONObject().apply {
-                                put("display_name", displayName.trim())
-                                put("username", username.trim().lowercase(Locale.US))
+                                put("display_name", trimmedDisplayName)
+                                put("username", normalizedUsername)
                                 if (uploadedAvatarUrl.isNotEmpty()) put("avatar_url", uploadedAvatarUrl)
-                                put("date_of_birth", SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(birthDateMillis ?: 0L)))
+                                put("date_of_birth", dobFormatted)
                                 if (formattedPhone.length >= 6) put("phone_number", formattedPhone)
                                 put("primary_domain", normalizedDomain)
                                 put("niche", selectedInterests.firstOrNull() ?: normalizedDomain)
@@ -649,18 +686,18 @@ class OnboardingActivity : ComponentActivity() {
                             }
 
                             // Persist locally for instant display on all feeds & recovery sync
-                            SupabaseClient.currentUserName = displayName
-                            SupabaseClient.currentUserHandle = username
+                            SupabaseClient.currentUserName = trimmedDisplayName
+                            SupabaseClient.currentUserHandle = normalizedUsername
                             context.getSharedPreferences("banterlore_native_runtime", android.content.Context.MODE_PRIVATE)
                                 .edit()
-                                .putString("display_name", displayName)
-                                .putString("username", username)
+                                .putString("display_name", trimmedDisplayName)
+                                .putString("username", normalizedUsername)
                                 .putString("phone_number", formattedPhone)
                                 .putBoolean("onboarding_completed_$userId", true)
                                 .apply()
                             ContactRecommendationManager.markOnboardingCompleted(context, userId)
 
-                            val success = SupabaseClient.updateProfile(userId, profileUpdate)
+                            val success = SupabaseClient.updateProfile(userId, profileUpdate, context)
                             withContext(Dispatchers.Main) {
                                 isSubmitting = false
                                 Toast.makeText(

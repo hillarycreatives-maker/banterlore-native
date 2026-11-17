@@ -374,6 +374,7 @@ export function BanterShareSheet(props) {
 
   const queueRef = React.useRef([]);
   const workerActiveRef = React.useRef(false);
+  const banterOwnerNotifiedRef = React.useRef(new Set());
   const syncDelayTimerRef = React.useRef(null);
   const lastPostIdRef = React.useRef(contentId);
   const burnedSetRef = React.useRef(new Set());
@@ -749,6 +750,44 @@ export function BanterShareSheet(props) {
                 }
               });
             } catch {}
+
+            // Notify the post/song owner ONCE per post per sharer
+            try {
+              const cid = task.contentId ? String(task.contentId).trim() : "";
+              const uid = user && user.id ? String(user.id) : "";
+              const onceKey = uid + ":" + cid;
+              const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cid);
+              if (uid && isUuid && !banterOwnerNotifiedRef.current.has(onceKey)) {
+                banterOwnerNotifiedRef.current.add(onceKey);
+                let ownerId = null;
+                let isSong = false;
+                const { data: postRow } = await sb.from("user_posts").select("user_id").eq("id", cid).maybeSingle();
+                if (postRow && postRow.user_id) {
+                  ownerId = String(postRow.user_id);
+                } else {
+                  const { data: songRow } = await sb.from("posted_songs").select("user_id").eq("id", cid).maybeSingle();
+                  if (songRow && songRow.user_id) {
+                    ownerId = String(songRow.user_id);
+                    isSong = true;
+                  }
+                }
+                if (ownerId && ownerId !== uid) {
+                  const sharerName = (user && user.user_metadata && (user.user_metadata.display_name || user.user_metadata.username)) || "Someone";
+                  await sb.functions.invoke("send-notification", {
+                    body: {
+                      title: sharerName + " bantered your post",
+                      message: sharerName + " bantered your post",
+                      targetType: "specific",
+                      targetUserIds: [ownerId],
+                      actionUrl: isSong ? "/song/" + cid : "/post/" + cid,
+                      eventType: "banter_share",
+                      eventId: cid,
+                      dedupeKey: "banter_share:" + uid + ":" + cid + ":" + ownerId
+                    }
+                  });
+                }
+              }
+            } catch {}
           } else {
             console.warn("[BanterShareSheet] Background share DB warning:", error.message || error);
             setBanteredIds((prev) => {
@@ -892,6 +931,7 @@ export function BanterShareSheet(props) {
       senderId: user.id,
       receiverId: targetUser.user_id,
       targetName: targetName,
+      contentId: contentId,
       message: messageBody.trim()
     });
 

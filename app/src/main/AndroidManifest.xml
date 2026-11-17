@@ -148,6 +148,16 @@
             android:screenOrientation="portrait"
             android:theme="@style/Theme.BanterLore" />
 
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_stat_banterlore" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_color"
+            android:resource="@color/banterlore_primary" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="banterlore_social_channel" />
+
         <service
             android:name=".BanterLoreMessagingService"
             android:exported="false">
@@ -155,6 +165,14 @@
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
             </intent-filter>
         </service>
+
+        <receiver
+            android:name=".DirectReplyReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.banterlore.app.ACTION_DIRECT_REPLY" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"

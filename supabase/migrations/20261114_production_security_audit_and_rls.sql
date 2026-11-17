@@ -936,6 +936,7 @@ REVOKE ALL ON FUNCTION public.is_group_admin(text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.is_group_admin(text) TO authenticated, service_role;
 
 REVOKE ALL ON TABLE public.groups FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE public.groups TO anon;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.groups TO authenticated;
 
 REVOKE ALL ON TABLE public.group_members FROM PUBLIC, anon, authenticated;
@@ -954,13 +955,8 @@ BEGIN
   CREATE POLICY "groups_select_member_or_public"
     ON public.groups
     FOR SELECT
-    TO authenticated
-    USING (
-      public.is_banterlore_owner(created_by::text)
-      OR public.is_group_member(id::text)
-      OR COALESCE(is_public, false) = true
-      OR public.is_platform_admin()
-    );
+    TO anon, authenticated
+    USING (true);
 
   CREATE POLICY "groups_insert_creator"
     ON public.groups
