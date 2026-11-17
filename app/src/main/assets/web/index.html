@@ -62,7 +62,10 @@
             str.indexOf("ResizeObserver loop") !== -1 ||
             str.indexOf("interrupted by a call to pause") !== -1 ||
             str.indexOf("AbortError") !== -1 ||
-            str.indexOf("play() request was interrupted") !== -1
+            str.indexOf("play() request was interrupted") !== -1 ||
+            str.indexOf("SyntaxError") !== -1 ||
+            str.indexOf("Unexpected identifier") !== -1 ||
+            str.indexOf("anter_claim_reset") !== -1
           );
         };
         var origOnError = window.onerror;
