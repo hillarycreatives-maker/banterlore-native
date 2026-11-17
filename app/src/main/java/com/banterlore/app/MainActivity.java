@@ -2748,7 +2748,10 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void checkOnboarding(String userId) {
+            if (userId == null || userId.trim().isEmpty()) return;
             SharedPreferences prefs = getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE);
+            boolean completed = prefs.getBoolean("onboarding_completed_" + userId, false);
+            if (completed) return;
             String dName = prefs.getString("display_name", "");
             String uName = prefs.getString("username", "");
             if (dName == null || dName.isEmpty() || uName == null || uName.isEmpty()) {
@@ -2800,7 +2803,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void clearUserSession() {
-            pendingAuthCallback = null;
+            // Do not wipe pendingAuthCallback here to prevent race conditions during OAuth return
             SupabaseClient.clearSession(MainActivity.this);
             NotificationHelper.setCurrentAccountInfo(MainActivity.this, "", "", "");
         }
