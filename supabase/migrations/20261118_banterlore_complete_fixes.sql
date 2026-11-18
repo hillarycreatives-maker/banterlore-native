@@ -31,10 +31,27 @@ ALTER TABLE public.profiles
   ADD COLUMN IF NOT EXISTS is_verified boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS is_public boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS apple_music_artist_id text,
-  ADD COLUMN IF NOT EXISTS youtube_channel_id text;
+  ADD COLUMN IF NOT EXISTS youtube_channel_id text,
+  ADD COLUMN IF NOT EXISTS show_reposts boolean NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS show_favorites boolean NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS show_liked boolean NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS show_tagged boolean NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS pinned_content_id text,
+  ADD COLUMN IF NOT EXISTS pinned_content_type text,
+  ADD COLUMN IF NOT EXISTS show_subscribers_list boolean NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS show_email boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS show_phone boolean NOT NULL DEFAULT false;
 
 ALTER TABLE public.profiles
   ALTER COLUMN is_public SET DEFAULT false;
+
+ALTER TABLE public.user_posts
+  ADD COLUMN IF NOT EXISTS bg_color text,
+  ADD COLUMN IF NOT EXISTS filter_name text,
+  ADD COLUMN IF NOT EXISTS moderation_status text DEFAULT 'approved',
+  ADD COLUMN IF NOT EXISTS xenon_status text,
+  ADD COLUMN IF NOT EXISTS xenon_reason text,
+  ADD COLUMN IF NOT EXISTS media_urls text[];
 
 -- Backfill is_public based on onboarding completion:
 -- Completed profiles become public; incomplete profiles become private (false).
@@ -69,7 +86,8 @@ SET is_verified = (
 );
 
 -- Update visibility helper so incomplete/private accounts are NEVER publicly exposed
-CREATE OR REPLACE FUNCTION public.can_view_profile_content(p_profile_user_id text)
+-- (Keep parameter name p_user_id so CREATE OR REPLACE works in-place with existing RLS policies)
+CREATE OR REPLACE FUNCTION public.can_view_profile_content(p_user_id text)
 RETURNS boolean
 LANGUAGE plpgsql
 STABLE
@@ -80,23 +98,23 @@ DECLARE
   v_viewer uuid := auth.uid();
   v_is_public boolean := false;
 BEGIN
-  IF p_profile_user_id IS NULL OR NULLIF(trim(p_profile_user_id), '') IS NULL THEN
+  IF p_user_id IS NULL OR NULLIF(trim(p_user_id), '') IS NULL THEN
     RETURN false;
   END IF;
 
-  IF public.is_banterlore_owner(p_profile_user_id) OR public.is_platform_admin() THEN
+  IF public.is_banterlore_owner(p_user_id) OR public.is_platform_admin() THEN
     RETURN true;
   END IF;
 
-  IF v_viewer IS NOT NULL AND public.is_blocked_between_caller(p_profile_user_id) THEN
+  IF v_viewer IS NOT NULL AND public.is_blocked_between_caller(p_user_id) THEN
     RETURN false;
   END IF;
 
   SELECT COALESCE(p.is_public, false)
   INTO v_is_public
   FROM public.profiles p
-  WHERE p.user_id::text = p_profile_user_id
-     OR p.id::text = p_profile_user_id
+  WHERE p.user_id::text = p_user_id
+     OR p.id::text = p_user_id
   LIMIT 1;
 
   RETURN COALESCE(v_is_public, false);
@@ -199,6 +217,7 @@ BEGIN
       );
 
     IF v_view_cols IS NOT NULL THEN
+      EXECUTE 'DROP VIEW IF EXISTS public.public_profiles CASCADE';
       EXECUTE format(
         'CREATE OR REPLACE VIEW public.public_profiles WITH (security_invoker = true) AS SELECT %s FROM public.profiles p WHERE COALESCE(p.is_public, false) = true OR (auth.uid() IS NOT NULL AND (p.user_id::text = auth.uid()::text OR public.is_platform_admin()))',
         v_view_cols
@@ -758,6 +777,7 @@ GRANT EXECUTE ON FUNCTION public.get_follow_counts(uuid) TO anon, authenticated,
 -- 4. HARDENED CONTACT MATCHING (NEVER SELF, NEVER SAME PHONE, ONLY PUBLIC)
 -- ============================================================================
 
+DROP FUNCTION IF EXISTS public.match_phone_contacts(text[]);
 CREATE OR REPLACE FUNCTION public.match_phone_contacts(p_suffixes text[])
 RETURNS TABLE (
   id uuid,
@@ -830,9 +850,77 @@ GRANT EXECUTE ON FUNCTION public.match_phone_contacts(text[]) TO authenticated, 
 
 
 -- ============================================================================
--- 5. FIX sync_personal_social_alerts (NEVER SET sender_id = RECIPIENT v_uid;
---    ROUTE GENERIC HIGHLIGHTS TO '/'; CLEAN UP EXISTING BROKEN ROWS)
+-- 5. FIX NOTIFICATIONS SCHEMA & sync_personal_social_alerts
+--    (ADD MISSING COLUMNS IF NEEDED, NEVER SET sender_id = RECIPIENT v_uid,
+--     ROUTE GENERIC HIGHLIGHTS TO '/', CLEAN UP EXISTING BROKEN ROWS)
 -- ============================================================================
+
+DO $$
+BEGIN
+  IF to_regclass('public.notifications') IS NOT NULL THEN
+    ALTER TABLE public.notifications
+      ADD COLUMN IF NOT EXISTS original_message text,
+      ADD COLUMN IF NOT EXISTS action_url text,
+      ADD COLUMN IF NOT EXISTS target_type text,
+      ADD COLUMN IF NOT EXISTS target_user_ids uuid[],
+      ADD COLUMN IF NOT EXISTS event_type text,
+      ADD COLUMN IF NOT EXISTS event_id text,
+      ADD COLUMN IF NOT EXISTS sender_id uuid,
+      ADD COLUMN IF NOT EXISTS dedupe_key text;
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_dedupe_key
+      ON public.notifications (dedupe_key)
+      WHERE dedupe_key IS NOT NULL;
+  END IF;
+
+  IF to_regclass('public.user_notifications') IS NOT NULL THEN
+    ALTER TABLE public.user_notifications
+      ADD COLUMN IF NOT EXISTS personalized_message text;
+
+    DELETE FROM public.user_notifications a
+    USING public.user_notifications b
+    WHERE a.ctid < b.ctid
+      AND a.notification_id = b.notification_id
+      AND a.user_id = b.user_id;
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_user_notifications_unique_pair
+      ON public.user_notifications (notification_id, user_id);
+  END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.is_notification_muted(
+  p_user_id uuid,
+  p_category text DEFAULT NULL,
+  p_actor_id uuid DEFAULT NULL,
+  p_post_id text DEFAULT NULL,
+  p_comment_id text DEFAULT NULL
+)
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF p_user_id IS NULL OR to_regclass('public.user_notification_mutes') IS NULL THEN
+    RETURN false;
+  END IF;
+
+  RETURN EXISTS (
+    SELECT 1
+    FROM public.user_notification_mutes m
+    WHERE m.user_id = p_user_id
+      AND (
+        (p_category IS NOT NULL AND m.mute_type = 'category' AND lower(m.target_id) = lower(p_category))
+        OR (p_actor_id IS NOT NULL AND m.mute_type = 'user' AND m.target_id = p_actor_id::text)
+        OR (p_post_id IS NOT NULL AND p_post_id <> '' AND m.mute_type = 'post' AND m.target_id = p_post_id)
+        OR (p_comment_id IS NOT NULL AND p_comment_id <> '' AND m.mute_type = 'comment' AND m.target_id = p_comment_id)
+      )
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.is_notification_muted(uuid, text, uuid, text, text) TO anon, authenticated, service_role;
 
 -- Remove self-sender notifications & repair broken daily_highlight action_urls
 UPDATE public.notifications
@@ -848,6 +936,7 @@ SET action_url = '/'
 WHERE event_type IN ('daily_highlight', 'suggestion')
    OR (lower(COALESCE(title, '')) LIKE '%time for a laugh%' AND COALESCE(action_url, '') IN ('', '/notifications', '/notifications/link'));
 
+DROP FUNCTION IF EXISTS public.sync_personal_social_alerts(uuid[]);
 CREATE OR REPLACE FUNCTION public.sync_personal_social_alerts(
   p_watched_post_ids uuid[] DEFAULT ARRAY[]::uuid[]
 )
@@ -858,236 +947,292 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
   v_uid uuid := auth.uid();
-  v_now timestamptz := now();
-  v_today text := to_char(v_now AT TIME ZONE 'UTC', 'YYYY-MM-DD');
+  v_pid uuid;
+  v_total_users integer := 1;
+  v_created_alerts jsonb := '[]'::jsonb;
+  v_post record;
+  v_friend_post record;
+  v_group record;
   v_notif_id uuid;
-  v_created jsonb := '[]'::jsonb;
-  v_friend_rec record;
-  v_like_rec record;
-  v_trend_rec record;
-  v_highlight_rec record;
-  v_friend_name text;
   v_dedupe text;
-  v_inserted_count integer := 0;
-  v_already_exists boolean;
+  v_title text;
+  v_msg text;
+  v_url text;
+  v_today text := to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD');
+  v_recent_auto_count integer := 0;
 BEGIN
   IF v_uid IS NULL THEN
     RETURN jsonb_build_object('generated', 0, 'created', '[]'::jsonb);
   END IF;
 
-  -- A) Friends / People You Interact With - Unread Recent Posts (last 24h)
-  FOR v_friend_rec IN
-    SELECT DISTINCT ON (up.id)
-      up.id AS post_id,
-      COALESCE(fp.user_id, up.user_id) AS creator_id,
-      COALESCE(NULLIF(trim(fp.display_name), ''), NULLIF(trim(fp.username), ''), 'Someone you follow') AS creator_name,
-      up.caption
+  SELECT p.user_id, p.id INTO v_uid, v_pid
+  FROM public.profiles p
+  WHERE p.user_id = v_uid OR p.id = v_uid
+  LIMIT 1;
+
+  v_uid := COALESCE(v_uid, auth.uid());
+  SELECT GREATEST(count(*)::integer, 1) INTO v_total_users FROM public.profiles;
+
+  SELECT count(*)::int INTO v_recent_auto_count
+  FROM public.user_notifications un
+  JOIN public.notifications n ON n.id = un.notification_id
+  WHERE un.user_id = v_uid
+    AND n.event_type IN ('trend_alert', 'suggestion', 'daily_highlight')
+    AND un.created_at > now() - interval '3 hours';
+
+  -- 1. Unwatched Trending Post Alert (sender_id = v_post.author_uid, NEVER v_uid)
+  IF v_recent_auto_count < 2 AND NOT public.is_notification_muted(v_uid, 'trend', NULL, NULL, NULL) THEN
+    SELECT
+      up.id,
+      COALESCE(pr.user_id, up.user_id) AS author_uid,
+      COALESCE(NULLIF(trim(pr.display_name), ''), NULLIF(trim(pr.username), ''), 'A creator') AS author_name,
+      left(trim(COALESCE(up.caption, '')), 85) AS snippet,
+      (
+        ((COALESCE(up.likes_count, 0) * 3.0
+          + COALESCE(up.comments_count, 0) * 4.0
+          + COALESCE(up.shares_count, 0) * 5.0
+          + COALESCE(up.views_count, 0) * 1.0
+          + 1.5) / v_total_users::numeric)
+        * (1.0 + 36.0 / GREATEST(EXTRACT(EPOCH FROM (now() - up.created_at)) / 3600.0, 1.0))
+      ) AS score
+    INTO v_post
     FROM public.user_posts up
-    LEFT JOIN public.profiles fp ON (fp.user_id = up.user_id OR fp.id = up.user_id)
-    WHERE up.created_at >= v_now - interval '24 hours'
-      AND COALESCE(up.moderation_status, 'active') <> 'deleted'
-      AND COALESCE(up.user_id, '00000000-0000-0000-0000-000000000000'::uuid) <> v_uid
-      AND COALESCE(fp.user_id, up.user_id) <> v_uid
-      AND NOT (up.id = ANY(COALESCE(p_watched_post_ids, ARRAY[]::uuid[])))
+    LEFT JOIN public.profiles pr ON pr.user_id = up.user_id OR pr.id = up.user_id
+    WHERE COALESCE(up.moderation_status, 'approved') <> 'deleted'
+      AND COALESCE(up.caption, '') <> '[deleted]'
+      AND up.user_id <> v_uid
+      AND (v_pid IS NULL OR up.user_id <> v_pid)
+      AND COALESCE(pr.user_id, up.user_id) <> v_uid
+      AND (p_watched_post_ids IS NULL OR NOT (up.id = ANY(p_watched_post_ids)))
+      AND NOT public.is_notification_muted(v_uid, 'trend', COALESCE(pr.user_id, up.user_id), up.id::text, NULL)
       AND NOT EXISTS (
-        SELECT 1 FROM public.post_views pv
-        WHERE pv.post_id = up.id AND pv.viewer_id = v_uid
+        SELECT 1 FROM public.notifications n
+        WHERE n.dedupe_key = ('trend_post:' || v_uid::text || ':' || up.id::text)
       )
-      AND (
-        EXISTS (
-          SELECT 1 FROM public.follows f
-          WHERE f.follower_id = v_uid AND f.following_id IN (up.user_id, fp.user_id, fp.id)
-        )
-        OR EXISTS (
-          SELECT 1 FROM public.direct_messages dm
-          WHERE (dm.sender_id = v_uid AND dm.receiver_id IN (up.user_id, fp.user_id))
-             OR (dm.receiver_id = v_uid AND dm.sender_id IN (up.user_id, fp.user_id))
-        )
+    ORDER BY score DESC, up.created_at DESC
+    LIMIT 1;
+
+    IF v_post.id IS NOT NULL THEN
+      v_dedupe := 'trend_post:' || v_uid::text || ':' || v_post.id::text;
+      v_title := 'Trending on BanterLore';
+      IF v_post.snippet <> '' THEN
+        v_msg := v_post.author_name || ' is trending on BanterLore: "' || v_post.snippet || '". Tap to watch.';
+      ELSE
+        v_msg := v_post.author_name || ' has a trending post on BanterLore that you have not watched yet.';
+      END IF;
+      v_url := '/post/' || v_post.id::text;
+
+      INSERT INTO public.notifications (
+        title, message, original_message, action_url, target_type, target_user_ids,
+        event_type, event_id, sender_id, dedupe_key
       )
-      AND NOT public.is_notif_muted_for_user(v_uid, 'friend_activity', COALESCE(fp.user_id, up.user_id)::text, up.id::text)
-    ORDER BY up.id, up.created_at DESC
-    LIMIT 2
-  LOOP
-    v_dedupe := 'friend_post:' || v_uid::text || ':' || v_friend_rec.post_id::text;
-    SELECT EXISTS(SELECT 1 FROM public.notifications WHERE dedupe_key = v_dedupe) INTO v_already_exists;
-    IF NOT v_already_exists THEN
-      INSERT INTO public.notifications (title, message, original_message, action_url, target_type, target_user_ids, event_type, event_id, sender_id, dedupe_key)
       VALUES (
-        'New Post from ' || v_friend_rec.creator_name,
-        v_friend_rec.creator_name || ' just shared a new post on BanterLore. Tap to watch!',
-        v_friend_rec.creator_name || ' just shared a new post on BanterLore. Tap to watch!',
-        '/post/' || v_friend_rec.post_id::text,
-        'specific',
-        ARRAY[v_uid],
-        'friend_activity',
-        v_friend_rec.post_id::text,
-        v_friend_rec.creator_id,
+        v_title, v_msg, v_msg, v_url, 'specific', ARRAY[v_uid],
+        'trend_alert', v_post.id::text,
+        CASE WHEN v_post.author_uid IS DISTINCT FROM v_uid THEN v_post.author_uid ELSE NULL END,
         v_dedupe
-      ) RETURNING id INTO v_notif_id;
+      )
+      ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
+      RETURNING id INTO v_notif_id;
 
-      INSERT INTO public.user_notifications (user_id, notification_id, is_read, personalized_message)
-      VALUES (v_uid, v_notif_id, false, v_friend_rec.creator_name || ' just shared a new post on BanterLore. Tap to watch!')
-      ON CONFLICT (notification_id, user_id) DO NOTHING;
+      IF v_notif_id IS NOT NULL THEN
+        INSERT INTO public.user_notifications (user_id, notification_id, is_read, personalized_message)
+        VALUES (v_uid, v_notif_id, false, v_msg)
+        ON CONFLICT (notification_id, user_id) DO NOTHING;
 
-      v_inserted_count := v_inserted_count + 1;
-      v_created := v_created || jsonb_build_object(
-        'title', 'New Post from ' || v_friend_rec.creator_name,
-        'message', v_friend_rec.creator_name || ' just shared a new post on BanterLore. Tap to watch!',
-        'action_url', '/post/' || v_friend_rec.post_id::text,
-        'event_type', 'friend_activity'
-      );
-    END IF;
-  END LOOP;
-
-  -- B) Friend Liked a Post (never attach recipient as sender!)
-  SELECT
-    up.id AS post_id,
-    COALESCE(fp.user_id, f_actor.user_id) AS friend_uid,
-    COALESCE(NULLIF(trim(fp.display_name), ''), NULLIF(trim(fp.username), ''), 'Your friend') AS friend_name
-  INTO v_like_rec
-  FROM public.reactions rx
-  JOIN public.user_posts up ON up.id = rx.content_id
-  JOIN public.profiles f_actor ON (f_actor.user_id = rx.user_id OR f_actor.id = rx.user_id)
-  LEFT JOIN public.profiles fp ON fp.user_id = f_actor.user_id
-  WHERE rx.created_at >= v_now - interval '24 hours'
-    AND f_actor.user_id <> v_uid
-    AND up.user_id <> v_uid
-    AND COALESCE(up.moderation_status, 'active') <> 'deleted'
-    AND NOT (up.id = ANY(COALESCE(p_watched_post_ids, ARRAY[]::uuid[])))
-    AND NOT EXISTS (
-      SELECT 1 FROM public.post_views pv
-      WHERE pv.post_id = up.id AND pv.viewer_id = v_uid
-    )
-    AND EXISTS (
-      SELECT 1 FROM public.follows f
-      WHERE f.follower_id = v_uid AND f.following_id IN (f_actor.user_id, f_actor.id)
-    )
-    AND NOT public.is_notif_muted_for_user(v_uid, 'friend_like', f_actor.user_id::text, up.id::text)
-  ORDER BY rx.created_at DESC
-  LIMIT 1;
-
-  IF v_like_rec.post_id IS NOT NULL THEN
-    v_dedupe := 'friend_like:' || v_uid::text || ':' || v_like_rec.post_id::text;
-    SELECT EXISTS(SELECT 1 FROM public.notifications WHERE dedupe_key = v_dedupe) INTO v_already_exists;
-    IF NOT v_already_exists THEN
-      INSERT INTO public.notifications (title, message, original_message, action_url, target_type, target_user_ids, event_type, event_id, sender_id, dedupe_key)
-      VALUES (
-        v_like_rec.friend_name || ' liked a post',
-        v_like_rec.friend_name || ' reacted to a post on BanterLore. See why everyone loves it!',
-        v_like_rec.friend_name || ' reacted to a post on BanterLore. See why everyone loves it!',
-        '/post/' || v_like_rec.post_id::text,
-        'specific',
-        ARRAY[v_uid],
-        'friend_activity',
-        v_like_rec.post_id::text,
-        v_like_rec.friend_uid,
-        v_dedupe
-      ) RETURNING id INTO v_notif_id;
-
-      INSERT INTO public.user_notifications (user_id, notification_id, is_read, personalized_message)
-      VALUES (v_uid, v_notif_id, false, v_like_rec.friend_name || ' reacted to a post on BanterLore. See why everyone loves it!')
-      ON CONFLICT (notification_id, user_id) DO NOTHING;
-
-      v_inserted_count := v_inserted_count + 1;
+        v_created_alerts := v_created_alerts || jsonb_build_array(
+          jsonb_build_object(
+            'notification_id', v_notif_id,
+            'title', v_title,
+            'message', v_msg,
+            'action_url', v_url,
+            'event_type', 'trend_alert',
+            'event_id', v_post.id::text
+          )
+        );
+      END IF;
     END IF;
   END IF;
 
-  -- C) Dynamic User-Relative Trending Post Notification (sender_id = creator or NULL, NEVER v_uid)
-  SELECT
-    tp.post_id,
-    tp.creator_id,
-    tp.score,
-    up.caption
-  INTO v_trend_rec
-  FROM public.get_trending_posts_for_user(v_uid, p_watched_post_ids, 3) tp
-  JOIN public.user_posts up ON up.id = tp.post_id
-  WHERE tp.score >= 30.0
-    AND NOT public.is_notif_muted_for_user(v_uid, 'trend_alert', tp.creator_id::text, tp.post_id::text)
-  ORDER BY tp.score DESC
-  LIMIT 1;
+  -- 2. Friend Activity Alert (a friend you follow liked an unwatched post; sender_id = friend_uid, NEVER v_uid)
+  IF to_regclass('public.reactions') IS NOT NULL
+     AND NOT public.is_notification_muted(v_uid, 'friend', NULL, NULL, NULL) THEN
+    SELECT
+      up.id AS post_id,
+      left(trim(COALESCE(up.caption, '')), 75) AS snippet,
+      COALESCE(NULLIF(trim(fp.display_name), ''), NULLIF(trim(fp.username), ''), 'A friend you follow') AS friend_name,
+      COALESCE(fp.user_id, rx.user_id) AS friend_uid
+    INTO v_friend_post
+    FROM public.follows f
+    JOIN public.profiles fp ON fp.user_id = f.following_id OR fp.id = f.following_id
+    JOIN public.reactions rx ON rx.user_id = fp.user_id OR rx.user_id = fp.id
+    JOIN public.user_posts up ON up.id = rx.content_id
+    WHERE (f.follower_id = v_uid OR (v_pid IS NOT NULL AND f.follower_id = v_pid))
+      AND COALESCE(fp.user_id, rx.user_id) <> v_uid
+      AND up.user_id <> v_uid
+      AND (v_pid IS NULL OR up.user_id <> v_pid)
+      AND COALESCE(up.moderation_status, 'approved') <> 'deleted'
+      AND (p_watched_post_ids IS NULL OR NOT (up.id = ANY(p_watched_post_ids)))
+      AND NOT public.is_notification_muted(v_uid, 'friend', COALESCE(fp.user_id, rx.user_id), up.id::text, NULL)
+      AND NOT EXISTS (
+        SELECT 1 FROM public.notifications n
+        WHERE n.dedupe_key = ('friend_like:' || v_uid::text || ':' || up.id::text)
+      )
+    ORDER BY rx.created_at DESC
+    LIMIT 1;
 
-  IF v_trend_rec.post_id IS NOT NULL THEN
-    v_dedupe := 'trend_alert:' || v_uid::text || ':' || v_trend_rec.post_id::text || ':' || v_today;
-    SELECT EXISTS(SELECT 1 FROM public.notifications WHERE dedupe_key = v_dedupe) INTO v_already_exists;
-    IF NOT v_already_exists THEN
-      SELECT NULLIF(trim(COALESCE(p.display_name, p.username)), '')
-      INTO v_friend_name
-      FROM public.profiles p WHERE p.user_id = v_trend_rec.creator_id LIMIT 1;
+    IF v_friend_post.post_id IS NOT NULL THEN
+      v_dedupe := 'friend_like:' || v_uid::text || ':' || v_friend_post.post_id::text;
+      v_title := v_friend_post.friend_name || ' liked a post';
+      IF v_friend_post.snippet <> '' THEN
+        v_msg := v_friend_post.friend_name || ' liked a post on BanterLore: "' || v_friend_post.snippet || '". Tap to watch.';
+      ELSE
+        v_msg := v_friend_post.friend_name || ' liked a post on BanterLore that you have not watched yet.';
+      END IF;
+      v_url := '/post/' || v_friend_post.post_id::text;
 
-      INSERT INTO public.notifications (title, message, original_message, action_url, target_type, target_user_ids, event_type, event_id, sender_id, dedupe_key)
+      INSERT INTO public.notifications (
+        title, message, original_message, action_url, target_type, target_user_ids,
+        event_type, event_id, sender_id, dedupe_key
+      )
       VALUES (
-        'Trending on BanterLore right now',
-        COALESCE(v_friend_name, 'A creator') || '''s banter is blowing up today! Tap to watch before you miss out.',
-        COALESCE(v_friend_name, 'A creator') || '''s banter is blowing up today! Tap to watch before you miss out.',
-        '/post/' || v_trend_rec.post_id::text,
-        'specific',
-        ARRAY[v_uid],
-        'trend_alert',
-        v_trend_rec.post_id::text,
-        CASE WHEN v_trend_rec.creator_id IS DISTINCT FROM v_uid THEN v_trend_rec.creator_id ELSE NULL END,
+        v_title, v_msg, v_msg, v_url, 'specific', ARRAY[v_uid],
+        'friend_activity', v_friend_post.post_id::text,
+        CASE WHEN v_friend_post.friend_uid IS DISTINCT FROM v_uid THEN v_friend_post.friend_uid ELSE NULL END,
         v_dedupe
-      ) RETURNING id INTO v_notif_id;
+      )
+      ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
+      RETURNING id INTO v_notif_id;
 
-      INSERT INTO public.user_notifications (user_id, notification_id, is_read, personalized_message)
-      VALUES (v_uid, v_notif_id, false, COALESCE(v_friend_name, 'A creator') || '''s banter is blowing up today! Tap to watch before you miss out.')
-      ON CONFLICT (notification_id, user_id) DO NOTHING;
+      IF v_notif_id IS NOT NULL THEN
+        INSERT INTO public.user_notifications (user_id, notification_id, is_read, personalized_message)
+        VALUES (v_uid, v_notif_id, false, v_msg)
+        ON CONFLICT (notification_id, user_id) DO NOTHING;
 
-      v_inserted_count := v_inserted_count + 1;
-      v_created := v_created || jsonb_build_object(
-        'title', 'Trending on BanterLore right now',
-        'message', COALESCE(v_friend_name, 'A creator') || '''s banter is blowing up today! Tap to watch before you miss out.',
-        'action_url', '/post/' || v_trend_rec.post_id::text,
-        'event_type', 'trend_alert'
-      );
+        v_created_alerts := v_created_alerts || jsonb_build_array(
+          jsonb_build_object(
+            'notification_id', v_notif_id,
+            'title', v_title,
+            'message', v_msg,
+            'action_url', v_url,
+            'event_type', 'friend_activity',
+            'event_id', v_friend_post.post_id::text
+          )
+        );
+      END IF;
     END IF;
   END IF;
 
-  -- D) Once-Daily Highlight / "Time for a Laugh" -> ALWAYS opens Explore feed '/'
-  IF NOT public.is_notif_muted_for_user(v_uid, 'daily_highlight', NULL, NULL) THEN
-    v_dedupe := 'daily_highlight:' || v_uid::text || ':' || v_today;
-    SELECT EXISTS(SELECT 1 FROM public.notifications WHERE dedupe_key = v_dedupe) INTO v_already_exists;
-    IF NOT v_already_exists THEN
-      SELECT tp.post_id, tp.creator_id
-      INTO v_highlight_rec
-      FROM public.get_trending_posts_for_user(v_uid, p_watched_post_ids, 5) tp
-      LIMIT 1;
+  -- 3. Trending Public Group Suggestion (sender_id = NULL, NEVER v_uid)
+  IF to_regclass('public.groups') IS NOT NULL
+     AND to_regclass('public.group_members') IS NOT NULL
+     AND v_recent_auto_count < 2
+     AND NOT public.is_notification_muted(v_uid, 'suggest', NULL, NULL, NULL) THEN
+    SELECT
+      g.id,
+      g.name,
+      (SELECT count(*)::int FROM public.group_members gm WHERE gm.group_id = g.id) AS member_count
+    INTO v_group
+    FROM public.groups g
+    WHERE COALESCE(to_jsonb(g)->>'is_private', 'false') <> 'true'
+      AND NOT EXISTS (
+        SELECT 1 FROM public.group_members gm
+        WHERE gm.group_id = g.id
+          AND (gm.user_id = v_uid OR (v_pid IS NOT NULL AND gm.user_id = v_pid))
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM public.notifications n
+        WHERE n.dedupe_key = ('suggest_group:' || v_uid::text || ':' || g.id::text)
+      )
+    ORDER BY member_count DESC, g.created_at DESC
+    LIMIT 1;
 
-      INSERT INTO public.notifications (title, message, original_message, action_url, target_type, target_user_ids, event_type, event_id, sender_id, dedupe_key)
+    IF v_group.id IS NOT NULL THEN
+      v_dedupe := 'suggest_group:' || v_uid::text || ':' || v_group.id::text;
+      v_title := 'Trending Public Group on BanterLore';
+      v_msg := 'Join "' || v_group.name || '" on BanterLore and connect with the community in Groups.';
+      v_url := '/messages?group_invite=' || v_group.id::text;
+
+      INSERT INTO public.notifications (
+        title, message, original_message, action_url, target_type, target_user_ids,
+        event_type, event_id, sender_id, dedupe_key
+      )
       VALUES (
-        'Time for a Laugh on BanterLore',
-        'Fresh comedy, creator banter, and stories you haven''t watched yet are waiting on your feed.',
-        'Fresh comedy, creator banter, and stories you haven''t watched yet are waiting on your feed.',
-        '/',
-        'specific',
-        ARRAY[v_uid],
-        'daily_highlight',
-        COALESCE(v_highlight_rec.post_id::text, v_today),
-        NULL,
-        v_dedupe
-      ) RETURNING id INTO v_notif_id;
+        v_title, v_msg, v_msg, v_url, 'specific', ARRAY[v_uid],
+        'suggestion', v_group.id::text, NULL, v_dedupe
+      )
+      ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
+      RETURNING id INTO v_notif_id;
 
+      IF v_notif_id IS NOT NULL THEN
+        INSERT INTO public.user_notifications (user_id, notification_id, is_read, personalized_message)
+        VALUES (v_uid, v_notif_id, false, v_msg)
+        ON CONFLICT (notification_id, user_id) DO NOTHING;
+
+        v_created_alerts := v_created_alerts || jsonb_build_array(
+          jsonb_build_object(
+            'notification_id', v_notif_id,
+            'title', v_title,
+            'message', v_msg,
+            'action_url', v_url,
+            'event_type', 'suggestion',
+            'event_id', v_group.id::text
+          )
+        );
+      END IF;
+    END IF;
+  END IF;
+
+  -- 4. Daily Banter Highlight ("Time for a Laugh on BanterLore" -> ALWAYS opens Explore feed '/', sender_id = NULL)
+  v_dedupe := 'daily_highlight:' || v_uid::text || ':' || v_today;
+  IF NOT public.is_notification_muted(v_uid, 'daily_highlight', NULL, NULL, NULL)
+     AND NOT EXISTS (
+       SELECT 1 FROM public.notifications n WHERE n.dedupe_key = v_dedupe
+     ) THEN
+    v_title := 'Time for a Laugh on BanterLore';
+    v_msg := 'Fresh comedy, trending stories, and creator banter you have not watched yet are waiting for you on BanterLore.';
+    v_url := '/';
+
+    INSERT INTO public.notifications (
+      title, message, original_message, action_url, target_type, target_user_ids,
+      event_type, event_id, sender_id, dedupe_key
+    )
+    VALUES (
+      v_title, v_msg, v_msg, v_url, 'specific', ARRAY[v_uid],
+      'daily_highlight', COALESCE(v_post.id::text, v_today), NULL, v_dedupe
+    )
+    ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
+    RETURNING id INTO v_notif_id;
+
+    IF v_notif_id IS NOT NULL THEN
       INSERT INTO public.user_notifications (user_id, notification_id, is_read, personalized_message)
-      VALUES (v_uid, v_notif_id, false, 'Fresh comedy, creator banter, and stories you haven''t watched yet are waiting on your feed.')
+      VALUES (v_uid, v_notif_id, false, v_msg)
       ON CONFLICT (notification_id, user_id) DO NOTHING;
 
-      v_inserted_count := v_inserted_count + 1;
-      v_created := v_created || jsonb_build_object(
-        'title', 'Time for a Laugh on BanterLore',
-        'message', 'Fresh comedy, creator banter, and stories you haven''t watched yet are waiting on your feed.',
-        'action_url', '/',
-        'event_type', 'daily_highlight'
+      v_created_alerts := v_created_alerts || jsonb_build_array(
+        jsonb_build_object(
+          'notification_id', v_notif_id,
+          'title', v_title,
+          'message', v_msg,
+          'action_url', v_url,
+          'event_type', 'daily_highlight',
+          'event_id', COALESCE(v_post.id::text, v_today)
+        )
       );
     END IF;
   END IF;
 
   RETURN jsonb_build_object(
-    'generated', v_inserted_count,
-    'created', v_created
+    'total_users', v_total_users,
+    'generated', jsonb_array_length(v_created_alerts),
+    'created', v_created_alerts
   );
 END;
 $$;
 
 REVOKE ALL ON FUNCTION public.sync_personal_social_alerts(uuid[]) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.sync_personal_social_alerts(uuid[]) TO authenticated;
+
+NOTIFY pgrst, 'reload schema';
 
 COMMIT;
