@@ -62,10 +62,7 @@
             str.indexOf("ResizeObserver loop") !== -1 ||
             str.indexOf("interrupted by a call to pause") !== -1 ||
             str.indexOf("AbortError") !== -1 ||
-            str.indexOf("play() request was interrupted") !== -1 ||
-            str.indexOf("SyntaxError") !== -1 ||
-            str.indexOf("Unexpected identifier") !== -1 ||
-            str.indexOf("anter_claim_reset") !== -1
+            str.indexOf("play() request was interrupted") !== -1
           );
         };
         var origOnError = window.onerror;
@@ -964,13 +961,17 @@
                     type = 'social';
                   } else if (lowerTitle.includes('daily') || lowerTitle.includes('inspiration') || lowerTitle.includes('laugh')) {
                     type = 'inspiration';
-                    if (actionUrl === '/notifications') actionUrl = '/';
+                    if (actionUrl === '/notifications' || actionUrl === '/notifications/link') actionUrl = '/';
                   }
 
                   var dedupKey = 'notif_' + row.id;
                   if (window.AndroidBridge.wasNotificationShown && window.AndroidBridge.wasNotificationShown(dedupKey)) return;
                   if (window.AndroidBridge.markNotificationShown) window.AndroidBridge.markNotificationShown(dedupKey);
-                  window.AndroidBridge.showPushNotification(title, body, actionUrl, type, null);
+                  try {
+                    window.AndroidBridge.showPushNotification(title, body, actionUrl, type, null, user.id);
+                  } catch (_bridgeErr) {
+                    window.AndroidBridge.showPushNotification(title, body, actionUrl, type, null);
+                  }
                 } catch (err) {
                   console.warn('[PushRouter] Error routing in-app notification:', err);
                 }
@@ -1017,7 +1018,11 @@
                   }
 
                   var messageText = msg.message || msg.content || 'Sent you a message';
-                  window.AndroidBridge.showPushNotification(senderName, messageText, chatRoute, 'message', avatarUrl);
+                  try {
+                    window.AndroidBridge.showPushNotification(senderName, messageText, chatRoute, 'message', avatarUrl, user.id);
+                  } catch (_bridgeErr) {
+                    window.AndroidBridge.showPushNotification(senderName, messageText, chatRoute, 'message', avatarUrl);
+                  }
                 } catch (err) {
                   console.warn('[PushRouter] Error routing message notification:', err);
                 }

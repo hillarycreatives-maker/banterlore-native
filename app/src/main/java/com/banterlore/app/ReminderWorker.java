@@ -26,7 +26,7 @@ public class ReminderWorker extends Worker {
         Context appContext = getApplicationContext();
         String title = "Time for a Laugh on BanterLore";
         String message = "Fresh comedy, trending stories, and creator banter you have not watched yet are waiting for you on BanterLore.";
-        String route = "/notifications";
+        String route = "/";
 
         try {
             SupabaseClient.init(appContext);
@@ -61,7 +61,14 @@ public class ReminderWorker extends Worker {
                                 if ("daily_highlight".equals(evType) || i == 0) {
                                     title = item.optString("title", title);
                                     message = item.optString("message", message);
-                                    route = item.optString("action_url", route);
+                                    String candidateRoute = item.optString("action_url", "/");
+                                    if ("daily_highlight".equals(evType)
+                                            && (candidateRoute.trim().isEmpty()
+                                                || "/notifications".equals(candidateRoute.trim())
+                                                || "/notifications/link".equals(candidateRoute.trim()))) {
+                                        candidateRoute = "/";
+                                    }
+                                    route = candidateRoute;
                                 }
                             }
                         }

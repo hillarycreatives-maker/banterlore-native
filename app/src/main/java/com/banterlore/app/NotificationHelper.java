@@ -807,6 +807,14 @@ public class NotificationHelper {
     }
 
     private static String sanitizeRoute(String route, String type, String title) {
+        String t = (type != null ? type : "").toLowerCase();
+        String titleLower = (title != null ? title : "").toLowerCase();
+        boolean isExploreHighlight = t.contains("inspiration")
+                || t.contains("daily")
+                || t.contains("suggest")
+                || titleLower.contains("laugh")
+                || titleLower.contains("daily banter");
+
         if (!TextUtils.isEmpty(route)) {
             String r = route.trim();
             if (r.startsWith("http://") || r.startsWith("https://")) {
@@ -815,21 +823,23 @@ public class NotificationHelper {
                     String path = parsed.getPath();
                     String query = parsed.getQuery();
                     if (!TextUtils.isEmpty(path)) {
-                        return !TextUtils.isEmpty(query) ? path + "?" + query : path;
+                        r = !TextUtils.isEmpty(query) ? path + "?" + query : path;
                     }
                 } catch (Exception ignored) {}
             }
-            if (r.startsWith("/")) return r;
-            return "/" + r;
+            if (!r.startsWith("/")) {
+                r = "/" + r;
+            }
+            if (isExploreHighlight && ("/notifications".equals(r) || "/notifications/link".equals(r))) {
+                return "/";
+            }
+            return r;
         }
-
-        String t = (type != null ? type : "").toLowerCase();
-        String titleLower = (title != null ? title : "").toLowerCase();
 
         if (t.contains("message") || t.contains("chat") || t.contains("dm")) {
             return "/messages";
         }
-        if (t.contains("inspiration") || t.contains("daily") || titleLower.contains("laugh")) {
+        if (isExploreHighlight) {
             return "/";
         }
         return "/notifications";

@@ -22,6 +22,7 @@ import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.util.Log;
 import android.view.View;
+import android.view.inputmethod.InputMethodManager;
 import android.view.animation.Animation;
 import android.view.animation.AnimationUtils;
 import android.widget.FrameLayout;
@@ -116,6 +117,7 @@ public class MainActivity extends Activity {
     private BroadcastReceiver uploadCompletionReceiver;
     private BroadcastReceiver uploadProgressReceiver;
     private android.window.OnBackInvokedCallback backInvokedCallback;
+    private volatile boolean awaitingExternalOAuth = false;
     private String pendingNativeCameraMode = "video";
     private String pendingNativeCameraTarget = "upload";
     private Uri pendingOemCameraUri;
@@ -624,6 +626,9 @@ public class MainActivity extends Activity {
 
         // HTTP / HTTPS App Links (e.g. https://banterlore.app/post/xyz or /join?ref=...)
         if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
+            if (isOAuthCallbackUri(data)) {
+                return null;
+            }
             String path = data.getPath();
             String query = data.getQuery();
             String refParam = data.getQueryParameter("ref");
@@ -1415,6 +1420,27 @@ public class MainActivity extends Activity {
         pendingFileCallback = null;
     }
 
+    private static boolean hasOAuthParams(@Nullable String raw) {
+        if (raw == null || raw.isEmpty()) return false;
+        return raw.contains("code=") || raw.contains("access_token=")
+                || raw.contains("refresh_token=") || raw.contains("error=")
+                || raw.contains("error_description=");
+    }
+
+    private static boolean isOAuthCallbackUri(@Nullable Uri data) {
+        if (data == null) return false;
+        String scheme = data.getScheme();
+        String host = data.getHost();
+        if ("banterlore".equalsIgnoreCase(scheme) && "auth-callback".equalsIgnoreCase(host)) {
+            return true;
+        }
+        if (("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                && ("banterlore.app".equalsIgnoreCase(host) || "www.banterlore.app".equalsIgnoreCase(host))) {
+            return hasOAuthParams(data.getQuery()) || hasOAuthParams(data.getFragment());
+        }
+        return false;
+    }
+
     private void handleAuthIntent(@Nullable Intent intent) {
         if (intent == null || intent.getData() == null) return;
         Uri data = intent.getData();
@@ -1423,7 +1449,8 @@ public class MainActivity extends Activity {
             startActivity(feedIntent);
             return;
         }
-        if (!"banterlore".equalsIgnoreCase(data.getScheme()) || !"auth-callback".equalsIgnoreCase(data.getHost())) return;
+        if (!isOAuthCallbackUri(data)) return;
+        awaitingExternalOAuth = false;
         pendingAuthCallback = data.toString();
         intent.setData(null);
         deliverPendingAuthCallback();
@@ -1509,7 +1536,37 @@ public class MainActivity extends Activity {
         return super.dispatchKeyEvent(event);
     }
 
+    private boolean hideSoftKeyboardIfVisible() {
+        try {
+            View decor = getWindow() != null ? getWindow().getDecorView() : null;
+            WindowInsetsCompat insets = decor != null ? ViewCompat.getRootWindowInsets(decor) : null;
+            boolean imeVisible = insets != null && insets.isVisible(WindowInsetsCompat.Type.ime());
+            if (!imeVisible) return false;
+            View focus = getCurrentFocus();
+            if (focus == null) focus = webView != null ? webView : decor;
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null && focus != null) {
+                imm.hideSoftInputFromWindow(focus.getWindowToken(), 0);
+            }
+            if (getWindow() != null && decor != null) {
+                new WindowInsetsControllerCompat(getWindow(), decor).hide(WindowInsetsCompat.Type.ime());
+            }
+            if (webView != null) {
+                webView.evaluateJavascript(
+                        "(function(){try{var a=document.activeElement;if(a&&(/^(INPUT|TEXTAREA)$/.test(a.tagName)||a.isContentEditable)){a.blur();}}catch(e){}})()",
+                        null
+                );
+            }
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private void handleHardwareBackPress() {
+        if (hideSoftKeyboardIfVisible()) {
+            return;
+        }
         if (webView != null) {
             webView.evaluateJavascript("(function(){" +
                 "try {" +
@@ -1572,8 +1629,25 @@ public class MainActivity extends Activity {
         super.onResume();
         if (webView != null) {
             webView.onResume();
+            deliverPendingAuthCallback();
             syncOnboardedNameWithWebClient(webView);
             deliverCompletedWorkUploads();
+        }
+        if (awaitingExternalOAuth && pendingAuthCallback == null) {
+            splashHandler.postDelayed(() -> {
+                if (awaitingExternalOAuth && pendingAuthCallback == null) {
+                    awaitingExternalOAuth = false;
+                    if (webView != null) {
+                        webView.evaluateJavascript(
+                                "(function(){try{" +
+                                        "if(typeof window.__banterLoreClearAuthPending==='function'){window.__banterLoreClearAuthPending();}" +
+                                        "window.dispatchEvent(new CustomEvent('banterlore:oauth-cancelled'));" +
+                                        "}catch(e){}})()",
+                                null
+                        );
+                    }
+                }
+            }, 450L);
         }
         PlayStoreUpdateManager.INSTANCE.checkForUpdates(this);
     }
@@ -2197,9 +2271,17 @@ public class MainActivity extends Activity {
         public void openExternalBrowser(String url) {
             if (url == null || url.trim().isEmpty()) return;
             try {
+                String lower = url.toLowerCase(java.util.Locale.US);
+                if (lower.contains("accounts.google.com")
+                        || lower.contains("/auth/v1/authorize")
+                        || lower.contains("supabase.co/auth")
+                        || lower.contains("provider=google")) {
+                    awaitingExternalOAuth = true;
+                }
                 Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
                 startActivity(intent);
             } catch (Exception error) {
+                awaitingExternalOAuth = false;
                 Log.e("BanterLoreAuth", "Unable to open OAuth browser", error);
             }
         }
@@ -2559,16 +2641,22 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void showPushNotification(String title, String message, String route, String type, String imageUrl) {
+        public void showPushNotification(String title, String message, String route, String type, String imageUrl, String targetUserId) {
             runOnUiThread(() -> {
                 int id = Math.abs(((title != null ? title : "") + (message != null ? message : "") + System.currentTimeMillis()).hashCode());
-                NotificationHelper.showNotification(MainActivity.this, title, message, id, route, type, imageUrl);
+                String safeUid = (targetUserId != null && !targetUserId.trim().isEmpty()) ? targetUserId.trim() : null;
+                NotificationHelper.showNotification(MainActivity.this, title, message, id, route, type, imageUrl, safeUid, null, null, null);
             });
         }
 
         @JavascriptInterface
+        public void showPushNotification(String title, String message, String route, String type, String imageUrl) {
+            showPushNotification(title, message, route, type, imageUrl, null);
+        }
+
+        @JavascriptInterface
         public void showPushNotification(String title, String message, String route) {
-            showPushNotification(title, message, route, "center", null);
+            showPushNotification(title, message, route, "center", null, null);
         }
 
         @JavascriptInterface

@@ -73,6 +73,11 @@ object ContactRecommendationManager {
                     return@launch
                 }
 
+                val runtimePrefs = appContext.getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
+                val myPhoneDigits = runtimePrefs.getString("phone_number", "")?.replace("[^0-9]".toRegex(), "") ?: ""
+                val myS9 = if (myPhoneDigits.length >= 9) myPhoneDigits.takeLast(9) else myPhoneDigits
+                val myS8 = if (myPhoneDigits.length >= 8) myPhoneDigits.takeLast(8) else myPhoneDigits
+
                 // Map clean phone suffix (last 9 and last 8 digits) -> contact name
                 val phoneToName = mutableMapOf<String, String>()
                 val suffixSet = linkedSetOf<String>()
@@ -81,6 +86,9 @@ object ContactRecommendationManager {
                     if (digits.length >= 7) {
                         val s9 = if (digits.length >= 9) digits.takeLast(9) else digits
                         val s8 = if (digits.length >= 8) digits.takeLast(8) else digits
+                        if ((myS9.isNotEmpty() && s9 == myS9) || (myS8.isNotEmpty() && s8 == myS8)) {
+                            continue
+                        }
                         phoneToName[s9] = contact.name
                         phoneToName[s8] = contact.name
                         suffixSet.add(s9)
@@ -129,16 +137,25 @@ object ContactRecommendationManager {
                     if (matchedUserId.isEmpty() || matchedUserId == myId || notifiedSet.contains(matchedUserId)) continue
 
                     val suffix = profile.optString("matched_suffix", "")
-                    val contactName = phoneToName[suffix] ?: phoneToName[suffix.takeLast(8)] ?: profile.optString("display_name", "A contact")
-                    val displayName = profile.optString("display_name", contactName)
+                    val rawContactName = phoneToName[suffix] ?: phoneToName[suffix.takeLast(8)] ?: ""
+                    val cleanContactName = rawContactName.replace(Regex("\\s*\\([^)]*founder[^)]*\\)", RegexOption.IGNORE_CASE), "")
+                        .replace(Regex("\\bfounder\\b", RegexOption.IGNORE_CASE), "")
+                        .trim()
+                    val displayName = profile.optString("display_name", "").trim()
+                    val primaryName = when {
+                        displayName.isNotBlank() && (cleanContactName.isBlank() || rawContactName.contains("founder", ignoreCase = true)) -> displayName
+                        cleanContactName.isNotBlank() -> cleanContactName
+                        displayName.isNotBlank() -> displayName
+                        else -> "A contact"
+                    }
                     val avatarUrl = profile.optString("avatar_url", "")
 
-                    val label = if (displayName.isNotBlank() && !displayName.equals(contactName, ignoreCase = true)) {
-                        "$contactName ($displayName)"
+                    val label = if (displayName.isNotBlank() && !displayName.equals(primaryName, ignoreCase = true)) {
+                        "$primaryName ($displayName)"
                     } else {
-                        contactName
+                        primaryName
                     }
-                    val title = "$contactName is on BanterLore"
+                    val title = "$primaryName is on BanterLore"
                     val message = "$label is on BanterLore! Tap here to view them."
                     val route = "/user/$matchedUserId"
                     val notifId = kotlin.math.abs(("contact_$matchedUserId").hashCode())
@@ -150,7 +167,11 @@ object ContactRecommendationManager {
                         notifId,
                         route,
                         "contact_recommendation",
-                        avatarUrl
+                        avatarUrl,
+                        myId,
+                        null,
+                        null,
+                        null
                     )
 
                     notifiedSet.add(matchedUserId)

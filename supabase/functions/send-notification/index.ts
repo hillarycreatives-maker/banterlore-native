@@ -899,9 +899,10 @@ async function verifyEventAuthorization(params: {
       if (!isSelfSync && !caller.isPlatformAdmin) {
         return { ok: false, status: 403, error: "Suggestion and daily highlight alerts may only target the signed-in user or be sent by admins" };
       }
+      const isLaughOrGeneric = !actionUrl || actionUrl === "/notifications" || actionUrl === "/notifications/link";
       return {
         ok: true,
-        canonicalActionUrl: actionUrl || "/notifications",
+        canonicalActionUrl: isLaughOrGeneric ? "/" : actionUrl,
         auditAction: null,
       };
     }

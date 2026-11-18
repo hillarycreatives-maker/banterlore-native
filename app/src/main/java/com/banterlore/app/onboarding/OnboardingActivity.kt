@@ -683,6 +683,7 @@ class OnboardingActivity : ComponentActivity() {
                                 put("niche", selectedInterests.firstOrNull() ?: normalizedDomain)
                                 put("specializations", JSONArray(selectedInterests))
                                 put("bio", bio.trim())
+                                put("is_public", true)
                             }
 
                             // Persist locally for instant display on all feeds & recovery sync
