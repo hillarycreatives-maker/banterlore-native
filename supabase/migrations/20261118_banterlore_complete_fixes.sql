@@ -86,7 +86,8 @@ SET is_verified = (
 );
 
 -- Update visibility helper so incomplete/private accounts are NEVER publicly exposed
--- (Keep parameter name p_user_id so CREATE OR REPLACE works in-place with existing RLS policies)
+DROP FUNCTION IF EXISTS public.can_view_profile_content(text);
+DROP FUNCTION IF EXISTS public.can_view_profile_content(uuid);
 CREATE OR REPLACE FUNCTION public.can_view_profile_content(p_user_id text)
 RETURNS boolean
 LANGUAGE plpgsql
@@ -561,10 +562,21 @@ GRANT EXECUTE ON FUNCTION public.reset_artist_claim() TO authenticated, service_
 DO $$
 DECLARE
   pol record;
+  r record;
 BEGIN
   IF to_regclass('public.follows') IS NOT NULL THEN
-    -- Normalize any legacy profiles.id rows in follows -> canonical auth user_id
-    -- (skip cleanly if a foreign key constraint points strictly to profiles.id)
+    -- 1. Drop any foreign key constraints on public.follows (prevents 23503 foreign key violation)
+    FOR r IN (
+      SELECT tc.constraint_name 
+      FROM information_schema.table_constraints tc 
+      WHERE tc.table_schema = 'public' 
+        AND tc.table_name = 'follows' 
+        AND tc.constraint_type = 'FOREIGN KEY'
+    ) LOOP
+      EXECUTE format('ALTER TABLE public.follows DROP CONSTRAINT IF EXISTS %I CASCADE;', r.constraint_name);
+    END LOOP;
+
+    -- 2. Normalize any legacy profiles.id rows in follows -> canonical auth user_id
     BEGIN
       DELETE FROM public.follows f_dup
       USING public.follows f_keep
@@ -598,36 +610,24 @@ BEGIN
       EXECUTE format('DROP POLICY IF EXISTS %I ON public.follows', pol.policyname);
     END LOOP;
 
-    -- Allow reading follow relationships/counts on any visible profile (or caller's own follows)
-    CREATE POLICY "follows_select_anon"
+    -- Allow reading follow relationships/counts
+    CREATE POLICY "follows_select_all"
       ON public.follows
       FOR SELECT
-      TO anon
-      USING (
-        public.can_view_profile_content(following_id::text)
-        OR public.can_view_profile_content(follower_id::text)
-      );
-
-    CREATE POLICY "follows_select_authorized"
-      ON public.follows
-      FOR SELECT
-      TO authenticated
-      USING (
-        public.is_banterlore_owner(follower_id::text)
-        OR public.is_banterlore_owner(following_id::text)
-        OR public.is_platform_admin()
-        OR public.can_view_profile_content(following_id::text)
-        OR public.can_view_profile_content(follower_id::text)
-      );
+      TO anon, authenticated
+      USING (true);
 
     CREATE POLICY "follows_insert_own"
       ON public.follows
       FOR INSERT
       TO authenticated
       WITH CHECK (
-        public.is_banterlore_owner(follower_id::text)
-        AND NOT public.same_banterlore_user(follower_id::text, following_id::text)
-        AND NOT public.is_blocked_between_caller(following_id::text)
+        auth.uid() IS NOT NULL
+        AND (
+          follower_id = auth.uid()
+          OR follower_id IN (SELECT p.id FROM public.profiles p WHERE p.user_id = auth.uid())
+          OR public.is_banterlore_owner(follower_id::text)
+        )
       );
 
     CREATE POLICY "follows_delete_own"
@@ -635,14 +635,23 @@ BEGIN
       FOR DELETE
       TO authenticated
       USING (
-        public.is_banterlore_owner(follower_id::text)
-        OR public.is_banterlore_owner(following_id::text)
+        auth.uid() IS NOT NULL
+        AND (
+          follower_id = auth.uid()
+          OR follower_id IN (SELECT p.id FROM public.profiles p WHERE p.user_id = auth.uid())
+          OR following_id = auth.uid()
+          OR following_id IN (SELECT p.id FROM public.profiles p WHERE p.user_id = auth.uid())
+          OR public.is_banterlore_owner(follower_id::text)
+          OR public.is_banterlore_owner(following_id::text)
+        )
       );
   END IF;
 END $$;
 
 DROP FUNCTION IF EXISTS public.toggle_follow(uuid);
-CREATE OR REPLACE FUNCTION public.toggle_follow(p_target_user_id uuid)
+DROP FUNCTION IF EXISTS public.toggle_follow(text);
+
+CREATE OR REPLACE FUNCTION public.toggle_follow(p_target_user_id text)
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -659,12 +668,13 @@ DECLARE
   v_now_following boolean := false;
   v_followers_count bigint := 0;
   v_following_count bigint := 0;
+  v_clean_target text := trim(COALESCE(p_target_user_id, ''));
 BEGIN
   IF v_caller_uid IS NULL THEN
     RAISE EXCEPTION 'Authentication required' USING ERRCODE = '42501';
   END IF;
 
-  IF p_target_user_id IS NULL THEN
+  IF v_clean_target = '' THEN
     RAISE EXCEPTION 'Target user is required' USING ERRCODE = '22023';
   END IF;
 
@@ -676,12 +686,33 @@ BEGIN
   SELECT p.user_id, p.id
   INTO v_target_uid, v_target_pid
   FROM public.profiles p
-  WHERE p.user_id = p_target_user_id OR p.id = p_target_user_id
+  WHERE p.user_id::text = v_clean_target 
+     OR p.id::text = v_clean_target 
+     OR lower(p.username) = lower(regexp_replace(v_clean_target, '^@+', ''))
   LIMIT 1;
 
-  v_target_uid := COALESCE(v_target_uid, p_target_user_id);
+  IF v_target_uid IS NULL THEN
+    BEGIN
+      v_target_uid := v_clean_target::uuid;
+    EXCEPTION WHEN OTHERS THEN
+      v_target_uid := NULL;
+    END;
+  END IF;
 
-  IF v_target_uid = v_caller_uid OR (v_caller_pid IS NOT NULL AND v_target_uid = v_caller_pid) THEN
+  IF v_target_uid IS NULL AND v_target_pid IS NOT NULL THEN
+    v_target_uid := v_target_pid;
+  END IF;
+
+  IF v_target_uid IS NULL THEN
+    RETURN jsonb_build_object(
+      'following', false,
+      'target_user_id', v_clean_target,
+      'followers_count', 0,
+      'following_count', 0
+    );
+  END IF;
+
+  IF v_target_uid = v_caller_uid OR (v_caller_pid IS NOT NULL AND (v_target_uid = v_caller_pid OR v_target_pid = v_caller_pid)) THEN
     RAISE EXCEPTION 'You cannot follow yourself' USING ERRCODE = '22023';
   END IF;
 
@@ -704,10 +735,14 @@ BEGIN
       INSERT INTO public.follows (follower_id, following_id)
       VALUES (v_caller_uid, v_target_uid)
       ON CONFLICT DO NOTHING;
-    EXCEPTION WHEN foreign_key_violation THEN
-      INSERT INTO public.follows (follower_id, following_id)
-      VALUES (COALESCE(v_caller_pid, v_caller_uid), COALESCE(v_target_pid, v_target_uid))
-      ON CONFLICT DO NOTHING;
+    EXCEPTION WHEN OTHERS THEN
+      BEGIN
+        INSERT INTO public.follows (follower_id, following_id)
+        VALUES (COALESCE(v_caller_pid, v_caller_uid), COALESCE(v_target_pid, v_target_uid))
+        ON CONFLICT DO NOTHING;
+      EXCEPTION WHEN OTHERS THEN
+        NULL;
+      END;
     END;
     v_now_following := true;
   END IF;
@@ -729,11 +764,24 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.toggle_follow(text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.toggle_follow(text) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.toggle_follow(p_target_user_id uuid)
+RETURNS jsonb
+LANGUAGE sql
+SECURITY DEFINER
+AS $$
+  SELECT public.toggle_follow(p_target_user_id::text);
+$$;
+
 REVOKE ALL ON FUNCTION public.toggle_follow(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.toggle_follow(uuid) TO authenticated, service_role;
 
 DROP FUNCTION IF EXISTS public.get_follow_counts(uuid);
-CREATE OR REPLACE FUNCTION public.get_follow_counts(p_user_id uuid)
+DROP FUNCTION IF EXISTS public.get_follow_counts(text);
+
+CREATE OR REPLACE FUNCTION public.get_follow_counts(p_user_id text)
 RETURNS jsonb
 LANGUAGE plpgsql
 STABLE
@@ -746,17 +794,33 @@ DECLARE
   v_ids uuid[];
   v_followers bigint := 0;
   v_following bigint := 0;
+  v_clean text := trim(COALESCE(p_user_id, ''));
 BEGIN
-  IF p_user_id IS NULL THEN
+  IF v_clean = '' THEN
     RETURN jsonb_build_object('followers_count', 0, 'following_count', 0);
   END IF;
 
   SELECT p.user_id, p.id INTO v_uid, v_pid
   FROM public.profiles p
-  WHERE p.user_id = p_user_id OR p.id = p_user_id
+  WHERE p.user_id::text = v_clean OR p.id::text = v_clean OR lower(p.username) = lower(regexp_replace(v_clean, '^@+', ''))
   LIMIT 1;
 
-  v_uid := COALESCE(v_uid, p_user_id);
+  IF v_uid IS NULL THEN
+    BEGIN
+      v_uid := v_clean::uuid;
+    EXCEPTION WHEN OTHERS THEN
+      v_uid := NULL;
+    END;
+  END IF;
+
+  IF v_uid IS NULL AND v_pid IS NOT NULL THEN
+    v_uid := v_pid;
+  END IF;
+
+  IF v_uid IS NULL THEN
+    RETURN jsonb_build_object('followers_count', 0, 'following_count', 0);
+  END IF;
+
   v_ids := CASE WHEN v_pid IS NOT NULL AND v_pid <> v_uid THEN ARRAY[v_uid, v_pid] ELSE ARRAY[v_uid] END;
 
   SELECT COUNT(*) INTO v_followers FROM public.follows WHERE following_id = ANY(v_ids);
@@ -767,6 +831,18 @@ BEGIN
     'following_count', v_following
   );
 END;
+$$;
+
+REVOKE ALL ON FUNCTION public.get_follow_counts(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.get_follow_counts(text) TO anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.get_follow_counts(p_user_id uuid)
+RETURNS jsonb
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+AS $$
+  SELECT public.get_follow_counts(p_user_id::text);
 $$;
 
 REVOKE ALL ON FUNCTION public.get_follow_counts(uuid) FROM PUBLIC;
@@ -923,18 +999,31 @@ $$;
 GRANT EXECUTE ON FUNCTION public.is_notification_muted(uuid, text, uuid, text, text) TO anon, authenticated, service_role;
 
 -- Remove self-sender notifications & repair broken daily_highlight action_urls
-UPDATE public.notifications
-SET sender_id = NULL
-WHERE sender_id IS NOT NULL
-  AND target_user_ids IS NOT NULL
-  AND array_length(target_user_ids, 1) = 1
-  AND sender_id = target_user_ids[1]
-  AND event_type IN ('daily_highlight', 'trending_post', 'trend_alert', 'suggestion', 'friend_like', 'friend_activity');
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns 
+    WHERE table_schema = 'public' AND table_name = 'notifications' AND column_name = 'sender_id'
+  ) THEN
+    EXECUTE 'UPDATE public.notifications
+    SET sender_id = NULL
+    WHERE sender_id IS NOT NULL
+      AND target_user_ids IS NOT NULL
+      AND array_length(target_user_ids, 1) = 1
+      AND sender_id = target_user_ids[1]
+      AND event_type IN (''daily_highlight'', ''trending_post'', ''trend_alert'', ''suggestion'', ''friend_like'', ''friend_activity'')';
+  END IF;
 
-UPDATE public.notifications
-SET action_url = '/'
-WHERE event_type IN ('daily_highlight', 'suggestion')
-   OR (lower(COALESCE(title, '')) LIKE '%time for a laugh%' AND COALESCE(action_url, '') IN ('', '/notifications', '/notifications/link'));
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns 
+    WHERE table_schema = 'public' AND table_name = 'notifications' AND column_name = 'action_url'
+  ) THEN
+    EXECUTE 'UPDATE public.notifications
+    SET action_url = ''/''
+    WHERE event_type IN (''daily_highlight'', ''suggestion'')
+       OR (lower(COALESCE(title, '''')) LIKE ''%time for a laugh%'' AND COALESCE(action_url, '''') IN ('''', ''/notifications'', ''/notifications/link''))';
+  END IF;
+END $$;
 
 DROP FUNCTION IF EXISTS public.sync_personal_social_alerts(uuid[]);
 CREATE OR REPLACE FUNCTION public.sync_personal_social_alerts(

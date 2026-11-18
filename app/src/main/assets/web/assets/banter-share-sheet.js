@@ -6,6 +6,10 @@ const COOLDOWN_PREFIX = "banterlore_share_cooldown_v1_";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FAKE_ID_PREFIX_RE = /^(creator-|demo-|fake-|seed-|bot-|mock-|test-|system-)/i;
 const FAKE_DISPLAY_NAMES = new Set([
+  "user",
+  "users",
+  "@user",
+  "@users",
   "alex rivers",
   "samantha rae",
   "david kim",
@@ -19,6 +23,8 @@ const FAKE_DISPLAY_NAMES = new Set([
   "guest"
 ]);
 const FAKE_HANDLES = new Set([
+  "user",
+  "users",
   "banteruser",
   "alexrivers",
   "samantharae",
@@ -51,7 +57,8 @@ function isRealProfile(p, myIdSet, burnedSet, isHiddenUser) {
   const unLower = rawUn.toLowerCase();
   if (FAKE_HANDLES.has(unLower)) return false;
   const rawDn = p.display_name ? String(p.display_name).trim() : "";
-  if (rawDn && FAKE_DISPLAY_NAMES.has(rawDn.toLowerCase())) return false;
+  const dnLower = rawDn.toLowerCase();
+  if (rawDn && FAKE_DISPLAY_NAMES.has(dnLower) && !["user", "users", "@user", "@users", "anonymous", "banterlore member"].includes(dnLower)) return false;
   return true;
 }
 
@@ -916,7 +923,8 @@ export function BanterShareSheet(props) {
       return next;
     });
 
-    const targetName = targetUser.display_name || normalizeHandle(targetUser);
+    const rawTgtDn = targetUser.display_name ? String(targetUser.display_name).trim() : "";
+    const targetName = (rawTgtDn && !FAKE_DISPLAY_NAMES.has(rawTgtDn.toLowerCase())) ? rawTgtDn : normalizeHandle(targetUser).replace(/^@/, "");
 
     // 4. Immediately show notification-style "Banter shared" banner without waiting for DB
     pushNotification({
@@ -986,7 +994,8 @@ export function BanterShareSheet(props) {
   const renderUserRow = (person, badgeLabel) => {
     const isSent = banteredIds.has(person.user_id);
     const online = isUserOnline(presenceMap[person.user_id]);
-    const name = (person.display_name && person.display_name.trim()) || normalizeHandle(person).replace(/^@/, "");
+    const rawDn = person.display_name ? String(person.display_name).trim() : "";
+    const name = (rawDn && !FAKE_DISPLAY_NAMES.has(rawDn.toLowerCase())) ? rawDn : normalizeHandle(person).replace(/^@/, "");
     const handle = normalizeHandle(person);
 
     return h(
@@ -1287,6 +1296,11 @@ export function BanterShareSheet(props) {
           type: "search",
           value: searchQuery,
           onChange: (ev) => setSearchQuery(ev.target.value),
+          onKeyDown: (ev) => {
+            if (ev.key === "Enter" && ev.currentTarget) {
+              ev.currentTarget.blur();
+            }
+          },
           placeholder: "Search anybody on BanterLore...",
           className:
             "w-full h-10 pl-10 pr-9 rounded-full bg-neutral-100 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 text-sm text-neutral-900 dark:text-white placeholder:text-neutral-400 dark:placeholder:text-neutral-500 focus:outline-none focus:ring-2 focus:ring-primary/50"
