@@ -1,9 +1,37 @@
 package com.banterlore.app.live
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageFormat
+import android.graphics.Matrix
+import android.graphics.Rect
+import android.graphics.YuvImage
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.util.Log
+import android.util.Size
+import android.view.Surface
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraEffect
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleOwner
+import com.banterlore.app.camera.CameraClarityProfile
+import com.banterlore.app.camera.FrontClarityCameraEffect
+import com.banterlore.app.camera.FrontClaritySurfaceProcessor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -23,18 +51,24 @@ import org.webrtc.MediaStream
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RendererCommon
+import org.webrtc.RtpParameters
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoFrame
+import org.webrtc.VideoSink
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Hardware-accelerated native Camera2 + WebRTC broadcaster for BanterLore Go Live.
@@ -64,10 +98,44 @@ class NativeLiveBroadcaster(
     private var renderer: SurfaceViewRenderer? = null
     private var rendererInitialized = false
 
+    // Shared CameraX + FrontClarityGlEffect pipeline (same perfected camera system as CameraEngine)
+    private var liveCameraProvider: ProcessCameraProvider? = null
+    private var liveCamera: Camera? = null
+    private var liveClarityEffect: FrontClarityCameraEffect? = null
+    private var liveInputSurface: Surface? = null
+    private var usingCameraXPipeline = false
+
     private var isFrontCamera = true
+    private var isFrontClarityEnabled = true
+    private var isTorchOn = false
+    private var currentZoomPreset = 0 // 0x wide unzoomed default
     private var isAudioMuted = false
     private var isVideoMuted = false
     private var isPreviewActive = false
+
+    // Real-time live snapshot capture (zero overhead when idle)
+    private val snapshotExecutor = Executors.newSingleThreadExecutor()
+    private val pendingSnapshotCallback = AtomicReference<((String?, Int, Int) -> Unit)?>(null)
+    private val snapshotSink = VideoSink { frame ->
+        val cb = pendingSnapshotCallback.getAndSet(null) ?: return@VideoSink
+        try {
+            frame.retain()
+            val mirror = isFrontCamera
+            snapshotExecutor.execute {
+                try {
+                    val result = encodeFrameToJpegDataUri(frame, mirror)
+                    mainHandler.post { cb(result?.first, result?.second ?: 0, result?.third ?: 0) }
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Live snapshot encode error: ${e.message}")
+                    mainHandler.post { cb(null, 0, 0) }
+                } finally {
+                    try { frame.release() } catch (_: Exception) {}
+                }
+            }
+        } catch (e: Throwable) {
+            mainHandler.post { cb(null, 0, 0) }
+        }
+    }
 
     // WHIP Session
     private var whipPeerConnection: PeerConnection? = null
@@ -128,7 +196,7 @@ class NativeLiveBroadcaster(
         mainHandler.post {
             try {
                 val wantFront = !facing.equals("environment", ignoreCase = true)
-                if (isPreviewActive && renderer === targetRenderer && videoCapturer != null) {
+                if (isPreviewActive && renderer === targetRenderer && (usingCameraXPipeline || videoCapturer != null)) {
                     if (isFrontCamera != wantFront) {
                         flipCamera(null)
                     }
@@ -145,27 +213,24 @@ class NativeLiveBroadcaster(
                 targetRenderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
                 targetRenderer.setEnableHardwareScaler(true)
                 isFrontCamera = wantFront
+                currentZoomPreset = 0
                 targetRenderer.setMirror(isFrontCamera)
 
                 val pcf = factory ?: return@post
                 val vSource = pcf.createVideoSource(false)
+                // Smart bandwidth compression: adapt wire output to 540x960 @ 24fps (crisp mobile HD, ~60% fewer MBs to Mux/SRS!)
+                try {
+                    vSource.adaptOutputFormat(540, 960, 24)
+                } catch (_: Exception) {}
                 videoSource = vSource
-
-                val capturer = createCamera2Capturer(wantFront)
-                if (capturer == null) {
-                    Log.e(TAG, "No Camera2 device available")
-                    return@post
-                }
-                videoCapturer = capturer
 
                 val stHelper = SurfaceTextureHelper.create("BanterLoreLiveCap", eglCtx)
                 surfaceTextureHelper = stHelper
-                capturer.initialize(stHelper, context.applicationContext, vSource.capturerObserver)
-                capturer.startCapture(1280, 720, 30)
 
                 val vTrack = pcf.createVideoTrack("BL_LIVE_VIDEO", vSource).apply {
                     setEnabled(!isVideoMuted)
                     addSink(targetRenderer)
+                    addSink(snapshotSink)
                 }
                 localVideoTrack = vTrack
 
@@ -181,10 +246,203 @@ class NativeLiveBroadcaster(
                 }
                 localAudioTrack = aTrack
                 isPreviewActive = true
+
+                // Prefer the unified CameraX + CameraClarityProfile + FrontClarityGlEffect pipeline
+                // on real devices so Livestream matches Camera Studio clarity & 30fps smoothness 1:1.
+                if (context is LifecycleOwner && !CameraClarityProfile.isRunningOnEmulator()) {
+                    startCameraXLivePipeline(context, stHelper, vSource, wantFront)
+                } else {
+                    startFallbackCamera2Capturer(stHelper, vSource, wantFront)
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "startPreview error", e)
             }
         }
+    }
+
+    private fun startCameraXLivePipeline(
+        lifecycleOwner: LifecycleOwner,
+        stHelper: SurfaceTextureHelper,
+        vSource: VideoSource,
+        wantFront: Boolean
+    ) {
+        val future = ProcessCameraProvider.getInstance(context)
+        future.addListener({
+            if (!isPreviewActive || surfaceTextureHelper !== stHelper) return@addListener
+            try {
+                val provider = future.get()
+                liveCameraProvider = provider
+                bindCameraXLiveUseCase(provider, lifecycleOwner, stHelper, vSource, wantFront)
+            } catch (t: Throwable) {
+                Log.w(TAG, "CameraX live init failed, falling back to Camera2Enumerator: ${t.message}")
+                startFallbackCamera2Capturer(stHelper, vSource, wantFront)
+            }
+        }, ContextCompat.getMainExecutor(context))
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun bindCameraXLiveUseCase(
+        provider: ProcessCameraProvider,
+        lifecycleOwner: LifecycleOwner,
+        stHelper: SurfaceTextureHelper,
+        vSource: VideoSource,
+        wantFront: Boolean
+    ) {
+        try {
+            unbindCameraXLiveOnly()
+            stHelper.stopListening()
+
+            val targetLens = if (wantFront) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
+            val resolvedLens = when {
+                hasLens(provider, targetLens) -> targetLens
+                hasLens(provider, CameraSelector.LENS_FACING_BACK) -> CameraSelector.LENS_FACING_BACK
+                else -> CameraSelector.LENS_FACING_FRONT
+            }
+            isFrontCamera = resolvedLens == CameraSelector.LENS_FACING_FRONT
+            renderer?.setMirror(isFrontCamera)
+
+            val selector = CameraSelector.Builder().requireLensFacing(resolvedLens).build()
+
+            // Crisp 720p-1080p 16:9 livestream capture (smooth 30fps, low latency WHIP/P2P)
+            val resSelector = ResolutionSelector.Builder()
+                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                .setResolutionStrategy(
+                    ResolutionStrategy(
+                        Size(720, 1280),
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                    )
+                )
+                .build()
+
+            val previewBuilder = Preview.Builder()
+                .setResolutionSelector(resSelector)
+                .setTargetRotation(Surface.ROTATION_0)
+
+            // Apply the EXACT SAME zero-stutter FAST ISP + antibanding + face-priority + 24-30fps tuning as CameraEngine
+            CameraClarityProfile.applyCamera2ClarityOptions(
+                context = context,
+                extender = Camera2Interop.Extender(previewBuilder),
+                lensFacing = resolvedLens,
+                forVideo = true,
+                forStillPhoto = false
+            )
+
+            val applyGlClarity = isFrontCamera && isFrontClarityEnabled
+            var glEffectActive = false
+
+            val preview = previewBuilder.build()
+            preview.setSurfaceProvider(ContextCompat.getMainExecutor(context)) { request ->
+                try {
+                    val res = request.resolution
+                    stHelper.setTextureSize(res.width.coerceAtLeast(1), res.height.coerceAtLeast(1))
+                    // When FrontClarityCameraEffect is active, SurfaceOutput.updateTransformMatrix already
+                    // delivers upright frames; otherwise apply sensorRotationDegrees cleanly via WebRTC.
+                    val frameRotation = if (glEffectActive) {
+                        0
+                    } else {
+                        liveCamera?.cameraInfo?.sensorRotationDegrees ?: if (isFrontCamera) 270 else 90
+                    }
+                    stHelper.setFrameRotation(frameRotation)
+
+                    val surface = Surface(stHelper.surfaceTexture)
+                    liveInputSurface = surface
+                    request.provideSurface(surface, ContextCompat.getMainExecutor(context)) {
+                        try { surface.release() } catch (_: Exception) {}
+                        if (liveInputSurface === surface) liveInputSurface = null
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Live SurfaceProvider error: ${e.message}")
+                    request.willNotProvideSurface()
+                }
+            }
+
+            stHelper.startListening { frame ->
+                try {
+                    vSource.capturerObserver.onFrameCaptured(frame)
+                } catch (_: Exception) {}
+            }
+            vSource.capturerObserver.onCapturerStarted(true)
+
+            var boundCam: Camera? = null
+            if (applyGlClarity) {
+                try {
+                    val glProcessor = FrontClaritySurfaceProcessor(initialClarityEnabled = true)
+                    val glEffect = FrontClarityCameraEffect(CameraEffect.PREVIEW, glProcessor)
+                    glEffectActive = true
+                    val group = UseCaseGroup.Builder()
+                        .addUseCase(preview)
+                        .addEffect(glEffect)
+                        .build()
+                    boundCam = provider.bindToLifecycle(lifecycleOwner, selector, group)
+                    liveClarityEffect = glEffect
+                } catch (glErr: Throwable) {
+                    Log.w(TAG, "Live GL clarity fallback to direct CameraX preview: ${glErr.message}")
+                    glEffectActive = false
+                    releaseLiveClarityEffect()
+                    try { provider.unbindAll() } catch (_: Exception) {}
+                }
+            }
+
+            if (boundCam == null) {
+                boundCam = provider.bindToLifecycle(lifecycleOwner, selector, preview)
+            }
+
+            liveCamera = boundCam
+            usingCameraXPipeline = true
+
+            // Preserve 0x wide default framing + automatic front indoor brightness boost + torch state
+            applyLiveZoomPresetInternal(currentZoomPreset)
+            CameraClarityProfile.applyExposureTuning(boundCam.cameraControl, boundCam.cameraInfo, isFrontCamera)
+            if (boundCam.cameraInfo.hasFlashUnit()) {
+                boundCam.cameraControl.enableTorch(isTorchOn && !isFrontCamera)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "CameraX live bind failed, switching to Camera2 fallback: ${t.message}")
+            unbindCameraXLiveOnly()
+            startFallbackCamera2Capturer(stHelper, vSource, wantFront)
+        }
+    }
+
+    private fun startFallbackCamera2Capturer(
+        stHelper: SurfaceTextureHelper,
+        vSource: VideoSource,
+        wantFront: Boolean
+    ) {
+        try {
+            usingCameraXPipeline = false
+            val capturer = createCamera2Capturer(wantFront)
+            if (capturer == null) {
+                Log.e(TAG, "No Camera2 device available")
+                return
+            }
+            videoCapturer = capturer
+            capturer.initialize(stHelper, context.applicationContext, vSource.capturerObserver)
+            capturer.startCapture(960, 540, 24)
+        } catch (e: Exception) {
+            Log.e(TAG, "Fallback Camera2 capturer error", e)
+        }
+    }
+
+    private fun hasLens(provider: ProcessCameraProvider, lensFacing: Int): Boolean {
+        return try {
+            provider.hasCamera(CameraSelector.Builder().requireLensFacing(lensFacing).build())
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun releaseLiveClarityEffect() {
+        try { liveClarityEffect?.release() } catch (_: Exception) {}
+        liveClarityEffect = null
+    }
+
+    private fun unbindCameraXLiveOnly() {
+        releaseLiveClarityEffect()
+        try { liveCameraProvider?.unbindAll() } catch (_: Exception) {}
+        liveCamera = null
+        try { liveInputSurface?.release() } catch (_: Exception) {}
+        liveInputSurface = null
+        usingCameraXPipeline = false
     }
 
     private fun createCamera2Capturer(preferFront: Boolean): CameraVideoCapturer? {
@@ -205,6 +463,23 @@ class NativeLiveBroadcaster(
     }
 
     fun flipCamera(onComplete: ((Boolean) -> Unit)?) {
+        if (usingCameraXPipeline && context is LifecycleOwner) {
+            mainHandler.post {
+                val provider = liveCameraProvider
+                val stHelper = surfaceTextureHelper
+                val vSource = videoSource
+                if (provider != null && stHelper != null && vSource != null) {
+                    val nextFront = !isFrontCamera
+                    currentZoomPreset = 0
+                    bindCameraXLiveUseCase(provider, context, stHelper, vSource, nextFront)
+                    onComplete?.invoke(isFrontCamera)
+                } else {
+                    onComplete?.invoke(isFrontCamera)
+                }
+            }
+            return
+        }
+
         val cap = videoCapturer ?: run {
             onComplete?.invoke(isFrontCamera)
             return
@@ -223,6 +498,47 @@ class NativeLiveBroadcaster(
                 mainHandler.post { onComplete?.invoke(isFrontCamera) }
             }
         })
+    }
+
+    fun setTorchEnabled(enabled: Boolean) {
+        isTorchOn = enabled
+        mainHandler.post {
+            try {
+                val cam = liveCamera ?: return@post
+                if (cam.cameraInfo.hasFlashUnit()) {
+                    cam.cameraControl.enableTorch(enabled)
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun setZoomPreset(preset: Int) {
+        currentZoomPreset = preset
+        mainHandler.post { applyLiveZoomPresetInternal(preset) }
+    }
+
+    private fun applyLiveZoomPresetInternal(preset: Int) {
+        val cam = liveCamera ?: return
+        val state = cam.cameraInfo.zoomState.value ?: return
+        try {
+            if (preset <= 0) {
+                cam.cameraControl.setLinearZoom(0f)
+                cam.cameraControl.setZoomRatio(state.minZoomRatio)
+            } else {
+                val target = when (preset) {
+                    1 -> if (state.minZoomRatio < 0.95f) 1.0f else (state.minZoomRatio * 1.25f)
+                    2 -> 2.0f
+                    4 -> 4.0f
+                    else -> preset.toFloat()
+                }.coerceIn(state.minZoomRatio, state.maxZoomRatio)
+                cam.cameraControl.setZoomRatio(target)
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun setFrontClarityEnabled(enabled: Boolean) {
+        isFrontClarityEnabled = enabled
+        liveClarityEffect?.setClarityEnabled(enabled && isFrontCamera)
     }
 
     fun setAudioMuted(muted: Boolean) {
@@ -272,18 +588,12 @@ class NativeLiveBroadcaster(
                 localVideoTrack?.let { vt ->
                     val init = RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY, streamIds)
                     val transceiver = pc.addTransceiver(vt, init)
-                    try {
-                        val params = transceiver.sender.parameters
-                        for (enc in params.encodings) {
-                            enc.maxBitrateBps = 2_500_000
-                            enc.maxFramerate = 30
-                        }
-                        transceiver.sender.parameters = params
-                    } catch (_: Exception) {}
+                    applyLowBandwidthVideoParams(transceiver.sender, isWhip = true)
                 }
                 localAudioTrack?.let { at ->
                     val init = RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY, streamIds)
-                    pc.addTransceiver(at, init)
+                    val transceiver = pc.addTransceiver(at, init)
+                    applyLowBandwidthAudioParams(transceiver.sender)
                 }
 
                 val offer = createOfferBlocking(pc)
@@ -403,8 +713,14 @@ class NativeLiveBroadcaster(
 
                 viewerPeers[viewerId] = pc
                 val streamIds = listOf("banterlore_p2p")
-                localVideoTrack?.let { pc.addTrack(it, streamIds) }
-                localAudioTrack?.let { pc.addTrack(it, streamIds) }
+                localVideoTrack?.let { vt ->
+                    val sender = pc.addTrack(vt, streamIds)
+                    applyLowBandwidthVideoParams(sender, isWhip = false)
+                }
+                localAudioTrack?.let { at ->
+                    val sender = pc.addTrack(at, streamIds)
+                    applyLowBandwidthAudioParams(sender)
+                }
 
                 val offerConstraints = MediaConstraints().apply {
                     mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "false"))
@@ -504,9 +820,16 @@ class NativeLiveBroadcaster(
         viewerPeers.clear()
         pendingIce.clear()
 
+        pendingSnapshotCallback.set(null)
         try {
             renderer?.let { r -> localVideoTrack?.removeSink(r) }
+            localVideoTrack?.removeSink(snapshotSink)
         } catch (_: Exception) {}
+        try {
+            surfaceTextureHelper?.stopListening()
+        } catch (_: Exception) {}
+        unbindCameraXLiveOnly()
+        isTorchOn = false
         try {
             videoCapturer?.stopCapture()
         } catch (_: Exception) {}
@@ -598,6 +921,152 @@ class NativeLiveBroadcaster(
         override fun onRenegotiationNeeded() {}
         override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {}
         override fun onConnectionChange(newState: PeerConnection.PeerConnectionState?) {}
+    }
+
+    fun captureLiveSnapshot(onResult: (String?, Int, Int) -> Unit) {
+        if (!isPreviewActive || isVideoMuted || localVideoTrack == null) {
+            mainHandler.post { onResult(null, 0, 0) }
+            return
+        }
+        val wrapped: (String?, Int, Int) -> Unit = { uri, w, h -> onResult(uri, w, h) }
+        pendingSnapshotCallback.set(wrapped)
+        mainHandler.postDelayed({
+            if (pendingSnapshotCallback.compareAndSet(wrapped, null)) {
+                onResult(null, 0, 0)
+            }
+        }, 2500L)
+    }
+
+    private fun isOnUnmeteredFastNetwork(): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Adaptive low-MB livestream video bitrate profile (~60-68% less data to Mux/SRS/P2P):
+     * - Wi-Fi: 1,050 kbps max (350 kbps min) @ 24fps
+     * - Cellular: 750 kbps max (250 kbps min) @ 24fps
+     * - MAINTAIN_FRAMERATE prevents freezing/buffering when signal dips.
+     */
+    private fun applyLowBandwidthVideoParams(sender: org.webrtc.RtpSender?, isWhip: Boolean) {
+        if (sender == null) return
+        try {
+            val fastNet = isOnUnmeteredFastNetwork()
+            val maxBps = when {
+                isWhip && fastNet -> 1_050_000
+                isWhip -> 750_000
+                fastNet -> 850_000
+                else -> 650_000
+            }
+            val minBps = if (fastNet) 300_000 else 200_000
+            val params = sender.parameters
+            try {
+                params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+            } catch (_: Exception) {}
+            for (enc in params.encodings) {
+                enc.maxBitrateBps = maxBps
+                enc.minBitrateBps = minBps
+                enc.maxFramerate = 24
+            }
+            sender.parameters = params
+        } catch (e: Exception) {
+            Log.w(TAG, "Video bitrate tuning notice: ${e.message}")
+        }
+    }
+
+    private fun applyLowBandwidthAudioParams(sender: org.webrtc.RtpSender?) {
+        if (sender == null) return
+        try {
+            val params = sender.parameters
+            for (enc in params.encodings) {
+                enc.maxBitrateBps = 48_000
+            }
+            sender.parameters = params
+        } catch (_: Exception) {}
+    }
+
+    private fun encodeFrameToJpegDataUri(frame: VideoFrame, mirrorHorizontal: Boolean): Triple<String, Int, Int>? {
+        val i420 = frame.buffer.toI420() ?: return null
+        try {
+            val w = i420.width
+            val h = i420.height
+            if (w <= 0 || h <= 0) return null
+
+            val ySize = w * h
+            val uvWidth = (w + 1) / 2
+            val uvHeight = (h + 1) / 2
+            val nv21 = ByteArray(ySize + uvWidth * uvHeight * 2)
+
+            val yBuf = i420.dataY
+            val uBuf = i420.dataU
+            val vBuf = i420.dataV
+            val yStride = i420.strideY
+            val uStride = i420.strideU
+            val vStride = i420.strideV
+
+            var pos = 0
+            for (row in 0 until h) {
+                yBuf.position(row * yStride)
+                yBuf.get(nv21, pos, w)
+                pos += w
+            }
+            for (row in 0 until uvHeight) {
+                val uRow = row * uStride
+                val vRow = row * vStride
+                for (col in 0 until uvWidth) {
+                    nv21[pos++] = vBuf.get(vRow + col)
+                    nv21[pos++] = uBuf.get(uRow + col)
+                }
+            }
+
+            val rawJpegOut = ByteArrayOutputStream()
+            val yuvImage = YuvImage(nv21, ImageFormat.NV21, w, h, null)
+            yuvImage.compressToJpeg(Rect(0, 0, w, h), 80, rawJpegOut)
+            val rawBytes = rawJpegOut.toByteArray()
+            val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
+
+            val matrix = Matrix()
+            val rot = frame.rotation
+            if (rot != 0) {
+                matrix.postRotate(rot.toFloat())
+            }
+            if (mirrorHorizontal) {
+                matrix.postScale(-1f, 1f)
+            }
+            val upright = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+            if (upright !== decoded) decoded.recycle()
+
+            val maxSide = 480
+            val curMax = maxOf(upright.width, upright.height)
+            val finalBmp = if (curMax > maxSide) {
+                val scale = maxSide.toFloat() / curMax.toFloat()
+                val tw = (upright.width * scale).toInt().coerceAtLeast(1)
+                val th = (upright.height * scale).toInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(upright, tw, th, true)
+                if (scaled !== upright) upright.recycle()
+                scaled
+            } else {
+                upright
+            }
+
+            val outW = finalBmp.width
+            val outH = finalBmp.height
+            val finalOut = ByteArrayOutputStream()
+            finalBmp.compress(Bitmap.CompressFormat.JPEG, 72, finalOut)
+            finalBmp.recycle()
+
+            val b64 = Base64.encodeToString(finalOut.toByteArray(), Base64.NO_WRAP)
+            return Triple("data:image/jpeg;base64,$b64", outW, outH)
+        } finally {
+            try { i420.release() } catch (_: Exception) {}
+        }
     }
 
     companion object {

@@ -104,6 +104,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.banterlore.app.upload.Mp4FastStart
 import com.banterlore.app.utils.HapticsHelper
 import java.io.File
 import java.io.FileOutputStream
@@ -1328,6 +1329,23 @@ private suspend fun stagePickedUrisToCache(
                 }
             }
             if (dest.exists() && dest.length() > 0L) {
+                // Ensure gallery-picked MP4 videos get FastStart moov-at-front optimization
+                // so they stream and start instantaneously like HLS / camera recordings.
+                if (isVideo && ext.equals(".mp4", ignoreCase = true)) {
+                    val fastTmp = File(capturesDir, "${dest.name}.faststart.tmp")
+                    try {
+                        if (Mp4FastStart.optimize(dest, fastTmp) && fastTmp.exists() && fastTmp.length() > 0L) {
+                            if (!fastTmp.renameTo(dest)) {
+                                fastTmp.copyTo(dest, overwrite = true)
+                                fastTmp.delete()
+                            }
+                        } else {
+                            fastTmp.delete()
+                        }
+                    } catch (_: Exception) {
+                        try { fastTmp.delete() } catch (_: Exception) {}
+                    }
+                }
                 staged.add(dest.canonicalPath)
             }
         } catch (e: Exception) {

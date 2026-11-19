@@ -1218,6 +1218,7 @@ public class MainActivity extends Activity {
         }
         runOnUiThread(() -> {
             try {
+                applyNativeLiveRendererViewport(false, 1.0f);
                 if (nativeLiveRenderer != null) {
                     nativeLiveRenderer.setVisibility(View.VISIBLE);
                 }
@@ -1233,6 +1234,36 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void applyNativeLiveRendererViewport(boolean minimized, float topHeightRatio) {
+        if (nativeLiveRenderer == null) return;
+        try {
+            android.view.ViewGroup.LayoutParams rawLp = nativeLiveRenderer.getLayoutParams();
+            if (!(rawLp instanceof androidx.constraintlayout.widget.ConstraintLayout.LayoutParams)) return;
+            androidx.constraintlayout.widget.ConstraintLayout.LayoutParams lp =
+                    (androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) rawLp;
+            if (minimized) {
+                float clamped = Math.max(0.28f, Math.min(0.65f, topHeightRatio));
+                int rootH = nativeLiveRenderer.getParent() instanceof View
+                        ? ((View) nativeLiveRenderer.getParent()).getHeight()
+                        : getResources().getDisplayMetrics().heightPixels;
+                if (rootH <= 0) rootH = getResources().getDisplayMetrics().heightPixels;
+                int targetH = Math.max(Math.round(215f * getResources().getDisplayMetrics().density), Math.round(rootH * clamped));
+                targetH = Math.min(Math.round(340f * getResources().getDisplayMetrics().density), targetH);
+                lp.topToTop = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID;
+                lp.bottomToBottom = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.UNSET;
+                lp.height = targetH;
+            } else {
+                lp.topToTop = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID;
+                lp.bottomToBottom = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID;
+                lp.height = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.MATCH_PARENT;
+            }
+            nativeLiveRenderer.setLayoutParams(lp);
+            nativeLiveRenderer.requestLayout();
+        } catch (Exception e) {
+            Log.w("BanterLoreLive", "applyNativeLiveRendererViewport notice: " + e.getMessage());
+        }
+    }
+
     private void deactivateNativeLiveBroadcast() {
         runOnUiThread(() -> {
             try {
@@ -1241,6 +1272,7 @@ public class MainActivity extends Activity {
                 }
             } catch (Exception ignored) {}
             try {
+                applyNativeLiveRendererViewport(false, 1.0f);
                 if (nativeLiveRenderer != null) {
                     nativeLiveRenderer.setVisibility(View.GONE);
                 }
@@ -2034,7 +2066,7 @@ public class MainActivity extends Activity {
                     }
                 }
 
-                if (url != null && path.contains("/user-posts/")) {
+                if (url != null && (path.contains("/user-posts/") || path.contains("/media-uploads/"))) {
                     File cachedUpload = getUploadedMediaCacheFile(view.getContext(), url.toString());
                     if (cachedUpload != null && cachedUpload.isFile() && cachedUpload.length() > 0L) {
                         return serveLocalFileWithRangeSupport(cachedUpload, request, true);
@@ -2762,6 +2794,58 @@ public class MainActivity extends Activity {
             if (nativeLiveBroadcaster != null) {
                 nativeLiveBroadcaster.setVideoMuted(muted);
             }
+        }
+
+        @JavascriptInterface
+        public void setNativeLiveTorch(boolean enabled) {
+            if (nativeLiveBroadcaster != null) {
+                nativeLiveBroadcaster.setTorchEnabled(enabled);
+            }
+        }
+
+        @JavascriptInterface
+        public void setNativeLiveZoomPreset(int preset) {
+            if (nativeLiveBroadcaster != null) {
+                nativeLiveBroadcaster.setZoomPreset(preset);
+            }
+        }
+
+        @JavascriptInterface
+        public void setNativeLiveFrontClarity(boolean enabled) {
+            if (nativeLiveBroadcaster != null) {
+                nativeLiveBroadcaster.setFrontClarityEnabled(enabled);
+            }
+        }
+
+        @JavascriptInterface
+        public void setNativeLiveViewport(boolean minimized, float topHeightRatio) {
+            runOnUiThread(() -> applyNativeLiveRendererViewport(minimized, topHeightRatio));
+        }
+
+        @JavascriptInterface
+        public void captureNativeLiveSnapshot(String callbackId) {
+            final String cbId = callbackId != null ? callbackId : "";
+            if (nativeLiveBroadcaster == null) {
+                runOnUiThread(() -> {
+                    if (webView == null) return;
+                    webView.evaluateJavascript(
+                            "(function(){try{if(typeof window.__banterLoreOnNativeLiveSnapshot==='function'){window.__banterLoreOnNativeLiveSnapshot(" + JSONObject.quote(cbId) + ",null,0,0);}}catch(e){}})()",
+                            null
+                    );
+                });
+                return;
+            }
+            nativeLiveBroadcaster.captureLiveSnapshot((dataUri, width, height) -> {
+                runOnUiThread(() -> {
+                    if (webView == null) return;
+                    String uriArg = dataUri != null ? JSONObject.quote(dataUri) : "null";
+                    webView.evaluateJavascript(
+                            "(function(){try{if(typeof window.__banterLoreOnNativeLiveSnapshot==='function'){window.__banterLoreOnNativeLiveSnapshot(" + JSONObject.quote(cbId) + "," + uriArg + "," + width + "," + height + ");}}catch(e){}})()",
+                            null
+                    );
+                });
+                return kotlin.Unit.INSTANCE;
+            });
         }
 
         @JavascriptInterface
@@ -3585,6 +3669,30 @@ public class MainActivity extends Activity {
         }
         File cacheDir = new File(context.getCacheDir(), "uploaded_media_cache");
         return new File(cacheDir, key + ext);
+    }
+
+    public static void cacheUploadedMediaFile(Context context, String remoteUrl, File srcFile) {
+        if (context == null || remoteUrl == null || remoteUrl.trim().isEmpty() || srcFile == null || !srcFile.isFile() || srcFile.length() <= 0L) {
+            return;
+        }
+        try {
+            File dstFile = getUploadedMediaCacheTarget(context, remoteUrl.trim(), srcFile.getName());
+            if (dstFile == null) return;
+            File parent = dstFile.getParentFile();
+            if (parent != null && !parent.exists()) {
+                parent.mkdirs();
+            }
+            if (dstFile.exists() && dstFile.length() == srcFile.length()) return;
+            try (java.io.InputStream in = new java.io.FileInputStream(srcFile);
+                 java.io.OutputStream out = new java.io.FileOutputStream(dstFile)) {
+                byte[] buf = new byte[64 * 1024];
+                int read;
+                while ((read = in.read(buf)) > 0) {
+                    out.write(buf, 0, read);
+                }
+                out.flush();
+            }
+        } catch (Exception ignored) {}
     }
 
     private static File getUploadedMediaCacheFile(Context context, String remoteUrl) {

@@ -5,10 +5,12 @@ import android.content.Intent
 import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.banterlore.app.MainActivity
 import com.banterlore.app.NotificationHelper
 import com.banterlore.app.upload.MediaPreparationHelper
 import com.banterlore.app.upload.Mp4FastStart
 import com.banterlore.app.upload.SupabaseClient
+import com.banterlore.app.upload.VideoCompressor
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -161,12 +163,22 @@ class UploadWorker(
 
             if (isVideo) {
                 val rawMediaFile = File(mediaPaths.first())
-                val (vidExt, vidMime) = inferVideoExtAndMime(rawMediaFile.name)
+                val compressed = VideoCompressor.compressForUpload(
+                    context = applicationContext,
+                    inputFile = rawMediaFile,
+                    uploadId = uploadId,
+                    onProgress = { pct ->
+                        val scaled = 5 + ((pct * 27) / 100)
+                        broadcastProgress(uploadId, "profile", mediaType, caption, scaled.coerceIn(5, 32), "uploading")
+                    }
+                )
+                val vidExt = compressed.extension
+                val vidMime = compressed.mimeType
                 val fastStartFile = File(applicationContext.cacheDir, "faststart_${uploadId}_${ts}.mp4")
-                val mediaFile = if (vidExt == "mp4" && Mp4FastStart.optimize(rawMediaFile, fastStartFile) && fastStartFile.exists() && fastStartFile.length() > 0L) {
+                val mediaFile = if (vidExt == "mp4" && Mp4FastStart.optimize(compressed.file, fastStartFile) && fastStartFile.exists() && fastStartFile.length() > 0L) {
                     fastStartFile
                 } else {
-                    rawMediaFile
+                    compressed.file
                 }
                 val remotePath = "user-posts/$userId/$ts.$vidExt"
                 val upRes = SupabaseClient.uploadFileToBucketDetailed(
@@ -177,12 +189,19 @@ class UploadWorker(
                     mimeType = vidMime,
                     authTokenOverride = authToken,
                     onProgress = { pct ->
-                        val scaled = 5 + ((pct * 80) / 100)
-                        broadcastProgress(uploadId, "profile", mediaType, caption, scaled, "uploading")
+                        val scaled = 32 + ((pct * 54) / 100)
+                        broadcastProgress(uploadId, "profile", mediaType, caption, scaled.coerceIn(32, 86), "uploading")
                     }
                 )
+                if (!upRes.publicUrl.isNullOrBlank()) {
+                    // Cache locally BEFORE deleting temp compressed/faststart files so WebView serves it at 0ms!
+                    MainActivity.cacheUploadedMediaFile(applicationContext, upRes.publicUrl, mediaFile)
+                }
                 if (fastStartFile.exists()) {
                     fastStartFile.delete()
+                }
+                if (compressed.isTempFile && compressed.file.exists()) {
+                    compressed.file.delete()
                 }
                 if (upRes.publicUrl.isNullOrBlank()) {
                     return if (!upRes.isPermanentError && runAttemptCount < MAX_RETRY_ATTEMPTS) {
@@ -229,6 +248,9 @@ class UploadWorker(
                             broadcastProgress(uploadId, "profile", mediaType, caption, scaled, "uploading")
                         }
                     )
+                    if (!upRes.publicUrl.isNullOrBlank()) {
+                        MainActivity.cacheUploadedMediaFile(applicationContext, upRes.publicUrl, fileToUpload)
+                    }
                     compressedTempFile?.delete()
                     if (upRes.publicUrl.isNullOrBlank()) {
                         saveCachedUploadState(uploadId, uploadedUrls, publicThumbUrl)
@@ -257,23 +279,36 @@ class UploadWorker(
         broadcastProgress(uploadId, "profile", mediaType, caption, 88, "processing")
         if (!isVideo && publicThumbUrl.isNullOrBlank()) {
             publicThumbUrl = publicMediaUrl
-        } else if (isVideo && publicThumbUrl.isNullOrBlank() && thumbPath.isNotBlank()) {
-            val thumbFile = File(thumbPath)
-            if (thumbFile.exists() && thumbFile.length() > 0L) {
+        } else if (isVideo && publicThumbUrl.isNullOrBlank()) {
+            var generatedThumbTemp: File? = null
+            val resolvedThumbFile = when {
+                thumbPath.isNotBlank() && File(thumbPath).let { it.exists() && it.length() > 0L } -> File(thumbPath)
+                mediaPaths.isNotEmpty() -> {
+                    generatedThumbTemp = MediaPreparationHelper.extractVideoPosterWebp(
+                        applicationContext,
+                        File(mediaPaths.first())
+                    )
+                    generatedThumbTemp
+                }
+                else -> null
+            }
+            if (resolvedThumbFile != null && resolvedThumbFile.exists() && resolvedThumbFile.length() > 0L) {
                 val ts = System.currentTimeMillis()
                 val thumbRes = SupabaseClient.uploadFileToBucketDetailed(
                     context = applicationContext,
                     bucket = "media-uploads",
                     path = "user-posts/thumbnails/$userId/$ts.webp",
-                    file = thumbFile,
+                    file = resolvedThumbFile,
                     mimeType = "image/webp",
                     authTokenOverride = authToken
                 )
                 if (!thumbRes.publicUrl.isNullOrBlank()) {
                     publicThumbUrl = thumbRes.publicUrl
+                    MainActivity.cacheUploadedMediaFile(applicationContext, thumbRes.publicUrl, resolvedThumbFile)
                     saveCachedUploadState(uploadId, uploadedUrls, publicThumbUrl)
                 }
             }
+            try { generatedThumbTemp?.delete() } catch (_: Exception) {}
         }
 
         broadcastProgress(uploadId, "profile", mediaType, caption, 94, "processing")
@@ -507,12 +542,18 @@ class UploadWorker(
         val rawVideoFile = File(videoPath)
         val audioFile = File(audioPath)
         if (videoUrl == null && rawVideoFile.exists() && rawVideoFile.length() > 0L) {
-            val (vidExt, vidMime) = inferVideoExtAndMime(rawVideoFile.name)
+            val compressed = VideoCompressor.compressForUpload(
+                context = applicationContext,
+                inputFile = rawVideoFile,
+                uploadId = uploadId
+            )
+            val vidExt = compressed.extension
+            val vidMime = compressed.mimeType
             val fastVideoFile = File(applicationContext.cacheDir, "vsong_fast_${uploadId}_${ts}.mp4")
-            val fileToUpload = if (vidExt == "mp4" && Mp4FastStart.optimize(rawVideoFile, fastVideoFile) && fastVideoFile.exists() && fastVideoFile.length() > 0L) {
+            val fileToUpload = if (vidExt == "mp4" && Mp4FastStart.optimize(compressed.file, fastVideoFile) && fastVideoFile.exists() && fastVideoFile.length() > 0L) {
                 fastVideoFile
             } else {
-                rawVideoFile
+                compressed.file
             }
             val vidRes = SupabaseClient.uploadFileToBucketDetailed(
                 context = applicationContext,
@@ -522,7 +563,11 @@ class UploadWorker(
                 mimeType = vidMime,
                 authTokenOverride = authToken
             )
+            if (!vidRes.publicUrl.isNullOrBlank()) {
+                MainActivity.cacheUploadedMediaFile(applicationContext, vidRes.publicUrl, fileToUpload)
+            }
             if (fastVideoFile.exists()) fastVideoFile.delete()
+            if (compressed.isTempFile && compressed.file.exists()) compressed.file.delete()
             if (vidRes.publicUrl.isNullOrBlank() && vidRes.isPermanentError) {
                 notifyFailure(uploadId, vidRes.errorMessage ?: "Video upload failed.")
                 clearCachedUploadState(uploadId)
@@ -630,8 +675,27 @@ class UploadWorker(
             val isVid = path.endsWith(".mp4", ignoreCase = true) || path.endsWith(".webm", ignoreCase = true) || path.endsWith(".mov", ignoreCase = true)
             var fileToUpload = f
             var preparedTempFile: File? = null
+            var fastStartTempFile: File? = null
             val (ext, mime) = if (isVid) {
-                inferVideoExtAndMime(path)
+                val compressed = VideoCompressor.compressForUpload(
+                    context = applicationContext,
+                    inputFile = f,
+                    uploadId = "${uploadId}_$idx"
+                )
+                if (compressed.isTempFile) {
+                    preparedTempFile = compressed.file
+                }
+                fileToUpload = compressed.file
+                if (compressed.extension == "mp4") {
+                    val fastTmp = File(applicationContext.cacheDir, "prod_fast_${uploadId}_${ts}_$idx.mp4")
+                    if (Mp4FastStart.optimize(compressed.file, fastTmp) && fastTmp.exists() && fastTmp.length() > 0L) {
+                        fastStartTempFile = fastTmp
+                        fileToUpload = fastTmp
+                    } else if (fastTmp.exists()) {
+                        fastTmp.delete()
+                    }
+                }
+                compressed.extension to compressed.mimeType
             } else if (f.name.endsWith(".gif", ignoreCase = true)) {
                 "gif" to "image/gif"
             } else {
@@ -651,6 +715,10 @@ class UploadWorker(
                 mimeType = mime,
                 authTokenOverride = latestAuthToken(authToken)
             )
+            if (!res.publicUrl.isNullOrBlank()) {
+                MainActivity.cacheUploadedMediaFile(applicationContext, res.publicUrl, fileToUpload)
+            }
+            fastStartTempFile?.delete()
             preparedTempFile?.delete()
             if (res.publicUrl.isNullOrBlank()) {
                 saveCachedUploadState(uploadId, uploadedUrls, null)

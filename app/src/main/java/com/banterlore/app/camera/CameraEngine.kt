@@ -29,6 +29,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.util.Range
 import android.util.Size
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2Interop
@@ -36,14 +37,17 @@ import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraControl
+import androidx.camera.core.CameraEffect
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraState
+import androidx.camera.core.DynamicRange
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
+import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -97,6 +101,7 @@ class CameraEngine(
 
     private var echoCanceler: AcousticEchoCanceler? = null
     private var noiseSuppressor: NoiseSuppressor? = null
+    private var frontClarityEffect: FrontClarityCameraEffect? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
     init {
@@ -148,71 +153,23 @@ class CameraEngine(
     private fun <T> applyCamera2QualityOptions(
         extender: Camera2Interop.Extender<T>,
         lensFacing: Int,
-        forVideo: Boolean
+        forVideo: Boolean,
+        forStillPhoto: Boolean = false
     ) {
-        if (isRunningOnEmulator()) return
+        CameraClarityProfile.applyCamera2ClarityOptions(
+            context = context,
+            extender = extender,
+            lensFacing = lensFacing,
+            forVideo = forVideo,
+            forStillPhoto = forStillPhoto
+        )
+    }
+
+    private fun releaseFrontClarityEffect() {
         try {
-            val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return
-            val targetFacing = if (lensFacing == CameraSelector.LENS_FACING_FRONT) {
-                CameraCharacteristics.LENS_FACING_FRONT
-            } else {
-                CameraCharacteristics.LENS_FACING_BACK
-            }
-            val camId = manager.cameraIdList.firstOrNull { id ->
-                manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == targetFacing
-            } ?: return
-            val chars = manager.getCameraCharacteristics(camId)
-
-            val afModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf()
-            val desiredAf = if (forVideo) {
-                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
-            } else {
-                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
-            }
-            if (desiredAf in afModes) {
-                extender.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, desiredAf)
-            } else if (CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE in afModes) {
-                extender.setCaptureRequestOption(
-                    CaptureRequest.CONTROL_AF_MODE,
-                    CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
-                )
-            }
-
-            val edgeModes = chars.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES) ?: intArrayOf()
-            if (CaptureRequest.EDGE_MODE_HIGH_QUALITY in edgeModes) {
-                extender.setCaptureRequestOption(
-                    CaptureRequest.EDGE_MODE,
-                    CaptureRequest.EDGE_MODE_HIGH_QUALITY
-                )
-            }
-
-            val nrModes = chars.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES) ?: intArrayOf()
-            if (CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY in nrModes) {
-                extender.setCaptureRequestOption(
-                    CaptureRequest.NOISE_REDUCTION_MODE,
-                    CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
-                )
-            }
-
-            val aberrationModes = chars.get(CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES) ?: intArrayOf()
-            if (CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY in aberrationModes) {
-                extender.setCaptureRequestOption(
-                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
-                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
-                )
-            }
-
-            if (forVideo) {
-                val stabModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES) ?: intArrayOf()
-                if (CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON in stabModes) {
-                    extender.setCaptureRequestOption(
-                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
-                    )
-                }
-            }
-        } catch (_: Throwable) {
-        }
+            frontClarityEffect?.release()
+        } catch (_: Exception) {}
+        frontClarityEffect = null
     }
 
     @SuppressLint("MissingPermission")
@@ -227,6 +184,7 @@ class CameraEngine(
         try {
             provider.unbindAll()
         } catch (_: Exception) {}
+        releaseFrontClarityEffect()
 
         val lensToUse = if (hasCameraLens(provider, cameraLensFacing)) {
             cameraLensFacing
@@ -235,94 +193,146 @@ class CameraEngine(
         } else {
             CameraSelector.LENS_FACING_FRONT.also { cameraLensFacing = it }
         }
+        val isFront = lensToUse == CameraSelector.LENS_FACING_FRONT
 
         val cameraSelector = CameraSelector.Builder()
             .requireLensFacing(lensToUse)
             .build()
 
-        val highResSelector = ResolutionSelector.Builder()
+        // Cap Preview cleanly to 1080p (instead of 12MP/4K HIGHEST_AVAILABLE_STRATEGY)
+        // so the ISP & GPU stay silky smooth at locked 30fps with zero recording hiccups.
+        val previewResolutionSelector = ResolutionSelector.Builder()
             .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
-            .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+            .setResolutionStrategy(
+                ResolutionStrategy(
+                    Size(1080, 1920),
+                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                )
+            )
             .build()
 
-        // 1. Sharp Full-Resolution 16:9 Preview with Camera2 ISP Detail Tuning
+        // Crisp 1080p-1440p photo capture selector
+        val photoResolutionSelector = ResolutionSelector.Builder()
+            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+            .setResolutionStrategy(
+                ResolutionStrategy(
+                    Size(1440, 2560),
+                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                )
+            )
+            .build()
+
+        // 1. Smooth 1080p 16:9 Preview with Zero-Stutter FAST ISP + Front Face-Priority Tuning
         val previewBuilder = Preview.Builder()
-            .setResolutionSelector(highResSelector)
-        applyCamera2QualityOptions(Camera2Interop.Extender(previewBuilder), lensToUse, forVideo = !isPhotoMode)
+            .setResolutionSelector(previewResolutionSelector)
+        applyCamera2QualityOptions(
+            extender = Camera2Interop.Extender(previewBuilder),
+            lensFacing = lensToUse,
+            forVideo = !isPhotoMode,
+            forStillPhoto = false
+        )
         val preview = previewBuilder
             .build()
             .apply {
                 setSurfaceProvider(previewView.surfaceProvider)
             }
 
-        // 2. Maximum-Quality Full-Resolution Photo Capture
+        // 2. Photo Capture (bound ONLY in Photo mode so Video mode never starves ISP bandwidth!)
         val imageCaptureBuilder = ImageCapture.Builder()
-            .setResolutionSelector(highResSelector)
-            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-            .setJpegQuality(98)
+            .setResolutionSelector(photoResolutionSelector)
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .setJpegQuality(94)
             .setFlashMode(ImageCapture.FLASH_MODE_OFF)
-        applyCamera2QualityOptions(Camera2Interop.Extender(imageCaptureBuilder), lensToUse, forVideo = false)
+        applyCamera2QualityOptions(
+            extender = Camera2Interop.Extender(imageCaptureBuilder),
+            lensFacing = lensToUse,
+            forVideo = false,
+            forStillPhoto = true
+        )
         val newImageCapture = imageCaptureBuilder.build()
 
-        // 3. Hardware FHD/UHD VideoCapture when supported by the camera's EncoderProfiles
-        val canUseHardwareVideoRecorder = supportsCameraXVideoRecorder(context, lensToUse)
+        // 3. Hardware VideoCapture (bound ONLY in Video mode for locked, zero-stutter 30fps recording!)
+        val canUseHardwareVideoRecorder = !isPhotoMode && supportsCameraXVideoRecorder(provider, cameraSelector, lensToUse)
+
+        // Real-time GPU Front-Camera Clarity & Low-Light Enhancement (automatic on Front Camera, off on Back)
+        val shouldApplyFrontClarityGl = isFront && !isRunningOnEmulator()
 
         var bound = false
         if (canUseHardwareVideoRecorder) {
             try {
+                // Prefer smooth FHD (1080p) -> HD (720p) at steady 4.8 Mbps H.264 (never 4K/8Mbps stalls!)
                 val qualitySelector = QualitySelector.fromOrderedList(
-                    listOf(Quality.FHD, Quality.UHD, Quality.HD, Quality.SD),
+                    listOf(Quality.FHD, Quality.HD, Quality.SD),
                     FallbackStrategy.lowerQualityOrHigherThan(Quality.HD)
                 )
                 val recorder = Recorder.Builder()
                     .setQualitySelector(qualitySelector)
-                    .setTargetVideoEncodingBitRate(8_000_000)
+                    .setTargetVideoEncodingBitRate(4_800_000)
                     .setAspectRatio(AspectRatio.RATIO_16_9)
                     .build()
 
                 val stabilizationSupported = try {
                     val infoForSelector = cameraSelector.filter(provider.availableCameraInfos).firstOrNull()
-                    infoForSelector != null && Recorder.getVideoCapabilities(infoForSelector).isStabilizationSupported
+                    !isFront && infoForSelector != null && Recorder.getVideoCapabilities(infoForSelector).isStabilizationSupported
                 } catch (_: Throwable) {
                     false
                 }
 
                 val videoCaptureBuilder = VideoCapture.Builder(recorder)
+                    .setTargetFrameRate(Range(24, 30))
                     .apply {
                         if (stabilizationSupported) {
                             setVideoStabilizationEnabled(true)
                         }
                     }
-                applyCamera2QualityOptions(Camera2Interop.Extender(videoCaptureBuilder), lensToUse, forVideo = true)
+                applyCamera2QualityOptions(
+                    extender = Camera2Interop.Extender(videoCaptureBuilder),
+                    lensFacing = lensToUse,
+                    forVideo = true,
+                    forStillPhoto = false
+                )
                 val newVideoCapture = videoCaptureBuilder.build()
 
-                try {
+                // Try binding with zero-copy GPU Front Clarity Effect on Preview + VideoCapture
+                if (shouldApplyFrontClarityGl) {
+                    try {
+                        val glProcessor = FrontClaritySurfaceProcessor(initialClarityEnabled = true)
+                        val glEffect = FrontClarityCameraEffect(
+                            CameraEffect.PREVIEW or CameraEffect.VIDEO_CAPTURE,
+                            glProcessor
+                        )
+                        val useCaseGroup = UseCaseGroup.Builder()
+                            .addUseCase(preview)
+                            .addUseCase(newVideoCapture)
+                            .addEffect(glEffect)
+                            .apply { previewView.viewPort?.let { setViewPort(it) } }
+                            .build()
+                        camera = provider.bindToLifecycle(lifecycleOwner, cameraSelector, useCaseGroup)
+                        frontClarityEffect = glEffect
+                        videoCapture = newVideoCapture
+                        imageCapture = null
+                        bound = true
+                    } catch (glErr: Throwable) {
+                        Log.w("CameraEngine", "Video GL clarity effect fallback to direct VideoCapture: ${glErr.message}")
+                        releaseFrontClarityEffect()
+                        try { provider.unbindAll() } catch (_: Exception) {}
+                    }
+                }
+
+                if (!bound) {
                     camera = provider.bindToLifecycle(
                         lifecycleOwner,
                         cameraSelector,
                         preview,
-                        newImageCapture,
                         newVideoCapture
                     )
                     videoCapture = newVideoCapture
-                    imageCapture = newImageCapture
+                    imageCapture = null
                     bound = true
-                } catch (_: Exception) {
-                    provider.unbindAll()
-                    if (!isPhotoMode) {
-                        camera = provider.bindToLifecycle(
-                            lifecycleOwner,
-                            cameraSelector,
-                            preview,
-                            newVideoCapture
-                        )
-                        videoCapture = newVideoCapture
-                        imageCapture = null
-                        bound = true
-                    }
                 }
             } catch (videoBindErr: Exception) {
-                Log.w("CameraEngine", "VideoCapture bind fallback to Preview+ImageCapture: ${videoBindErr.message}")
+                Log.w("CameraEngine", "VideoCapture bind fallback: ${videoBindErr.message}")
+                releaseFrontClarityEffect()
                 videoCapture = null
                 try { provider.unbindAll() } catch (_: Exception) {}
             }
@@ -331,24 +341,48 @@ class CameraEngine(
         }
 
         if (!bound) {
-            try {
-                camera = provider.bindToLifecycle(
-                    lifecycleOwner,
-                    cameraSelector,
-                    preview,
-                    newImageCapture
-                )
-                imageCapture = newImageCapture
-                bound = true
-            } catch (imgBindErr: Exception) {
-                Log.w("CameraEngine", "Preview+ImageCapture bind fallback to Preview only: ${imgBindErr.message}")
-                try { provider.unbindAll() } catch (_: Exception) {}
+            // Photo mode (or emulator fallback)
+            if (shouldApplyFrontClarityGl) {
                 try {
-                    camera = provider.bindToLifecycle(lifecycleOwner, cameraSelector, preview)
-                    imageCapture = null
+                    val glProcessor = FrontClaritySurfaceProcessor(initialClarityEnabled = true)
+                    val glEffect = FrontClarityCameraEffect(CameraEffect.PREVIEW, glProcessor)
+                    val useCaseGroup = UseCaseGroup.Builder()
+                        .addUseCase(preview)
+                        .addUseCase(newImageCapture)
+                        .addEffect(glEffect)
+                        .apply { previewView.viewPort?.let { setViewPort(it) } }
+                        .build()
+                    camera = provider.bindToLifecycle(lifecycleOwner, cameraSelector, useCaseGroup)
+                    frontClarityEffect = glEffect
+                    imageCapture = newImageCapture
                     bound = true
-                } catch (previewErr: Exception) {
-                    Log.e("CameraEngine", "Failed to bind camera preview", previewErr)
+                } catch (glErr: Throwable) {
+                    Log.w("CameraEngine", "Photo GL clarity effect fallback: ${glErr.message}")
+                    releaseFrontClarityEffect()
+                    try { provider.unbindAll() } catch (_: Exception) {}
+                }
+            }
+
+            if (!bound) {
+                try {
+                    camera = provider.bindToLifecycle(
+                        lifecycleOwner,
+                        cameraSelector,
+                        preview,
+                        newImageCapture
+                    )
+                    imageCapture = newImageCapture
+                    bound = true
+                } catch (imgBindErr: Exception) {
+                    Log.w("CameraEngine", "Preview+ImageCapture bind fallback to Preview only: ${imgBindErr.message}")
+                    try { provider.unbindAll() } catch (_: Exception) {}
+                    try {
+                        camera = provider.bindToLifecycle(lifecycleOwner, cameraSelector, preview)
+                        imageCapture = null
+                        bound = true
+                    } catch (previewErr: Exception) {
+                        Log.e("CameraEngine", "Failed to bind camera preview", previewErr)
+                    }
                 }
             }
         }
@@ -357,7 +391,7 @@ class CameraEngine(
         if (bound) {
             cameraControl = camera?.cameraControl
             cameraInfo = camera?.cameraInfo
-            // Apply wide 0x default zoom on bind
+            // Preserve 0x wide unzoomed view on bind (NEVER zoom in to compensate for clarity!)
             applyZoomPresetInternal(currentZoomPreset)
             cameraInfo?.zoomState?.observe(lifecycleOwner) { z ->
                 if (z != null) {
@@ -385,8 +419,10 @@ class CameraEngine(
             val w = previewView.width.takeIf { it > 0 } ?: 1080
             val h = previewView.height.takeIf { it > 0 } ?: 1920
             val factory = SurfaceOrientedMeteringPointFactory(w.toFloat(), h.toFloat())
+            // Bias slightly above center (0.42f) on front camera where faces naturally sit
+            val focusY = if (isFrontCamera()) h * 0.42f else h * 0.5f
             val action = FocusMeteringAction.Builder(
-                factory.createPoint(w * 0.5f, h * 0.5f),
+                factory.createPoint(w * 0.5f, focusY),
                 FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE or FocusMeteringAction.FLAG_AWB
             )
                 .setAutoCancelDuration(3, TimeUnit.SECONDS)
@@ -395,26 +431,28 @@ class CameraEngine(
         } catch (_: Exception) {}
     }
 
-    private fun isRunningOnEmulator(): Boolean {
-        val fp = Build.FINGERPRINT.lowercase()
-        val model = Build.MODEL.lowercase()
-        val hw = Build.HARDWARE.lowercase()
-        val prod = Build.PRODUCT.lowercase()
-        return fp.startsWith("generic") ||
-            fp.contains("emulator") ||
-            model.contains("sdk_gphone") ||
-            model.contains("emulator") ||
-            model.contains("android sdk built for") ||
-            hw.contains("ranchu") ||
-            hw.contains("goldfish") ||
-            prod.contains("sdk_gphone") ||
-            prod.contains("emulator")
-    }
+    private fun isRunningOnEmulator(): Boolean = CameraClarityProfile.isRunningOnEmulator()
 
-    private fun supportsCameraXVideoRecorder(context: Context, lensFacing: Int): Boolean {
+    private fun supportsCameraXVideoRecorder(
+        provider: ProcessCameraProvider,
+        cameraSelector: CameraSelector,
+        lensFacing: Int
+    ): Boolean {
         if (isRunningOnEmulator()) {
             return false
         }
+        // First trust CameraX's own hardware VideoCapabilities query so valid front cameras
+        // are NEVER rejected into the stuttery main-thread software fallback recorder!
+        try {
+            val info = cameraSelector.filter(provider.availableCameraInfos).firstOrNull()
+            if (info != null) {
+                val supported = Recorder.getVideoCapabilities(info).getSupportedQualities(DynamicRange.SDR)
+                if (supported.isNotEmpty()) {
+                    return true
+                }
+            }
+        } catch (_: Throwable) {}
+
         return try {
             val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return false
             val targetFacing = if (lensFacing == CameraSelector.LENS_FACING_FRONT) {
@@ -425,40 +463,10 @@ class CameraEngine(
             val camId = manager.cameraIdList.firstOrNull { id ->
                 manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == targetFacing
             } ?: return false
-
-            val camIdInt = camId.toIntOrNull() ?: return false
             val chars = manager.getCameraCharacteristics(camId)
             val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return false
-            val privateSizes = map.getOutputSizes(ImageFormat.PRIVATE)?.toSet() ?: emptySet()
-            val recorderSizes = map.getOutputSizes(MediaRecorder::class.java)?.toSet() ?: emptySet()
-            if (privateSizes.isEmpty() || recorderSizes.isEmpty()) return false
-
-            val qualities = intArrayOf(
-                CamcorderProfile.QUALITY_2160P,
-                CamcorderProfile.QUALITY_1080P,
-                CamcorderProfile.QUALITY_720P,
-                CamcorderProfile.QUALITY_480P
-            )
-            val codecList = MediaCodecList(MediaCodecList.REGULAR_CODECS)
-            qualities.any { q ->
-                if (!CamcorderProfile.hasProfile(camIdInt, q)) return@any false
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    val profiles = CamcorderProfile.getAll(camId, q) ?: return@any false
-                    val vps = profiles.videoProfiles
-                    if (vps.isEmpty()) return@any false
-                    vps.any { vp ->
-                        val sz = Size(vp.width, vp.height)
-                        if (sz !in privateSizes || sz !in recorderSizes) return@any false
-                        val fmt = MediaFormat.createVideoFormat(vp.mediaType, vp.width, vp.height)
-                        codecList.findEncoderForFormat(fmt) != null
-                    }
-                } else {
-                    @Suppress("DEPRECATION")
-                    val prof = CamcorderProfile.get(camIdInt, q) ?: return@any false
-                    val sz = Size(prof.videoFrameWidth, prof.videoFrameHeight)
-                    sz in privateSizes && sz in recorderSizes
-                }
-            }
+            val recorderSizes = map.getOutputSizes(MediaRecorder::class.java)
+            recorderSizes != null && recorderSizes.isNotEmpty()
         } catch (_: Throwable) {
             false
         }
@@ -487,12 +495,8 @@ class CameraEngine(
             imageCapture?.flashMode = ImageCapture.FLASH_MODE_OFF
             photoFlashMode = ImageCapture.FLASH_MODE_OFF
 
-            val expState = info.exposureState
-            if (expState.isExposureCompensationSupported) {
-                val range = expState.exposureCompensationRange
-                // Keep natural balanced exposure (0) to avoid high-ISO noise and motion blur
-                ctrl.setExposureCompensationIndex(0.coerceIn(range.lower, range.upper))
-            }
+            // Automatic front-camera indoor brightness lift (~ +0.55 EV); neutral 0 EV on back camera
+            CameraClarityProfile.applyExposureTuning(ctrl, info, isFront = isFrontCamera())
         } catch (e: Exception) {
             Log.w("CameraEngine", "Could not apply flash/exposure state: ${e.message}")
         }
@@ -513,10 +517,9 @@ class CameraEngine(
     fun setPhotoMode(photoMode: Boolean) {
         if (isPhotoMode == photoMode) return
         isPhotoMode = photoMode
-        // Only rebind if the required use case isn't already bound
-        if (photoMode && imageCapture == null && !isRunningOnEmulator()) {
-            bindCameraUseCases()
-        } else if (!photoMode && videoCapture == null && supportsCameraXVideoRecorder(context, cameraLensFacing)) {
+        // Rebind to the mode-isolated pipeline (Video mode drops ImageCapture for 0-stutter recording;
+        // Photo mode binds ImageCapture + preview). Never rebind mid-recording.
+        if (!isRecording() && cameraProvider != null) {
             bindCameraUseCases()
         } else {
             reassertTorchIfNeeded()
@@ -717,7 +720,7 @@ class CameraEngine(
         }
     }
 
-    private fun optimizeCapturedPhotoFile(file: File) {
+    private fun optimizeCapturedPhotoFile(file: File, applyFrontClarity: Boolean) {
         if (!file.exists() || file.length() <= 0L) return
         try {
             val exif = ExifInterface(file.absolutePath)
@@ -728,12 +731,12 @@ class CameraEngine(
             val rawH = boundsOpts.outHeight
             if (rawW <= 0 || rawH <= 0) return
 
-            val maxDim = 2560
+            // Crisp 1440px max dimension for instant feed loading + razor-sharp mobile clarity
+            val maxDim = 1440
             val needsOrientationTransform = orientation != ExifInterface.ORIENTATION_NORMAL &&
                 orientation != ExifInterface.ORIENTATION_UNDEFINED
 
-            // If sensor already produced crisp JPEG within 2560px and orientation is normal, keep raw sensor JPEG untouched
-            if (!needsOrientationTransform && rawW <= maxDim && rawH <= maxDim) {
+            if (!applyFrontClarity && !needsOrientationTransform && rawW <= maxDim && rawH <= maxDim && file.length() <= 450_000L) {
                 return
             }
 
@@ -777,18 +780,28 @@ class CameraEngine(
                 matrix.postScale(scale, scale)
             }
 
-            val finalBmp = if (!matrix.isIdentity) {
+            val orientedBmp = if (!matrix.isIdentity) {
                 Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
             } else {
                 decoded
             }
 
+            // Apply automatic indoor front-camera face clarity enhancement on front photos
+            val finalBmp = if (applyFrontClarity) {
+                CameraClarityProfile.enhanceFrontPhotoBitmap(orientedBmp)
+            } else {
+                orientedBmp
+            }
+
             val tmpFile = File(file.parentFile, "${file.name}.opt.tmp")
             FileOutputStream(tmpFile).use { fos ->
-                finalBmp.compress(Bitmap.CompressFormat.JPEG, 95, fos)
+                finalBmp.compress(Bitmap.CompressFormat.JPEG, 90, fos)
             }
-            if (finalBmp !== decoded) {
+            if (finalBmp !== orientedBmp) {
                 try { finalBmp.recycle() } catch (_: Exception) {}
+            }
+            if (orientedBmp !== decoded) {
+                try { orientedBmp.recycle() } catch (_: Exception) {}
             }
             try { decoded.recycle() } catch (_: Exception) {}
 
@@ -848,6 +861,7 @@ class CameraEngine(
             .setMetadata(metadata)
             .build()
 
+        val wasFrontShot = isFrontCamera()
         cap.takePicture(
             outputOptions,
             ContextCompat.getMainExecutor(context),
@@ -855,7 +869,7 @@ class CameraEngine(
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                     reassertTorchIfNeeded()
                     Thread {
-                        optimizeCapturedPhotoFile(outputFile)
+                        optimizeCapturedPhotoFile(outputFile, applyFrontClarity = wasFrontShot)
                         mainHandler.post {
                             if (!isReleased.get()) {
                                 reassertTorchIfNeeded()
@@ -1157,6 +1171,7 @@ class CameraEngine(
         } catch (_: Exception) {}
         activeRecording = null
         turnOffTorch(clearUserPreference = true)
+        releaseFrontClarityEffect()
         try {
             cameraProvider?.unbindAll()
         } catch (_: Exception) {}

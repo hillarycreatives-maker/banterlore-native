@@ -16,6 +16,7 @@ import android.util.Log;
 
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
+import androidx.core.app.Person;
 import androidx.core.app.RemoteInput;
 import androidx.core.content.ContextCompat;
 
@@ -24,6 +25,10 @@ import com.banterlore.app.upload.SupabaseClient;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -36,7 +41,13 @@ import okhttp3.Response;
 
 /**
  * Handles inline direct message replies from Android push notifications (RemoteInput).
- * Strictly restricted to direct messages on the currently logged-in account.
+ * Mirrors the web client's sendDmRow() logic:
+ *  - refreshes expired JWTs automatically
+ *  - resolves both auth.uid() and profiles.id candidates for sender & recipient
+ *  - sends recipient_id alongside receiver_id (and falls back cleanly if column/FK differs)
+ *  - falls back to Prefer: return=minimal if SELECT RLS blocks RETURNING
+ *  - marks the thread read via SECURITY DEFINER RPC mark_dm_thread_read + PATCH fallback
+ *  - triggers send-notification so the recipient receives an instant FCM push + Alert Center entry
  */
 public class DirectReplyReceiver extends BroadcastReceiver {
 
@@ -53,6 +64,22 @@ public class DirectReplyReceiver extends BroadcastReceiver {
     private static final ExecutorService REPLY_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
     private static final MediaType JSON_MEDIA_TYPE = MediaType.parse("application/json; charset=utf-8");
+
+    private static final class InsertAttemptResult {
+        final boolean success;
+        final boolean authFailed;
+        final String messageId;
+        final String usedSenderId;
+        final String usedReceiverId;
+
+        InsertAttemptResult(boolean success, boolean authFailed, String messageId, String usedSenderId, String usedReceiverId) {
+            this.success = success;
+            this.authFailed = authFailed;
+            this.messageId = messageId;
+            this.usedSenderId = usedSenderId;
+            this.usedReceiverId = usedReceiverId;
+        }
+    }
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -83,6 +110,7 @@ public class DirectReplyReceiver extends BroadcastReceiver {
                 if (TextUtils.isEmpty(currentUid)) {
                     currentUid = SupabaseClient.getCurrentUserId();
                 }
+
                 OkHttpClient httpClient = new OkHttpClient.Builder()
                         .connectTimeout(15, TimeUnit.SECONDS)
                         .readTimeout(20, TimeUnit.SECONDS)
@@ -114,76 +142,39 @@ public class DirectReplyReceiver extends BroadcastReceiver {
                     return;
                 }
 
-                // 1. Insert the reply into direct_messages (with automatic token refresh on 401/403)
-                String insertedMessageId = null;
-                boolean sentOk = false;
+                // Resolve auth.uid() and profiles.id candidates for both sender and recipient
+                List<String> senderCandidates = resolveUserIdCandidates(httpClient, token, currentUid);
+                List<String> receiverCandidates = resolveUserIdCandidates(httpClient, token, partnerId);
 
-                for (int attempt = 0; attempt < 2; attempt++) {
-                    JSONObject row = new JSONObject();
-                    row.put("sender_id", currentUid);
-                    row.put("receiver_id", partnerId);
-                    row.put("message", replyText);
-                    row.put("is_read", false);
-
-                    Request insertReq = new Request.Builder()
-                            .url(SupabaseClient.SUPABASE_URL + "/rest/v1/direct_messages")
-                            .addHeader("apikey", SupabaseClient.ANON_KEY)
-                            .addHeader("Authorization", "Bearer " + token)
-                            .addHeader("Content-Type", "application/json")
-                            .addHeader("Prefer", "return=representation")
-                            .post(RequestBody.create(row.toString(), JSON_MEDIA_TYPE))
-                            .build();
-
-                    int code;
-                    String respStr;
-                    try (Response resp = httpClient.newCall(insertReq).execute()) {
-                        code = resp.code();
-                        respStr = resp.body() != null ? resp.body().string() : "";
-                        if (resp.isSuccessful()) {
-                            sentOk = true;
-                            String trimmed = respStr.trim();
-                            if (trimmed.startsWith("[")) {
-                                JSONArray arr = new JSONArray(trimmed);
-                                if (arr.length() > 0) {
-                                    insertedMessageId = arr.getJSONObject(0).optString("id", null);
-                                }
-                            } else if (trimmed.startsWith("{")) {
-                                insertedMessageId = new JSONObject(trimmed).optString("id", null);
-                            }
-                            break;
-                        }
+                // If profile lookup failed due to expired JWT, refresh token proactively and retry resolution
+                if (senderCandidates.size() == 1 && !TextUtils.isEmpty(SupabaseClient.getCurrentRefreshToken())) {
+                    String maybeRefreshed = refreshTokenIfExpired(appContext, httpClient, token);
+                    if (!TextUtils.isEmpty(maybeRefreshed) && !maybeRefreshed.equals(token)) {
+                        token = maybeRefreshed;
+                        senderCandidates = resolveUserIdCandidates(httpClient, token, currentUid);
+                        receiverCandidates = resolveUserIdCandidates(httpClient, token, partnerId);
                     }
-
-                    // If SELECT policy blocked return=representation, try return=minimal
-                    if (!sentOk && (respStr.contains("42501") || respStr.toLowerCase().contains("row-level security") || respStr.contains("PGRST116"))) {
-                        Request minReq = new Request.Builder()
-                                .url(SupabaseClient.SUPABASE_URL + "/rest/v1/direct_messages")
-                                .addHeader("apikey", SupabaseClient.ANON_KEY)
-                                .addHeader("Authorization", "Bearer " + token)
-                                .addHeader("Content-Type", "application/json")
-                                .addHeader("Prefer", "return=minimal")
-                                .post(RequestBody.create(row.toString(), JSON_MEDIA_TYPE))
-                                .build();
-                        try (Response minResp = httpClient.newCall(minReq).execute()) {
-                            if (minResp.isSuccessful()) {
-                                sentOk = true;
-                                break;
-                            }
-                        }
-                    }
-
-                    // Refresh expired access token once if needed
-                    if (attempt == 0 && (code == 401 || code == 403 || respStr.toLowerCase().contains("jwt"))) {
-                        String refreshed = refreshTokenSync(appContext, httpClient);
-                        if (!TextUtils.isEmpty(refreshed)) {
-                            token = refreshed;
-                            continue;
-                        }
-                    }
-                    break;
                 }
 
-                if (!sentOk) {
+                // 1. Insert the reply into direct_messages (mirrors sendDmRow() in DirectMessages.tsx)
+                InsertAttemptResult insertRes = tryInsertDirectMessage(
+                        httpClient, token, senderCandidates, receiverCandidates, replyText
+                );
+
+                // If auth failed (401/403/JWT expired), refresh token once and retry full candidate matrix
+                if (!insertRes.success && insertRes.authFailed) {
+                    String refreshed = refreshTokenSync(appContext, httpClient);
+                    if (!TextUtils.isEmpty(refreshed)) {
+                        token = refreshed;
+                        senderCandidates = resolveUserIdCandidates(httpClient, token, currentUid);
+                        receiverCandidates = resolveUserIdCandidates(httpClient, token, partnerId);
+                        insertRes = tryInsertDirectMessage(
+                                httpClient, token, senderCandidates, receiverCandidates, replyText
+                        );
+                    }
+                }
+
+                if (!insertRes.success) {
                     updateReplyNotification(
                             appContext,
                             notificationId,
@@ -198,29 +189,20 @@ public class DirectReplyReceiver extends BroadcastReceiver {
                     return;
                 }
 
-                // 2. Mark unread messages from partnerId to currentUid as read
-                try {
-                    JSONObject readPatch = new JSONObject();
-                    readPatch.put("is_read", true);
-                    String patchUrl = SupabaseClient.SUPABASE_URL + "/rest/v1/direct_messages"
-                            + "?sender_id=eq." + Uri.encode(partnerId)
-                            + "&receiver_id=eq." + Uri.encode(currentUid)
-                            + "&is_read=eq.false";
-                    Request patchReq = new Request.Builder()
-                            .url(patchUrl)
-                            .addHeader("apikey", SupabaseClient.ANON_KEY)
-                            .addHeader("Authorization", "Bearer " + token)
-                            .addHeader("Content-Type", "application/json")
-                            .patch(RequestBody.create(readPatch.toString(), JSON_MEDIA_TYPE))
-                            .build();
-                    httpClient.newCall(patchReq).execute().close();
-                } catch (Exception ignored) {}
+                final String insertedMessageId = insertRes.messageId;
+                final String canonicalPartnerAuthUid = !receiverCandidates.isEmpty() ? receiverCandidates.get(0) : partnerId;
 
-                // 3. Trigger send-notification Edge Function so the recipient gets push + Alert Center record
+                // 2. Mark unread messages from partnerId to currentUid as read (RPC + fallback PATCH)
+                markThreadRead(httpClient, token, partnerId, receiverCandidates, senderCandidates);
+
+                // 3. Trigger send-notification Edge Function so the recipient gets FCM push + Alert Center record
                 try {
                     String senderName = SupabaseClient.getCurrentUserName();
                     if (TextUtils.isEmpty(senderName)) {
                         senderName = SupabaseClient.getCurrentUserHandle();
+                    }
+                    if (TextUtils.isEmpty(senderName)) {
+                        senderName = fetchOwnDisplayName(httpClient, token, currentUid);
                     }
                     if (TextUtils.isEmpty(senderName)) {
                         senderName = "New Message";
@@ -231,13 +213,14 @@ public class DirectReplyReceiver extends BroadcastReceiver {
                     pushPayload.put("message", preview);
                     pushPayload.put("targetType", "specific");
                     JSONArray targets = new JSONArray();
-                    targets.put(partnerId);
+                    targets.put(canonicalPartnerAuthUid);
                     pushPayload.put("targetUserIds", targets);
                     pushPayload.put("eventType", "direct_message");
                     if (!TextUtils.isEmpty(insertedMessageId)) {
                         pushPayload.put("eventId", insertedMessageId);
                     }
                     pushPayload.put("actionUrl", "/messages/" + currentUid);
+                    pushPayload.put("dispatchFcm", true);
 
                     Request fnReq = new Request.Builder()
                             .url(SupabaseClient.SUPABASE_URL + "/functions/v1/send-notification")
@@ -246,7 +229,12 @@ public class DirectReplyReceiver extends BroadcastReceiver {
                             .addHeader("Content-Type", "application/json")
                             .post(RequestBody.create(pushPayload.toString(), JSON_MEDIA_TYPE))
                             .build();
-                    httpClient.newCall(fnReq).execute().close();
+                    try (Response fnResp = httpClient.newCall(fnReq).execute()) {
+                        if (!fnResp.isSuccessful()) {
+                            String errBody = fnResp.body() != null ? fnResp.body().string() : "";
+                            Log.w(TAG, "send-notification returned " + fnResp.code() + ": " + errBody);
+                        }
+                    }
                 } catch (Exception e) {
                     Log.w(TAG, "Push dispatch for direct reply notice: " + e.getMessage());
                 }
@@ -259,6 +247,7 @@ public class DirectReplyReceiver extends BroadcastReceiver {
                     broadcast.putExtra(EXTRA_PARTNER_ID, partnerId);
                     appContext.sendBroadcast(broadcast);
                 } catch (Exception ignored) {}
+
                 updateReplyNotification(
                         appContext,
                         notificationId,
@@ -276,6 +265,252 @@ public class DirectReplyReceiver extends BroadcastReceiver {
                 pendingResult.finish();
             }
         });
+    }
+
+    private static InsertAttemptResult tryInsertDirectMessage(
+            OkHttpClient httpClient,
+            String token,
+            List<String> senderCandidates,
+            List<String> receiverCandidates,
+            String replyText
+    ) {
+        boolean sawAuthFailure = false;
+
+        // Pass 1: Include recipient_id (mirrors sendDmRow primary path)
+        // Pass 2: Omit recipient_id (in case schema does not have recipient_id or FK differs)
+        boolean[] includeRecipientOptions = new boolean[]{true, false};
+        for (boolean includeRecipientId : includeRecipientOptions) {
+            for (String sId : senderCandidates) {
+                for (String rId : receiverCandidates) {
+                    try {
+                        JSONObject row = new JSONObject();
+                        row.put("sender_id", sId);
+                        row.put("receiver_id", rId);
+                        if (includeRecipientId) {
+                            row.put("recipient_id", rId);
+                        }
+                        row.put("message", replyText);
+                        row.put("is_read", false);
+
+                        Request insertReq = new Request.Builder()
+                                .url(SupabaseClient.SUPABASE_URL + "/rest/v1/direct_messages")
+                                .addHeader("apikey", SupabaseClient.ANON_KEY)
+                                .addHeader("Authorization", "Bearer " + token)
+                                .addHeader("Content-Type", "application/json")
+                                .addHeader("Prefer", "return=representation")
+                                .post(RequestBody.create(row.toString(), JSON_MEDIA_TYPE))
+                                .build();
+
+                        int code;
+                        String respStr;
+                        try (Response resp = httpClient.newCall(insertReq).execute()) {
+                            code = resp.code();
+                            respStr = resp.body() != null ? resp.body().string() : "";
+                            if (resp.isSuccessful()) {
+                                String insertedId = extractInsertedId(respStr);
+                                return new InsertAttemptResult(true, false, insertedId, sId, rId);
+                            }
+                        }
+
+                        String lower = respStr.toLowerCase();
+                        Log.w(TAG, "DM insert failed (recipient_id=" + includeRecipientId
+                                + ", code=" + code + "): " + respStr);
+
+                        if (code == 401 || lower.contains("jwt") || lower.contains("expired")) {
+                            sawAuthFailure = true;
+                            return new InsertAttemptResult(false, true, null, sId, rId);
+                        }
+
+                        // If SELECT RLS blocked return=representation, try return=minimal immediately
+                        if (lower.contains("row-level security") || respStr.contains("42501") || respStr.contains("PGRST116")) {
+                            Request minReq = new Request.Builder()
+                                    .url(SupabaseClient.SUPABASE_URL + "/rest/v1/direct_messages")
+                                    .addHeader("apikey", SupabaseClient.ANON_KEY)
+                                    .addHeader("Authorization", "Bearer " + token)
+                                    .addHeader("Content-Type", "application/json")
+                                    .addHeader("Prefer", "return=minimal")
+                                    .post(RequestBody.create(row.toString(), JSON_MEDIA_TYPE))
+                                    .build();
+                            try (Response minResp = httpClient.newCall(minReq).execute()) {
+                                if (minResp.isSuccessful()) {
+                                    return new InsertAttemptResult(true, false, null, sId, rId);
+                                }
+                                if (minResp.code() == 401) {
+                                    sawAuthFailure = true;
+                                }
+                            }
+                        }
+
+                        // If recipient_id column doesn't exist, jump straight to Pass 2 (without recipient_id)
+                        if (includeRecipientId && (lower.contains("recipient_id") || respStr.contains("PGRST204"))) {
+                            break;
+                        }
+                    } catch (Exception e) {
+                        Log.w(TAG, "DM insert exception: " + e.getMessage());
+                    }
+                }
+            }
+        }
+
+        return new InsertAttemptResult(false, sawAuthFailure, null, null, null);
+    }
+
+    private static String extractInsertedId(String respStr) {
+        if (TextUtils.isEmpty(respStr)) return null;
+        try {
+            String trimmed = respStr.trim();
+            if (trimmed.startsWith("[")) {
+                JSONArray arr = new JSONArray(trimmed);
+                if (arr.length() > 0) {
+                    return arr.getJSONObject(0).optString("id", null);
+                }
+            } else if (trimmed.startsWith("{")) {
+                return new JSONObject(trimmed).optString("id", null);
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    /**
+     * Returns [authUserId, profileId] (deduped, preserving auth.users.id first when known).
+     */
+    private static List<String> resolveUserIdCandidates(OkHttpClient client, String token, String rawId) {
+        Set<String> ids = new LinkedHashSet<>();
+        if (TextUtils.isEmpty(rawId)) return new ArrayList<>();
+        try {
+            String url = SupabaseClient.SUPABASE_URL + "/rest/v1/profiles"
+                    + "?select=id,user_id"
+                    + "&or=(user_id.eq." + Uri.encode(rawId) + ",id.eq." + Uri.encode(rawId) + ")"
+                    + "&limit=1";
+            Request req = new Request.Builder()
+                    .url(url)
+                    .addHeader("apikey", SupabaseClient.ANON_KEY)
+                    .addHeader("Authorization", "Bearer " + token)
+                    .get()
+                    .build();
+            try (Response resp = client.newCall(req).execute()) {
+                String body = resp.body() != null ? resp.body().string() : "";
+                if (resp.isSuccessful() && body.trim().startsWith("[")) {
+                    JSONArray arr = new JSONArray(body);
+                    if (arr.length() > 0) {
+                        JSONObject prof = arr.getJSONObject(0);
+                        String uId = prof.optString("user_id", "");
+                        String pId = prof.optString("id", "");
+                        if (!TextUtils.isEmpty(uId)) ids.add(uId);
+                        ids.add(rawId);
+                        if (!TextUtils.isEmpty(pId)) ids.add(pId);
+                        return new ArrayList<>(ids);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Profile ID resolution warning: " + e.getMessage());
+        }
+        ids.add(rawId);
+        return new ArrayList<>(ids);
+    }
+
+    private static String fetchOwnDisplayName(OkHttpClient client, String token, String userId) {
+        try {
+            String url = SupabaseClient.SUPABASE_URL + "/rest/v1/profiles"
+                    + "?select=display_name,username"
+                    + "&or=(user_id.eq." + Uri.encode(userId) + ",id.eq." + Uri.encode(userId) + ")"
+                    + "&limit=1";
+            Request req = new Request.Builder()
+                    .url(url)
+                    .addHeader("apikey", SupabaseClient.ANON_KEY)
+                    .addHeader("Authorization", "Bearer " + token)
+                    .get()
+                    .build();
+            try (Response resp = client.newCall(req).execute()) {
+                String body = resp.body() != null ? resp.body().string() : "";
+                if (resp.isSuccessful() && body.trim().startsWith("[")) {
+                    JSONArray arr = new JSONArray(body);
+                    if (arr.length() > 0) {
+                        JSONObject p = arr.getJSONObject(0);
+                        String dn = p.optString("display_name", "").trim();
+                        if (!TextUtils.isEmpty(dn)) return dn;
+                        String un = p.optString("username", "").trim();
+                        if (!TextUtils.isEmpty(un)) return "@" + un;
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private static void markThreadRead(
+            OkHttpClient client,
+            String token,
+            String partnerId,
+            List<String> partnerCandidates,
+            List<String> myCandidates
+    ) {
+        // 1. Primary: SECURITY DEFINER RPC handles both auth.uid() & profiles.id seamlessly
+        try {
+            JSONObject rpcBody = new JSONObject();
+            rpcBody.put("p_partner_id", partnerId);
+            Request rpcReq = new Request.Builder()
+                    .url(SupabaseClient.SUPABASE_URL + "/rest/v1/rpc/mark_dm_thread_read")
+                    .addHeader("apikey", SupabaseClient.ANON_KEY)
+                    .addHeader("Authorization", "Bearer " + token)
+                    .addHeader("Content-Type", "application/json")
+                    .post(RequestBody.create(rpcBody.toString(), JSON_MEDIA_TYPE))
+                    .build();
+            try (Response rpcResp = client.newCall(rpcReq).execute()) {
+                if (rpcResp.isSuccessful()) return;
+            }
+        } catch (Exception ignored) {}
+
+        // 2. Fallback: direct PATCH across candidate IDs
+        try {
+            JSONObject readPatch = new JSONObject();
+            readPatch.put("is_read", true);
+            for (String pId : partnerCandidates) {
+                for (String mId : myCandidates) {
+                    String patchUrl = SupabaseClient.SUPABASE_URL + "/rest/v1/direct_messages"
+                            + "?sender_id=eq." + Uri.encode(pId)
+                            + "&receiver_id=eq." + Uri.encode(mId)
+                            + "&is_read=eq.false";
+                    Request patchReq = new Request.Builder()
+                            .url(patchUrl)
+                            .addHeader("apikey", SupabaseClient.ANON_KEY)
+                            .addHeader("Authorization", "Bearer " + token)
+                            .addHeader("Content-Type", "application/json")
+                            .patch(RequestBody.create(readPatch.toString(), JSON_MEDIA_TYPE))
+                            .build();
+                    try (Response r = client.newCall(patchReq).execute()) {
+                        // ignore
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    /**
+     * Checks JWT exp claim locally and refreshes if expired or within 60 seconds of expiry.
+     */
+    private static String refreshTokenIfExpired(Context context, OkHttpClient client, String token) {
+        if (TextUtils.isEmpty(token)) {
+            return refreshTokenSync(context, client);
+        }
+        try {
+            String[] parts = token.split("\\.");
+            if (parts.length == 3) {
+                byte[] decoded = android.util.Base64.decode(
+                        parts[1],
+                        android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP | android.util.Base64.NO_PADDING
+                );
+                JSONObject claims = new JSONObject(new String(decoded, "UTF-8"));
+                long expSec = claims.optLong("exp", 0L);
+                long nowSec = System.currentTimeMillis() / 1000L;
+                if (expSec > 0 && expSec <= nowSec + 60L) {
+                    String refreshed = refreshTokenSync(context, client);
+                    if (!TextUtils.isEmpty(refreshed)) return refreshed;
+                }
+            }
+        } catch (Exception ignored) {}
+        return token;
     }
 
     private static String refreshTokenSync(Context context, OkHttpClient client) {
@@ -357,6 +592,13 @@ public class DirectReplyReceiver extends BroadcastReceiver {
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT);
 
         if (!TextUtils.isEmpty(repliedText)) {
+            try {
+                Person me = new Person.Builder().setName("You").setKey("me").build();
+                NotificationCompat.MessagingStyle style = new NotificationCompat.MessagingStyle(me)
+                        .setConversationTitle(title)
+                        .addMessage(repliedText, System.currentTimeMillis(), me);
+                builder.setStyle(style);
+            } catch (Throwable ignored) {}
             builder.setRemoteInputHistory(new CharSequence[]{repliedText});
         }
 

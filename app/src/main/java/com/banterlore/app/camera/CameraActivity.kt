@@ -357,7 +357,9 @@ fun CameraStudioScreen(
     var currentMode by remember { mutableStateOf(initialMode) } // "video" | "photo"
     var isRecording by remember { mutableStateOf(false) }
     var isPaused by remember { mutableStateOf(false) }
-    var elapsedSec by remember { mutableLongStateOf(0L) }
+    // Keep elapsedSec in a State object read ONLY inside small child composables so ticking
+    // every second never triggers a full-screen recomposition of the camera preview!
+    val elapsedSecState = remember { mutableLongStateOf(0L) }
     var isFrontCamera by remember { mutableStateOf(true) }
     var isTorchOn by remember { mutableStateOf(false) }
     var engineRef by remember { mutableStateOf<CameraEngine?>(null) }
@@ -408,8 +410,9 @@ fun CameraStudioScreen(
         if (isRecording && !isPaused) {
             while (isRecording && !isPaused) {
                 delay(1000L)
-                elapsedSec += 1L
-                if (elapsedSec >= MAX_VIDEO_DURATION_SECONDS) {
+                val nextSec = elapsedSecState.longValue + 1L
+                elapsedSecState.longValue = nextSec
+                if (nextSec >= MAX_VIDEO_DURATION_SECONDS) {
                     Toast.makeText(context, "Maximum 3:00 video length reached", Toast.LENGTH_SHORT).show()
                     isFinalizingVideo = true
                     discardNextFinalizedVideo = false
@@ -465,7 +468,7 @@ fun CameraStudioScreen(
                 engineRef?.stopRecording()
                 isRecording = false
                 isPaused = false
-                elapsedSec = 0L
+                elapsedSecState.longValue = 0L
                 Toast.makeText(context, "Recording discarded", Toast.LENGTH_SHORT).show()
             }
             activeUploadTab != "camera" -> {
@@ -616,16 +619,7 @@ fun CameraStudioScreen(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     if (isRecording) {
-                        LinearProgressIndicator(
-                            progress = { (elapsedSec.toFloat() / MAX_VIDEO_DURATION_SECONDS.toFloat()).coerceIn(0f, 1f) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 8.dp)
-                                .height(5.dp)
-                                .clip(CircleShape),
-                            color = StudioRed,
-                            trackColor = Color.White.copy(alpha = 0.28f)
-                        )
+                        RecordingProgressBar(elapsedSecProvider = { elapsedSecState.longValue })
                     }
 
                     Row(
@@ -677,17 +671,12 @@ fun CameraStudioScreen(
                                     )
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = when {
-                                    isRecording && isPaused -> "PAUSED  ${formatMinutesAndSeconds(elapsedSec)} / 03:00"
-                                    isRecording -> "${formatMinutesAndSeconds(elapsedSec)} / 03:00"
-                                    currentMode == "video" -> "00:00 / 03:00 MAX"
-                                    capturedPhotos.isNotEmpty() -> "${capturedPhotos.size} PHOTO${if (capturedPhotos.size > 1) "S" else ""} CAPTURED"
-                                    else -> "PHOTO"
-                                },
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
+                            RecordingStatusLabel(
+                                isRecording = isRecording,
+                                isPaused = isPaused,
+                                currentMode = currentMode,
+                                capturedPhotoCount = capturedPhotos.size,
+                                elapsedSecProvider = { elapsedSecState.longValue }
                             )
                         }
 
@@ -996,7 +985,7 @@ fun CameraStudioScreen(
                                             isRecording = false
                                             isPaused = false
                                         } else {
-                                            elapsedSec = 0L
+                                            elapsedSecState.longValue = 0L
                                             discardNextFinalizedVideo = false
                                             val outVid = File(capturesDir, "bl_video_${System.currentTimeMillis()}.mp4")
                                             isRecording = true
@@ -1399,6 +1388,44 @@ private fun FacebookWordsComposer(
             }
         }
     }
+}
+
+@Composable
+private fun RecordingProgressBar(elapsedSecProvider: () -> Long) {
+    val sec = elapsedSecProvider()
+    LinearProgressIndicator(
+        progress = { (sec.toFloat() / MAX_VIDEO_DURATION_SECONDS.toFloat()).coerceIn(0f, 1f) },
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp)
+            .height(5.dp)
+            .clip(CircleShape),
+        color = StudioRed,
+        trackColor = Color.White.copy(alpha = 0.28f)
+    )
+}
+
+@Composable
+private fun RecordingStatusLabel(
+    isRecording: Boolean,
+    isPaused: Boolean,
+    currentMode: String,
+    capturedPhotoCount: Int,
+    elapsedSecProvider: () -> Long
+) {
+    val label = when {
+        isRecording && isPaused -> "PAUSED  ${formatMinutesAndSeconds(elapsedSecProvider())} / 03:00"
+        isRecording -> "${formatMinutesAndSeconds(elapsedSecProvider())} / 03:00"
+        currentMode == "video" -> "00:00 / 03:00 MAX"
+        capturedPhotoCount > 0 -> "$capturedPhotoCount PHOTO${if (capturedPhotoCount > 1) "S" else ""} CAPTURED"
+        else -> "PHOTO"
+    }
+    Text(
+        text = label,
+        color = Color.White,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Bold
+    )
 }
 
 private fun formatMinutesAndSeconds(seconds: Long): String {

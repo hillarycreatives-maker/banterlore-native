@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import java.io.File
@@ -12,7 +13,7 @@ import java.io.FileOutputStream
 
 object MediaPreparationHelper {
 
-    fun prepareImageForUpload(context: Context, uri: Uri, targetWidth: Int = 1920): File? {
+    fun prepareImageForUpload(context: Context, uri: Uri, targetWidth: Int = 1440): File? {
         return try {
             val orientation = try {
                 context.contentResolver.openInputStream(uri)?.use { exifStream ->
@@ -42,7 +43,7 @@ object MediaPreparationHelper {
         }
     }
 
-    fun prepareImageFileForUpload(context: Context, sourceFile: File, targetWidth: Int = 1920): File? {
+    fun prepareImageFileForUpload(context: Context, sourceFile: File, targetWidth: Int = 1440): File? {
         if (!sourceFile.exists() || sourceFile.length() == 0L) return null
         return try {
             val orientation = try {
@@ -129,7 +130,7 @@ object MediaPreparationHelper {
                 @Suppress("DEPRECATION")
                 Bitmap.CompressFormat.WEBP
             }
-            processed.compress(format, 92, outputStream)
+            processed.compress(format, 86, outputStream)
             outputStream.flush()
         }
 
@@ -138,5 +139,55 @@ object MediaPreparationHelper {
         }
         bitmap.recycle()
         return outputFile
+    }
+
+    /**
+     * Extracts a crisp, fast-loading WebP poster thumbnail from frame 0 of any camera-recorded
+     * or phone-gallery-picked video so feed cards display instantly without a dark loading box.
+     */
+    fun extractVideoPosterWebp(context: Context, videoFile: File, maxDim: Int = 720): File? {
+        if (!videoFile.exists() || videoFile.length() <= 0L) return null
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(videoFile.absolutePath)
+            val rawFrame = retriever.getFrameAtTime(100_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.getFrameAtTime(0L)
+                ?: return null
+
+            val w = rawFrame.width.coerceAtLeast(1)
+            val h = rawFrame.height.coerceAtLeast(1)
+            val scaled = if (w > maxDim || h > maxDim) {
+                val scale = minOf(maxDim.toFloat() / w, maxDim.toFloat() / h)
+                Bitmap.createScaledBitmap(
+                    rawFrame,
+                    (w * scale).toInt().coerceAtLeast(1),
+                    (h * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else {
+                rawFrame
+            }
+
+            val outFile = File(context.cacheDir, "vthumb_${System.currentTimeMillis()}.webp")
+            FileOutputStream(outFile).use { fos ->
+                val fmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Bitmap.CompressFormat.WEBP_LOSSY
+                } else {
+                    @Suppress("DEPRECATION")
+                    Bitmap.CompressFormat.WEBP
+                }
+                scaled.compress(fmt, 82, fos)
+                fos.flush()
+            }
+            if (scaled !== rawFrame) {
+                try { scaled.recycle() } catch (_: Exception) {}
+            }
+            try { rawFrame.recycle() } catch (_: Exception) {}
+            if (outFile.exists() && outFile.length() > 0L) outFile else null
+        } catch (_: Throwable) {
+            null
+        } finally {
+            try { retriever.release() } catch (_: Exception) {}
+        }
     }
 }
