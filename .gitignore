@@ -18,3 +18,5 @@ local.properties
 /app/release/
 *.jks
 *.keystore
+/public/assets/aistudio/
+

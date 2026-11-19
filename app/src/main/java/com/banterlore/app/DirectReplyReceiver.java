@@ -48,6 +48,7 @@ public class DirectReplyReceiver extends BroadcastReceiver {
     public static final String EXTRA_NOTIFICATION_ID = "extra_notification_id";
     public static final String EXTRA_TARGET_USER_ID = "extra_target_user_id";
     public static final String EXTRA_ROUTE = "extra_route";
+    public static final String ACTION_DIRECT_REPLY_SENT = "com.banterlore.app.DIRECT_REPLY_SENT";
 
     private static final ExecutorService REPLY_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
@@ -82,7 +83,16 @@ public class DirectReplyReceiver extends BroadcastReceiver {
                 if (TextUtils.isEmpty(currentUid)) {
                     currentUid = SupabaseClient.getCurrentUserId();
                 }
+                OkHttpClient httpClient = new OkHttpClient.Builder()
+                        .connectTimeout(15, TimeUnit.SECONDS)
+                        .readTimeout(20, TimeUnit.SECONDS)
+                        .writeTimeout(20, TimeUnit.SECONDS)
+                        .build();
+
                 String token = SupabaseClient.getCurrentUserToken();
+                if (TextUtils.isEmpty(token)) {
+                    token = refreshTokenSync(appContext, httpClient);
+                }
 
                 // Strict security check: only allow inline reply if the target account is currently logged in
                 boolean isLoggedIntoTargetAccount = !TextUtils.isEmpty(currentUid)
@@ -103,12 +113,6 @@ public class DirectReplyReceiver extends BroadcastReceiver {
                     );
                     return;
                 }
-
-                OkHttpClient httpClient = new OkHttpClient.Builder()
-                        .connectTimeout(15, TimeUnit.SECONDS)
-                        .readTimeout(20, TimeUnit.SECONDS)
-                        .writeTimeout(20, TimeUnit.SECONDS)
-                        .build();
 
                 // 1. Insert the reply into direct_messages (with automatic token refresh on 401/403)
                 String insertedMessageId = null;
@@ -247,8 +251,14 @@ public class DirectReplyReceiver extends BroadcastReceiver {
                     Log.w(TAG, "Push dispatch for direct reply notice: " + e.getMessage());
                 }
 
-                // 4. Mark stored notification as read and update notification shade confirmation
+                // 4. Mark stored notification as read, notify foreground WebView, and confirm in notification shade
                 NotificationHelper.markNotificationAsRead(appContext, "push_" + notificationId);
+                try {
+                    Intent broadcast = new Intent(ACTION_DIRECT_REPLY_SENT);
+                    broadcast.setPackage(appContext.getPackageName());
+                    broadcast.putExtra(EXTRA_PARTNER_ID, partnerId);
+                    appContext.sendBroadcast(broadcast);
+                } catch (Exception ignored) {}
                 updateReplyNotification(
                         appContext,
                         notificationId,

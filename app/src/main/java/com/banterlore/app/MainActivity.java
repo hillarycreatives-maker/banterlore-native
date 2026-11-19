@@ -116,6 +116,7 @@ public class MainActivity extends Activity {
     private volatile boolean isWatchingLiveStream = false;
     private BroadcastReceiver uploadCompletionReceiver;
     private BroadcastReceiver uploadProgressReceiver;
+    private BroadcastReceiver directReplySentReceiver;
     private android.window.OnBackInvokedCallback backInvokedCallback;
     private volatile boolean awaitingExternalOAuth = false;
     private String pendingNativeCameraMode = "video";
@@ -392,6 +393,31 @@ public class MainActivity extends Activity {
                 this,
                 uploadProgressReceiver,
                 new IntentFilter(UploadWorker.ACTION_UPLOAD_PROGRESS),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+        );
+        directReplySentReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (webView == null || intent == null) return;
+                String partnerId = intent.getStringExtra(DirectReplyReceiver.EXTRA_PARTNER_ID);
+                final String safePartner = JSONObject.quote(partnerId != null ? partnerId : "");
+                runOnUiThread(() -> {
+                    if (webView == null) return;
+                    webView.evaluateJavascript(
+                            "(function(){try{var p=" + safePartner + ";" +
+                                    "window.dispatchEvent(new CustomEvent('banterlore:chat_read',{detail:{partnerId:p}}));" +
+                                    "window.dispatchEvent(new CustomEvent('banterlore:message_sent',{detail:{partnerId:p}}));" +
+                                    "window.dispatchEvent(new CustomEvent('banterlore:unread-updated'));" +
+                                    "}catch(e){}})()",
+                            null
+                    );
+                });
+            }
+        };
+        ContextCompat.registerReceiver(
+                this,
+                directReplySentReceiver,
+                new IntentFilter(DirectReplyReceiver.ACTION_DIRECT_REPLY_SENT),
                 ContextCompat.RECEIVER_NOT_EXPORTED
         );
     }
@@ -1778,6 +1804,12 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {}
             uploadProgressReceiver = null;
         }
+        if (directReplySentReceiver != null) {
+            try {
+                unregisterReceiver(directReplySentReceiver);
+            } catch (Exception ignored) {}
+            directReplySentReceiver = null;
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
             try {
                 getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backInvokedCallback);
@@ -2878,6 +2910,7 @@ public class MainActivity extends Activity {
                 return;
             }
             SupabaseClient.persistSession(MainActivity.this, userId, accessToken, displayName, username);
+            NotificationHelper.setCurrentAccountInfo(MainActivity.this, userId, email, username);
         }
 
         @JavascriptInterface
@@ -2887,6 +2920,7 @@ public class MainActivity extends Activity {
                 return;
             }
             SupabaseClient.persistSession(MainActivity.this, userId, accessToken, displayName, username, refreshToken);
+            NotificationHelper.setCurrentAccountInfo(MainActivity.this, userId, email, username);
         }
 
         @JavascriptInterface

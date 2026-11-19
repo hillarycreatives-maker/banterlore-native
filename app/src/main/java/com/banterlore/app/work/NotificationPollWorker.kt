@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit
 /**
  * Lightweight periodic WorkManager worker (zero Foreground Service) that checks for
  * unread direct messages and user notifications even if the app is backgrounded or closed.
+ * Automatically refreshes expired Supabase JWTs so background polling stays alive reliably.
  */
 class NotificationPollWorker(
     appContext: Context,
@@ -30,20 +31,81 @@ class NotificationPollWorker(
 
     override suspend fun doWork(): Result {
         SupabaseClient.init(applicationContext)
-        val userId = SupabaseClient.currentUserId
-        val token = SupabaseClient.currentUserToken
-        if (userId.isNullOrBlank() || token.isNullOrBlank()) {
+        val userId = SupabaseClient.currentUserId?.takeIf { it.isNotBlank() }
+            ?: NotificationHelper.getCurrentAccountId(applicationContext)?.takeIf { it.isNotBlank() }
+            ?: return Result.success()
+
+        var token = SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() }
+        if (token == null) {
+            token = SupabaseClient.refreshAccessToken(applicationContext)
+        }
+        if (token.isNullOrBlank()) {
             return Result.success()
         }
 
+        // Keep NotificationHelper in sync so inline Direct Reply always recognizes the active account
+        if (NotificationHelper.getCurrentAccountId(applicationContext).isNullOrBlank()) {
+            NotificationHelper.setCurrentAccountInfo(
+                applicationContext,
+                userId,
+                "",
+                SupabaseClient.currentUserHandle ?: ""
+            )
+        }
+
         try {
-            syncPersonalSocialAlerts(token)
-            pollUnreadDirectMessages(userId, token)
-            pollUnreadUserNotifications(userId, token)
+            val activeToken = ensureValidToken(token) ?: return Result.success()
+            val myIds = resolveAccountIds(userId, activeToken)
+            syncPersonalSocialAlerts(activeToken)
+            pollUnreadDirectMessages(userId, myIds, activeToken)
+            pollUnreadUserNotifications(userId, myIds, activeToken)
         } catch (e: Exception) {
             Log.w(TAG, "Notification poll notice: ${e.message}")
         }
         return Result.success()
+    }
+
+    private suspend fun ensureValidToken(initialToken: String): String? {
+        val probeUrl = "${SupabaseClient.SUPABASE_URL}/rest/v1/user_notifications?select=id&limit=1"
+        val probeReq = Request.Builder()
+            .url(probeUrl)
+            .addHeader("apikey", SupabaseClient.ANON_KEY)
+            .addHeader("Authorization", "Bearer $initialToken")
+            .build()
+        return try {
+            client.newCall(probeReq).execute().use { resp ->
+                if (resp.code == 401 || resp.code == 403) {
+                    SupabaseClient.refreshAccessToken(applicationContext) ?: initialToken
+                } else {
+                    initialToken
+                }
+            }
+        } catch (_: Exception) {
+            initialToken
+        }
+    }
+
+    private fun resolveAccountIds(userId: String, token: String): List<String> {
+        val ids = linkedSetOf(userId)
+        try {
+            val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/profiles" +
+                "?or=(user_id.eq.$userId,id.eq.$userId)&select=id,user_id&limit=2"
+            val req = Request.Builder()
+                .url(url)
+                .addHeader("apikey", SupabaseClient.ANON_KEY)
+                .addHeader("Authorization", "Bearer $token")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return ids.toList()
+                val arr = JSONArray(resp.body?.string() ?: "[]")
+                for (i in 0 until arr.length()) {
+                    val row = arr.optJSONObject(i) ?: continue
+                    row.optString("id", "").takeIf { it.isNotBlank() }?.let { ids.add(it) }
+                    row.optString("user_id", "").takeIf { it.isNotBlank() }?.let { ids.add(it) }
+                }
+            }
+        } catch (_: Exception) {}
+        return ids.toList()
     }
 
     private fun syncPersonalSocialAlerts(token: String) {
@@ -59,9 +121,14 @@ class NotificationPollWorker(
         } catch (_: Exception) {}
     }
 
-    private fun pollUnreadDirectMessages(userId: String, token: String) {
+    private fun pollUnreadDirectMessages(userId: String, myIds: List<String>, token: String) {
+        val idFilter = if (myIds.size > 1) {
+            "receiver_id=in.(${myIds.joinToString(",")})"
+        } else {
+            "receiver_id=eq.$userId"
+        }
         val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/direct_messages" +
-            "?receiver_id=eq.$userId&is_read=eq.false&order=created_at.desc&limit=5&select=id,sender_id,message,media_type"
+            "?$idFilter&is_read=eq.false&order=created_at.desc&limit=8&select=id,sender_id,message,media_type"
         val req = Request.Builder()
             .url(url)
             .addHeader("apikey", SupabaseClient.ANON_KEY)
@@ -75,10 +142,12 @@ class NotificationPollWorker(
                 val msg = arr.optJSONObject(i) ?: continue
                 val msgId = msg.optString("id", "")
                 val senderId = msg.optString("sender_id", "")
-                if (msgId.isBlank() || senderId.isBlank() || senderId == userId) continue
+                if (msgId.isBlank() || senderId.isBlank() || myIds.contains(senderId)) continue
 
-                val dedupKey = "dm_$msgId"
-                if (NotificationHelper.wasAlreadyNotified(applicationContext, dedupKey)) continue
+                val dedupKey = "dm_${userId}_$msgId"
+                if (NotificationHelper.wasAlreadyNotified(applicationContext, dedupKey) ||
+                    NotificationHelper.wasAlreadyNotified(applicationContext, "dm_$msgId")
+                ) continue
 
                 val activePartner = NotificationHelper.getActiveChatPartner(applicationContext)
                 if (!activePartner.isNullOrBlank() && activePartner == senderId) {
@@ -103,7 +172,7 @@ class NotificationPollWorker(
                 }
 
                 NotificationHelper.markAsNotified(applicationContext, dedupKey)
-                val notifId = Math.abs(dedupKey.hashCode())
+                val notifId = Math.abs(("dm_partner_$senderId").hashCode())
                 NotificationHelper.showNotification(
                     applicationContext,
                     senderName,
@@ -111,15 +180,24 @@ class NotificationPollWorker(
                     notifId,
                     "/messages/$senderId",
                     "message",
-                    avatarUrl
+                    avatarUrl,
+                    userId,
+                    null,
+                    null,
+                    null
                 )
             }
         }
     }
 
-    private fun pollUnreadUserNotifications(userId: String, token: String) {
+    private fun pollUnreadUserNotifications(userId: String, myIds: List<String>, token: String) {
+        val idFilter = if (myIds.size > 1) {
+            "user_id=in.(${myIds.joinToString(",")})"
+        } else {
+            "user_id=eq.$userId"
+        }
         val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/user_notifications" +
-            "?user_id=eq.$userId&is_read=eq.false&order=created_at.desc&limit=5" +
+            "?$idFilter&is_read=eq.false&order=created_at.desc&limit=8" +
             "&select=id,personalized_message,notifications(id,title,message,action_url)"
         val req = Request.Builder()
             .url(url)
@@ -134,8 +212,10 @@ class NotificationPollWorker(
                 val row = arr.optJSONObject(i) ?: continue
                 val rowId = row.optString("id", "")
                 if (rowId.isBlank()) continue
-                val dedupKey = "notif_$rowId"
-                if (NotificationHelper.wasAlreadyNotified(applicationContext, dedupKey)) continue
+                val dedupKey = "notif_${userId}_$rowId"
+                if (NotificationHelper.wasAlreadyNotified(applicationContext, dedupKey) ||
+                    NotificationHelper.wasAlreadyNotified(applicationContext, "notif_$rowId")
+                ) continue
 
                 val notifObj = row.optJSONObject("notifications")
                 val title = notifObj?.optString("title", "BanterLore")?.ifBlank { "BanterLore" } ?: "BanterLore"
@@ -154,6 +234,10 @@ class NotificationPollWorker(
                     notifId,
                     actionUrl,
                     if (actionUrl.startsWith("/messages")) "message" else "social",
+                    null,
+                    userId,
+                    null,
+                    null,
                     null
                 )
             }

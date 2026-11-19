@@ -655,7 +655,7 @@ public class NotificationHelper {
                         : NotificationCompat.PRIORITY_DEFAULT)
                 .setDefaults(NotificationCompat.DEFAULT_ALL);
 
-        // Attach inline Direct Reply (RemoteInput) ONLY for direct messages AND ONLY when the recipient account is currently logged in
+        // Attach inline Direct Reply (RemoteInput) + MessagingStyle for direct messages when recipient account is logged in
         boolean isDirectMessageRoute = CHANNEL_MESSAGES.equals(channelId)
                 && route != null
                 && route.startsWith("/messages/")
@@ -671,14 +671,32 @@ public class NotificationHelper {
             if (sIdx >= 0) partnerId = partnerId.substring(0, sIdx);
             partnerId = partnerId.trim();
 
+            try {
+                androidx.core.app.Person.Builder senderBuilder = new androidx.core.app.Person.Builder()
+                        .setName(title)
+                        .setKey(!TextUtils.isEmpty(partnerId) ? partnerId : title);
+                if (optionalBitmap != null) {
+                    senderBuilder.setIcon(androidx.core.graphics.drawable.IconCompat.createWithBitmap(optionalBitmap));
+                }
+                androidx.core.app.Person mePerson = new androidx.core.app.Person.Builder()
+                        .setName("You")
+                        .setKey("me")
+                        .build();
+                NotificationCompat.MessagingStyle messagingStyle = new NotificationCompat.MessagingStyle(mePerson)
+                        .addMessage(message, System.currentTimeMillis(), senderBuilder.build());
+                builder.setStyle(messagingStyle);
+            } catch (Throwable ignored) {}
+
             com.banterlore.app.upload.SupabaseClient.init(context);
             String currentUid = getCurrentAccountId(context);
             if (TextUtils.isEmpty(currentUid)) {
                 currentUid = com.banterlore.app.upload.SupabaseClient.getCurrentUserId();
             }
             String currentToken = com.banterlore.app.upload.SupabaseClient.getCurrentUserToken();
+            String currentRefreshToken = com.banterlore.app.upload.SupabaseClient.getCurrentRefreshToken();
+            boolean hasAuth = !TextUtils.isEmpty(currentToken) || !TextUtils.isEmpty(currentRefreshToken);
             boolean isTargetAccountLoggedIn = !TextUtils.isEmpty(currentUid)
-                    && !TextUtils.isEmpty(currentToken)
+                    && hasAuth
                     && (TextUtils.isEmpty(targetUserId) || targetUserId.equals(currentUid));
 
             if (isTargetAccountLoggedIn && !TextUtils.isEmpty(partnerId) && !partnerId.equals(currentUid)) {
@@ -711,6 +729,7 @@ public class NotificationHelper {
                         replyPendingIntent
                 )
                         .addRemoteInput(remoteInput)
+                        .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
                         .setAllowGeneratedReplies(true)
                         .setShowsUserInterface(false)
                         .build();
@@ -727,8 +746,10 @@ public class NotificationHelper {
             NotificationManagerCompat.from(context).notify(notificationId, builder.build());
         }
 
-        // Automatically store in Notification Center history so users can revisit anytime
-        saveNotificationRecord(context, "push_" + notificationId, title, message, route, rawType, channelId, rawImageUrl);
+        // Store non-DM alerts in Notification Center history so users can revisit anytime
+        if (!CHANNEL_MESSAGES.equals(channelId)) {
+            saveNotificationRecord(context, "push_" + notificationId, title, message, route, rawType, channelId, rawImageUrl);
+        }
     }
 
     private static String determineChannel(String type, String title, String route) {

@@ -1070,10 +1070,14 @@ async function sendFcmBackgroundPushes(params: {
   }
 
   const targetIds = params.recipientAuthIds.slice(0, 500);
-  const [{ data: tokenRows }, { data: profileRows }] = await Promise.all([
+  const [{ data: primaryTokenRows }, { data: legacyTokenRows }, { data: profileRows }] = await Promise.all([
     supabaseAdmin
       .from("user_fcm_tokens")
       .select("id, user_id, fcm_token, account_email, account_handle, account_name")
+      .in("user_id", targetIds),
+    supabaseAdmin
+      .from("fcm_tokens")
+      .select("id, user_id, token")
       .in("user_id", targetIds),
     supabaseAdmin
       .from("profiles")
@@ -1081,7 +1085,30 @@ async function sendFcmBackgroundPushes(params: {
       .in("user_id", targetIds),
   ]);
 
-  if (!tokenRows || tokenRows.length === 0) {
+  const seenTok = new Set<string>();
+  const tokenRows: Array<any> = [];
+  for (const row of primaryTokenRows || []) {
+    const tk = String(row?.fcm_token || "").trim();
+    if (!tk || seenTok.has(`${row.user_id}:${tk}`)) continue;
+    seenTok.add(`${row.user_id}:${tk}`);
+    tokenRows.push({ ...row, _source: "primary" });
+  }
+  for (const row of legacyTokenRows || []) {
+    const tk = String(row?.token || "").trim();
+    if (!tk || seenTok.has(`${row.user_id}:${tk}`)) continue;
+    seenTok.add(`${row.user_id}:${tk}`);
+    tokenRows.push({
+      id: row.id,
+      user_id: row.user_id,
+      fcm_token: tk,
+      account_email: "",
+      account_handle: "",
+      account_name: "",
+      _source: "legacy",
+    });
+  }
+
+  if (tokenRows.length === 0) {
     return;
   }
 
@@ -1108,7 +1135,8 @@ async function sendFcmBackgroundPushes(params: {
   }
 
   const endpoint = `https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`;
-  const staleTokenIds: string[] = [];
+  const stalePrimaryIds: string[] = [];
+  const staleLegacyIds: string[] = [];
 
   await Promise.all(
     tokenRows.map(async (row: any) => {
@@ -1152,7 +1180,11 @@ async function sendFcmBackgroundPushes(params: {
         if (!resp.ok) {
           const errText = await resp.text();
           if (errText.includes("UNREGISTERED") || errText.includes("INVALID_ARGUMENT")) {
-            staleTokenIds.push(String(row.id));
+            if (row._source === "legacy") {
+              staleLegacyIds.push(String(row.id));
+            } else {
+              stalePrimaryIds.push(String(row.id));
+            }
           } else {
             console.warn("[send-notification] FCM push warning:", resp.status, errText);
           }
@@ -1163,8 +1195,11 @@ async function sendFcmBackgroundPushes(params: {
     })
   );
 
-  if (staleTokenIds.length > 0) {
-    await supabaseAdmin.from("user_fcm_tokens").delete().in("id", staleTokenIds);
+  if (stalePrimaryIds.length > 0) {
+    await supabaseAdmin.from("user_fcm_tokens").delete().in("id", stalePrimaryIds);
+  }
+  if (staleLegacyIds.length > 0) {
+    await supabaseAdmin.from("fcm_tokens").delete().in("id", staleLegacyIds);
   }
 }
 
@@ -1666,6 +1701,40 @@ serve(async (req: Request) => {
         ? `${effectiveEventType}:${caller.callerAuthId}:${eventId}:${recipientAuthIds.join(",")}`.slice(0, 200)
         : null;
 
+    if (effectiveEventType === "follow" && recipientAuthIds.length === 1) {
+      const recentIso = new Date(Date.now() - 45 * 1000).toISOString();
+      const { data: recentFollow } = await supabaseAdmin
+        .from("notifications")
+        .select("id")
+        .eq("event_type", "follow")
+        .eq("sender_id", caller.callerAuthId)
+        .contains("target_user_ids", [recipientAuthIds[0]])
+        .gte("created_at", recentIso)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (recentFollow?.id) {
+        await sendFcmBackgroundPushes({
+          recipientAuthIds,
+          title: finalTitle,
+          body: finalMessage,
+          route: authz.canonicalActionUrl || "/notifications",
+          eventType: effectiveEventType,
+          notificationId: String(recentFollow.id),
+          dedupKey: `notif_${recentFollow.id}`,
+          imageUrl: payload?.imageUrl ? String(payload.imageUrl) : null,
+        });
+        return jsonResponse({
+          success: true,
+          deduplicated: true,
+          notificationId: recentFollow.id,
+          recipients: 1,
+          sent: 1,
+        });
+      }
+    }
+
     if (rawDedupe) {
       const { data: existingNotif } = await supabaseAdmin
         .from("notifications")
@@ -1674,9 +1743,22 @@ serve(async (req: Request) => {
         .maybeSingle();
 
       if (existingNotif?.id) {
+        if (effectiveEventType === "follow") {
+          try {
+            await supabaseAdmin
+              .from("user_notifications")
+              .update({
+                is_read: false,
+                created_at: new Date().toISOString(),
+                personalized_message: finalMessage,
+              })
+              .eq("notification_id", existingNotif.id)
+              .in("user_id", recipientAuthIds);
+          } catch (_) {}
+        }
         const createdMs = existingNotif.created_at ? new Date(existingNotif.created_at).getTime() : 0;
         const justCreatedByTrigger = createdMs > 0 && Date.now() - createdMs < 90 * 1000;
-        if (payload?.dispatchFcm === true || justCreatedByTrigger) {
+        if (payload?.dispatchFcm === true || justCreatedByTrigger || effectiveEventType === "follow") {
           await sendFcmBackgroundPushes({
             recipientAuthIds,
             title: finalTitle,
