@@ -462,24 +462,31 @@ class UploadWorker(
                 }
             }
             audioUrl = res.publicUrl
+            MainActivity.cacheUploadedMediaFile(applicationContext, audioUrl, audioFile)
             saveCachedUploadState(uploadId, listOf(audioUrl), coverUrl)
         }
 
         if (coverUrl.isNullOrBlank() && coverPath.isNotBlank()) {
             val coverFile = File(coverPath)
             if (coverFile.exists() && coverFile.length() > 0L) {
+                val preparedCover = if (!coverFile.name.endsWith(".webp", ignoreCase = true) && !coverFile.name.endsWith(".gif", ignoreCase = true)) {
+                    MediaPreparationHelper.prepareImageFileForUpload(applicationContext, coverFile, 1440)
+                } else null
+                val fileToUpload = preparedCover ?: coverFile
                 val covRes = SupabaseClient.uploadFileToBucketDetailed(
                     context = applicationContext,
                     bucket = "media-uploads",
                     path = "songs/covers/$userId/$ts.webp",
-                    file = coverFile,
+                    file = fileToUpload,
                     mimeType = "image/webp",
                     authTokenOverride = authToken
                 )
                 if (!covRes.publicUrl.isNullOrBlank()) {
                     coverUrl = covRes.publicUrl
+                    MainActivity.cacheUploadedMediaFile(applicationContext, coverUrl, fileToUpload)
                     saveCachedUploadState(uploadId, listOf(audioUrl), coverUrl)
                 }
+                try { preparedCover?.delete() } catch (_: Exception) {}
             }
         }
 
@@ -591,6 +598,9 @@ class UploadWorker(
                 return Result.failure()
             }
             audioUrl = audRes.publicUrl
+            if (!audioUrl.isNullOrBlank()) {
+                MainActivity.cacheUploadedMediaFile(applicationContext, audioUrl, audioFile)
+            }
         }
         if (videoUrl == null && audioUrl == null) {
             return if (runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else {
@@ -603,18 +613,24 @@ class UploadWorker(
         if (coverUrl.isNullOrBlank() && coverPath.isNotBlank()) {
             val coverFile = File(coverPath)
             if (coverFile.exists() && coverFile.length() > 0L) {
+                val preparedCover = if (!coverFile.name.endsWith(".webp", ignoreCase = true) && !coverFile.name.endsWith(".gif", ignoreCase = true)) {
+                    MediaPreparationHelper.prepareImageFileForUpload(applicationContext, coverFile, 1440)
+                } else null
+                val fileToUpload = preparedCover ?: coverFile
                 val covRes = SupabaseClient.uploadFileToBucketDetailed(
                     context = applicationContext,
                     bucket = "media-uploads",
                     path = "songs/covers/$userId/$ts.webp",
-                    file = coverFile,
+                    file = fileToUpload,
                     mimeType = "image/webp",
                     authTokenOverride = authToken
                 )
                 if (!covRes.publicUrl.isNullOrBlank()) {
                     coverUrl = covRes.publicUrl
+                    MainActivity.cacheUploadedMediaFile(applicationContext, coverUrl, fileToUpload)
                     saveCachedUploadState(uploadId, listOf(videoUrl ?: "", audioUrl ?: ""), coverUrl)
                 }
+                try { preparedCover?.delete() } catch (_: Exception) {}
             }
         }
 

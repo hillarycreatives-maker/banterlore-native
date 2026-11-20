@@ -59,6 +59,7 @@ public class DirectReplyReceiver extends BroadcastReceiver {
     public static final String EXTRA_NOTIFICATION_ID = "extra_notification_id";
     public static final String EXTRA_TARGET_USER_ID = "extra_target_user_id";
     public static final String EXTRA_ROUTE = "extra_route";
+    public static final String EXTRA_REPLY_TEXT = "extra_reply_text";
     public static final String ACTION_DIRECT_REPLY_SENT = "com.banterlore.app.DIRECT_REPLY_SENT";
 
     private static final ExecutorService REPLY_EXECUTOR = Executors.newSingleThreadExecutor();
@@ -192,10 +193,32 @@ public class DirectReplyReceiver extends BroadcastReceiver {
                 final String insertedMessageId = insertRes.messageId;
                 final String canonicalPartnerAuthUid = !receiverCandidates.isEmpty() ? receiverCandidates.get(0) : partnerId;
 
-                // 2. Mark unread messages from partnerId to currentUid as read (RPC + fallback PATCH)
+                // 2. Confirm immediately in the notification shade & foreground WebView so the
+                // RemoteInput spinner stops right away without waiting on secondary push calls.
+                NotificationHelper.markNotificationAsRead(appContext, "push_" + notificationId);
+                updateReplyNotification(
+                        appContext,
+                        notificationId,
+                        partnerName != null ? partnerName : "Message Sent",
+                        "You: " + replyText,
+                        "BanterLore • Reply sent",
+                        route != null ? route : ("/messages/" + partnerId),
+                        currentUid,
+                        replyText,
+                        true
+                );
+                try {
+                    Intent broadcast = new Intent(ACTION_DIRECT_REPLY_SENT);
+                    broadcast.setPackage(appContext.getPackageName());
+                    broadcast.putExtra(EXTRA_PARTNER_ID, partnerId);
+                    broadcast.putExtra(EXTRA_REPLY_TEXT, replyText);
+                    appContext.sendBroadcast(broadcast);
+                } catch (Exception ignored) {}
+
+                // 3. Mark unread messages from partnerId to currentUid as read (RPC + fallback PATCH)
                 markThreadRead(httpClient, token, partnerId, receiverCandidates, senderCandidates);
 
-                // 3. Trigger send-notification Edge Function so the recipient gets FCM push + Alert Center record
+                // 4. Trigger send-notification Edge Function so the recipient gets FCM push + Alert Center record
                 try {
                     String senderName = SupabaseClient.getCurrentUserName();
                     if (TextUtils.isEmpty(senderName)) {
@@ -238,27 +261,6 @@ public class DirectReplyReceiver extends BroadcastReceiver {
                 } catch (Exception e) {
                     Log.w(TAG, "Push dispatch for direct reply notice: " + e.getMessage());
                 }
-
-                // 4. Mark stored notification as read, notify foreground WebView, and confirm in notification shade
-                NotificationHelper.markNotificationAsRead(appContext, "push_" + notificationId);
-                try {
-                    Intent broadcast = new Intent(ACTION_DIRECT_REPLY_SENT);
-                    broadcast.setPackage(appContext.getPackageName());
-                    broadcast.putExtra(EXTRA_PARTNER_ID, partnerId);
-                    appContext.sendBroadcast(broadcast);
-                } catch (Exception ignored) {}
-
-                updateReplyNotification(
-                        appContext,
-                        notificationId,
-                        partnerName != null ? partnerName : "Message Sent",
-                        "You: " + replyText,
-                        "BanterLore • Reply sent",
-                        route != null ? route : ("/messages/" + partnerId),
-                        currentUid,
-                        replyText,
-                        true
-                );
             } catch (Exception e) {
                 Log.e(TAG, "Direct reply error", e);
             } finally {
@@ -515,30 +517,7 @@ public class DirectReplyReceiver extends BroadcastReceiver {
 
     private static String refreshTokenSync(Context context, OkHttpClient client) {
         try {
-            String rt = SupabaseClient.getCurrentRefreshToken();
-            if (TextUtils.isEmpty(rt)) return null;
-            JSONObject payload = new JSONObject();
-            payload.put("refresh_token", rt);
-            Request req = new Request.Builder()
-                    .url(SupabaseClient.SUPABASE_URL + "/auth/v1/token?grant_type=refresh_token")
-                    .addHeader("apikey", SupabaseClient.ANON_KEY)
-                    .addHeader("Content-Type", "application/json")
-                    .post(RequestBody.create(payload.toString(), JSON_MEDIA_TYPE))
-                    .build();
-            try (Response resp = client.newCall(req).execute()) {
-                String body = resp.body() != null ? resp.body().string() : "";
-                if (resp.isSuccessful() && body.trim().startsWith("{")) {
-                    JSONObject json = new JSONObject(body);
-                    String newAccess = json.optString("access_token", "");
-                    String newRefresh = json.optString("refresh_token", rt);
-                    JSONObject userObj = json.optJSONObject("user");
-                    String uid = userObj != null ? userObj.optString("id", SupabaseClient.getCurrentUserId()) : SupabaseClient.getCurrentUserId();
-                    if (!TextUtils.isEmpty(newAccess)) {
-                        SupabaseClient.persistSession(context, uid, newAccess, null, null, newRefresh);
-                        return newAccess;
-                    }
-                }
-            }
+            return SupabaseClient.refreshAccessTokenBlocking(context);
         } catch (Exception e) {
             Log.w(TAG, "Token refresh failed in DirectReplyReceiver: " + e.getMessage());
         }

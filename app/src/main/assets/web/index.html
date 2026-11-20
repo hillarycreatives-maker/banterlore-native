@@ -584,6 +584,7 @@
           };
 
           if (isLoggedIn && client && client.auth) {
+            window.__banterLoreExplicitLogout = true;
             Promise.resolve(client.auth.signOut({ scope: 'local' }))
               .catch(function(){})
               .finally(function() {
@@ -599,6 +600,7 @@
                     window.AndroidBridge.setCurrentAccountInfo('', '', '');
                   }
                 } catch(e) {}
+                window.__banterLoreExplicitLogout = false;
                 finishNav();
               });
           } else {
@@ -781,11 +783,56 @@
           } catch(e) {}
         }
 
+        var socialChannels = [];
+        var socialSyncTimer = null;
+        var socialVisBound = false;
+
         function teardownChannels(client) {
           activeChannelUserId = null;
           try {
             if (notifChannel) { client.removeChannel(notifChannel); notifChannel = null; }
             if (msgChannel) { client.removeChannel(msgChannel); msgChannel = null; }
+            if (socialChannels && socialChannels.length) {
+              socialChannels.forEach(function(ch) { try { client.removeChannel(ch); } catch(e) {} });
+              socialChannels = [];
+            }
+            if (socialSyncTimer) { clearInterval(socialSyncTimer); socialSyncTimer = null; }
+          } catch(e) {}
+        }
+
+        async function resolveProfileSafe(client, uid) {
+          if (!client || !uid) return null;
+          try {
+            var pRes = await client.from('profiles').select('id, user_id, display_name, username, avatar_url, is_verified').or('user_id.eq.' + uid + ',id.eq.' + uid).limit(1).maybeSingle();
+            if (pRes && pRes.data) return pRes.data;
+          } catch(e) {}
+          try {
+            var rRes = await client.rpc('get_public_profile', { _user_id: uid });
+            var row = Array.isArray(rRes && rRes.data) ? rRes.data[0] : (rRes && rRes.data);
+            if (row && (row.user_id || row.id)) return row;
+          } catch(e) {}
+          return null;
+        }
+
+        function fireSocialAndroidPush(userId, dedupKey, title, body, actionUrl, type, avatarUrl) {
+          try {
+            if (!dedupKey || notifiedIds.has(dedupKey)) return;
+            if (window.AndroidBridge && window.AndroidBridge.wasNotificationShown && window.AndroidBridge.wasNotificationShown(dedupKey)) {
+              notifiedIds.add(dedupKey);
+              return;
+            }
+            notifiedIds.add(dedupKey);
+            if (window.AndroidBridge && window.AndroidBridge.markNotificationShown) {
+              window.AndroidBridge.markNotificationShown(dedupKey);
+            }
+            if (window.AndroidBridge && typeof window.AndroidBridge.showPushNotification === 'function') {
+              try {
+                window.AndroidBridge.showPushNotification(title, body, actionUrl || '/notifications', type || 'social', avatarUrl || null, userId || null);
+              } catch (_bridgeErr) {
+                window.AndroidBridge.showPushNotification(title, body, actionUrl || '/notifications', type || 'social', avatarUrl || null);
+              }
+            }
+            window.dispatchEvent(new CustomEvent('banterlore:unread-updated'));
           } catch(e) {}
         }
 
@@ -817,17 +864,20 @@
             client.auth.onAuthStateChange(function(evt, session) {
               var u = session && session.user;
               if (u && u.id) {
+                window.__banterLoreExplicitLogout = false;
                 syncAccountAndFcmToken(client, u, null, session);
                 setupChannels(u);
               } else {
                 teardownChannels(client);
-                try {
-                  if (window.AndroidBridge && typeof window.AndroidBridge.clearUserSession === 'function') {
-                    window.AndroidBridge.clearUserSession();
-                  } else if (window.AndroidBridge && typeof window.AndroidBridge.setCurrentAccountInfo === 'function') {
-                    window.AndroidBridge.setCurrentAccountInfo('', '', '');
-                  }
-                } catch(e) {}
+                if (evt === 'SIGNED_OUT' && window.__banterLoreExplicitLogout === true) {
+                  try {
+                    if (window.AndroidBridge && typeof window.AndroidBridge.clearUserSession === 'function') {
+                      window.AndroidBridge.clearUserSession();
+                    } else if (window.AndroidBridge && typeof window.AndroidBridge.setCurrentAccountInfo === 'function') {
+                      window.AndroidBridge.setCurrentAccountInfo('', '', '');
+                    }
+                  } catch(e) {}
+                }
               }
             });
           }
@@ -836,9 +886,10 @@
             var sess = res && res.data && res.data.session;
             var user = sess && sess.user;
             if (user && user.id) {
+              window.__banterLoreExplicitLogout = false;
               syncAccountAndFcmToken(client, user, null, sess);
               setupChannels(user);
-            } else {
+            } else if (window.__banterLoreExplicitLogout === true) {
               try {
                 if (window.AndroidBridge && typeof window.AndroidBridge.setCurrentAccountInfo === 'function') {
                   window.AndroidBridge.setCurrentAccountInfo('', '', '');
@@ -854,6 +905,152 @@
           if (!client) return;
           teardownChannels(client);
           activeChannelUserId = user.id;
+
+          var myIdSet = new Set([user.id]);
+          var myPostIdSet = new Set();
+
+          async function refreshMyIdsAndPosts() {
+            try {
+              if (typeof window.__banterLoreGetMyIds === 'function') {
+                (window.__banterLoreGetMyIds(user.id) || []).forEach(function(id) { if (id) myIdSet.add(String(id)); });
+              }
+              var myProf = await resolveProfileSafe(client, user.id);
+              if (myProf) {
+                if (myProf.id) myIdSet.add(String(myProf.id));
+                if (myProf.user_id) myIdSet.add(String(myProf.user_id));
+              }
+              var idArr = Array.from(myIdSet);
+              var resArr = await Promise.allSettled([
+                client.from('user_posts').select('id').in('user_id', idArr).order('created_at', { ascending: false }).limit(80),
+                client.from('posted_songs').select('id').in('user_id', idArr).order('created_at', { ascending: false }).limit(50)
+              ]);
+              if (resArr[0].status === 'fulfilled' && resArr[0].value && Array.isArray(resArr[0].value.data)) {
+                resArr[0].value.data.forEach(function(p) { if (p && p.id) myPostIdSet.add(String(p.id)); });
+              }
+              if (resArr[1].status === 'fulfilled' && resArr[1].value && Array.isArray(resArr[1].value.data)) {
+                resArr[1].value.data.forEach(function(s) { if (s && s.id) myPostIdSet.add(String(s.id)); });
+              }
+              return { myProf: myProf, idArr: idArr, postArr: Array.from(myPostIdSet) };
+            } catch(e) {
+              return { myProf: null, idArr: Array.from(myIdSet), postArr: Array.from(myPostIdSet) };
+            }
+          }
+
+          async function syncRecentSocialAndVerificationPushes() {
+            if (activeChannelUserId !== user.id) return;
+            try {
+              var info = await refreshMyIdsAndPosts();
+              var idArr = info.idArr;
+              var postArr = info.postArr;
+
+              // 1. Check BanterLore Verification Badge status
+              var isVerifiedNow = !!(info.myProf && info.myProf.is_verified);
+              if (!isVerifiedNow) {
+                try {
+                  var vbRes = await client.from('verification_badges').select('id, user_id').in('user_id', idArr).limit(1);
+                  if (vbRes && Array.isArray(vbRes.data) && vbRes.data.length > 0) isVerifiedNow = true;
+                } catch(e) {}
+              }
+              var verifFlagKey = 'banterlore_verif_notified_' + user.id;
+              if (isVerifiedNow) {
+                try { localStorage.setItem('banterlore_is_verified', 'true'); } catch(e) {}
+                if (localStorage.getItem(verifFlagKey) !== '1') {
+                  try { localStorage.setItem(verifFlagKey, '1'); } catch(e) {}
+                  fireSocialAndroidPush(
+                    user.id,
+                    'verif_granted_' + user.id,
+                    'Congratulations! You are BanterLore Verified',
+                    'Your account is now officially BanterLore Verified! Tap to see what your verification badge means and how it helps you.',
+                    '/notifications#verification-badge-details',
+                    'social',
+                    null
+                  );
+                }
+              } else {
+                try { localStorage.removeItem(verifFlagKey); } catch(e) {}
+              }
+
+              // 2. Check recent (last 24h) Follows, Likes, Comments, Reposts so alerts & Android pushes never get missed
+              var sinceIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+              var qList = [
+                client.from('follows').select('id, follower_id, following_id, created_at').in('following_id', idArr).gte('created_at', sinceIso).order('created_at', { ascending: false }).limit(15)
+              ];
+              if (postArr.length > 0) {
+                var pIn = postArr.slice(0, 60).join(',');
+                qList.push(client.from('reactions').select('id, user_id, post_id, content_id, content_type, created_at').or('content_id.in.(' + pIn + '),post_id.in.(' + pIn + ')').gte('created_at', sinceIso).order('created_at', { ascending: false }).limit(20));
+                qList.push(client.from('comments').select('id, user_id, post_id, media_id, content, created_at').or('post_id.in.(' + pIn + '),media_id.in.(' + pIn + ')').gte('created_at', sinceIso).order('created_at', { ascending: false }).limit(20));
+                qList.push(client.from('reposts').select('id, user_id, post_id, created_at').in('post_id', postArr.slice(0, 60)).gte('created_at', sinceIso).order('created_at', { ascending: false }).limit(15));
+              }
+              var results = await Promise.allSettled(qList);
+              var followsRows = (results[0] && results[0].status === 'fulfilled' && results[0].value && results[0].value.data) || [];
+              var reactRows = (results[1] && results[1].status === 'fulfilled' && results[1].value && results[1].value.data) || [];
+              var commentRows = (results[2] && results[2].status === 'fulfilled' && results[2].value && results[2].value.data) || [];
+              var repostRows = (results[3] && results[3].status === 'fulfilled' && results[3].value && results[3].value.data) || [];
+
+              var actorCache = {};
+              async function getActor(aid) {
+                if (!aid) return { name: 'Someone', avatar: null };
+                if (actorCache[aid]) return actorCache[aid];
+                var p = await resolveProfileSafe(client, aid);
+                var nm = (p && p.display_name && p.display_name.trim()) || (p && p.username ? '@' + p.username : 'Someone');
+                var av = (p && p.avatar_url) || null;
+                actorCache[aid] = { name: nm, avatar: av };
+                return actorCache[aid];
+              }
+
+              for (var fi = 0; fi < followsRows.length; fi++) {
+                var fr = followsRows[fi];
+                if (!fr || !fr.follower_id || myIdSet.has(String(fr.follower_id))) continue;
+                var fKey = 'soc_follow_' + user.id + '_' + fr.follower_id + '_' + (fr.id || fr.created_at);
+                if (notifiedIds.has(fKey) || (window.AndroidBridge && window.AndroidBridge.wasNotificationShown && window.AndroidBridge.wasNotificationShown(fKey))) continue;
+                var fa = await getActor(fr.follower_id);
+                fireSocialAndroidPush(user.id, fKey, 'New Follower', fa.name + ' started following you', '/user/' + fr.follower_id, 'social', fa.avatar);
+              }
+              for (var ri = 0; ri < reactRows.length; ri++) {
+                var rr = reactRows[ri];
+                if (!rr || !rr.user_id || myIdSet.has(String(rr.user_id))) continue;
+                var rPid = rr.post_id || rr.content_id;
+                if (!rPid) continue;
+                var rKey = 'soc_like_' + user.id + '_' + rPid + '_' + rr.user_id;
+                if (notifiedIds.has(rKey) || (window.AndroidBridge && window.AndroidBridge.wasNotificationShown && window.AndroidBridge.wasNotificationShown(rKey))) continue;
+                var ra = await getActor(rr.user_id);
+                var rType = rr.content_type === 'song' ? 'song' : 'post';
+                fireSocialAndroidPush(user.id, rKey, 'New Like', ra.name + ' liked your ' + rType, '/post/' + rPid + '?type=' + rType + '&actor=' + rr.user_id, 'social', ra.avatar);
+              }
+              for (var ci = 0; ci < commentRows.length; ci++) {
+                var cr = commentRows[ci];
+                if (!cr || !cr.user_id || myIdSet.has(String(cr.user_id))) continue;
+                var cPid = cr.post_id || cr.media_id;
+                if (!cPid) continue;
+                var cKey = 'soc_comment_' + user.id + '_' + (cr.id || (cPid + '_' + cr.created_at));
+                if (notifiedIds.has(cKey) || (window.AndroidBridge && window.AndroidBridge.wasNotificationShown && window.AndroidBridge.wasNotificationShown(cKey))) continue;
+                var ca = await getActor(cr.user_id);
+                var cTxt = String(cr.content || '').trim().slice(0, 80);
+                fireSocialAndroidPush(user.id, cKey, 'New Comment', ca.name + ' commented on your post' + (cTxt ? ': "' + cTxt + '"' : ''), '/post/' + cPid + '?type=post&actor=' + cr.user_id + '&comment=' + (cr.id || ''), 'social', ca.avatar);
+              }
+              for (var rpi = 0; rpi < repostRows.length; rpi++) {
+                var rpr = repostRows[rpi];
+                if (!rpr || !rpr.user_id || myIdSet.has(String(rpr.user_id))) continue;
+                if (!rpr.post_id) continue;
+                var rpKey = 'soc_repost_' + user.id + '_' + rpr.post_id + '_' + rpr.user_id;
+                if (notifiedIds.has(rpKey) || (window.AndroidBridge && window.AndroidBridge.wasNotificationShown && window.AndroidBridge.wasNotificationShown(rpKey))) continue;
+                var rpa = await getActor(rpr.user_id);
+                fireSocialAndroidPush(user.id, rpKey, 'Post Reposted', rpa.name + ' reposted your post', '/post/' + rpr.post_id + '?type=post&actor=' + rpr.user_id, 'social', rpa.avatar);
+              }
+            } catch(e) {}
+          }
+
+          // Run catch-up check immediately & on foreground return
+          syncRecentSocialAndVerificationPushes();
+          socialSyncTimer = setInterval(function() {
+            if (!document.hidden && activeChannelUserId === user.id) syncRecentSocialAndVerificationPushes();
+          }, 25000);
+          if (!socialVisBound) {
+            socialVisBound = true;
+            document.addEventListener('visibilitychange', function() {
+              if (!document.hidden && activeChannelUserId === user.id) syncRecentSocialAndVerificationPushes();
+            });
+          }
 
           if (!window.AndroidBridge || typeof window.AndroidBridge.showPushNotification !== 'function') {
             return;
@@ -902,7 +1099,7 @@
             } catch (e) {}
           })();
 
-          // Channel A: In-App Notifications (Likes, comments, comment likes/replies, shares, follows, verification, friend activity, trending, suggestions, announcements)
+          // Channel A: In-App Notifications
           try {
             notifChannel = client.channel('rt-push-notifications-' + user.id)
               .on('postgres_changes', {
@@ -937,7 +1134,6 @@
                   var type = 'center';
 
                   if (lowerTitle.includes('trending on banterlore') || lowerTitle.includes('trending')) {
-                    // Never notify on a trending post the user has already watched locally
                     var postMatch = (actionUrl || '').match(/\/post\/([0-9a-fA-F-]{16,})/);
                     if (postMatch && postMatch[1] && typeof window.__banterLoreGetWatchedPostIds === 'function') {
                       var watchedSet = window.__banterLoreGetWatchedPostIds();
@@ -1010,10 +1206,10 @@
                   var senderName = 'New Message';
                   var avatarUrl = null;
                   if (senderId) {
-                    var pRes = await client.from('profiles').select('display_name, username, avatar_url').eq('user_id', senderId).maybeSingle();
-                    if (pRes && pRes.data) {
-                      senderName = pRes.data.display_name || pRes.data.username || 'Friend';
-                      avatarUrl = pRes.data.avatar_url || null;
+                    var p = await resolveProfileSafe(client, senderId);
+                    if (p) {
+                      senderName = p.display_name || p.username || 'Friend';
+                      avatarUrl = p.avatar_url || null;
                     }
                   }
 
@@ -1030,6 +1226,57 @@
               .subscribe();
           } catch (e) {
             console.warn('[PushRouter] Error subscribing to messages:', e);
+          }
+
+          // Channel C: Realtime Social Activity (Follows, Likes, Comments, Reposts, Verification Badge)
+          try {
+            var socCh = client.channel('rt-social-activity-' + user.id)
+              .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'follows' }, async function(payload) {
+                var r = payload && payload.new;
+                if (!r || !r.follower_id || !r.following_id) return;
+                if (!myIdSet.has(String(r.following_id)) || myIdSet.has(String(r.follower_id))) return;
+                var p = await resolveProfileSafe(client, r.follower_id);
+                var nm = (p && p.display_name && p.display_name.trim()) || (p && p.username ? '@' + p.username : 'Someone');
+                fireSocialAndroidPush(user.id, 'soc_follow_' + user.id + '_' + r.follower_id + '_' + (r.id || r.created_at), 'New Follower', nm + ' started following you', '/user/' + r.follower_id, 'social', p && p.avatar_url);
+              })
+              .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'reactions' }, async function(payload) {
+                var r = payload && payload.new;
+                if (!r || !r.user_id || myIdSet.has(String(r.user_id))) return;
+                var pid = r.post_id || r.content_id;
+                if (!pid || !myPostIdSet.has(String(pid))) return;
+                var p = await resolveProfileSafe(client, r.user_id);
+                var nm = (p && p.display_name && p.display_name.trim()) || (p && p.username ? '@' + p.username : 'Someone');
+                var rt = r.content_type === 'song' ? 'song' : 'post';
+                fireSocialAndroidPush(user.id, 'soc_like_' + user.id + '_' + pid + '_' + r.user_id, 'New Like', nm + ' liked your ' + rt, '/post/' + pid + '?type=' + rt + '&actor=' + r.user_id, 'social', p && p.avatar_url);
+              })
+              .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'comments' }, async function(payload) {
+                var r = payload && payload.new;
+                if (!r || !r.user_id || myIdSet.has(String(r.user_id))) return;
+                var pid = r.post_id || r.media_id;
+                if (!pid || !myPostIdSet.has(String(pid))) return;
+                var p = await resolveProfileSafe(client, r.user_id);
+                var nm = (p && p.display_name && p.display_name.trim()) || (p && p.username ? '@' + p.username : 'Someone');
+                var txt = String(r.content || '').trim().slice(0, 80);
+                fireSocialAndroidPush(user.id, 'soc_comment_' + user.id + '_' + (r.id || (pid + '_' + r.created_at)), 'New Comment', nm + ' commented on your post' + (txt ? ': "' + txt + '"' : ''), '/post/' + pid + '?type=post&actor=' + r.user_id + '&comment=' + (r.id || ''), 'social', p && p.avatar_url);
+              })
+              .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'reposts' }, async function(payload) {
+                var r = payload && payload.new;
+                if (!r || !r.user_id || !r.post_id || myIdSet.has(String(r.user_id))) return;
+                if (!myPostIdSet.has(String(r.post_id))) return;
+                var p = await resolveProfileSafe(client, r.user_id);
+                var nm = (p && p.display_name && p.display_name.trim()) || (p && p.username ? '@' + p.username : 'Someone');
+                fireSocialAndroidPush(user.id, 'soc_repost_' + user.id + '_' + r.post_id + '_' + r.user_id, 'Post Reposted', nm + ' reposted your post', '/post/' + r.post_id + '?type=post&actor=' + r.user_id, 'social', p && p.avatar_url);
+              })
+              .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'verification_badges' }, function(payload) {
+                var r = payload && payload.new;
+                if (!r || !r.user_id || !myIdSet.has(String(r.user_id))) return;
+                try { localStorage.setItem('banterlore_verif_notified_' + user.id, '1'); localStorage.setItem('banterlore_is_verified', 'true'); } catch(e) {}
+                fireSocialAndroidPush(user.id, 'verif_granted_' + user.id, 'Congratulations! You are BanterLore Verified', 'Your account is now officially BanterLore Verified! Tap to see what your verification badge means and how it helps you.', '/notifications#verification-badge-details', 'social', null);
+              })
+              .subscribe();
+            socialChannels.push(socCh);
+          } catch (e) {
+            console.warn('[PushRouter] Error subscribing to social channels:', e);
           }
         }
 

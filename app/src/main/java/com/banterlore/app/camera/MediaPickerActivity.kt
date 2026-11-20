@@ -157,11 +157,13 @@ class MediaPickerActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.light(AndroidColor.WHITE, AndroidColor.WHITE)
         )
 
+        val videosOnly = intent?.getBooleanExtra("videos_only", false) ?: false
+        val pickerTarget = intent?.getStringExtra("picker_target") ?: "upload"
         val initialTabArg = intent?.getStringExtra("initial_tab") ?: "video"
-        val initialTabIndex = if (initialTabArg.equals("photo", ignoreCase = true) ||
-            initialTabArg.equals("photos", ignoreCase = true)
+        val initialTabIndex = if (!videosOnly && (initialTabArg.equals("photo", ignoreCase = true) ||
+            initialTabArg.equals("photos", ignoreCase = true))
         ) 1 else 0
-        val appendPhotos = intent?.getBooleanExtra("append_photos", false) ?: false
+        val appendPhotos = if (videosOnly) false else (intent?.getBooleanExtra("append_photos", false) ?: false)
 
         setContent {
             MaterialTheme(
@@ -180,6 +182,7 @@ class MediaPickerActivity : ComponentActivity() {
                 MediaPickerScreen(
                     initialTabIndex = initialTabIndex,
                     appendPhotos = appendPhotos,
+                    videosOnly = videosOnly,
                     onClose = {
                         setResult(RESULT_CANCELED)
                         finish()
@@ -189,6 +192,7 @@ class MediaPickerActivity : ComponentActivity() {
                             putExtra("media_type", mediaType)
                             putExtra("source", "picker")
                             putExtra("append_photos", appendPhotos)
+                            putExtra("picker_target", pickerTarget)
                             putStringArrayListExtra("file_paths", ArrayList(paths))
                         }
                         setResult(RESULT_OK, resultIntent)
@@ -206,15 +210,17 @@ internal fun MediaPickerScreen(
     initialTabIndex: Int,
     appendPhotos: Boolean,
     isEmbeddedInStudio: Boolean = false,
+    videosOnly: Boolean = false,
     onClose: () -> Unit,
     onConfirmUris: (mediaType: String, stagedPaths: List<String>) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val pagerState = rememberPagerState(initialPage = initialTabIndex, pageCount = { 2 })
-    var hasFullAccess by remember { mutableStateOf(hasFullMediaPermission(context)) }
-    var hasPartialAccess by remember { mutableStateOf(hasVisualMediaAccess(context)) }
+    val effectiveInitialTab = if (videosOnly) 0 else initialTabIndex
+    val pagerState = rememberPagerState(initialPage = effectiveInitialTab, pageCount = { if (videosOnly) 1 else 2 })
+    var hasFullAccess by remember { mutableStateOf(hasFullMediaPermission(context, videosOnly)) }
+    var hasPartialAccess by remember { mutableStateOf(hasVisualMediaAccess(context, videosOnly)) }
     var permissionRequestedOnce by remember { mutableStateOf(false) }
 
     var videos by remember { mutableStateOf<List<MediaGridItem>>(emptyList()) }
@@ -230,13 +236,13 @@ internal fun MediaPickerScreen(
     var isStaging by remember { mutableStateOf(false) }
     var stagingError by remember { mutableStateOf<String?>(null) }
 
-    val requiredPermissions = remember { buildMediaPermissionArray() }
+    val requiredPermissions = remember(videosOnly) { buildMediaPermissionArray(videosOnly) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { _ ->
-        hasFullAccess = hasFullMediaPermission(context)
-        hasPartialAccess = hasVisualMediaAccess(context)
+        hasFullAccess = hasFullMediaPermission(context, videosOnly)
+        hasPartialAccess = hasVisualMediaAccess(context, videosOnly)
         reloadNonce++
     }
 
@@ -277,20 +283,20 @@ internal fun MediaPickerScreen(
     }
 
     LaunchedEffect(Unit) {
-        hasFullAccess = hasFullMediaPermission(context)
-        hasPartialAccess = hasVisualMediaAccess(context)
+        hasFullAccess = hasFullMediaPermission(context, videosOnly)
+        hasPartialAccess = hasVisualMediaAccess(context, videosOnly)
         if (!hasFullAccess && !hasPartialAccess && !permissionRequestedOnce) {
             permissionRequestedOnce = true
             permissionLauncher.launch(requiredPermissions)
         }
     }
 
-    LaunchedEffect(hasFullAccess, hasPartialAccess, reloadNonce) {
+    LaunchedEffect(hasFullAccess, hasPartialAccess, reloadNonce, videosOnly) {
         if (!hasFullAccess && !hasPartialAccess) return@LaunchedEffect
         isLoadingMedia = true
         val loaded = withContext(Dispatchers.IO) {
             val loadedVideos = queryMediaStore(context, isVideo = true)
-            val loadedPhotos = queryMediaStore(context, isVideo = false)
+            val loadedPhotos = if (videosOnly) emptyList() else queryMediaStore(context, isVideo = false)
             loadedVideos to loadedPhotos
         }
         videos = loaded.first
@@ -306,7 +312,7 @@ internal fun MediaPickerScreen(
         onClose()
     }
 
-    val currentTabIsPhotos = pagerState.currentPage == 1
+    val currentTabIsPhotos = !videosOnly && pagerState.currentPage == 1
     val activeRawList = if (currentTabIsPhotos) photos else videos
 
     val albums = remember(activeRawList, currentTabIsPhotos) {
@@ -433,7 +439,7 @@ internal fun MediaPickerScreen(
         ) {
             PickerTabButton(
                 label = "Videos",
-                selected = pagerState.currentPage == 0,
+                selected = videosOnly || pagerState.currentPage == 0,
                 modifier = Modifier
                     .weight(1f)
                     .testTag("media_picker_tab_videos"),
@@ -441,16 +447,18 @@ internal fun MediaPickerScreen(
                     scope.launch { pagerState.animateScrollToPage(0) }
                 }
             )
-            PickerTabButton(
-                label = "Photos",
-                selected = pagerState.currentPage == 1,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("media_picker_tab_photos"),
-                onClick = {
-                    scope.launch { pagerState.animateScrollToPage(1) }
-                }
-            )
+            if (!videosOnly) {
+                PickerTabButton(
+                    label = "Photos",
+                    selected = pagerState.currentPage == 1,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("media_picker_tab_photos"),
+                    onClick = {
+                        scope.launch { pagerState.animateScrollToPage(1) }
+                    }
+                )
+            }
         }
         HorizontalDivider(color = HairlineBorder, thickness = 1.dp)
 
@@ -464,6 +472,7 @@ internal fun MediaPickerScreen(
             if (!hasFullAccess && !hasPartialAccess) {
                 PermissionDeniedEmptyState(
                     isPhotoTab = currentTabIsPhotos,
+                    videosOnly = videosOnly,
                     onRequestPermission = { permissionLauncher.launch(requiredPermissions) },
                     onUseSystemPicker = {
                         if (currentTabIsPhotos) {
@@ -1038,6 +1047,7 @@ private fun AlbumSheetRow(
 @Composable
 private fun PermissionDeniedEmptyState(
     isPhotoTab: Boolean,
+    videosOnly: Boolean = false,
     onRequestPermission: () -> Unit,
     onUseSystemPicker: () -> Unit
 ) {
@@ -1071,7 +1081,11 @@ private fun PermissionDeniedEmptyState(
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Grant access to browse your Videos and Photos inside BanterLore, or pick directly using the system picker.",
+            text = if (videosOnly) {
+                "Grant access to browse your Videos inside BanterLore, or pick directly using the system picker."
+            } else {
+                "Grant access to browse your Videos and Photos inside BanterLore, or pick directly using the system picker."
+            },
             color = InkSecondary,
             fontSize = 13.sp,
             lineHeight = 18.sp
@@ -1144,12 +1158,19 @@ private fun EmptyMediaTabView(
     }
 }
 
-private fun buildMediaPermissionArray(): Array<String> {
+private fun buildMediaPermissionArray(videosOnly: Boolean = false): Array<String> {
     return when {
+        Build.VERSION.SDK_INT >= 34 && videosOnly -> arrayOf(
+            Manifest.permission.READ_MEDIA_VIDEO,
+            Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+        )
         Build.VERSION.SDK_INT >= 34 -> arrayOf(
             Manifest.permission.READ_MEDIA_IMAGES,
             Manifest.permission.READ_MEDIA_VIDEO,
             Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+        )
+        Build.VERSION.SDK_INT >= 33 && videosOnly -> arrayOf(
+            Manifest.permission.READ_MEDIA_VIDEO
         )
         Build.VERSION.SDK_INT >= 33 -> arrayOf(
             Manifest.permission.READ_MEDIA_IMAGES,
@@ -1159,17 +1180,21 @@ private fun buildMediaPermissionArray(): Array<String> {
     }
 }
 
-private fun hasFullMediaPermission(context: Context): Boolean {
+private fun hasFullMediaPermission(context: Context, videosOnly: Boolean = false): Boolean {
     return if (Build.VERSION.SDK_INT >= 33) {
-        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED &&
+        if (videosOnly) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+        }
     } else {
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
     }
 }
 
-private fun hasVisualMediaAccess(context: Context): Boolean {
-    if (hasFullMediaPermission(context)) return true
+private fun hasVisualMediaAccess(context: Context, videosOnly: Boolean = false): Boolean {
+    if (hasFullMediaPermission(context, videosOnly)) return true
     if (Build.VERSION.SDK_INT >= 34) {
         return ContextCompat.checkSelfPermission(
             context,
@@ -1177,8 +1202,12 @@ private fun hasVisualMediaAccess(context: Context): Boolean {
         ) == PackageManager.PERMISSION_GRANTED
     }
     return if (Build.VERSION.SDK_INT == 33) {
-        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
+        if (videosOnly) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+        }
     } else false
 }
 

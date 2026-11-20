@@ -194,15 +194,21 @@ class CameraActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        val launchModeRaw = intent.getStringExtra("launch_mode")?.lowercase(Locale.US) ?: "video"
+        val videosOnly = intent.getBooleanExtra("videos_only", false)
+        val launchModeRaw = if (videosOnly) "video" else (intent.getStringExtra("launch_mode")?.lowercase(Locale.US) ?: "video")
         val initialUploadTabRaw = intent.getStringExtra("initial_upload_tab")?.lowercase(Locale.US)
+            ?.let { if (videosOnly && it == "words") "camera" else it }
             ?: when (launchModeRaw) {
                 "media", "picker" -> "media"
                 "words", "text" -> "words"
                 else -> "camera"
             }
-        val initialPickerTabRaw = intent.getStringExtra("initial_picker_tab")?.lowercase(Locale.US)
-            ?: if (launchModeRaw == "photo" || launchModeRaw == "photos") "photo" else "video"
+        val initialPickerTabRaw = if (videosOnly) {
+            "video"
+        } else {
+            intent.getStringExtra("initial_picker_tab")?.lowercase(Locale.US)
+                ?: if (launchModeRaw == "photo" || launchModeRaw == "photos") "photo" else "video"
+        }
 
         enableEdgeToEdge(
             statusBarStyle = if (initialUploadTabRaw == "camera") {
@@ -233,8 +239,9 @@ class CameraActivity : ComponentActivity() {
             ) {
                 CameraStudioScreen(
                     initialUploadTab = initialUploadTabRaw,
-                    initialMode = if (launchModeRaw == "photo" || launchModeRaw == "photos") "photo" else "video",
-                    initialPickerTabIndex = if (initialPickerTabRaw == "photo" || initialPickerTabRaw == "photos") 1 else 0,
+                    initialMode = if (!videosOnly && (launchModeRaw == "photo" || launchModeRaw == "photos")) "photo" else "video",
+                    initialPickerTabIndex = if (!videosOnly && (initialPickerTabRaw == "photo" || initialPickerTabRaw == "photos")) 1 else 0,
+                    videosOnly = videosOnly,
                     onRequestCameraPermissions = { ensureCameraAudioPermissions() },
                     onUpdateStatusBarLightIcons = { useLightIcons ->
                         try {
@@ -329,6 +336,7 @@ fun CameraStudioScreen(
     initialUploadTab: String,
     initialMode: String,
     initialPickerTabIndex: Int,
+    videosOnly: Boolean = false,
     onRequestCameraPermissions: () -> Unit,
     onUpdateStatusBarLightIcons: (Boolean) -> Unit,
     onCancel: () -> Unit,
@@ -860,7 +868,7 @@ fun CameraStudioScreen(
                     }
 
                     // VIDEO | PHOTO Mode Selector floating over camera
-                    if (!isRecording) {
+                    if (!isRecording && !videosOnly) {
                         Row(
                             modifier = Modifier
                                 .padding(bottom = 12.dp)
@@ -1067,6 +1075,7 @@ fun CameraStudioScreen(
                         initialTabIndex = initialPickerTabIndex,
                         appendPhotos = false,
                         isEmbeddedInStudio = true,
+                        videosOnly = videosOnly,
                         onClose = {
                             // Returning from MEDIA always switches back to CAMERA
                             activeUploadTab = "camera"
@@ -1122,11 +1131,18 @@ fun CameraStudioScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    listOf(
-                        Triple("media", "MEDIA", Icons.Default.PhotoLibrary),
-                        Triple("camera", "CAMERA", Icons.Default.PhotoCamera),
-                        Triple("words", "WORDS", Icons.Default.TextFields)
-                    ).forEach { (tabKey, tabLabel, tabIcon) ->
+                    (if (videosOnly) {
+                        listOf(
+                            Triple("media", "MEDIA", Icons.Default.PhotoLibrary),
+                            Triple("camera", "CAMERA", Icons.Default.PhotoCamera)
+                        )
+                    } else {
+                        listOf(
+                            Triple("media", "MEDIA", Icons.Default.PhotoLibrary),
+                            Triple("camera", "CAMERA", Icons.Default.PhotoCamera),
+                            Triple("words", "WORDS", Icons.Default.TextFields)
+                        )
+                    }).forEach { (tabKey, tabLabel, tabIcon) ->
                         val isSelected = activeUploadTab == tabKey
                         Row(
                             modifier = Modifier

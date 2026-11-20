@@ -20,6 +20,15 @@ object SupabaseClient {
     const val SUPABASE_URL = "https://yjninmwqalgwkqbqythw.supabase.co"
     const val ANON_KEY = "sb_publishable_fvf23WHW_VpbwurHfsKqiw_SqZk0Qjz"
     private const val PREFS_NAME = "banterlore_native_runtime"
+    private const val KEY_WEB_AUTH_BLOB = "sb_auth_storage_json"
+    private const val KEY_WEB_AUTH_KEY = "sb_auth_storage_key"
+    private const val KEY_EXPLICIT_LOGOUT = "explicit_logout"
+    private const val KEY_LAST_NATIVE_ROTATION_MS = "last_native_token_rotation_ms"
+
+    private val authLock = Any()
+    private val refreshLock = Any()
+    @Volatile
+    private var lastRefreshSuccessAtMs: Long = 0L
 
     data class UploadResult(
         val publicUrl: String?,
@@ -57,23 +66,107 @@ object SupabaseClient {
     @JvmStatic
     var currentUserHandle: String? = null
 
+    private fun extractJwtExp(token: String?): Long? {
+        if (token.isNullOrBlank()) return null
+        return try {
+            val parts = token.split(".")
+            if (parts.size >= 2) {
+                val decoded = String(
+                    android.util.Base64.decode(
+                        parts[1],
+                        android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+                    )
+                )
+                val obj = JSONObject(decoded)
+                val exp = obj.optLong("exp", 0L)
+                if (exp > 0L) exp else null
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun patchBlobWithTokens(
+        existingBlob: String?,
+        userId: String?,
+        accessToken: String?,
+        refreshToken: String?
+    ): String? {
+        if (accessToken.isNullOrBlank() && refreshToken.isNullOrBlank()) return existingBlob
+        return try {
+            val obj = if (!existingBlob.isNullOrBlank() && existingBlob.trim().startsWith("{")) {
+                JSONObject(existingBlob)
+            } else {
+                if (userId.isNullOrBlank() || accessToken.isNullOrBlank() || refreshToken.isNullOrBlank()) {
+                    return existingBlob
+                }
+                JSONObject().apply {
+                    put("token_type", "bearer")
+                    put("user", JSONObject().apply { put("id", userId) })
+                }
+            }
+            if (!accessToken.isNullOrBlank()) {
+                obj.put("access_token", accessToken)
+                val exp = extractJwtExp(accessToken)
+                if (exp != null && exp > 0L) {
+                    obj.put("expires_at", exp)
+                    val remaining = (exp - (System.currentTimeMillis() / 1000L)).coerceAtLeast(60L)
+                    obj.put("expires_in", remaining)
+                }
+            }
+            if (!refreshToken.isNullOrBlank()) {
+                obj.put("refresh_token", refreshToken)
+            }
+            if (!obj.has("token_type")) {
+                obj.put("token_type", "bearer")
+            }
+            if (!userId.isNullOrBlank() && obj.optJSONObject("user") == null) {
+                obj.put("user", JSONObject().apply { put("id", userId) })
+            }
+            obj.toString()
+        } catch (e: Exception) {
+            Log.w(TAG, "patchBlobWithTokens notice: ${e.message}")
+            existingBlob
+        }
+    }
+
     @JvmStatic
     fun init(context: Context) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (currentUserId.isNullOrEmpty()) {
-            currentUserId = prefs.getString("user_id", null)
-        }
-        if (currentUserToken.isNullOrEmpty()) {
-            currentUserToken = prefs.getString("access_token", null)
-        }
-        if (currentRefreshToken.isNullOrEmpty()) {
-            currentRefreshToken = prefs.getString("refresh_token", null)
-        }
-        if (currentUserName.isNullOrEmpty()) {
-            currentUserName = prefs.getString("display_name", null)
-        }
-        if (currentUserHandle.isNullOrEmpty()) {
-            currentUserHandle = prefs.getString("username", null)
+        synchronized(authLock) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (prefs.getBoolean(KEY_EXPLICIT_LOGOUT, false)) {
+                return
+            }
+            if (currentUserId.isNullOrEmpty()) {
+                currentUserId = prefs.getString("user_id", null)
+            }
+            if (currentUserToken.isNullOrEmpty()) {
+                currentUserToken = prefs.getString("access_token", null)
+            }
+            if (currentRefreshToken.isNullOrEmpty()) {
+                currentRefreshToken = prefs.getString("refresh_token", null)
+            }
+            if (currentUserName.isNullOrEmpty()) {
+                currentUserName = prefs.getString("display_name", null)
+            }
+            if (currentUserHandle.isNullOrEmpty()) {
+                currentUserHandle = prefs.getString("username", null)
+            }
+            // Recover from persisted web auth blob if discrete keys were missing
+            if (currentUserId.isNullOrEmpty() || currentUserToken.isNullOrEmpty() || currentRefreshToken.isNullOrEmpty()) {
+                val blob = prefs.getString(KEY_WEB_AUTH_BLOB, null)
+                if (!blob.isNullOrBlank() && blob.trim().startsWith("{")) {
+                    try {
+                        val obj = JSONObject(blob)
+                        val at = obj.optString("access_token", "").takeIf { it.isNotBlank() }
+                        val rt = obj.optString("refresh_token", "").takeIf { it.isNotBlank() }
+                        val uid = obj.optJSONObject("user")?.optString("id", "")?.takeIf { it.isNotBlank() }
+                        if (currentUserId.isNullOrEmpty() && uid != null) currentUserId = uid
+                        if (currentUserToken.isNullOrEmpty() && at != null) currentUserToken = at
+                        if (currentRefreshToken.isNullOrEmpty() && rt != null) currentRefreshToken = rt
+                    } catch (_: Exception) {}
+                }
+            }
         }
     }
 
@@ -85,7 +178,7 @@ object SupabaseClient {
         displayName: String? = null,
         username: String? = null
     ) {
-        persistSession(context, userId, accessToken, displayName, username, null)
+        persistSession(context, userId, accessToken, displayName, username, null, false)
     }
 
     @JvmStatic
@@ -97,84 +190,260 @@ object SupabaseClient {
         username: String? = null,
         refreshToken: String? = null
     ) {
-        val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-        if (!userId.isNullOrEmpty()) {
-            currentUserId = userId
-            editor.putString("user_id", userId)
+        persistSession(context, userId, accessToken, displayName, username, refreshToken, false)
+    }
+
+    @JvmStatic
+    fun persistSession(
+        context: Context,
+        userId: String?,
+        accessToken: String?,
+        displayName: String? = null,
+        username: String? = null,
+        refreshToken: String? = null,
+        fromNativeRefresh: Boolean = false
+    ) {
+        synchronized(authLock) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val editor = prefs.edit()
+            var hasValidAuth = false
+            if (!userId.isNullOrEmpty()) {
+                currentUserId = userId
+                editor.putString("user_id", userId)
+                hasValidAuth = true
+            }
+            if (!accessToken.isNullOrEmpty()) {
+                currentUserToken = accessToken
+                editor.putString("access_token", accessToken)
+                hasValidAuth = true
+            }
+            if (!refreshToken.isNullOrEmpty()) {
+                currentRefreshToken = refreshToken
+                editor.putString("refresh_token", refreshToken)
+                hasValidAuth = true
+            }
+            if (!displayName.isNullOrEmpty()) {
+                currentUserName = displayName
+                editor.putString("display_name", displayName)
+            }
+            if (!username.isNullOrEmpty()) {
+                currentUserHandle = username
+                editor.putString("username", username)
+            }
+            if (hasValidAuth) {
+                editor.putBoolean(KEY_EXPLICIT_LOGOUT, false)
+                val effectiveUid = userId?.takeIf { it.isNotBlank() } ?: currentUserId ?: prefs.getString("user_id", null)
+                val effectiveAt = accessToken?.takeIf { it.isNotBlank() } ?: currentUserToken ?: prefs.getString("access_token", null)
+                val effectiveRt = refreshToken?.takeIf { it.isNotBlank() } ?: currentRefreshToken ?: prefs.getString("refresh_token", null)
+                val existingBlob = prefs.getString(KEY_WEB_AUTH_BLOB, null)
+                val patched = patchBlobWithTokens(existingBlob, effectiveUid, effectiveAt, effectiveRt)
+                if (!patched.isNullOrBlank()) {
+                    editor.putString(KEY_WEB_AUTH_BLOB, patched)
+                }
+            }
+            if (fromNativeRefresh) {
+                editor.putLong(KEY_LAST_NATIVE_ROTATION_MS, System.currentTimeMillis())
+            }
+            editor.commit()
         }
-        if (!accessToken.isNullOrEmpty()) {
-            currentUserToken = accessToken
-            editor.putString("access_token", accessToken)
+    }
+
+    @JvmStatic
+    fun saveWebAuthBlob(context: Context, key: String, value: String) {
+        if (value.isBlank() || !value.trim().startsWith("{")) return
+        synchronized(authLock) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val editor = prefs.edit()
+            editor.putString(KEY_WEB_AUTH_BLOB, value)
+            if (key.isNotBlank()) {
+                editor.putString(KEY_WEB_AUTH_KEY, key)
+            }
+            editor.putBoolean(KEY_EXPLICIT_LOGOUT, false)
+            try {
+                val obj = JSONObject(value)
+                val at = obj.optString("access_token", "").takeIf { it.isNotBlank() }
+                val rt = obj.optString("refresh_token", "").takeIf { it.isNotBlank() }
+                val userObj = obj.optJSONObject("user")
+                val uid = userObj?.optString("id", "")?.takeIf { it.isNotBlank() }
+                if (uid != null) {
+                    currentUserId = uid
+                    editor.putString("user_id", uid)
+                }
+                if (at != null) {
+                    currentUserToken = at
+                    editor.putString("access_token", at)
+                }
+                if (rt != null) {
+                    currentRefreshToken = rt
+                    editor.putString("refresh_token", rt)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "saveWebAuthBlob parse notice: ${e.message}")
+            }
+            editor.commit()
         }
-        if (!refreshToken.isNullOrEmpty()) {
-            currentRefreshToken = refreshToken
-            editor.putString("refresh_token", refreshToken)
+    }
+
+    @JvmStatic
+    fun getWebAuthBlob(context: Context, key: String): String {
+        synchronized(authLock) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (prefs.getBoolean(KEY_EXPLICIT_LOGOUT, false)) {
+                return ""
+            }
+            init(context)
+            val storedBlob = prefs.getString(KEY_WEB_AUTH_BLOB, null)
+            val nativeUid = currentUserId?.takeIf { it.isNotBlank() } ?: prefs.getString("user_id", null)
+            val nativeAt = currentUserToken?.takeIf { it.isNotBlank() } ?: prefs.getString("access_token", null)
+            val nativeRt = currentRefreshToken?.takeIf { it.isNotBlank() } ?: prefs.getString("refresh_token", null)
+
+            if (!storedBlob.isNullOrBlank() && storedBlob.trim().startsWith("{")) {
+                val patched = patchBlobWithTokens(storedBlob, nativeUid, nativeAt, nativeRt)
+                if (!patched.isNullOrBlank()) {
+                    if (patched != storedBlob) {
+                        prefs.edit().putString(KEY_WEB_AUTH_BLOB, patched).commit()
+                    }
+                    return patched
+                }
+                return storedBlob
+            }
+
+            if (!nativeUid.isNullOrBlank() && !nativeAt.isNullOrBlank() && !nativeRt.isNullOrBlank()) {
+                val synthesized = patchBlobWithTokens(null, nativeUid, nativeAt, nativeRt)
+                if (!synthesized.isNullOrBlank()) {
+                    prefs.edit().putString(KEY_WEB_AUTH_BLOB, synthesized).commit()
+                    return synthesized
+                }
+            }
+            return ""
         }
-        if (!displayName.isNullOrEmpty()) {
-            currentUserName = displayName
-            editor.putString("display_name", displayName)
+    }
+
+    @JvmStatic
+    fun removeWebAuthBlob(context: Context, key: String, isExplicit: Boolean) {
+        if (!isExplicit) return
+        synchronized(authLock) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_WEB_AUTH_BLOB)
+                .remove(KEY_WEB_AUTH_KEY)
+                .putBoolean(KEY_EXPLICIT_LOGOUT, true)
+                .commit()
         }
-        if (!username.isNullOrEmpty()) {
-            currentUserHandle = username
-            editor.putString("username", username)
+    }
+
+    @JvmStatic
+    fun getNativeSessionJson(context: Context): String {
+        synchronized(authLock) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (prefs.getBoolean(KEY_EXPLICIT_LOGOUT, false)) return ""
+            init(context)
+            val uid = currentUserId?.takeIf { it.isNotBlank() } ?: prefs.getString("user_id", null)
+            val at = currentUserToken?.takeIf { it.isNotBlank() } ?: prefs.getString("access_token", null)
+            val rt = currentRefreshToken?.takeIf { it.isNotBlank() } ?: prefs.getString("refresh_token", null)
+            if (at.isNullOrBlank() || rt.isNullOrBlank()) return ""
+            return try {
+                JSONObject().apply {
+                    put("userId", uid ?: "")
+                    put("accessToken", at)
+                    put("refreshToken", rt)
+                    put("rotationMs", prefs.getLong(KEY_LAST_NATIVE_ROTATION_MS, 0L))
+                }.toString()
+            } catch (_: Exception) {
+                ""
+            }
         }
-        editor.apply()
+    }
+
+    @JvmStatic
+    fun getLastNativeTokenRotationMs(context: Context): Long {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getLong(KEY_LAST_NATIVE_ROTATION_MS, 0L)
     }
 
     @JvmStatic
     fun clearSession(context: Context) {
-        currentUserId = null
-        currentUserToken = null
-        currentRefreshToken = null
-        currentUserName = null
-        currentUserHandle = null
-        profileIdCache.clear()
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .remove("user_id")
-            .remove("access_token")
-            .remove("refresh_token")
-            .remove("display_name")
-            .remove("username")
-            .remove("phone_number")
-            .commit()
+        synchronized(authLock) {
+            currentUserId = null
+            currentUserToken = null
+            currentRefreshToken = null
+            currentUserName = null
+            currentUserHandle = null
+            lastRefreshSuccessAtMs = 0L
+            profileIdCache.clear()
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove("user_id")
+                .remove("access_token")
+                .remove("refresh_token")
+                .remove("display_name")
+                .remove("username")
+                .remove("phone_number")
+                .remove(KEY_WEB_AUTH_BLOB)
+                .remove(KEY_WEB_AUTH_KEY)
+                .remove(KEY_LAST_NATIVE_ROTATION_MS)
+                .putBoolean(KEY_EXPLICIT_LOGOUT, true)
+                .commit()
+        }
+    }
+
+    @JvmStatic
+    fun refreshAccessTokenBlocking(context: Context?): String? {
+        synchronized(refreshLock) {
+            if (context != null) {
+                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                if (prefs.getBoolean(KEY_EXPLICIT_LOGOUT, false)) {
+                    return null
+                }
+                init(context)
+            }
+            // If another thread just rotated the token within the last 10 seconds, reuse it
+            // instead of colliding on the previous refresh_token!
+            val nowMs = System.currentTimeMillis()
+            val freshExisting = currentUserToken?.takeIf { it.isNotBlank() }
+            if (freshExisting != null && (nowMs - lastRefreshSuccessAtMs) in 0L..10_000L) {
+                return freshExisting
+            }
+
+            val rt = currentRefreshToken?.takeIf { it.isNotBlank() } ?: return null
+            try {
+                val payload = JSONObject().apply { put("refresh_token", rt) }
+                val request = Request.Builder()
+                    .url("$SUPABASE_URL/auth/v1/token?grant_type=refresh_token")
+                    .addHeader("apikey", ANON_KEY)
+                    .addHeader("Content-Type", "application/json")
+                    .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+                httpClient.newCall(request).execute().use { resp ->
+                    val body = resp.body?.string() ?: ""
+                    if (resp.isSuccessful && body.trim().startsWith("{")) {
+                        val json = JSONObject(body)
+                        val newAccess = json.optString("access_token", "").takeIf { it.isNotBlank() }
+                        val newRefresh = json.optString("refresh_token", "").takeIf { it.isNotBlank() }
+                        val uid = json.optJSONObject("user")?.optString("id", "")?.takeIf { it.isNotBlank() } ?: currentUserId
+                        if (newAccess != null) {
+                            lastRefreshSuccessAtMs = System.currentTimeMillis()
+                            if (context != null) {
+                                persistSession(context, uid, newAccess, null, null, newRefresh ?: rt, true)
+                            } else {
+                                currentUserToken = newAccess
+                                if (newRefresh != null) currentRefreshToken = newRefresh
+                            }
+                            return newAccess
+                        }
+                    } else {
+                        Log.w(TAG, "refreshAccessToken non-2xx code=${resp.code}: $body")
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "refreshAccessToken error: ${e.message}")
+            }
+            return null
+        }
     }
 
     suspend fun refreshAccessToken(context: Context?): String? = withContext(Dispatchers.IO) {
-        if (context != null) init(context)
-        val rt = currentRefreshToken?.takeIf { it.isNotBlank() } ?: return@withContext null
-        try {
-            val payload = JSONObject().apply { put("refresh_token", rt) }
-            val request = Request.Builder()
-                .url("$SUPABASE_URL/auth/v1/token?grant_type=refresh_token")
-                .addHeader("apikey", ANON_KEY)
-                .addHeader("Content-Type", "application/json")
-                .post(payload.toString().toRequestBody("application/json".toMediaType()))
-                .build()
-            httpClient.newCall(request).execute().use { resp ->
-                val body = resp.body?.string() ?: ""
-                if (resp.isSuccessful && body.trim().startsWith("{")) {
-                    val json = JSONObject(body)
-                    val newAccess = json.optString("access_token", "").takeIf { it.isNotBlank() }
-                    val newRefresh = json.optString("refresh_token", "").takeIf { it.isNotBlank() }
-                    val uid = json.optJSONObject("user")?.optString("id", "")?.takeIf { it.isNotBlank() } ?: currentUserId
-                    if (newAccess != null) {
-                        if (context != null) {
-                            persistSession(context, uid, newAccess, null, null, newRefresh ?: rt)
-                        } else {
-                            currentUserToken = newAccess
-                            if (newRefresh != null) currentRefreshToken = newRefresh
-                        }
-                        return@withContext newAccess
-                    }
-                } else {
-                    Log.w(TAG, "refreshAccessToken non-2xx code=${resp.code}: $body")
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "refreshAccessToken error: ${e.message}")
-        }
-        return@withContext null
+        refreshAccessTokenBlocking(context)
     }
 
     suspend fun isUsernameAvailable(username: String): Boolean = withContext(Dispatchers.IO) {
