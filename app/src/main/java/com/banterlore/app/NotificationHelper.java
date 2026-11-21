@@ -43,6 +43,7 @@ public class NotificationHelper {
     private static final String CHANNEL_RECOMMENDATIONS_LEGACY = "banterlore_recommendations";
     public static final String CHANNEL_CENTER = "banterlore_center_channel";
     public static final String CHANNEL_INSPIRATION = "banterlore_inspiration_channel";
+    public static final String CHANNEL_LIVE = "banterlore_live_channel_v1";
 
     // Legacy fallback channel ID
     private static final String CHANNEL_LEGACY = "banterlore_main_channel";
@@ -57,6 +58,16 @@ public class NotificationHelper {
 
     private static final ExecutorService IMAGE_LOADER_EXECUTOR = Executors.newFixedThreadPool(2);
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+
+    public interface OnNotificationSavedListener {
+        void onNotificationSaved();
+    }
+
+    private static volatile OnNotificationSavedListener sOnNotificationSavedListener;
+
+    public static void setOnNotificationSavedListener(OnNotificationSavedListener listener) {
+        sOnNotificationSavedListener = listener;
+    }
 
     public static void createNotificationChannels(Context context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -161,6 +172,20 @@ public class NotificationHelper {
             inspirationChannel.setLightColor(BRAND_COLOR_PRIMARY);
             manager.createNotificationChannel(inspirationChannel);
 
+            // 8. Live Streams & Scheduled Live Reminders (High priority heads-up banner)
+            NotificationChannel liveChannel = new NotificationChannel(
+                    CHANNEL_LIVE,
+                    "Live Streams & Reminders",
+                    NotificationManager.IMPORTANCE_HIGH
+            );
+            liveChannel.setDescription("Instant heads-up alerts for upcoming livestream reminders and live broadcasts");
+            liveChannel.enableVibration(true);
+            liveChannel.setVibrationPattern(new long[]{0, 220, 120, 220});
+            liveChannel.enableLights(true);
+            liveChannel.setLightColor(BRAND_COLOR_PRIMARY);
+            liveChannel.setShowBadge(true);
+            manager.createNotificationChannel(liveChannel);
+
             // Also maintain legacy channel for backward compatibility
             NotificationChannel legacyChannel = new NotificationChannel(
                     CHANNEL_LEGACY,
@@ -202,7 +227,9 @@ public class NotificationHelper {
             item.put("type", type != null ? type : "push");
             item.put("channel", channelId != null ? channelId : CHANNEL_CENTER);
             item.put("image_url", imageUrl != null ? imageUrl : "");
-            item.put("created_at", new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).format(new java.util.Date()));
+            java.text.SimpleDateFormat utcFmt = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US);
+            utcFmt.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            item.put("created_at", utcFmt.format(new java.util.Date()));
             item.put("is_read", false);
 
             org.json.JSONArray updated = new org.json.JSONArray();
@@ -215,6 +242,10 @@ public class NotificationHelper {
                 }
             }
             prefs.edit().putString(KEY_STORED_NOTIFS, updated.toString()).apply();
+            final OnNotificationSavedListener listener = sOnNotificationSavedListener;
+            if (listener != null) {
+                MAIN_HANDLER.post(listener::onNotificationSaved);
+            }
         } catch (Exception e) {
             Log.e(TAG, "Failed to save notification record", e);
         }
@@ -631,8 +662,12 @@ public class NotificationHelper {
                 || CHANNEL_FRIENDS.equals(channelId)
                 || CHANNEL_COLLABORATIONS.equals(channelId);
 
+        int smallIconRes = CHANNEL_MESSAGES.equals(channelId)
+                ? R.drawable.ic_stat_banter_message
+                : R.drawable.ic_stat_banterlore;
+
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, channelId)
-                .setSmallIcon(R.drawable.ic_stat_banterlore)
+                .setSmallIcon(smallIconRes)
                 .setLargeIcon(largeIcon)
                 .setColor(BRAND_COLOR_PRIMARY)
                 .setColorized(false)
@@ -724,7 +759,7 @@ public class NotificationHelper {
                 );
 
                 NotificationCompat.Action replyAction = new NotificationCompat.Action.Builder(
-                        R.drawable.ic_stat_banterlore,
+                        R.drawable.ic_stat_banter_message,
                         "Reply",
                         replyPendingIntent
                 )
@@ -761,6 +796,12 @@ public class NotificationHelper {
         if (t.contains("message") || t.contains("chat") || t.contains("dm") || t.contains("group")
                 || routeLower.startsWith("/messages")) {
             return CHANNEL_MESSAGES;
+        }
+
+        // 1b. Live Streams & Upcoming Live Reminders
+        if (t.contains("live") || routeLower.startsWith("/live")
+                || titleLower.contains("going live") || titleLower.contains("livestream")) {
+            return CHANNEL_LIVE;
         }
 
         // 2. BanterLore Friends (Friends or interacted creators posting or liking)
@@ -808,6 +849,7 @@ public class NotificationHelper {
 
     private static String determineSubText(String channelId, String type) {
         if (CHANNEL_MESSAGES.equals(channelId)) return "BanterLore • Messages";
+        if (CHANNEL_LIVE.equals(channelId)) return "BanterLore • Live";
         if (CHANNEL_FRIENDS.equals(channelId)) return "BanterLore • Friends";
         if (CHANNEL_COLLABORATIONS.equals(channelId)) return "BanterLore • Collaborations";
         if (CHANNEL_RECOMMENDATIONS.equals(channelId)) return "BanterLore • Trending";

@@ -1160,7 +1160,7 @@ export function BanterShareSheet(props) {
           style: { WebkitOverflowScrolling: "touch" }
         },
         // 1. Download button (hidden for text-only / profile shares)
-        (canDownload || downloadsLocked || contentType !== "profile") && h(
+        Boolean(canDownload && (onDownload || downloadsLocked)) && h(
           "button",
           {
             type: "button",

@@ -211,24 +211,22 @@ async function verifyEventAuthorization(params: {
       return { ok: true, canonicalActionUrl: actionUrl || `/user/${matchedProf.user_id}`, auditAction: null };
     }
 
-    case "content_warning": {
-      if (!caller.isModerator) return { ok: false, status: 403, error: "Moderator privileges required for content warnings" };
-      if (recipients.length !== 1 || !eventId || !UUID_RE.test(eventId)) return { ok: false, status: 400, error: "Content warning requires a single recipient and valid UUID eventId" };
-      const recipient = recipients[0];
-      const [{ data: r1 }, { data: r2 }] = await Promise.all([
-        supabaseAdmin.from("content_reports").select("id, content_id, content_type").eq("id", eventId).maybeSingle(),
-        supabaseAdmin.from("content_reports").select("id, content_id, content_type").eq("content_id", eventId).limit(1).maybeSingle(),
-      ]);
-      const report = r1 || r2;
-      if (!report) return { ok: false, status: 403, error: "Verified content report not found for warning" };
-      if (report.content_type === "post" && report.content_id) {
-        const { data: post } = await supabaseAdmin.from("user_posts").select("user_id").eq("id", report.content_id).maybeSingle();
-        if (post && !recipient.allIds.includes(String(post.user_id))) return { ok: false, status: 403, error: "Warning recipient does not own the reported post" };
-      } else if (report.content_type === "comment" && report.content_id) {
-        const { data: comment } = await supabaseAdmin.from("comments").select("user_id").eq("id", report.content_id).maybeSingle();
-        if (comment && !recipient.allIds.includes(String(comment.user_id))) return { ok: false, status: 403, error: "Warning recipient does not own the reported comment" };
+    case "report_received": {
+      if (recipients.length !== 1 || recipients[0].authUserId !== caller.callerAuthId) {
+        return { ok: false, status: 403, error: "Report receipt notifications may only target the reporting user" };
       }
-      return { ok: true, canonicalActionUrl: actionUrl || "/profile", auditAction: null };
+      return { ok: true, canonicalActionUrl: actionUrl || "/notifications", auditAction: null };
+    }
+
+    case "moderation_report": {
+      return { ok: true, canonicalActionUrl: actionUrl || "/admin", auditAction: null };
+    }
+
+    case "moderation_feedback":
+    case "content_warning": {
+      if (!caller.isModerator) return { ok: false, status: 403, error: "Moderator privileges required for moderation notifications" };
+      if (recipients.length !== 1) return { ok: false, status: 400, error: "Moderation notification requires a single recipient" };
+      return { ok: true, canonicalActionUrl: actionUrl || "/notifications", auditAction: null };
     }
 
     case "release_approved": {

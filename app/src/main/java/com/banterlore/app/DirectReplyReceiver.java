@@ -560,7 +560,7 @@ public class DirectReplyReceiver extends BroadcastReceiver {
         );
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, NotificationHelper.CHANNEL_MESSAGES)
-                .setSmallIcon(R.drawable.ic_stat_banterlore)
+                .setSmallIcon(R.drawable.ic_stat_banter_message)
                 .setColor(NotificationHelper.BRAND_COLOR_PRIMARY)
                 .setContentTitle(title)
                 .setContentText(contentText)

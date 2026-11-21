@@ -278,6 +278,17 @@ class CameraActivity : ComponentActivity() {
                         @Suppress("DEPRECATION")
                         overridePendingTransition(0, 0)
                     },
+                    onOpenQaComposer = { bgKey ->
+                        cameraEngine?.turnOffTorch(clearUserPreference = true)
+                        val resultIntent = Intent().apply {
+                            putExtra("open_qa_composer", true)
+                            putExtra("qa_bg_key", bgKey)
+                        }
+                        setResult(Activity.RESULT_OK, resultIntent)
+                        finish()
+                        @Suppress("DEPRECATION")
+                        overridePendingTransition(0, 0)
+                    },
                     onOpenOemCamera = { mode ->
                         cameraEngine?.turnOffTorch(clearUserPreference = true)
                         val resultIntent = Intent().apply {
@@ -342,6 +353,7 @@ fun CameraStudioScreen(
     onCancel: () -> Unit,
     onComplete: (mediaType: String, files: List<File>, source: String) -> Unit,
     onPublishWords: (text: String, bgKey: String) -> Unit,
+    onOpenQaComposer: (bgKey: String) -> Unit,
     onOpenOemCamera: (mode: String) -> Unit,
     onUpdateScreenBrightness: (boost: Boolean) -> Unit,
     onEngineReady: (CameraEngine) -> Unit
@@ -1102,7 +1114,7 @@ fun CameraStudioScreen(
                         selectedBgKey = selectedWordsBgKey,
                         onSelectBgKey = { selectedWordsBgKey = it },
                         onClose = {
-                            // Returning from WORDS always switches back to CAMERA
+                            // Returning from TEXT always switches back to CAMERA
                             activeUploadTab = "camera"
                         },
                         onPublish = {
@@ -1111,13 +1123,17 @@ fun CameraStudioScreen(
                                 HapticsHelper.trigger(context, HapticsHelper.HapticType.SHUTTER)
                                 onPublishWords(trimmed, selectedWordsBgKey)
                             }
+                        },
+                        onSwitchToQa = {
+                            HapticsHelper.trigger(context, HapticsHelper.HapticType.TAB_SWITCH)
+                            onOpenQaComposer(selectedWordsBgKey)
                         }
                     )
                 }
             }
         }
 
-        // Persistent Pure-White Bottom Upload Mode Bar: MEDIA | CAMERA | WORDS (Instant 0ms in-place switching)
+        // Persistent Pure-White Bottom Upload Mode Bar: MEDIA | CAMERA | TEXT (Instant 0ms in-place switching)
         if (!isRecording) {
             HorizontalDivider(color = StudioHairline, thickness = 1.dp)
             Box(
@@ -1140,7 +1156,7 @@ fun CameraStudioScreen(
                         listOf(
                             Triple("media", "MEDIA", Icons.Default.PhotoLibrary),
                             Triple("camera", "CAMERA", Icons.Default.PhotoCamera),
-                            Triple("words", "WORDS", Icons.Default.TextFields)
+                            Triple("words", "TEXT", Icons.Default.TextFields)
                         )
                     }).forEach { (tabKey, tabLabel, tabIcon) ->
                         val isSelected = activeUploadTab == tabKey
@@ -1193,7 +1209,8 @@ private fun FacebookWordsComposer(
     selectedBgKey: String,
     onSelectBgKey: (String) -> Unit,
     onClose: () -> Unit,
-    onPublish: () -> Unit
+    onPublish: () -> Unit,
+    onSwitchToQa: () -> Unit
 ) {
     val context = LocalContext.current
     val activePreset = remember(selectedBgKey) {
@@ -1225,13 +1242,13 @@ private fun FacebookWordsComposer(
             ) {
                 Icon(
                     imageVector = Icons.Default.Close,
-                    contentDescription = "Close Words Composer",
+                    contentDescription = "Close Text Composer",
                     tint = StudioInk
                 )
             }
 
             Text(
-                text = "Create Post",
+                text = "Create Text Post",
                 color = StudioInk,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.ExtraBold
@@ -1261,6 +1278,49 @@ private fun FacebookWordsComposer(
         }
 
         HorizontalDivider(color = StudioHairline, thickness = 1.dp)
+
+        // Mode Switcher: Text Post | Question & Answer
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .clip(CircleShape)
+                    .background(StudioRed)
+                    .testTag("text_mode_pill"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Text",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .clip(CircleShape)
+                    .background(StudioChipBg)
+                    .border(1.dp, StudioHairline, CircleShape)
+                    .clickable { onSwitchToQa() }
+                    .testTag("qa_mode_pill"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Question & Answer",
+                    color = StudioInk,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+        }
 
         Column(
             modifier = Modifier

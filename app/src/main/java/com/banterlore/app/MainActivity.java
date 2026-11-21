@@ -138,6 +138,7 @@ public class MainActivity extends Activity {
     private static final int NATIVE_CAMERA_PERM_REQUEST = 4107;
     private static final int NATIVE_LIVE_PERM_REQUEST = 4108;
     private static final int NATIVE_MEDIA_PICKER_REQUEST = 4109;
+    private Runnable pendingPushAfterPerm = null;
 
     @SuppressLint({"SetJavaScriptEnabled", "JavascriptInterface"})
     @Override
@@ -297,6 +298,16 @@ public class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
         NotificationHelper.createNotificationChannels(this);
+        NotificationHelper.setOnNotificationSavedListener(() -> runOnUiThread(() -> {
+            if (webView != null) {
+                try {
+                    webView.evaluateJavascript(
+                            "(function(){try{window.dispatchEvent(new CustomEvent('banterlore-notifications-updated'));window.dispatchEvent(new CustomEvent('banterlore-alerts-refresh'));}catch(e){}})()",
+                            null
+                    );
+                } catch (Exception ignored) {}
+            }
+        }));
         initFcmTokenRegistration();
         splashHandler.postDelayed(this::requestNativePermissions, 3200L);
         registerUploadCompletionReceiver();
@@ -511,11 +522,7 @@ public class MainActivity extends Activity {
             }
         }
         if (missingAndroidPerms.isEmpty()) {
-            try {
-                request.grant(requestedResources);
-            } catch (Exception e) {
-                Log.w("BanterLoreWeb", "Error granting web permission: " + e.getMessage());
-            }
+            grantWebPermissionSafely(request, requestedResources);
         } else {
             if (pendingWebPermissionRequest != null) {
                 try {
@@ -549,14 +556,14 @@ public class MainActivity extends Activity {
                     grantedResources.add(res);
                 }
             }
-            try {
-                if (!grantedResources.isEmpty()) {
-                    req.grant(grantedResources.toArray(new String[0]));
-                } else {
+            if (!grantedResources.isEmpty()) {
+                grantWebPermissionSafely(req, grantedResources.toArray(new String[0]));
+            } else {
+                try {
                     req.deny();
+                } catch (Exception e) {
+                    Log.w("BanterLoreWeb", "Error denying pending web permission: " + e.getMessage());
                 }
-            } catch (Exception e) {
-                Log.w("BanterLoreWeb", "Error resolving pending web permission: " + e.getMessage());
             }
         } else if (requestCode == NATIVE_CAMERA_PERM_REQUEST) {
             boolean camOk = Build.VERSION.SDK_INT < 23 || checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
@@ -578,6 +585,15 @@ public class MainActivity extends Activity {
                 activateNativeLivePreview(pendingLivePreviewFacing);
             } else {
                 Toast.makeText(this, "Camera & Microphone permissions are required to Go Live.", Toast.LENGTH_SHORT).show();
+            }
+        } else if (requestCode == NOTIFICATION_PERMISSION_REQUEST) {
+            boolean granted = Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+            if (granted && pendingPushAfterPerm != null) {
+                Runnable r = pendingPushAfterPerm;
+                pendingPushAfterPerm = null;
+                r.run();
+            } else {
+                pendingPushAfterPerm = null;
             }
         }
     }
@@ -1033,6 +1049,7 @@ public class MainActivity extends Activity {
         pendingNativeCameraMode = cleanMode;
         pendingNativeCameraTarget = cleanTarget;
         pendingNativeCameraVideosOnly = videosOnly;
+        releaseWebViewCameras();
         if (uploadArea && webView != null) {
             webView.evaluateJavascript(
                     "(function(){try{" +
@@ -1301,6 +1318,7 @@ public class MainActivity extends Activity {
         }
         runOnUiThread(() -> {
             try {
+                releaseWebViewCameras();
                 applyNativeLiveRendererViewport(false, 1.0f);
                 if (nativeLiveRenderer != null) {
                     nativeLiveRenderer.setVisibility(View.VISIBLE);
@@ -1317,33 +1335,122 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void releaseWebViewCameras() {
+        runOnUiThread(() -> {
+            if (webView == null) return;
+            try {
+                webView.evaluateJavascript(
+                        "(function(){try{if(typeof window.__banterLoreStopAllWebCameras==='function'){window.__banterLoreStopAllWebCameras();}}catch(e){}})()",
+                        null
+                );
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private void grantWebPermissionSafely(final PermissionRequest request, final String[] resources) {
+        if (request == null || resources == null || resources.length == 0) return;
+        boolean wantsVideo = false;
+        for (String res : resources) {
+            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)) {
+                wantsVideo = true;
+                break;
+            }
+        }
+        boolean nativeCamActive = wantsVideo && nativeLiveRenderer != null && nativeLiveRenderer.getVisibility() == View.VISIBLE;
+        if (nativeCamActive) {
+            deactivateNativeLiveBroadcast();
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                try {
+                    request.grant(resources);
+                } catch (Exception e) {
+                    Log.w("BanterLoreWeb", "Error granting delayed web camera permission: " + e.getMessage());
+                }
+            }, 220L);
+        } else {
+            try {
+                request.grant(resources);
+            } catch (Exception e) {
+                Log.w("BanterLoreWeb", "Error granting web permission: " + e.getMessage());
+            }
+        }
+    }
+
     private void applyNativeLiveRendererViewport(boolean minimized, float topHeightRatio) {
+        if (minimized) {
+            applyNativeLiveRendererRect(0f, 0f, 1f, topHeightRatio, 215, 320);
+        } else {
+            applyNativeLiveRendererRect(0f, 0f, 1f, 1f, 0, 0);
+        }
+    }
+
+    private void applyNativeLiveRendererRect(float leftRatio, float topRatio, float widthRatio, float heightRatio, int minDpHeight, int maxDpHeight) {
         if (nativeLiveRenderer == null) return;
         try {
             android.view.ViewGroup.LayoutParams rawLp = nativeLiveRenderer.getLayoutParams();
             if (!(rawLp instanceof androidx.constraintlayout.widget.ConstraintLayout.LayoutParams)) return;
             androidx.constraintlayout.widget.ConstraintLayout.LayoutParams lp =
                     (androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) rawLp;
-            if (minimized) {
-                float clamped = Math.max(0.28f, Math.min(0.65f, topHeightRatio));
-                int rootH = nativeLiveRenderer.getParent() instanceof View
-                        ? ((View) nativeLiveRenderer.getParent()).getHeight()
-                        : getResources().getDisplayMetrics().heightPixels;
-                if (rootH <= 0) rootH = getResources().getDisplayMetrics().heightPixels;
-                int targetH = Math.max(Math.round(215f * getResources().getDisplayMetrics().density), Math.round(rootH * clamped));
-                targetH = Math.min(Math.round(340f * getResources().getDisplayMetrics().density), targetH);
-                lp.topToTop = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID;
-                lp.bottomToBottom = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.UNSET;
-                lp.height = targetH;
-            } else {
+
+            boolean isFull = leftRatio <= 0.001f && topRatio <= 0.001f && widthRatio >= 0.999f && heightRatio >= 0.999f && minDpHeight <= 0 && maxDpHeight <= 0;
+            if (isFull) {
                 lp.topToTop = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID;
                 lp.bottomToBottom = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID;
+                lp.startToStart = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID;
+                lp.endToEnd = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID;
+                lp.width = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.MATCH_PARENT;
                 lp.height = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.MATCH_PARENT;
+                lp.leftMargin = 0;
+                lp.topMargin = 0;
+                lp.rightMargin = 0;
+                lp.bottomMargin = 0;
+            } else {
+                float density = getResources().getDisplayMetrics().density;
+                int padLeft = webView != null ? webView.getPaddingLeft() : 0;
+                int padTop = webView != null ? webView.getPaddingTop() : 0;
+                int padRight = webView != null ? webView.getPaddingRight() : 0;
+                int padBottom = webView != null ? webView.getPaddingBottom() : 0;
+
+                int parentW = nativeLiveRenderer.getParent() instanceof View
+                        ? ((View) nativeLiveRenderer.getParent()).getWidth()
+                        : getResources().getDisplayMetrics().widthPixels;
+                int parentH = nativeLiveRenderer.getParent() instanceof View
+                        ? ((View) nativeLiveRenderer.getParent()).getHeight()
+                        : getResources().getDisplayMetrics().heightPixels;
+                if (parentW <= 0) parentW = getResources().getDisplayMetrics().widthPixels;
+                if (parentH <= 0) parentH = getResources().getDisplayMetrics().heightPixels;
+
+                int availW = Math.max(1, parentW - padLeft - padRight);
+                int availH = Math.max(1, parentH - padTop - padBottom);
+
+                float lR = Math.max(0f, Math.min(0.95f, leftRatio));
+                float tR = Math.max(0f, Math.min(0.95f, topRatio));
+                float wR = Math.max(0.05f, Math.min(1f - lR, widthRatio));
+                float hR = Math.max(0.05f, Math.min(1f - tR, heightRatio));
+
+                int targetW = Math.max(1, Math.round(availW * wR));
+                int targetH = Math.max(1, Math.round(availH * hR));
+                if (minDpHeight > 0) {
+                    targetH = Math.max(Math.round(minDpHeight * density), targetH);
+                }
+                if (maxDpHeight > 0) {
+                    targetH = Math.min(Math.round(maxDpHeight * density), targetH);
+                }
+
+                lp.topToTop = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID;
+                lp.bottomToBottom = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.UNSET;
+                lp.startToStart = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID;
+                lp.endToEnd = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.UNSET;
+                lp.width = targetW;
+                lp.height = targetH;
+                lp.leftMargin = padLeft + Math.round(availW * lR);
+                lp.topMargin = padTop + Math.round(availH * tR);
+                lp.rightMargin = 0;
+                lp.bottomMargin = 0;
             }
             nativeLiveRenderer.setLayoutParams(lp);
             nativeLiveRenderer.requestLayout();
         } catch (Exception e) {
-            Log.w("BanterLoreLive", "applyNativeLiveRendererViewport notice: " + e.getMessage());
+            Log.w("BanterLoreLive", "applyNativeLiveRendererRect notice: " + e.getMessage());
         }
     }
 
@@ -1375,6 +1482,13 @@ public class MainActivity extends Activity {
                 if (wordsText != null && !wordsText.trim().isEmpty()) {
                     String wordsBg = data.getStringExtra("publish_words_bg");
                     deliverNativeWordsPublish(wordsText.trim(), wordsBg != null ? wordsBg : "ember");
+                    return;
+                }
+                if (data.getBooleanExtra("open_qa_composer", false)) {
+                    String qaBg = data.getStringExtra("qa_bg_key");
+                    String safeBg = (qaBg != null && !qaBg.trim().isEmpty()) ? qaBg.trim() : "ember";
+                    String route = "/upload/text?mode=qa&bg=" + Uri.encode(safeBg);
+                    runOnUiThread(() -> executeRouteNavigation(route));
                     return;
                 }
                 String switchTab = data.getStringExtra("switch_upload_tab");
@@ -2840,7 +2954,14 @@ public class MainActivity extends Activity {
         public void showPushNotification(String title, String message, String route, String type, String imageUrl, String targetUserId) {
             runOnUiThread(() -> {
                 int id = Math.abs(((title != null ? title : "") + (message != null ? message : "") + System.currentTimeMillis()).hashCode());
-                String safeUid = (targetUserId != null && !targetUserId.trim().isEmpty()) ? targetUserId.trim() : null;
+                String safeUid = (targetUserId != null && !targetUserId.trim().isEmpty()) ? targetUserId.trim() : NotificationHelper.getCurrentAccountId(MainActivity.this);
+                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+                    pendingPushAfterPerm = () -> NotificationHelper.showNotification(MainActivity.this, title, message, id, route, type, imageUrl, safeUid, null, null, null);
+                    // Still save into Alert Center immediately even before user responds to system dialog
+                    NotificationHelper.saveNotificationRecord(MainActivity.this, "push_" + id, title, message, route, type, NotificationHelper.CHANNEL_CENTER, imageUrl);
+                    requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, NOTIFICATION_PERMISSION_REQUEST);
+                    return;
+                }
                 NotificationHelper.showNotification(MainActivity.this, title, message, id, route, type, imageUrl, safeUid, null, null, null);
             });
         }
@@ -2853,6 +2974,76 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void showPushNotification(String title, String message, String route) {
             showPushNotification(title, message, route, "center", null, null);
+        }
+
+        private final java.util.Map<String, Runnable> scheduledReminderTasks = new java.util.HashMap<>();
+        private final android.os.Handler reminderHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+
+        @JavascriptInterface
+        public void schedulePushNotification(String reminderId, String title, String message, String route, long delayMs, String imageUrl) {
+            if (reminderId == null || reminderId.trim().isEmpty()) return;
+            final String key = reminderId.trim();
+            final long safeDelay = Math.max(0L, delayMs);
+            final String safeRoute = (route != null && !route.trim().isEmpty()) ? route.trim() : "/live";
+            final String activeUid = NotificationHelper.getCurrentAccountId(MainActivity.this);
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, NOTIFICATION_PERMISSION_REQUEST);
+                }
+                // 1. Schedule durable background WorkManager task so reminder fires even if app is closed
+                try {
+                    androidx.work.Data input = new androidx.work.Data.Builder()
+                            .putString(LiveReminderWorker.KEY_REMINDER_ID, key)
+                            .putString(LiveReminderWorker.KEY_TITLE, title != null ? title : "Upcoming Livestream Starting")
+                            .putString(LiveReminderWorker.KEY_MESSAGE, message != null ? message : "Tap to watch now!")
+                            .putString(LiveReminderWorker.KEY_ROUTE, safeRoute)
+                            .putString(LiveReminderWorker.KEY_IMAGE_URL, imageUrl != null ? imageUrl : "")
+                            .putString(LiveReminderWorker.KEY_USER_ID, activeUid != null ? activeUid : "")
+                            .build();
+                    androidx.work.OneTimeWorkRequest work = new androidx.work.OneTimeWorkRequest.Builder(LiveReminderWorker.class)
+                            .setInitialDelay(safeDelay, java.util.concurrent.TimeUnit.MILLISECONDS)
+                            .setInputData(input)
+                            .addTag("live_rem_" + key)
+                            .build();
+                    androidx.work.WorkManager.getInstance(getApplicationContext())
+                            .enqueueUniqueWork("live_rem_" + key, androidx.work.ExistingWorkPolicy.REPLACE, work);
+                } catch (Exception e) {
+                    Log.w("BanterLoreNotif", "WorkManager live reminder fallback: " + e.getMessage());
+                }
+
+                // 2. Also schedule exact in-process handler for instant delivery while app is open
+                Runnable prev = scheduledReminderTasks.remove(key);
+                if (prev != null) reminderHandler.removeCallbacks(prev);
+                Runnable task = () -> {
+                    scheduledReminderTasks.remove(key);
+                    try {
+                        String dedupKey = "live_rem_fired_" + key;
+                        if (NotificationHelper.wasAlreadyNotified(MainActivity.this, dedupKey)) return;
+                        NotificationHelper.markAsNotified(MainActivity.this, dedupKey);
+                        int nid = Math.abs(("live_rem_" + key).hashCode());
+                        NotificationHelper.showNotification(MainActivity.this, title, message, nid, safeRoute, "live", imageUrl, activeUid, null, null, null);
+                    } catch (Exception ignored) {}
+                };
+                scheduledReminderTasks.put(key, task);
+                if (safeDelay <= 0L) {
+                    reminderHandler.post(task);
+                } else {
+                    reminderHandler.postDelayed(task, safeDelay);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void cancelScheduledPushNotification(String reminderId) {
+            if (reminderId == null || reminderId.trim().isEmpty()) return;
+            final String key = reminderId.trim();
+            runOnUiThread(() -> {
+                Runnable prev = scheduledReminderTasks.remove(key);
+                if (prev != null) reminderHandler.removeCallbacks(prev);
+                try {
+                    androidx.work.WorkManager.getInstance(getApplicationContext()).cancelUniqueWork("live_rem_" + key);
+                } catch (Exception ignored) {}
+            });
         }
 
         @JavascriptInterface
@@ -2989,6 +3180,11 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void setNativeLiveViewport(boolean minimized, float topHeightRatio) {
             runOnUiThread(() -> applyNativeLiveRendererViewport(minimized, topHeightRatio));
+        }
+
+        @JavascriptInterface
+        public void setNativeLiveViewportRect(float leftRatio, float topRatio, float widthRatio, float heightRatio, int minDpHeight, int maxDpHeight) {
+            runOnUiThread(() -> applyNativeLiveRendererRect(leftRatio, topRatio, widthRatio, heightRatio, minDpHeight, maxDpHeight));
         }
 
         @JavascriptInterface
@@ -3575,9 +3771,12 @@ public class MainActivity extends Activity {
                 try {
                     if (webView != null) {
                         webView.clearHistory();
-                        webView.clearCache(false);
+                        webView.clearCache(true);
                         webView.clearFormData();
                     }
+                } catch (Exception ignored) {}
+                try {
+                    android.webkit.CookieManager.getInstance().flush();
                 } catch (Exception ignored) {}
                 try {
                     File capturesDir = new File(getCacheDir(), "native_captures");
@@ -3590,6 +3789,45 @@ public class MainActivity extends Activity {
                         }
                     }
                 } catch (Exception ignored) {}
+            });
+        }
+
+        @JavascriptInterface
+        public void coldRestartForNewAccount() {
+            runOnUiThread(() -> {
+                try {
+                    if (webView != null) {
+                        webView.stopLoading();
+                        webView.clearHistory();
+                        webView.clearCache(true);
+                        webView.clearFormData();
+                    }
+                } catch (Exception ignored) {}
+                try {
+                    android.webkit.CookieManager.getInstance().flush();
+                } catch (Exception ignored) {}
+                try {
+                    File capturesDir = new File(getCacheDir(), "native_captures");
+                    if (capturesDir.exists() && capturesDir.isDirectory()) {
+                        File[] files = capturesDir.listFiles();
+                        if (files != null) {
+                            for (File f : files) {
+                                try { f.delete(); } catch (Exception ignored) {}
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {}
+                try {
+                    Intent restart = new Intent(MainActivity.this, MainActivity.class);
+                    restart.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+                    startActivity(restart);
+                    overridePendingTransition(0, 0);
+                    finish();
+                } catch (Exception e) {
+                    try {
+                        if (webView != null) webView.loadUrl("https://appassets.androidplatform.net/assets/web/index.html");
+                    } catch (Exception ignored) {}
+                }
             });
         }
 
