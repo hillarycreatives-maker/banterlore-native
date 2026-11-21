@@ -60,6 +60,7 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+import com.banterlore.app.update.PlayStoreRateManager;
 import com.banterlore.app.update.PlayStoreUpdateManager;
 
 import com.banterlore.app.camera.CameraActivity;
@@ -111,6 +112,8 @@ public class MainActivity extends Activity {
     private String pendingNotificationTargetHandle;
     private String pendingNotificationTargetDisplayName;
     private ValueCallback<Uri[]> pendingFileCallback;
+    private boolean isFileChooserInFlight = false;
+    private long lastFileChooserLaunchMs = 0L;
     private Uri pendingCaptureUri;
     private PermissionRequest pendingWebPermissionRequest;
     private volatile boolean isWatchingLiveStream = false;
@@ -246,14 +249,22 @@ public class MainActivity extends Activity {
 
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                long nowMs = android.os.SystemClock.elapsedRealtime();
+                if (isFileChooserInFlight && (nowMs - lastFileChooserLaunchMs) < 3000L) {
+                    try { callback.onReceiveValue(null); } catch (Exception ignored) {}
+                    return true;
+                }
                 if (pendingFileCallback != null) pendingFileCallback.onReceiveValue(null);
                 pendingFileCallback = callback;
+                isFileChooserInFlight = true;
+                lastFileChooserLaunchMs = nowMs;
                 try {
                     Intent picker = buildCompliantFilePickerIntent(params);
                     startActivityForResult(picker, FILE_PICKER_REQUEST);
                 } catch (SecurityException secErr) {
                     persistPendingCaptureUri(null);
                     pendingFileCallback = null;
+                    isFileChooserInFlight = false;
                     if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
                         requestPermissions(new String[]{Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO}, MEDIA_PERMISSION_REQUEST);
                         Toast.makeText(MainActivity.this, "Please allow Camera permission and try again.", Toast.LENGTH_SHORT).show();
@@ -262,6 +273,7 @@ public class MainActivity extends Activity {
                 } catch (Exception error) {
                     persistPendingCaptureUri(null);
                     pendingFileCallback = null;
+                    isFileChooserInFlight = false;
                     callback.onReceiveValue(null);
                 }
                 return true;
@@ -341,6 +353,7 @@ public class MainActivity extends Activity {
             }
         }
         PlayStoreUpdateManager.INSTANCE.checkForUpdates(this);
+        PlayStoreRateManager.INSTANCE.onAppLaunched(this, () -> nativeLiveRenderer != null && nativeLiveRenderer.getVisibility() == View.VISIBLE);
     }
 
     private void initFcmTokenRegistration() {
@@ -1319,12 +1332,12 @@ public class MainActivity extends Activity {
         runOnUiThread(() -> {
             try {
                 releaseWebViewCameras();
-                applyNativeLiveRendererViewport(false, 1.0f);
                 if (nativeLiveRenderer != null) {
                     nativeLiveRenderer.setVisibility(View.VISIBLE);
                 }
                 if (webView != null) {
                     webView.setBackgroundColor(Color.TRANSPARENT);
+                    webView.invalidate();
                 }
                 if (nativeLiveBroadcaster != null && nativeLiveRenderer != null) {
                     nativeLiveBroadcaster.startPreview(nativeLiveRenderer, cleanFacing);
@@ -1375,15 +1388,25 @@ public class MainActivity extends Activity {
         }
     }
 
+    private int lastNativeBoxLeft = -9999;
+    private int lastNativeBoxTop = -9999;
+    private int lastNativeBoxW = -9999;
+    private int lastNativeBoxH = -9999;
+    private float lastNativeBoxRadiusDp = -1f;
+
     private void applyNativeLiveRendererViewport(boolean minimized, float topHeightRatio) {
         if (minimized) {
-            applyNativeLiveRendererRect(0f, 0f, 1f, topHeightRatio, 215, 320);
+            applyNativeLiveRendererRect(0f, 0f, 1f, topHeightRatio, 215, 320, 0f);
         } else {
-            applyNativeLiveRendererRect(0f, 0f, 1f, 1f, 0, 0);
+            applyNativeLiveRendererRect(0f, 0f, 1f, 1f, 0, 0, 0f);
         }
     }
 
     private void applyNativeLiveRendererRect(float leftRatio, float topRatio, float widthRatio, float heightRatio, int minDpHeight, int maxDpHeight) {
+        applyNativeLiveRendererRect(leftRatio, topRatio, widthRatio, heightRatio, minDpHeight, maxDpHeight, 0f);
+    }
+
+    private void applyNativeLiveRendererRect(float leftRatio, float topRatio, float widthRatio, float heightRatio, int minDpHeight, int maxDpHeight, float cornerRadiusDp) {
         if (nativeLiveRenderer == null) return;
         try {
             android.view.ViewGroup.LayoutParams rawLp = nativeLiveRenderer.getLayoutParams();
@@ -1391,8 +1414,20 @@ public class MainActivity extends Activity {
             androidx.constraintlayout.widget.ConstraintLayout.LayoutParams lp =
                     (androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) rawLp;
 
-            boolean isFull = leftRatio <= 0.001f && topRatio <= 0.001f && widthRatio >= 0.999f && heightRatio >= 0.999f && minDpHeight <= 0 && maxDpHeight <= 0;
+            float density = getResources().getDisplayMetrics().density;
+            float safeRadiusDp = Math.max(0f, cornerRadiusDp);
+            boolean isFull = leftRatio <= 0.001f && topRatio <= 0.001f && widthRatio >= 0.999f && heightRatio >= 0.999f && minDpHeight <= 0 && maxDpHeight <= 0 && safeRadiusDp <= 0.5f;
+
             if (isFull) {
+                if (lastNativeBoxLeft == -1 && lastNativeBoxTop == -1 && lastNativeBoxW == -1 && lastNativeBoxH == -1 && Math.abs(lastNativeBoxRadiusDp) < 0.5f) {
+                    return;
+                }
+                lastNativeBoxLeft = -1;
+                lastNativeBoxTop = -1;
+                lastNativeBoxW = -1;
+                lastNativeBoxH = -1;
+                lastNativeBoxRadiusDp = 0f;
+
                 lp.topToTop = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID;
                 lp.bottomToBottom = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID;
                 lp.startToStart = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID;
@@ -1400,24 +1435,31 @@ public class MainActivity extends Activity {
                 lp.width = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.MATCH_PARENT;
                 lp.height = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.MATCH_PARENT;
                 lp.leftMargin = 0;
+                lp.setMarginStart(0);
                 lp.topMargin = 0;
                 lp.rightMargin = 0;
+                lp.setMarginEnd(0);
                 lp.bottomMargin = 0;
+                if (Build.VERSION.SDK_INT >= 21) {
+                    nativeLiveRenderer.setClipToOutline(false);
+                    nativeLiveRenderer.setOutlineProvider(android.view.ViewOutlineProvider.BACKGROUND);
+                }
             } else {
-                float density = getResources().getDisplayMetrics().density;
                 int padLeft = webView != null ? webView.getPaddingLeft() : 0;
                 int padTop = webView != null ? webView.getPaddingTop() : 0;
                 int padRight = webView != null ? webView.getPaddingRight() : 0;
                 int padBottom = webView != null ? webView.getPaddingBottom() : 0;
 
-                int parentW = nativeLiveRenderer.getParent() instanceof View
-                        ? ((View) nativeLiveRenderer.getParent()).getWidth()
-                        : getResources().getDisplayMetrics().widthPixels;
-                int parentH = nativeLiveRenderer.getParent() instanceof View
-                        ? ((View) nativeLiveRenderer.getParent()).getHeight()
-                        : getResources().getDisplayMetrics().heightPixels;
-                if (parentW <= 0) parentW = getResources().getDisplayMetrics().widthPixels;
-                if (parentH <= 0) parentH = getResources().getDisplayMetrics().heightPixels;
+                int parentW = (webView != null && webView.getWidth() > 0)
+                        ? webView.getWidth()
+                        : (nativeLiveRenderer.getParent() instanceof View && ((View) nativeLiveRenderer.getParent()).getWidth() > 0
+                            ? ((View) nativeLiveRenderer.getParent()).getWidth()
+                            : getResources().getDisplayMetrics().widthPixels);
+                int parentH = (webView != null && webView.getHeight() > 0)
+                        ? webView.getHeight()
+                        : (nativeLiveRenderer.getParent() instanceof View && ((View) nativeLiveRenderer.getParent()).getHeight() > 0
+                            ? ((View) nativeLiveRenderer.getParent()).getHeight()
+                            : getResources().getDisplayMetrics().heightPixels);
 
                 int availW = Math.max(1, parentW - padLeft - padRight);
                 int availH = Math.max(1, parentH - padTop - padBottom);
@@ -1436,16 +1478,52 @@ public class MainActivity extends Activity {
                     targetH = Math.min(Math.round(maxDpHeight * density), targetH);
                 }
 
+                int webOffsetX = webView != null ? webView.getLeft() : 0;
+                int webOffsetY = webView != null ? webView.getTop() : 0;
+                int startPx = webOffsetX + padLeft + Math.round(availW * lR);
+                int topPx = webOffsetY + padTop + Math.round(availH * tR);
+
+                if (Math.abs(startPx - lastNativeBoxLeft) <= 1
+                        && Math.abs(topPx - lastNativeBoxTop) <= 1
+                        && Math.abs(targetW - lastNativeBoxW) <= 1
+                        && Math.abs(targetH - lastNativeBoxH) <= 1
+                        && Math.abs(safeRadiusDp - lastNativeBoxRadiusDp) < 0.5f) {
+                    return;
+                }
+                lastNativeBoxLeft = startPx;
+                lastNativeBoxTop = topPx;
+                lastNativeBoxW = targetW;
+                lastNativeBoxH = targetH;
+                lastNativeBoxRadiusDp = safeRadiusDp;
+
                 lp.topToTop = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID;
                 lp.bottomToBottom = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.UNSET;
                 lp.startToStart = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID;
                 lp.endToEnd = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.UNSET;
                 lp.width = targetW;
                 lp.height = targetH;
-                lp.leftMargin = padLeft + Math.round(availW * lR);
-                lp.topMargin = padTop + Math.round(availH * tR);
+                lp.leftMargin = startPx;
+                lp.setMarginStart(startPx);
+                lp.topMargin = topPx;
                 lp.rightMargin = 0;
+                lp.setMarginEnd(0);
                 lp.bottomMargin = 0;
+
+                if (Build.VERSION.SDK_INT >= 21) {
+                    final float radiusPx = safeRadiusDp * density;
+                    if (radiusPx > 0.5f) {
+                        nativeLiveRenderer.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                            @Override
+                            public void getOutline(View view, android.graphics.Outline outline) {
+                                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radiusPx);
+                            }
+                        });
+                        nativeLiveRenderer.setClipToOutline(true);
+                    } else {
+                        nativeLiveRenderer.setClipToOutline(false);
+                        nativeLiveRenderer.setOutlineProvider(android.view.ViewOutlineProvider.BACKGROUND);
+                    }
+                }
             }
             nativeLiveRenderer.setLayoutParams(lp);
             nativeLiveRenderer.requestLayout();
@@ -1462,12 +1540,18 @@ public class MainActivity extends Activity {
                 }
             } catch (Exception ignored) {}
             try {
+                lastNativeBoxLeft = -9999;
+                lastNativeBoxTop = -9999;
+                lastNativeBoxW = -9999;
+                lastNativeBoxH = -9999;
+                lastNativeBoxRadiusDp = -1f;
                 applyNativeLiveRendererViewport(false, 1.0f);
                 if (nativeLiveRenderer != null) {
                     nativeLiveRenderer.setVisibility(View.GONE);
                 }
                 if (webView != null) {
                     webView.setBackgroundColor(Color.parseColor("#f0f2f5"));
+                    webView.invalidate();
                 }
             } catch (Exception ignored) {}
         });
@@ -1692,6 +1776,7 @@ public class MainActivity extends Activity {
             }
         }
         persistPendingCaptureUri(null);
+        isFileChooserInFlight = false;
         pendingFileCallback.onReceiveValue(results);
         pendingFileCallback = null;
     }
@@ -1930,8 +2015,15 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (isFileChooserInFlight && pendingFileCallback == null) {
+            isFileChooserInFlight = false;
+        }
         if (webView != null) {
             webView.onResume();
+            if (nativeLiveRenderer != null && nativeLiveRenderer.getVisibility() == View.VISIBLE) {
+                webView.setBackgroundColor(Color.TRANSPARENT);
+                webView.invalidate();
+            }
             syncNativeRotatedTokensToWeb();
             deliverPendingAuthCallback();
             syncOnboardedNameWithWebClient(webView);
@@ -2095,6 +2187,7 @@ public class MainActivity extends Activity {
             backInvokedCallback = null;
         }
         PlayStoreUpdateManager.INSTANCE.unregister(this);
+        PlayStoreRateManager.INSTANCE.cancelPendingPrompt();
         if (nativeLiveBroadcaster != null) {
             try {
                 nativeLiveBroadcaster.release();
@@ -2575,6 +2668,18 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 PlayStoreUpdateManager.INSTANCE.openPlayStorePage(MainActivity.this);
             });
+        }
+
+        @JavascriptInterface
+        public void openRateUs() {
+            runOnUiThread(() -> {
+                PlayStoreRateManager.INSTANCE.openPlayStoreRating(MainActivity.this);
+            });
+        }
+
+        @JavascriptInterface
+        public boolean hasDeviceRated() {
+            return PlayStoreRateManager.INSTANCE.hasDeviceRated(MainActivity.this);
         }
 
         @JavascriptInterface
@@ -3184,7 +3289,12 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void setNativeLiveViewportRect(float leftRatio, float topRatio, float widthRatio, float heightRatio, int minDpHeight, int maxDpHeight) {
-            runOnUiThread(() -> applyNativeLiveRendererRect(leftRatio, topRatio, widthRatio, heightRatio, minDpHeight, maxDpHeight));
+            runOnUiThread(() -> applyNativeLiveRendererRect(leftRatio, topRatio, widthRatio, heightRatio, minDpHeight, maxDpHeight, 0f));
+        }
+
+        @JavascriptInterface
+        public void setNativeLiveBox(float leftRatio, float topRatio, float widthRatio, float heightRatio, float cornerRadiusDp) {
+            runOnUiThread(() -> applyNativeLiveRendererRect(leftRatio, topRatio, widthRatio, heightRatio, 0, 0, cornerRadiusDp));
         }
 
         @JavascriptInterface

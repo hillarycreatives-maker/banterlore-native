@@ -30,6 +30,21 @@
         background: transparent !important;
         background-color: transparent !important;
       }
+      html.banterlore-native-live-cam #root * {
+        visibility: hidden !important;
+      }
+      html.banterlore-native-live-cam #banterlore-live-broadcaster-root,
+      html.banterlore-native-live-cam #banterlore-live-broadcaster-root *,
+      html.banterlore-native-live-cam .banterlore-live-keep-visible,
+      html.banterlore-native-live-cam .banterlore-live-keep-visible *,
+      html.banterlore-native-live-cam [data-sonner-toaster],
+      html.banterlore-native-live-cam [data-sonner-toaster] *,
+      html.banterlore-native-live-cam [role="region"][aria-label*="Notification"],
+      html.banterlore-native-live-cam [role="region"][aria-label*="Notification"] *,
+      html.banterlore-native-live-cam [data-radix-portal],
+      html.banterlore-native-live-cam [data-radix-portal] * {
+        visibility: visible !important;
+      }
     </style>
     <script>
       (function() {

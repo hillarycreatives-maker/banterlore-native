@@ -9,11 +9,13 @@ import android.graphics.Rect
 import android.graphics.YuvImage
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
 import android.util.Log
 import android.util.Size
+import android.view.PixelCopy
 import android.view.Surface
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2Interop
@@ -22,7 +24,6 @@ import androidx.camera.core.Camera
 import androidx.camera.core.CameraEffect
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
-import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -212,16 +213,13 @@ class NativeLiveBroadcaster(
                 }
                 targetRenderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
                 targetRenderer.setEnableHardwareScaler(true)
+                try { targetRenderer.disableFpsReduction() } catch (_: Exception) {}
                 isFrontCamera = wantFront
                 currentZoomPreset = 0
                 targetRenderer.setMirror(isFrontCamera)
 
                 val pcf = factory ?: return@post
                 val vSource = pcf.createVideoSource(false)
-                // Smart bandwidth compression: adapt wire output to 540x960 @ 24fps (crisp mobile HD, ~60% fewer MBs to Mux/SRS!)
-                try {
-                    vSource.adaptOutputFormat(540, 960, 24)
-                } catch (_: Exception) {}
                 videoSource = vSource
 
                 val stHelper = SurfaceTextureHelper.create("BanterLoreLiveCap", eglCtx)
@@ -230,7 +228,6 @@ class NativeLiveBroadcaster(
                 val vTrack = pcf.createVideoTrack("BL_LIVE_VIDEO", vSource).apply {
                     setEnabled(!isVideoMuted)
                     addSink(targetRenderer)
-                    addSink(snapshotSink)
                 }
                 localVideoTrack = vTrack
 
@@ -247,8 +244,8 @@ class NativeLiveBroadcaster(
                 localAudioTrack = aTrack
                 isPreviewActive = true
 
-                // Prefer the unified CameraX + CameraClarityProfile + FrontClarityGlEffect pipeline
-                // on real devices so Livestream matches Camera Studio clarity & 30fps smoothness 1:1.
+                // Direct zero-copy CameraX Preview -> SurfaceTextureHelper pipeline (no double-EGL stall)
+                // with CameraClarityProfile FAST ISP + 24-30fps lock + front indoor exposure lift.
                 if (context is LifecycleOwner && !CameraClarityProfile.isRunningOnEmulator()) {
                     startCameraXLivePipeline(context, stHelper, vSource, wantFront)
                 } else {
@@ -327,21 +324,27 @@ class NativeLiveBroadcaster(
                 forStillPhoto = false
             )
 
-            val applyGlClarity = isFrontCamera && isFrontClarityEnabled
-            var glEffectActive = false
+            // Resolve exact hardware sensor orientation upfront before SurfaceProvider fires
+            val resolvedSensorRotation = run {
+                try {
+                    val camId = CameraClarityProfile.findCameraId(context, isFrontCamera)
+                    val mgr = context.getSystemService(Context.CAMERA_SERVICE) as? android.hardware.camera2.CameraManager
+                    val deg = if (camId != null && mgr != null) {
+                        mgr.getCameraCharacteristics(camId)
+                            .get(android.hardware.camera2.CameraCharacteristics.SENSOR_ORIENTATION)
+                    } else null
+                    deg ?: if (isFrontCamera) 270 else 90
+                } catch (_: Throwable) {
+                    if (isFrontCamera) 270 else 90
+                }
+            }
 
             val preview = previewBuilder.build()
             preview.setSurfaceProvider(ContextCompat.getMainExecutor(context)) { request ->
                 try {
                     val res = request.resolution
                     stHelper.setTextureSize(res.width.coerceAtLeast(1), res.height.coerceAtLeast(1))
-                    // When FrontClarityCameraEffect is active, SurfaceOutput.updateTransformMatrix already
-                    // delivers upright frames; otherwise apply sensorRotationDegrees cleanly via WebRTC.
-                    val frameRotation = if (glEffectActive) {
-                        0
-                    } else {
-                        liveCamera?.cameraInfo?.sensorRotationDegrees ?: if (isFrontCamera) 270 else 90
-                    }
+                    val frameRotation = liveCamera?.cameraInfo?.sensorRotationDegrees ?: resolvedSensorRotation
                     stHelper.setFrameRotation(frameRotation)
 
                     val surface = Surface(stHelper.surfaceTexture)
@@ -363,30 +366,9 @@ class NativeLiveBroadcaster(
             }
             vSource.capturerObserver.onCapturerStarted(true)
 
-            var boundCam: Camera? = null
-            if (applyGlClarity) {
-                try {
-                    val glProcessor = FrontClaritySurfaceProcessor(initialClarityEnabled = true)
-                    val glEffect = FrontClarityCameraEffect(CameraEffect.PREVIEW, glProcessor)
-                    glEffectActive = true
-                    val group = UseCaseGroup.Builder()
-                        .addUseCase(preview)
-                        .addEffect(glEffect)
-                        .build()
-                    boundCam = provider.bindToLifecycle(lifecycleOwner, selector, group)
-                    liveClarityEffect = glEffect
-                } catch (glErr: Throwable) {
-                    Log.w(TAG, "Live GL clarity fallback to direct CameraX preview: ${glErr.message}")
-                    glEffectActive = false
-                    releaseLiveClarityEffect()
-                    try { provider.unbindAll() } catch (_: Exception) {}
-                }
-            }
-
-            if (boundCam == null) {
-                boundCam = provider.bindToLifecycle(lifecycleOwner, selector, preview)
-            }
-
+            // Direct CameraX Preview -> WebRTC SurfaceTextureHelper (zero intermediate EGL shader hop
+            // prevents BufferQueue backpressure stalls & mid-stream freezes during motion).
+            val boundCam = provider.bindToLifecycle(lifecycleOwner, selector, preview)
             liveCamera = boundCam
             usingCameraXPipeline = true
 
@@ -417,7 +399,11 @@ class NativeLiveBroadcaster(
             }
             videoCapturer = capturer
             capturer.initialize(stHelper, context.applicationContext, vSource.capturerObserver)
-            capturer.startCapture(960, 540, 24)
+            if (CameraClarityProfile.isRunningOnEmulator()) {
+                capturer.startCapture(640, 480, 30)
+            } else {
+                capturer.startCapture(720, 1280, 30)
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Fallback Camera2 capturer error", e)
         }
@@ -568,6 +554,10 @@ class NativeLiveBroadcaster(
         Thread {
             try {
                 closeWhip()
+                val deadline = System.currentTimeMillis() + 2500L
+                while ((factory == null || localVideoTrack == null || localAudioTrack == null) && System.currentTimeMillis() < deadline) {
+                    try { Thread.sleep(50L) } catch (_: InterruptedException) { break }
+                }
                 val pcf = factory ?: throw IllegalStateException("Camera factory not initialized")
                 val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
                     bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
@@ -928,13 +918,43 @@ class NativeLiveBroadcaster(
             mainHandler.post { onResult(null, 0, 0) }
             return
         }
-        val wrapped: (String?, Int, Int) -> Unit = { uri, w, h -> onResult(uri, w, h) }
-        pendingSnapshotCallback.set(wrapped)
-        mainHandler.postDelayed({
-            if (pendingSnapshotCallback.compareAndSet(wrapped, null)) {
-                onResult(null, 0, 0)
+        val targetView = renderer
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && targetView != null && targetView.holder?.surface?.isValid == true) {
+            mainHandler.post {
+                try {
+                    val srcW = targetView.width.coerceAtLeast(1)
+                    val srcH = targetView.height.coerceAtLeast(1)
+                    val maxSide = 420
+                    val scale = if (maxOf(srcW, srcH) > maxSide) maxSide.toFloat() / maxOf(srcW, srcH).toFloat() else 1f
+                    val outW = (srcW * scale).toInt().coerceAtLeast(64)
+                    val outH = (srcH * scale).toInt().coerceAtLeast(64)
+                    val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+                    PixelCopy.request(targetView, bmp, { copyResult ->
+                        if (copyResult == PixelCopy.SUCCESS) {
+                            snapshotExecutor.execute {
+                                try {
+                                    val out = ByteArrayOutputStream()
+                                    bmp.compress(Bitmap.CompressFormat.JPEG, 72, out)
+                                    val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                                    mainHandler.post { onResult("data:image/jpeg;base64,$b64", outW, outH) }
+                                } catch (_: Throwable) {
+                                    mainHandler.post { onResult(null, 0, 0) }
+                                } finally {
+                                    try { bmp.recycle() } catch (_: Exception) {}
+                                }
+                            }
+                        } else {
+                            try { bmp.recycle() } catch (_: Exception) {}
+                            mainHandler.post { onResult(null, 0, 0) }
+                        }
+                    }, mainHandler)
+                } catch (_: Throwable) {
+                    onResult(null, 0, 0)
+                }
             }
-        }, 2500L)
+            return
+        }
+        mainHandler.post { onResult(null, 0, 0) }
     }
 
     private fun isOnUnmeteredFastNetwork(): Boolean {
@@ -950,20 +970,18 @@ class NativeLiveBroadcaster(
     }
 
     /**
-     * Adaptive low-MB livestream video bitrate profile (~60-68% less data to Mux/SRS/P2P):
-     * - Wi-Fi: 1,050 kbps max (350 kbps min) @ 24fps
-     * - Cellular: 750 kbps max (250 kbps min) @ 24fps
-     * - MAINTAIN_FRAMERATE prevents freezing/buffering when signal dips.
+     * Adaptive smooth 30fps livestream video bitrate profile:
+     * - MAINTAIN_FRAMERATE prevents freezing/stuttering during motion or signal dips.
      */
     private fun applyLowBandwidthVideoParams(sender: org.webrtc.RtpSender?, isWhip: Boolean) {
         if (sender == null) return
         try {
             val fastNet = isOnUnmeteredFastNetwork()
             val maxBps = when {
-                isWhip && fastNet -> 1_050_000
-                isWhip -> 750_000
-                fastNet -> 850_000
-                else -> 650_000
+                isWhip && fastNet -> 1_150_000
+                isWhip -> 800_000
+                fastNet -> 900_000
+                else -> 680_000
             }
             val minBps = if (fastNet) 300_000 else 200_000
             val params = sender.parameters
@@ -973,7 +991,7 @@ class NativeLiveBroadcaster(
             for (enc in params.encodings) {
                 enc.maxBitrateBps = maxBps
                 enc.minBitrateBps = minBps
-                enc.maxFramerate = 24
+                enc.maxFramerate = 30
             }
             sender.parameters = params
         } catch (e: Exception) {
