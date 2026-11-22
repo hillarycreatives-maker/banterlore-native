@@ -1,0 +1,1070 @@
+package com.banterlore.app.live
+
+import android.app.Application
+import android.net.Uri
+import android.util.Log
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.banterlore.app.upload.SupabaseClient
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+
+data class LiveUiState(
+    val role: LiveRole = LiveRole.HOST,
+    val setupStep: Int = 1, // 1=Mode, 2=Details, 3=Gifts/Spots (Host only, before going live)
+    val isLiveActive: Boolean = false,
+    val isStarting: Boolean = false,
+    val streamEndedSummary: Boolean = false,
+    val streamEndedByHostNotice: Boolean = false,
+    val mode: LiveMode = LiveMode.SOLO,
+    val title: String = "",
+    val welcomeMessage: String = "",
+    val coverUri: Uri? = null,
+    val uploadedCoverUrl: String? = null,
+    val togetherSlots: Int = 4,
+    val giftGoals: List<LiveGiftGoal> = emptyList(),
+    val selectedGiftCategory: String = "All",
+    val activeStream: LiveStreamRecord? = null,
+    val hostDisplayName: String = "Creator",
+    val hostUsername: String = "creator",
+    val hostAvatarUrl: String? = null,
+    val myUserId: String = "",
+    val elapsedSeconds: Int = 0,
+    val viewerCount: Int = 1,
+    val likesCount: Int = 0,
+    val coinsReceived: Int = 0,
+    val chatMessages: List<LiveChatMessage> = emptyList(),
+    val floatingHearts: List<FloatingHeart> = emptyList(),
+    val activePoll: LivePoll? = null,
+    val questions: List<LiveQuestion> = emptyList(),
+    val roomsPartner: RoomsPartner? = null,
+    val roomsSearching: Boolean = false,
+    val togetherGuests: List<TogetherGuest> = emptyList(),
+    val togetherRequests: List<TogetherJoinRequest> = emptyList(),
+    val viewerJoinedSeat: Boolean = false,
+    val viewerHalfMode: Boolean = false,
+    val recommendedStreams: List<LiveStreamRecord> = emptyList(),
+    val permissionsGranted: Boolean = false,
+    val statusBanner: String? = null,
+    val toastMessage: String? = null
+)
+
+class LiveStreamViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val appCtx = application.applicationContext
+    private val supabase = LiveSupabaseService(appCtx)
+
+    val agoraController: NativeAgoraController = NativeAgoraController(appCtx) { channelName, isSecondary ->
+        if (!isSecondary) {
+            viewModelScope.launch {
+                val st = _uiState.value
+                val uid = AgoraChannelMath.userIdToAgoraUid(st.myUserId.ifBlank { "guest" })
+                val roleStr = if (agoraController.state.value.isBroadcaster) "publisher" else "subscriber"
+                val tk = supabase.fetchAgoraToken(channelName, roleStr, uid)
+                if (tk.ok) agoraController.renewPrimaryToken(tk.token)
+            }
+        }
+    }
+
+    val agoraState: StateFlow<AgoraStatusState> = agoraController.state
+
+    private val _uiState = MutableStateFlow(LiveUiState())
+    val uiState: StateFlow<LiveUiState> = _uiState.asStateFlow()
+
+    private var realtimeSession: LiveSupabaseService.RealtimeSession? = null
+    private var timerJob: Job? = null
+    private var roomsPollJob: Job? = null
+    private val heartSeq = AtomicLong(1L)
+    private var initialized = false
+
+    fun initHostMode(initialModeWire: String?, preferredPartnerJson: String?) {
+        if (initialized) return
+        initialized = true
+        SupabaseClient.init(appCtx)
+        val uid = SupabaseClient.currentUserId.orEmpty()
+        val mode = LiveMode.fromWire(initialModeWire)
+        val startStep = if (initialModeWire == "rooms" || initialModeWire == "together") 2 else 1
+
+        _uiState.update {
+            it.copy(
+                role = LiveRole.HOST,
+                mode = mode,
+                setupStep = startStep,
+                myUserId = uid,
+                hostDisplayName = SupabaseClient.currentUserName?.takeIf { n -> n.isNotBlank() } ?: "Creator",
+                hostUsername = SupabaseClient.currentUserHandle?.takeIf { h -> h.isNotBlank() } ?: "creator"
+            )
+        }
+
+        if (uid.isNotBlank()) {
+            viewModelScope.launch {
+                val (dn, un, av) = supabase.fetchUserProfile(uid)
+                _uiState.update {
+                    it.copy(hostDisplayName = dn, hostUsername = un, hostAvatarUrl = av)
+                }
+            }
+        }
+
+        if (!preferredPartnerJson.isNullOrBlank()) {
+            try {
+                val o = JSONObject(preferredPartnerJson)
+                val pStream = o.optString("stream_id")
+                if (pStream.isNotBlank()) {
+                    _uiState.update {
+                        it.copy(
+                            roomsPartner = RoomsPartner(
+                                streamId = pStream,
+                                userId = o.optString("user_id"),
+                                displayName = o.optString("display_name", "Creator"),
+                                username = o.optString("username"),
+                                avatarUrl = o.optString("avatar_url").takeIf { a -> a.isNotBlank() && a != "null" },
+                                title = o.optString("title")
+                            )
+                        )
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun initViewerMode(streamJson: String) {
+        if (initialized) return
+        initialized = true
+        SupabaseClient.init(appCtx)
+        val myUid = SupabaseClient.currentUserId?.takeIf { it.isNotBlank() }
+            ?: "viewer_${System.currentTimeMillis().toString(36)}"
+        val myName = SupabaseClient.currentUserName?.takeIf { it.isNotBlank() } ?: "Viewer"
+        val myHandle = SupabaseClient.currentUserHandle?.takeIf { it.isNotBlank() } ?: "viewer"
+
+        val parsed = parseStreamRecord(streamJson) ?: return
+        _uiState.update {
+            it.copy(
+                role = LiveRole.VIEWER,
+                isLiveActive = true,
+                mode = parsed.roomType,
+                activeStream = parsed,
+                title = parsed.title,
+                welcomeMessage = parsed.welcomeMessage.orEmpty(),
+                togetherSlots = parsed.togetherSlots,
+                hostDisplayName = parsed.hostDisplayName,
+                hostUsername = parsed.hostUsername,
+                hostAvatarUrl = parsed.hostAvatarUrl,
+                myUserId = myUid,
+                viewerCount = parsed.viewerCount,
+                likesCount = parsed.likesCount,
+                roomsPartner = if (!parsed.partnerStreamId.isNullOrBlank()) {
+                    RoomsPartner(
+                        streamId = parsed.partnerStreamId,
+                        userId = parsed.partnerUserId.orEmpty(),
+                        displayName = parsed.partnerDisplayName ?: "Partner",
+                        avatarUrl = parsed.partnerAvatarUrl
+                    )
+                } else null
+            )
+        }
+
+        connectViewerToStream(parsed, myUid, myName, myHandle)
+        loadRecommendedStreams(parsed.id)
+    }
+
+    private fun connectViewerToStream(
+        stream: LiveStreamRecord,
+        myUid: String,
+        myName: String,
+        myHandle: String
+    ) {
+        realtimeSession?.close()
+        agoraController.leaveSecondaryChannel()
+
+        val channel = AgoraChannelMath.streamIdToChannel(stream.id)
+        val agoraUid = AgoraChannelMath.userIdToAgoraUid(myUid)
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(statusBanner = "Connecting to ${stream.hostDisplayName}'s live...") }
+            val tk = supabase.fetchAgoraToken(channel, "subscriber", agoraUid)
+            if (tk.ok) {
+                agoraController.joinPrimaryChannel(
+                    appId = tk.appId,
+                    token = tk.token,
+                    channelName = channel,
+                    uid = agoraUid,
+                    isBroadcaster = false
+                )
+                _uiState.update { it.copy(statusBanner = null) }
+            } else {
+                _uiState.update { it.copy(statusBanner = tk.error ?: "Could not connect to live video.") }
+            }
+
+            // If watching a paired Rooms stream, also subscribe to partner's Agora channel
+            if (stream.roomType == LiveMode.ROOMS && !stream.partnerStreamId.isNullOrBlank()) {
+                subscribeToPartnerChannel(stream.partnerStreamId)
+            }
+        }
+
+        openRealtime(
+            streamId = stream.id,
+            myUserId = myUid,
+            myDisplayName = myName,
+            myUsername = myHandle,
+            myAvatarUrl = null,
+            isHost = false,
+            isRoomsMode = stream.roomType == LiveMode.ROOMS
+        )
+    }
+
+    fun switchViewerStream(nextStream: LiveStreamRecord) {
+        val st = _uiState.value
+        val myName = SupabaseClient.currentUserName?.takeIf { it.isNotBlank() } ?: "Viewer"
+        val myHandle = SupabaseClient.currentUserHandle?.takeIf { it.isNotBlank() } ?: "viewer"
+        _uiState.update {
+            it.copy(
+                activeStream = nextStream,
+                mode = nextStream.roomType,
+                title = nextStream.title,
+                welcomeMessage = nextStream.welcomeMessage.orEmpty(),
+                togetherSlots = nextStream.togetherSlots,
+                hostDisplayName = nextStream.hostDisplayName,
+                hostUsername = nextStream.hostUsername,
+                hostAvatarUrl = nextStream.hostAvatarUrl,
+                viewerCount = nextStream.viewerCount,
+                likesCount = nextStream.likesCount,
+                chatMessages = emptyList(),
+                activePoll = null,
+                questions = emptyList(),
+                togetherGuests = emptyList(),
+                viewerJoinedSeat = false,
+                streamEndedByHostNotice = false,
+                roomsPartner = if (!nextStream.partnerStreamId.isNullOrBlank()) {
+                    RoomsPartner(
+                        streamId = nextStream.partnerStreamId,
+                        userId = nextStream.partnerUserId.orEmpty(),
+                        displayName = nextStream.partnerDisplayName ?: "Partner",
+                        avatarUrl = nextStream.partnerAvatarUrl
+                    )
+                } else null
+            )
+        }
+        connectViewerToStream(nextStream, st.myUserId, myName, myHandle)
+        loadRecommendedStreams(nextStream.id)
+    }
+
+    private fun loadRecommendedStreams(excludeId: String) {
+        viewModelScope.launch {
+            val streams = supabase.fetchActiveStreams(excludeStreamId = excludeId)
+            _uiState.update { it.copy(recommendedStreams = streams) }
+        }
+    }
+
+    fun onPermissionsResult(granted: Boolean) {
+        _uiState.update { it.copy(permissionsGranted = granted) }
+        if (granted && _uiState.value.role == LiveRole.HOST && _uiState.value.isLiveActive) {
+            agoraController.startLocalPreview(agoraState.value.isFrontCamera)
+        }
+    }
+
+    fun selectMode(mode: LiveMode) {
+        _uiState.update { it.copy(mode = mode, setupStep = 2) }
+    }
+
+    fun setSetupStep(step: Int) {
+        _uiState.update { it.copy(setupStep = step.coerceIn(1, 3)) }
+    }
+
+    fun updateTitle(value: String) {
+        _uiState.update { it.copy(title = value.take(75)) }
+    }
+
+    fun updateWelcomeMessage(value: String) {
+        _uiState.update { it.copy(welcomeMessage = value.take(160)) }
+    }
+
+    fun setCoverUri(uri: Uri?) {
+        _uiState.update { it.copy(coverUri = uri) }
+    }
+
+    fun setTogetherSlots(slots: Int) {
+        _uiState.update { it.copy(togetherSlots = slots.coerceIn(3, 10)) }
+    }
+
+    fun setGiftCategory(cat: String) {
+        _uiState.update { it.copy(selectedGiftCategory = cat) }
+    }
+
+    fun toggleGiftGoal(gift: LiveGiftItem) {
+        _uiState.update { st ->
+            val existingIdx = st.giftGoals.indexOfFirst { it.gift.id == gift.id }
+            val updated = if (existingIdx >= 0) {
+                st.giftGoals.toMutableList().apply {
+                    val cur = this[existingIdx]
+                    this[existingIdx] = cur.copy(target = cur.target + 1)
+                }
+            } else if (st.giftGoals.size < 3) {
+                st.giftGoals + LiveGiftGoal(gift = gift, target = 1)
+            } else {
+                st.giftGoals
+            }
+            st.copy(giftGoals = updated)
+        }
+    }
+
+    fun removeGiftGoal(giftId: String) {
+        _uiState.update { st ->
+            st.copy(giftGoals = st.giftGoals.filterNot { it.gift.id == giftId })
+        }
+    }
+
+    fun startBroadcast(skipGoals: Boolean = false) {
+        val st = _uiState.value
+        if (st.isStarting || st.isLiveActive) return
+        if (st.myUserId.isBlank()) {
+            _uiState.update { it.copy(toastMessage = "Please sign in first to go live.") }
+            return
+        }
+        if (skipGoals) {
+            _uiState.update { it.copy(giftGoals = emptyList()) }
+        }
+        _uiState.update { it.copy(isStarting = true, statusBanner = "Starting camera & live room...") }
+
+        // 1. Open native Agora camera preview immediately
+        agoraController.startLocalPreview(agoraState.value.isFrontCamera)
+
+        viewModelScope.launch {
+            try {
+                val tempId = UUID.randomUUID().toString()
+                val uploadedCover = st.coverUri?.let { uri ->
+                    supabase.uploadCoverPhoto(tempId, uri)
+                }
+                val record = supabase.createLiveStream(
+                    userId = st.myUserId,
+                    displayName = st.hostDisplayName,
+                    username = st.hostUsername,
+                    avatarUrl = st.hostAvatarUrl,
+                    title = st.title,
+                    welcomeMessage = st.welcomeMessage,
+                    mode = st.mode,
+                    togetherSlots = st.togetherSlots,
+                    coverUrl = uploadedCover
+                )
+
+                _uiState.update {
+                    it.copy(
+                        isStarting = false,
+                        isLiveActive = true,
+                        activeStream = record,
+                        uploadedCoverUrl = uploadedCover,
+                        roomsSearching = st.mode == LiveMode.ROOMS && st.roomsPartner == null,
+                        statusBanner = "Joining Agora live channel..."
+                    )
+                }
+
+                startTimer()
+
+                // 2. Fetch signed Agora publisher token from Supabase Edge Function & join channel
+                val channel = AgoraChannelMath.streamIdToChannel(record.id)
+                val myAgoraUid = AgoraChannelMath.userIdToAgoraUid(st.myUserId)
+                val tk = supabase.fetchAgoraToken(channel, "publisher", myAgoraUid)
+                if (tk.ok) {
+                    agoraController.joinPrimaryChannel(
+                        appId = tk.appId,
+                        token = tk.token,
+                        channelName = channel,
+                        uid = myAgoraUid,
+                        isBroadcaster = true
+                    )
+                    _uiState.update { it.copy(statusBanner = null) }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            statusBanner = tk.error ?: "Agora token server unavailable. Check Supabase agora-token."
+                        )
+                    }
+                }
+
+                // 3. Open Supabase Realtime channel for chat, gifts, likes, presence, Rooms & Together
+                openRealtime(
+                    streamId = record.id,
+                    myUserId = st.myUserId,
+                    myDisplayName = st.hostDisplayName,
+                    myUsername = st.hostUsername,
+                    myAvatarUrl = st.hostAvatarUrl,
+                    isHost = true,
+                    isRoomsMode = st.mode == LiveMode.ROOMS
+                )
+
+                // Notify global feed that stream started
+                realtimeSession?.sendBroadcast(
+                    topic = realtimeSession!!.globalTopic,
+                    event = "stream_started",
+                    payload = JSONObject().apply {
+                        put("id", record.id)
+                        put("user_id", record.userId)
+                        put("title", record.title)
+                        put("room_type", record.roomType.wireValue)
+                        put("is_live", true)
+                    }
+                )
+
+                // If Rooms mode, start auto-pairing loop
+                if (st.mode == LiveMode.ROOMS) {
+                    val existingPartner = _uiState.value.roomsPartner
+                    if (existingPartner != null) {
+                        subscribeToPartnerChannel(existingPartner.streamId)
+                    } else {
+                        startRoomsAutoMatchLoop(record)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "startBroadcast error", e)
+                _uiState.update {
+                    it.copy(
+                        isStarting = false,
+                        statusBanner = "Could not start broadcast: ${e.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startTimer() {
+        timerJob?.cancel()
+        timerJob = viewModelScope.launch {
+            while (true) {
+                delay(1000L)
+                _uiState.update { it.copy(elapsedSeconds = it.elapsedSeconds + 1) }
+            }
+        }
+    }
+
+    private fun startRoomsAutoMatchLoop(myStream: LiveStreamRecord) {
+        roomsPollJob?.cancel()
+        roomsPollJob = viewModelScope.launch {
+            while (_uiState.value.isLiveActive && _uiState.value.mode == LiveMode.ROOMS) {
+                if (_uiState.value.roomsPartner == null) {
+                    _uiState.update { it.copy(roomsSearching = true) }
+                    val candidates = supabase.fetchActiveStreams(excludeStreamId = myStream.id)
+                        .filter { it.roomType == LiveMode.ROOMS && it.userId != myStream.userId }
+                    val picked = candidates.firstOrNull()
+                    if (picked != null) {
+                        realtimeSession?.sendBroadcast(
+                            topic = realtimeSession!!.roomsTopic,
+                            event = "room_offer",
+                            payload = JSONObject().apply {
+                                put("toStreamId", picked.id)
+                                put("fromStreamId", myStream.id)
+                                put("fromUserId", myStream.userId)
+                                put("fromDisplayName", myStream.hostDisplayName)
+                                put("fromUsername", myStream.hostUsername)
+                                put("fromAvatarUrl", myStream.hostAvatarUrl ?: JSONObject.NULL)
+                                put("fromTitle", myStream.title)
+                            }
+                        )
+                    }
+                }
+                delay(3500L)
+            }
+        }
+    }
+
+    fun nextRoomsPartner() {
+        val st = _uiState.value
+        val curPartner = st.roomsPartner
+        val myStream = st.activeStream ?: return
+        if (curPartner != null) {
+            realtimeSession?.sendBroadcast(
+                topic = realtimeSession!!.roomsTopic,
+                event = "room_unpair",
+                payload = JSONObject().apply {
+                    put("toStreamId", curPartner.streamId)
+                    put("fromStreamId", myStream.id)
+                }
+            )
+        }
+        agoraController.leaveSecondaryChannel()
+        _uiState.update { it.copy(roomsPartner = null, roomsSearching = true, toastMessage = "Searching for next creator...") }
+    }
+
+    private fun subscribeToPartnerChannel(partnerStreamId: String) {
+        viewModelScope.launch {
+            val partnerChannel = AgoraChannelMath.streamIdToChannel(partnerStreamId)
+            val subUid = AgoraChannelMath.userIdToAgoraUid("p_${_uiState.value.myUserId}")
+            val tk = supabase.fetchAgoraToken(partnerChannel, "subscriber", subUid)
+            if (tk.ok) {
+                agoraController.joinSecondaryChannel(tk.appId, tk.token, partnerChannel, subUid)
+            }
+        }
+    }
+
+    private fun openRealtime(
+        streamId: String,
+        myUserId: String,
+        myDisplayName: String,
+        myUsername: String,
+        myAvatarUrl: String?,
+        isHost: Boolean,
+        isRoomsMode: Boolean
+    ) {
+        realtimeSession?.close()
+        realtimeSession = supabase.openRealtimeSession(
+            streamId = streamId,
+            myUserId = myUserId,
+            myDisplayName = myDisplayName,
+            myUsername = myUsername,
+            myAvatarUrl = myAvatarUrl,
+            isHost = isHost,
+            isRoomsMode = isRoomsMode,
+            onBroadcast = { topic, event, payload -> handleRealtimeEvent(topic, event, payload) },
+            onPresenceCount = { count -> _uiState.update { it.copy(viewerCount = maxOf(1, count)) } }
+        )
+    }
+
+    private fun handleRealtimeEvent(topic: String, event: String, payload: JSONObject) {
+        val st = _uiState.value
+        val myStreamId = st.activeStream?.id.orEmpty()
+        when (event) {
+            "chat", "message" -> {
+                val text = payload.optString("text").ifBlank { payload.optString("message") }
+                if (text.isBlank()) return
+                val msg = LiveChatMessage(
+                    id = payload.optString("id").ifBlank { UUID.randomUUID().toString() },
+                    userId = payload.optString("user_id"),
+                    displayName = payload.optString("display_name", "Viewer"),
+                    username = payload.optString("username"),
+                    avatarUrl = payload.optString("avatar_url").takeIf { it.isNotBlank() && it != "null" },
+                    text = text
+                )
+                appendChat(msg)
+            }
+            "like" -> {
+                val added = maxOf(1, payload.optInt("added", 1))
+                _uiState.update { it.copy(likesCount = it.likesCount + added) }
+                spawnFloatingHeart()
+            }
+            "gift" -> {
+                val sender = payload.optString("display_name", "Supporter")
+                val giftObj = payload.optJSONObject("gift")
+                val gName = giftObj?.optString("name") ?: payload.optString("gift_name", "Gift")
+                val gEmoji = giftObj?.optString("icon") ?: payload.optString("gift_emoji", "\uD83C\uDF81")
+                val gCoins = giftObj?.optInt("cost_coins") ?: payload.optInt("coins", 1)
+                _uiState.update { cur ->
+                    val updatedGoals = cur.giftGoals.map { goal ->
+                        if (goal.gift.name.equals(gName, ignoreCase = true)) {
+                            goal.copy(current = goal.current + 1)
+                        } else goal
+                    }
+                    cur.copy(coinsReceived = cur.coinsReceived + gCoins, giftGoals = updatedGoals)
+                }
+                appendChat(
+                    LiveChatMessage(
+                        id = UUID.randomUUID().toString(),
+                        userId = payload.optString("user_id"),
+                        displayName = sender,
+                        text = "sent $gName",
+                        giftEmoji = gEmoji,
+                        giftName = gName,
+                        giftCoins = gCoins
+                    )
+                )
+            }
+            "poll_update" -> {
+                val q = payload.optString("question")
+                val optsArr = payload.optJSONArray("options")
+                if (q.isNotBlank() && optsArr != null && optsArr.length() >= 2) {
+                    val opts = (0 until optsArr.length()).map { optsArr.optString(it) }
+                    _uiState.update {
+                        it.copy(
+                            activePoll = LivePoll(
+                                id = payload.optString("id", UUID.randomUUID().toString()),
+                                question = q,
+                                options = opts
+                            )
+                        )
+                    }
+                } else {
+                    _uiState.update { it.copy(activePoll = null) }
+                }
+            }
+            "poll_vote" -> {
+                val idx = payload.optInt("optionIndex", -1)
+                if (idx >= 0) {
+                    _uiState.update { cur ->
+                        val poll = cur.activePoll ?: return@update cur
+                        val nextVotes = poll.votes.toMutableMap()
+                        nextVotes[idx] = (nextVotes[idx] ?: 0) + 1
+                        cur.copy(activePoll = poll.copy(votes = nextVotes))
+                    }
+                }
+            }
+            "qa_question" -> {
+                val qText = payload.optString("question")
+                if (qText.isNotBlank()) {
+                    val q = LiveQuestion(
+                        id = payload.optString("id", UUID.randomUUID().toString()),
+                        userId = payload.optString("user_id"),
+                        displayName = payload.optString("display_name", "Viewer"),
+                        question = qText
+                    )
+                    _uiState.update { it.copy(questions = (listOf(q) + it.questions).take(30)) }
+                }
+            }
+            "together_join_request" -> {
+                val uId = payload.optString("user_id")
+                if (uId.isBlank()) return
+                if (payload.optBoolean("cancel", false)) {
+                    _uiState.update { cur -> cur.copy(togetherRequests = cur.togetherRequests.filterNot { it.userId == uId }) }
+                } else {
+                    val req = TogetherJoinRequest(
+                        userId = uId,
+                        displayName = payload.optString("display_name", "Viewer"),
+                        username = payload.optString("username"),
+                        avatarUrl = payload.optString("avatar_url").takeIf { it.isNotBlank() && it != "null" }
+                    )
+                    _uiState.update { cur ->
+                        if (cur.togetherRequests.any { it.userId == uId }) cur
+                        else cur.copy(
+                            togetherRequests = listOf(req) + cur.togetherRequests,
+                            toastMessage = "${req.displayName} requested to join Together!"
+                        )
+                    }
+                }
+            }
+            "together_invite_accept" -> {
+                val targetId = payload.optString("user_id")
+                if (targetId.isBlank()) return
+                val guest = TogetherGuest(
+                    userId = targetId,
+                    displayName = payload.optString("display_name", "Guest"),
+                    username = payload.optString("username"),
+                    avatarUrl = payload.optString("avatar_url").takeIf { it.isNotBlank() && it != "null" },
+                    agoraUid = AgoraChannelMath.userIdToAgoraUid(targetId),
+                    camOn = true,
+                    micOn = true
+                )
+                _uiState.update { cur ->
+                    val nextGuests = if (cur.togetherGuests.any { it.userId == targetId }) {
+                        cur.togetherGuests
+                    } else {
+                        (cur.togetherGuests + guest).take(cur.togetherSlots)
+                    }
+                    cur.copy(
+                        togetherGuests = nextGuests,
+                        togetherRequests = cur.togetherRequests.filterNot { it.userId == targetId }
+                    )
+                }
+                // If I am the viewer whose join request was accepted, upgrade to broadcaster!
+                if (st.role == LiveRole.VIEWER && targetId == st.myUserId && !st.viewerJoinedSeat) {
+                    promoteViewerToTogetherGuest()
+                }
+            }
+            "room_offer" -> {
+                if (st.role == LiveRole.HOST && st.mode == LiveMode.ROOMS &&
+                    payload.optString("toStreamId") == myStreamId && st.roomsPartner == null
+                ) {
+                    val partner = RoomsPartner(
+                        streamId = payload.optString("fromStreamId"),
+                        userId = payload.optString("fromUserId"),
+                        displayName = payload.optString("fromDisplayName", "Creator"),
+                        username = payload.optString("fromUsername"),
+                        avatarUrl = payload.optString("fromAvatarUrl").takeIf { it.isNotBlank() && it != "null" },
+                        title = payload.optString("fromTitle")
+                    )
+                    if (partner.streamId.isNotBlank()) {
+                        _uiState.update { it.copy(roomsPartner = partner, roomsSearching = false) }
+                        subscribeToPartnerChannel(partner.streamId)
+                        realtimeSession?.sendBroadcast(
+                            topic = realtimeSession!!.roomsTopic,
+                            event = "room_accept",
+                            payload = JSONObject().apply {
+                                put("toStreamId", partner.streamId)
+                                put("fromStreamId", myStreamId)
+                                put("fromUserId", st.myUserId)
+                                put("fromDisplayName", st.hostDisplayName)
+                                put("fromUsername", st.hostUsername)
+                                put("fromAvatarUrl", st.hostAvatarUrl ?: JSONObject.NULL)
+                                put("fromTitle", st.activeStream?.title.orEmpty())
+                            }
+                        )
+                    }
+                }
+            }
+            "room_accept" -> {
+                if (st.role == LiveRole.HOST && st.mode == LiveMode.ROOMS &&
+                    payload.optString("toStreamId") == myStreamId && st.roomsPartner == null
+                ) {
+                    val partner = RoomsPartner(
+                        streamId = payload.optString("fromStreamId"),
+                        userId = payload.optString("fromUserId"),
+                        displayName = payload.optString("fromDisplayName", "Creator"),
+                        username = payload.optString("fromUsername"),
+                        avatarUrl = payload.optString("fromAvatarUrl").takeIf { it.isNotBlank() && it != "null" },
+                        title = payload.optString("fromTitle")
+                    )
+                    if (partner.streamId.isNotBlank()) {
+                        _uiState.update { it.copy(roomsPartner = partner, roomsSearching = false) }
+                        subscribeToPartnerChannel(partner.streamId)
+                    }
+                }
+            }
+            "room_unpair" -> {
+                if (payload.optString("toStreamId") == myStreamId) {
+                    agoraController.leaveSecondaryChannel()
+                    _uiState.update { it.copy(roomsPartner = null, roomsSearching = true) }
+                }
+            }
+            "stream_ended" -> {
+                if (st.role == LiveRole.VIEWER && payload.optString("streamId") == myStreamId) {
+                    _uiState.update { it.copy(streamEndedByHostNotice = true) }
+                }
+            }
+        }
+    }
+
+    private fun promoteViewerToTogetherGuest() {
+        val st = _uiState.value
+        val streamId = st.activeStream?.id ?: return
+        viewModelScope.launch {
+            val channel = AgoraChannelMath.streamIdToChannel(streamId)
+            val myAgoraUid = AgoraChannelMath.userIdToAgoraUid(st.myUserId)
+            val tk = supabase.fetchAgoraToken(channel, "publisher", myAgoraUid)
+            if (tk.ok) {
+                agoraController.switchRole(
+                    isBroadcaster = true,
+                    newToken = tk.token,
+                    enableCamera = true,
+                    enableMic = true
+                )
+                _uiState.update {
+                    it.copy(
+                        viewerJoinedSeat = true,
+                        toastMessage = "You joined the Together live stage!"
+                    )
+                }
+            } else {
+                _uiState.update { it.copy(toastMessage = tk.error ?: "Sign in required to join on camera.") }
+            }
+        }
+    }
+
+    fun requestTogetherSeat() {
+        val st = _uiState.value
+        val myName = SupabaseClient.currentUserName?.takeIf { it.isNotBlank() } ?: "Viewer"
+        val myHandle = SupabaseClient.currentUserHandle?.takeIf { it.isNotBlank() } ?: "viewer"
+        realtimeSession?.sendBroadcast(
+            event = "together_join_request",
+            payload = JSONObject().apply {
+                put("user_id", st.myUserId)
+                put("display_name", myName)
+                put("username", myHandle)
+            }
+        )
+        _uiState.update { it.copy(toastMessage = "Join request sent to host!") }
+    }
+
+    fun acceptTogetherRequest(req: TogetherJoinRequest) {
+        val guest = TogetherGuest(
+            userId = req.userId,
+            displayName = req.displayName,
+            username = req.username,
+            avatarUrl = req.avatarUrl,
+            agoraUid = AgoraChannelMath.userIdToAgoraUid(req.userId)
+        )
+        _uiState.update { cur ->
+            cur.copy(
+                togetherRequests = cur.togetherRequests.filterNot { it.userId == req.userId },
+                togetherGuests = if (cur.togetherGuests.any { it.userId == req.userId }) cur.togetherGuests
+                else (cur.togetherGuests + guest).take(cur.togetherSlots)
+            )
+        }
+        realtimeSession?.sendBroadcast(
+            event = "together_invite_accept",
+            payload = JSONObject().apply {
+                put("user_id", req.userId)
+                put("display_name", req.displayName)
+                put("username", req.username)
+                put("avatar_url", req.avatarUrl ?: JSONObject.NULL)
+            }
+        )
+    }
+
+    fun declineTogetherRequest(userId: String) {
+        _uiState.update { cur ->
+            cur.copy(togetherRequests = cur.togetherRequests.filterNot { it.userId == userId })
+        }
+    }
+
+    fun sendChatMessage(rawText: String) {
+        val text = rawText.trim()
+        if (text.isEmpty()) return
+        val st = _uiState.value
+        val name = if (st.role == LiveRole.HOST) st.hostDisplayName
+        else SupabaseClient.currentUserName?.takeIf { it.isNotBlank() } ?: "Viewer"
+        val msg = LiveChatMessage(
+            id = UUID.randomUUID().toString(),
+            userId = st.myUserId,
+            displayName = name,
+            text = text
+        )
+        appendChat(msg)
+        realtimeSession?.sendBroadcast(
+            event = "chat",
+            payload = JSONObject().apply {
+                put("id", msg.id)
+                put("user_id", msg.userId)
+                put("display_name", msg.displayName)
+                put("text", msg.text)
+            }
+        )
+    }
+
+    fun sendLike() {
+        _uiState.update { it.copy(likesCount = it.likesCount + 1) }
+        spawnFloatingHeart()
+        realtimeSession?.sendBroadcast(
+            event = "like",
+            payload = JSONObject().apply {
+                put("added", 1)
+                put("count", _uiState.value.likesCount)
+            }
+        )
+    }
+
+    fun sendGift(gift: LiveGiftItem) {
+        val st = _uiState.value
+        val senderName = if (st.role == LiveRole.HOST) st.hostDisplayName
+        else SupabaseClient.currentUserName?.takeIf { it.isNotBlank() } ?: "Supporter"
+        _uiState.update { it.copy(coinsReceived = it.coinsReceived + gift.coins) }
+        appendChat(
+            LiveChatMessage(
+                id = UUID.randomUUID().toString(),
+                userId = st.myUserId,
+                displayName = senderName,
+                text = "sent ${gift.name}",
+                giftEmoji = gift.emoji,
+                giftName = gift.name,
+                giftCoins = gift.coins
+            )
+        )
+        realtimeSession?.sendBroadcast(
+            event = "gift",
+            payload = JSONObject().apply {
+                put("user_id", st.myUserId)
+                put("display_name", senderName)
+                put("gift", JSONObject().apply {
+                    put("id", gift.id)
+                    put("name", gift.name)
+                    put("icon", gift.emoji)
+                    put("cost_coins", gift.coins)
+                })
+            }
+        )
+    }
+
+    fun createLivePoll(question: String, options: List<String>) {
+        val cleanQ = question.trim()
+        val cleanOpts = options.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleanQ.isEmpty() || cleanOpts.size < 2) return
+        val poll = LivePoll(id = UUID.randomUUID().toString(), question = cleanQ, options = cleanOpts)
+        _uiState.update { it.copy(activePoll = poll) }
+        realtimeSession?.sendBroadcast(
+            event = "poll_update",
+            payload = JSONObject().apply {
+                put("id", poll.id)
+                put("question", poll.question)
+                val arr = org.json.JSONArray()
+                cleanOpts.forEach { arr.put(it) }
+                put("options", arr)
+            }
+        )
+    }
+
+    fun closeLivePoll() {
+        _uiState.update { it.copy(activePoll = null) }
+        realtimeSession?.sendBroadcast(event = "poll_update", payload = JSONObject())
+    }
+
+    fun voteInPoll(optionIndex: Int) {
+        val poll = _uiState.value.activePoll ?: return
+        if (poll.myVoteIndex != null) return
+        val nextVotes = poll.votes.toMutableMap()
+        nextVotes[optionIndex] = (nextVotes[optionIndex] ?: 0) + 1
+        _uiState.update { it.copy(activePoll = poll.copy(votes = nextVotes, myVoteIndex = optionIndex)) }
+        realtimeSession?.sendBroadcast(
+            event = "poll_vote",
+            payload = JSONObject().put("optionIndex", optionIndex)
+        )
+    }
+
+    fun submitQuestion(rawQuestion: String) {
+        val qText = rawQuestion.trim()
+        if (qText.isEmpty()) return
+        val st = _uiState.value
+        val name = if (st.role == LiveRole.HOST) st.hostDisplayName
+        else SupabaseClient.currentUserName?.takeIf { it.isNotBlank() } ?: "Viewer"
+        val q = LiveQuestion(id = UUID.randomUUID().toString(), userId = st.myUserId, displayName = name, question = qText)
+        _uiState.update { it.copy(questions = (listOf(q) + it.questions).take(30)) }
+        realtimeSession?.sendBroadcast(
+            event = "qa_question",
+            payload = JSONObject().apply {
+                put("id", q.id)
+                put("user_id", q.userId)
+                put("display_name", q.displayName)
+                put("question", q.question)
+            }
+        )
+    }
+
+    fun saveTitleAndWelcome(newTitle: String, newWelcome: String) {
+        val streamId = _uiState.value.activeStream?.id
+        _uiState.update {
+            it.copy(
+                title = newTitle.trim().take(75),
+                welcomeMessage = newWelcome.trim().take(160),
+                toastMessage = "Stream details updated"
+            )
+        }
+        if (!streamId.isNullOrBlank()) {
+            viewModelScope.launch {
+                supabase.updateStreamMetadata(streamId, newTitle, newWelcome)
+            }
+        }
+    }
+
+    fun toggleViewerHalfMode() {
+        if (_uiState.value.role != LiveRole.VIEWER) return
+        _uiState.update { it.copy(viewerHalfMode = !it.viewerHalfMode) }
+        val curId = _uiState.value.activeStream?.id.orEmpty()
+        if (_uiState.value.viewerHalfMode) loadRecommendedStreams(curId)
+    }
+
+    fun retryCameraAndConnection() {
+        val st = _uiState.value
+        if (st.role == LiveRole.HOST) {
+            agoraController.startLocalPreview(agoraState.value.isFrontCamera)
+            val stream = st.activeStream ?: return
+            viewModelScope.launch {
+                val ch = AgoraChannelMath.streamIdToChannel(stream.id)
+                val uid = AgoraChannelMath.userIdToAgoraUid(st.myUserId)
+                val tk = supabase.fetchAgoraToken(ch, "publisher", uid)
+                if (tk.ok) {
+                    agoraController.joinPrimaryChannel(tk.appId, tk.token, ch, uid, true)
+                    _uiState.update { it.copy(statusBanner = null) }
+                } else {
+                    _uiState.update { it.copy(statusBanner = tk.error) }
+                }
+            }
+        } else {
+            val stream = st.activeStream ?: return
+            val myName = SupabaseClient.currentUserName?.takeIf { it.isNotBlank() } ?: "Viewer"
+            val myHandle = SupabaseClient.currentUserHandle?.takeIf { it.isNotBlank() } ?: "viewer"
+            connectViewerToStream(stream, st.myUserId, myName, myHandle)
+        }
+    }
+
+    fun clearToast() {
+        _uiState.update { it.copy(toastMessage = null) }
+    }
+
+    fun endBroadcast(showSummary: Boolean = true) {
+        val st = _uiState.value
+        timerJob?.cancel()
+        roomsPollJob?.cancel()
+        val streamId = st.activeStream?.id
+        if (st.role == LiveRole.HOST && !streamId.isNullOrBlank()) {
+            realtimeSession?.sendBroadcast(
+                event = "stream_ended",
+                payload = JSONObject().put("streamId", streamId)
+            )
+            realtimeSession?.sendBroadcast(
+                topic = realtimeSession!!.globalTopic,
+                event = "stream_ended",
+                payload = JSONObject().put("streamId", streamId)
+            )
+            viewModelScope.launch {
+                supabase.endLiveStream(streamId, st.myUserId)
+            }
+        }
+        realtimeSession?.close()
+        realtimeSession = null
+        agoraController.release()
+        _uiState.update {
+            it.copy(
+                isLiveActive = false,
+                streamEndedSummary = showSummary && st.role == LiveRole.HOST
+            )
+        }
+    }
+
+    private fun appendChat(msg: LiveChatMessage) {
+        _uiState.update { cur ->
+            if (cur.chatMessages.any { it.id == msg.id }) cur
+            else cur.copy(chatMessages = (cur.chatMessages + msg).takeLast(80))
+        }
+    }
+
+    private fun spawnFloatingHeart() {
+        val colors = listOf(0xFFF43F5EL, 0xFFFB7185L, 0xFFF59E0BL, 0xFFEC4899L, 0xFFA855F7L)
+        val id = heartSeq.getAndIncrement()
+        val heart = FloatingHeart(
+            id = id,
+            xFraction = 0.72f + ((id % 7) * 0.03f),
+            colorArgb = colors[(id % colors.size).toInt()]
+        )
+        _uiState.update { it.copy(floatingHearts = (it.floatingHearts + heart).takeLast(14)) }
+        viewModelScope.launch {
+            delay(1800L)
+            _uiState.update { cur -> cur.copy(floatingHearts = cur.floatingHearts.filterNot { it.id == id }) }
+        }
+    }
+
+    private fun parseStreamRecord(rawJson: String): LiveStreamRecord? {
+        return try {
+            val o = JSONObject(rawJson)
+            val id = o.optString("id").ifBlank { o.optString("stream_key") }
+            if (id.isBlank()) return null
+            val prof = o.optJSONObject("host_profile") ?: o.optJSONObject("profiles")
+            val partnerProf = o.optJSONObject("partner_profile")
+            LiveStreamRecord(
+                id = id,
+                userId = o.optString("user_id"),
+                title = o.optString("title").ifBlank { "Live Broadcast" },
+                streamKey = o.optString("stream_key", id),
+                roomType = LiveMode.fromWire(o.optString("room_type")),
+                hostDisplayName = prof?.optString("display_name")?.takeIf { it.isNotBlank() }
+                    ?: o.optString("host_display_name").ifBlank { "Creator" },
+                hostUsername = prof?.optString("username").orEmpty(),
+                hostAvatarUrl = prof?.optString("avatar_url")?.takeIf { it.isNotBlank() && it != "null" },
+                thumbnailUrl = o.optString("thumbnail_url").takeIf { it.isNotBlank() && it != "null" },
+                welcomeMessage = o.optString("welcome_message").takeIf { it.isNotBlank() && it != "null" },
+                viewerCount = maxOf(1, o.optInt("viewer_count", 1)),
+                likesCount = o.optInt("likes_count", 0),
+                togetherSlots = o.optInt("together_slots", 4).coerceIn(3, 10),
+                partnerStreamId = o.optString("partner_stream_id").takeIf { it.isNotBlank() && it != "null" },
+                partnerUserId = o.optString("partner_user_id").takeIf { it.isNotBlank() && it != "null" },
+                partnerDisplayName = partnerProf?.optString("display_name")?.takeIf { it.isNotBlank() },
+                partnerAvatarUrl = partnerProf?.optString("avatar_url")?.takeIf { it.isNotBlank() && it != "null" }
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "parseStreamRecord error", e)
+            null
+        }
+    }
+
+    override fun onCleared() {
+        timerJob?.cancel()
+        roomsPollJob?.cancel()
+        realtimeSession?.close()
+        agoraController.release()
+        super.onCleared()
+    }
+
+    companion object {
+        private const val TAG = "LiveStreamVM"
+    }
+}

@@ -64,3 +64,5 @@
 # Keep Agora RTC SDK native JNI bindings intact for Release builds
 -keep class io.agora.** { *; }
 -dontwarn io.agora.**
+-keep class com.agora.** { *; }
+-dontwarn com.agora.**

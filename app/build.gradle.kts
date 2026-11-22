@@ -163,8 +163,10 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     // WebRTC (replaced by Agora RTC for livestreaming — commented out to keep APK fast and small)
     // implementation("io.getstream:stream-webrtc-android:1.3.10")
-    // Agora RTC Core SDK for low-latency HD livestreaming (Solo, Rooms, Together) — lightweight modular artifact
+    // Agora RTC Core SDK + Video Encoder/Decoder modules for low-latency HD livestreaming (Solo, Rooms, Together)
     implementation("io.agora.rtc:full-rtc-basic:4.5.1")
+    implementation("io.agora.rtc:full-video-codec-enc:4.5.1")
+    implementation("io.agora.rtc:full-video-codec-dec:4.5.1")
     // Google Play In-App Updates & Install Referrer (Deferred Deep Linking)
     implementation("com.google.android.play:app-update-ktx:2.1.0")
     implementation("com.android.installreferrer:installreferrer:2.2")

@@ -66,6 +66,7 @@ import com.banterlore.app.update.PlayStoreUpdateManager;
 import com.banterlore.app.camera.CameraActivity;
 import com.banterlore.app.camera.MediaPickerActivity;
 import com.banterlore.app.live.AgoraLiveEngine;
+import com.banterlore.app.live.LiveStreamActivity;
 import com.banterlore.app.onboarding.OnboardingActivity;
 import com.banterlore.app.upload.SupabaseClient;
 import com.banterlore.app.work.UploadWorker;
@@ -141,6 +142,7 @@ public class MainActivity extends Activity {
     private static final int NATIVE_CAMERA_PERM_REQUEST = 4107;
     private static final int NATIVE_LIVE_PERM_REQUEST = 4108;
     private static final int NATIVE_MEDIA_PICKER_REQUEST = 4109;
+    private static final int NATIVE_LIVE_ACTIVITY_REQUEST = 4110;
     private Runnable pendingPushAfterPerm = null;
 
     @SuppressLint({"SetJavaScriptEnabled", "JavascriptInterface"})
@@ -1049,7 +1051,14 @@ public class MainActivity extends Activity {
     private static boolean isUploadAreaTarget(@Nullable String target) {
         if (target == null || target.trim().isEmpty()) return true;
         String t = target.trim();
-        return "upload".equalsIgnoreCase(t) || "media".equalsIgnoreCase(t);
+        return "upload".equalsIgnoreCase(t)
+                || "media".equalsIgnoreCase(t)
+                || "camera".equalsIgnoreCase(t)
+                || "words".equalsIgnoreCase(t)
+                || "text".equalsIgnoreCase(t)
+                || "photo".equalsIgnoreCase(t)
+                || "photos".equalsIgnoreCase(t)
+                || "video".equalsIgnoreCase(t);
     }
 
     private void launchNativeCameraActivity(String mode, String target) {
@@ -1460,6 +1469,26 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == NATIVE_LIVE_ACTIVITY_REQUEST) {
+            isWatchingLiveStream = false;
+            final String endedId = (data != null) ? data.getStringExtra(LiveStreamActivity.RESULT_ENDED_STREAM_ID) : null;
+            runOnUiThread(() -> {
+                if (webView == null) return;
+                try {
+                    webView.onResume();
+                    webView.resumeTimers();
+                } catch (Exception ignored) {}
+                String quotedEnded = JSONObject.quote(endedId != null ? endedId : "");
+                String js = "(function(){try{" +
+                        "var eid=" + quotedEnded + ";" +
+                        "if(eid){window.dispatchEvent(new CustomEvent('banterlore:stream-ended',{detail:{streamId:eid}}));}" +
+                        "window.dispatchEvent(new CustomEvent('banterlore:refresh-live'));" +
+                        "window.dispatchEvent(new Event('banterlore-resume-all'));" +
+                        "}catch(e){}})()";
+                webView.evaluateJavascript(js, null);
+            });
+            return;
+        }
         if (requestCode == NATIVE_CAMERA_REQUEST) {
             if (resultCode == RESULT_OK && data != null) {
                 String wordsText = data.getStringExtra("publish_words_text");
@@ -1472,7 +1501,16 @@ public class MainActivity extends Activity {
                     String qaBg = data.getStringExtra("qa_bg_key");
                     String safeBg = (qaBg != null && !qaBg.trim().isEmpty()) ? qaBg.trim() : "ember";
                     String route = "/upload/text?mode=qa&bg=" + Uri.encode(safeBg);
-                    runOnUiThread(() -> executeRouteNavigation(route));
+                    runOnUiThread(() -> {
+                        if (webView != null) {
+                            try {
+                                webView.onResume();
+                                webView.resumeTimers();
+                                webView.evaluateJavascript("window.__banterLoreEnteringNativeStudio=false;", null);
+                            } catch (Exception ignored) {}
+                        }
+                        executeRouteNavigation(route);
+                    });
                     return;
                 }
                 String switchTab = data.getStringExtra("switch_upload_tab");
@@ -3964,6 +4002,91 @@ public class MainActivity extends Activity {
                 Log.w("BanterLoreDownload", "DownloadManager failed, opening externally: " + e.getMessage());
                 openExternalBrowser(trimmedUrl);
             }
+        }
+
+        @JavascriptInterface
+        public boolean isNativeLiveScreenSupported() {
+            return true;
+        }
+
+        @JavascriptInterface
+        public void openNativeLiveBroadcast(
+                String initialMode,
+                String preferredPartnerJson,
+                String userId,
+                String accessToken,
+                String refreshToken,
+                String displayName,
+                String username
+        ) {
+            if ((userId != null && !userId.trim().isEmpty()) || (accessToken != null && !accessToken.trim().isEmpty())) {
+                SupabaseClient.persistSession(
+                        MainActivity.this,
+                        userId,
+                        accessToken,
+                        displayName,
+                        username,
+                        refreshToken
+                );
+            }
+            runOnUiThread(() -> {
+                try {
+                    releaseWebViewCameras();
+                    deactivateNativeLiveBroadcast();
+                    if (webView != null) {
+                        webView.evaluateJavascript("window.dispatchEvent(new Event('banterlore-pause-all'));", null);
+                    }
+                    isWatchingLiveStream = true;
+                    Intent intent = new Intent(MainActivity.this, LiveStreamActivity.class);
+                    intent.putExtra(LiveStreamActivity.EXTRA_ROLE, LiveStreamActivity.ROLE_HOST);
+                    if (initialMode != null && !initialMode.trim().isEmpty()) {
+                        intent.putExtra(LiveStreamActivity.EXTRA_INITIAL_MODE, initialMode.trim());
+                    }
+                    if (preferredPartnerJson != null && !preferredPartnerJson.trim().isEmpty()) {
+                        intent.putExtra(LiveStreamActivity.EXTRA_PARTNER_JSON, preferredPartnerJson);
+                    }
+                    if (userId != null && !userId.trim().isEmpty()) {
+                        intent.putExtra(LiveStreamActivity.EXTRA_USER_ID, userId.trim());
+                    }
+                    if (accessToken != null && !accessToken.trim().isEmpty()) {
+                        intent.putExtra(LiveStreamActivity.EXTRA_ACCESS_TOKEN, accessToken.trim());
+                    }
+                    if (refreshToken != null && !refreshToken.trim().isEmpty()) {
+                        intent.putExtra(LiveStreamActivity.EXTRA_REFRESH_TOKEN, refreshToken.trim());
+                    }
+                    if (displayName != null && !displayName.trim().isEmpty()) {
+                        intent.putExtra(LiveStreamActivity.EXTRA_DISPLAY_NAME, displayName.trim());
+                    }
+                    if (username != null && !username.trim().isEmpty()) {
+                        intent.putExtra(LiveStreamActivity.EXTRA_USERNAME, username.trim());
+                    }
+                    startActivityForResult(intent, NATIVE_LIVE_ACTIVITY_REQUEST);
+                } catch (Exception e) {
+                    Log.e("BanterLoreLive", "Failed to open native LiveStreamActivity (host)", e);
+                    Toast.makeText(MainActivity.this, "Could not open livestream screen.", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openNativeLiveViewer(String streamJson) {
+            if (streamJson == null || streamJson.trim().isEmpty()) return;
+            runOnUiThread(() -> {
+                try {
+                    deactivateNativeLiveBroadcast();
+                    if (webView != null) {
+                        webView.evaluateJavascript("window.dispatchEvent(new Event('banterlore-pause-all'));", null);
+                    }
+                    isWatchingLiveStream = true;
+                    Intent intent = new Intent(MainActivity.this, LiveStreamActivity.class);
+                    intent.putExtra(LiveStreamActivity.EXTRA_ROLE, LiveStreamActivity.ROLE_VIEWER);
+                    intent.putExtra(LiveStreamActivity.EXTRA_STREAM_JSON, streamJson);
+                    startActivityForResult(intent, NATIVE_LIVE_ACTIVITY_REQUEST);
+                } catch (Exception e) {
+                    Log.e("BanterLoreLive", "Failed to open native LiveStreamActivity (viewer)", e);
+                    Toast.makeText(MainActivity.this, "Could not open livestream viewer.", Toast.LENGTH_SHORT).show();
+                }
+            });
         }
     }
 

@@ -1,0 +1,449 @@
+package com.banterlore.app.live
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.banterlore.app.upload.SupabaseClient
+
+/**
+ * Pure Native Android Agora Livestream Activity — ZERO WebView compositing.
+ *
+ * Supports:
+ * - Host Setup Wizard (Solo, Rooms, Together) + Optional Feed Cover Photo via Android Photo Picker
+ * - Direct hardware SurfaceView (Solo & Rooms) and rounded TextureView (Together)
+ * - Viewer Fullscreen & Half-Mode Recommendations + Live Chat, Likes, Gifts, Polls, Q&A
+ * - Material 3 native ModalBottomSheets & AlertDialogs (never blocked or overlapped)
+ */
+class LiveStreamActivity : ComponentActivity() {
+
+    private val viewModel: LiveStreamViewModel by viewModels()
+
+    private var pendingStartBroadcastAfterPerm = false
+    private var pendingSkipGoalsAfterPerm = false
+
+    private val cameraMicPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val camOk = grants[Manifest.permission.CAMERA] == true || hasPermission(Manifest.permission.CAMERA)
+        val micOk = grants[Manifest.permission.RECORD_AUDIO] == true || hasPermission(Manifest.permission.RECORD_AUDIO)
+        val allGranted = camOk && micOk
+        viewModel.onPermissionsResult(allGranted)
+        if (allGranted && pendingStartBroadcastAfterPerm) {
+            val skip = pendingSkipGoalsAfterPerm
+            pendingStartBroadcastAfterPerm = false
+            viewModel.startBroadcast(skipGoals = skip)
+        } else if (!allGranted) {
+            pendingStartBroadcastAfterPerm = false
+            Toast.makeText(
+                this,
+                "Camera and Microphone permissions are required to go live.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private val coverPhotoPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.setCoverUri(uri)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        )
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        // Sync Supabase session passed from WebView bridge if present so Host auth never misses
+        SupabaseClient.init(this)
+        val passedUid = intent.getStringExtra(EXTRA_USER_ID)
+        val passedAccess = intent.getStringExtra(EXTRA_ACCESS_TOKEN)
+        val passedRefresh = intent.getStringExtra(EXTRA_REFRESH_TOKEN)
+        val passedDisplay = intent.getStringExtra(EXTRA_DISPLAY_NAME)
+        val passedUsername = intent.getStringExtra(EXTRA_USERNAME)
+        if (!passedUid.isNullOrBlank() || !passedAccess.isNullOrBlank()) {
+            SupabaseClient.persistSession(
+                context = this,
+                userId = passedUid,
+                accessToken = passedAccess,
+                displayName = passedDisplay,
+                username = passedUsername,
+                refreshToken = passedRefresh
+            )
+        }
+
+        val roleWire = intent.getStringExtra(EXTRA_ROLE) ?: ROLE_HOST
+        val hasCamMic = hasPermission(Manifest.permission.CAMERA) && hasPermission(Manifest.permission.RECORD_AUDIO)
+        viewModel.onPermissionsResult(hasCamMic)
+
+        if (roleWire.equals(ROLE_VIEWER, ignoreCase = true)) {
+            val streamJson = intent.getStringExtra(EXTRA_STREAM_JSON).orEmpty()
+            if (streamJson.isBlank()) {
+                finish()
+                return
+            }
+            viewModel.initViewerMode(streamJson)
+        } else {
+            val initialMode = intent.getStringExtra(EXTRA_INITIAL_MODE)
+            val partnerJson = intent.getStringExtra(EXTRA_PARTNER_JSON)
+            viewModel.initHostMode(initialMode, partnerJson)
+            if (!hasCamMic) {
+                cameraMicPermissionLauncher.launch(
+                    arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+                )
+            }
+        }
+
+        setContent {
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = Color(0xFFE11D48),
+                    secondary = Color(0xFFF59E0B),
+                    tertiary = Color(0xFF8B5CF6),
+                    background = Color(0xFF09090D),
+                    surface = Color(0xFF15151C)
+                )
+            ) {
+                LiveStreamRootScreen()
+            }
+        }
+    }
+
+    @Composable
+    private fun LiveStreamRootScreen() {
+        val ui by viewModel.uiState.collectAsStateWithLifecycle()
+        val agora by viewModel.agoraState.collectAsStateWithLifecycle()
+
+        var showOptionsSheet by remember { mutableStateOf(false) }
+        var showEndConfirm by remember { mutableStateOf(false) }
+        var showEditDetails by remember { mutableStateOf(false) }
+        var showCreatePoll by remember { mutableStateOf(false) }
+        var showQaSheet by remember { mutableStateOf(false) }
+        var showGuestsSheet by remember { mutableStateOf(false) }
+        var showGiftSheet by remember { mutableStateOf(false) }
+
+        // Surface short toast notifications cleanly
+        LaunchedEffect(ui.toastMessage) {
+            val msg = ui.toastMessage
+            if (!msg.isNullOrBlank()) {
+                Toast.makeText(this@LiveStreamActivity, msg, Toast.LENGTH_SHORT).show()
+                viewModel.clearToast()
+            }
+        }
+
+        // Request Camera/Mic automatically if viewer gets promoted into a Together seat
+        LaunchedEffect(ui.viewerJoinedSeat) {
+            if (ui.viewerJoinedSeat && (!hasPermission(Manifest.permission.CAMERA) || !hasPermission(Manifest.permission.RECORD_AUDIO))) {
+                cameraMicPermissionLauncher.launch(
+                    arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+                )
+            }
+        }
+
+        // Handle Android hardware Back button safely
+        BackHandler {
+            when {
+                showOptionsSheet -> showOptionsSheet = false
+                showEditDetails -> showEditDetails = false
+                showCreatePoll -> showCreatePoll = false
+                showQaSheet -> showQaSheet = false
+                showGuestsSheet -> showGuestsSheet = false
+                showGiftSheet -> showGiftSheet = false
+                showEndConfirm -> showEndConfirm = false
+                ui.streamEndedSummary -> finishWithStreamResult(ui.activeStream?.id)
+                ui.role == LiveRole.HOST && ui.isLiveActive -> showEndConfirm = true
+                ui.role == LiveRole.HOST && !ui.isLiveActive && ui.setupStep > 1 -> viewModel.setSetupStep(ui.setupStep - 1)
+                else -> {
+                    viewModel.endBroadcast(showSummary = false)
+                    finishWithStreamResult(null)
+                }
+            }
+        }
+
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+            when {
+                ui.streamEndedSummary -> {
+                    StreamEndedSummaryScreen(
+                        ui = ui,
+                        onDone = { finishWithStreamResult(ui.activeStream?.id) }
+                    )
+                }
+                ui.role == LiveRole.HOST && !ui.isLiveActive -> {
+                    HostSetupWizard(
+                        ui = ui,
+                        agora = agora,
+                        onClose = { finishWithStreamResult(null) },
+                        onSelectMode = viewModel::selectMode,
+                        onSetStep = viewModel::setSetupStep,
+                        onTitleChange = viewModel::updateTitle,
+                        onWelcomeChange = viewModel::updateWelcomeMessage,
+                        onPickCoverPhoto = {
+                            coverPhotoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        onClearCoverPhoto = { viewModel.setCoverUri(null) },
+                        onToggleCameraFacing = {
+                            viewModel.agoraController.startLocalPreview(!agora.isFrontCamera)
+                        },
+                        onSetTogetherSlots = viewModel::setTogetherSlots,
+                        onToggleGiftGoal = viewModel::toggleGiftGoal,
+                        onRemoveGiftGoal = viewModel::removeGiftGoal,
+                        onSetGiftCategory = viewModel::setGiftCategory,
+                        onGoLive = { skipGoals ->
+                            if (hasPermission(Manifest.permission.CAMERA) && hasPermission(Manifest.permission.RECORD_AUDIO)) {
+                                viewModel.startBroadcast(skipGoals = skipGoals)
+                            } else {
+                                pendingStartBroadcastAfterPerm = true
+                                pendingSkipGoalsAfterPerm = skipGoals
+                                cameraMicPermissionLauncher.launch(
+                                    arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+                                )
+                            }
+                        }
+                    )
+                }
+                ui.role == LiveRole.HOST && ui.isLiveActive && !ui.permissionsGranted -> {
+                    PermissionRequiredOverlay(
+                        onGrantClick = {
+                            if (shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) {
+                                cameraMicPermissionLauncher.launch(
+                                    arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+                                )
+                            } else {
+                                openAppPermissionSettings()
+                            }
+                        },
+                        onClose = {
+                            viewModel.endBroadcast(showSummary = false)
+                            finishWithStreamResult(ui.activeStream?.id)
+                        }
+                    )
+                }
+                else -> {
+                    // ACTIVE LIVESTREAM SCREEN (Host or Viewer)
+                    if (ui.role == LiveRole.VIEWER && ui.viewerHalfMode) {
+                        Column(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+                            Box(modifier = Modifier.fillMaxWidth().weight(0.44f)) {
+                                ActiveLiveStage(
+                                    ui = ui,
+                                    agora = agora,
+                                    agoraController = viewModel.agoraController,
+                                    onRequestSeat = viewModel::requestTogetherSeat,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                LiveTopHud(
+                                    ui = ui,
+                                    agora = agora,
+                                    onNextPartner = viewModel::nextRoomsPartner,
+                                    onEndOrLeave = {
+                                        viewModel.endBroadcast(showSummary = false)
+                                        finishWithStreamResult(null)
+                                    },
+                                    onOpenMenu = { showOptionsSheet = true },
+                                    onToggleHalfMode = viewModel::toggleViewerHalfMode,
+                                    onRetry = viewModel::retryCameraAndConnection
+                                )
+                            }
+                            ViewerHalfModeRecommendations(
+                                recommended = ui.recommendedStreams,
+                                onSelectStream = viewModel::switchViewerStream,
+                                modifier = Modifier.weight(0.56f)
+                            )
+                        }
+                    } else {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            ActiveLiveStage(
+                                ui = ui,
+                                agora = agora,
+                                agoraController = viewModel.agoraController,
+                                onRequestSeat = viewModel::requestTogetherSeat,
+                                modifier = Modifier.fillMaxSize()
+                            )
+
+                            FloatingHeartsLayer(hearts = ui.floatingHearts)
+
+                            Box(modifier = Modifier.align(Alignment.TopCenter)) {
+                                LiveTopHud(
+                                    ui = ui,
+                                    agora = agora,
+                                    onNextPartner = viewModel::nextRoomsPartner,
+                                    onEndOrLeave = {
+                                        if (ui.role == LiveRole.HOST) {
+                                            showEndConfirm = true
+                                        } else {
+                                            viewModel.endBroadcast(showSummary = false)
+                                            finishWithStreamResult(null)
+                                        }
+                                    },
+                                    onOpenMenu = { showOptionsSheet = true },
+                                    onToggleHalfMode = viewModel::toggleViewerHalfMode,
+                                    onRetry = viewModel::retryCameraAndConnection
+                                )
+                            }
+
+                            Box(modifier = Modifier.align(Alignment.BottomCenter)) {
+                                LiveBottomChatAndControls(
+                                    ui = ui,
+                                    agora = agora,
+                                    onSendChat = viewModel::sendChatMessage,
+                                    onSendLike = viewModel::sendLike,
+                                    onFlipCamera = { viewModel.agoraController.flipCamera() },
+                                    onToggleMic = { viewModel.agoraController.setMicMuted(!agora.isMicMuted) },
+                                    onToggleCamera = { viewModel.agoraController.setCameraMuted(!agora.isCameraMuted) },
+                                    onToggleRemoteAudio = { viewModel.agoraController.setRemoteAudioMuted(!agora.isRemoteAudioMuted) },
+                                    onOpenGifts = { showGiftSheet = true },
+                                    onRequestSeat = viewModel::requestTogetherSeat,
+                                    onVotePoll = viewModel::voteInPoll,
+                                    onClosePoll = viewModel::closeLivePoll
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Native Material 3 Modals & BottomSheets (rendered in their own Window above SurfaceView!)
+            if (showOptionsSheet) {
+                LiveOptionsSheet(
+                    ui = ui,
+                    agora = agora,
+                    onDismiss = { showOptionsSheet = false },
+                    onFlipCamera = { viewModel.agoraController.flipCamera() },
+                    onToggleMic = { viewModel.agoraController.setMicMuted(!agora.isMicMuted) },
+                    onToggleCamera = { viewModel.agoraController.setCameraMuted(!agora.isCameraMuted) },
+                    onToggleTorch = { viewModel.agoraController.setTorchEnabled(!agora.isTorchOn) },
+                    onOpenEditDetails = { showEditDetails = true },
+                    onOpenCreatePoll = { showCreatePoll = true },
+                    onOpenQa = { showQaSheet = true },
+                    onOpenGuests = { showGuestsSheet = true },
+                    onRefreshStream = viewModel::retryCameraAndConnection
+                )
+            }
+
+            if (showEndConfirm) {
+                EndStreamConfirmDialog(
+                    onDismiss = { showEndConfirm = false },
+                    onConfirmEnd = {
+                        showEndConfirm = false
+                        viewModel.endBroadcast(showSummary = true)
+                    }
+                )
+            }
+
+            if (showEditDetails) {
+                EditDetailsDialog(
+                    initialTitle = ui.title,
+                    initialWelcome = ui.welcomeMessage,
+                    onDismiss = { showEditDetails = false },
+                    onSave = viewModel::saveTitleAndWelcome
+                )
+            }
+
+            if (showCreatePoll) {
+                CreatePollDialog(
+                    onDismiss = { showCreatePoll = false },
+                    onCreate = viewModel::createLivePoll
+                )
+            }
+
+            if (showQaSheet) {
+                QaBottomSheet(
+                    ui = ui,
+                    onDismiss = { showQaSheet = false },
+                    onSubmitQuestion = viewModel::submitQuestion
+                )
+            }
+
+            if (showGuestsSheet) {
+                TogetherGuestsSheet(
+                    ui = ui,
+                    onDismiss = { showGuestsSheet = false },
+                    onAccept = viewModel::acceptTogetherRequest,
+                    onDecline = viewModel::declineTogetherRequest
+                )
+            }
+
+            if (showGiftSheet) {
+                GiftPickerSheet(
+                    onDismiss = { showGiftSheet = false },
+                    onSendGift = viewModel::sendGift
+                )
+            }
+        }
+    }
+
+    private fun hasPermission(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun openAppPermissionSettings() {
+        try {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", packageName, null)
+            )
+            startActivity(intent)
+        } catch (_: Exception) {}
+    }
+
+    private fun finishWithStreamResult(endedStreamId: String?) {
+        val result = Intent().apply {
+            if (!endedStreamId.isNullOrBlank()) {
+                putExtra(RESULT_ENDED_STREAM_ID, endedStreamId)
+            }
+        }
+        setResult(Activity.RESULT_OK, result)
+        finish()
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) {
+            viewModel.endBroadcast(showSummary = false)
+        }
+        super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_ROLE = "extra_role"
+        const val EXTRA_INITIAL_MODE = "extra_initial_mode"
+        const val EXTRA_PARTNER_JSON = "extra_partner_json"
+        const val EXTRA_STREAM_JSON = "extra_stream_json"
+        const val EXTRA_USER_ID = "extra_user_id"
+        const val EXTRA_ACCESS_TOKEN = "extra_access_token"
+        const val EXTRA_REFRESH_TOKEN = "extra_refresh_token"
+        const val EXTRA_DISPLAY_NAME = "extra_display_name"
+        const val EXTRA_USERNAME = "extra_username"
+        const val ROLE_HOST = "host"
+        const val ROLE_VIEWER = "viewer"
+        const val RESULT_ENDED_STREAM_ID = "ended_stream_id"
+    }
+}
