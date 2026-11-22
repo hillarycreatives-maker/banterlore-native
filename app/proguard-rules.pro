@@ -66,3 +66,8 @@
 -dontwarn io.agora.**
 -keep class com.agora.** { *; }
 -dontwarn com.agora.**
+
+# Keep Native Livestream ViewModel constructor for AndroidViewModelFactory reflection
+-keep class com.banterlore.app.live.LiveStreamViewModel {
+    public <init>(android.app.Application);
+}

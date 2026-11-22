@@ -36,9 +36,10 @@ import java.util.concurrent.Executors
  * before binding VideoCanvas so Agora NEVER renders to an uninitialized 0x0 surface.
  */
 class NativeAgoraController(
-    private val context: Context,
+    appContext: Context,
     private val onTokenWillExpire: (channelName: String, isSecondary: Boolean) -> Unit = { _, _ -> }
 ) {
+    private val safeAppContext: Context = appContext.applicationContext ?: appContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val bgExecutor = Executors.newSingleThreadExecutor()
 
@@ -167,48 +168,52 @@ class NativeAgoraController(
         }
     }
 
-    @Synchronized
     fun ensureEngine(appId: String = AgoraChannelMath.AGORA_APP_ID): RtcEngineEx? {
-        rtcEngine?.let { return it }
-        val cleanAppId = appId.trim().ifEmpty { AgoraChannelMath.AGORA_APP_ID }
-        return try {
-            val config = RtcEngineConfig().apply {
-                mContext = context.applicationContext
-                mAppId = cleanAppId
-                mEventHandler = primaryHandler
-                mChannelProfile = Constants.CHANNEL_PROFILE_LIVE_BROADCASTING
-                mAudioScenario = Constants.AUDIO_SCENARIO_DEFAULT
-            }
-            val engine = RtcEngine.create(config) as RtcEngineEx
-            engine.enableVideo()
-            engine.enableAudio()
-            engine.setChannelProfile(Constants.CHANNEL_PROFILE_LIVE_BROADCASTING)
-            engine.setDefaultAudioRoutetoSpeakerphone(true)
-            engine.setEnableSpeakerphone(true)
-            engine.setVideoEncoderConfiguration(
-                VideoEncoderConfiguration(
-                    VideoEncoderConfiguration.VD_1280x720,
-                    VideoEncoderConfiguration.FRAME_RATE.FRAME_RATE_FPS_30,
-                    VideoEncoderConfiguration.STANDARD_BITRATE,
-                    VideoEncoderConfiguration.ORIENTATION_MODE.ORIENTATION_MODE_FIXED_PORTRAIT
-                ).apply {
-                    degradationPrefer = VideoEncoderConfiguration.DEGRADATION_PREFERENCE.MAINTAIN_FRAMERATE
-                    mirrorMode = VideoEncoderConfiguration.MIRROR_MODE_TYPE.MIRROR_MODE_AUTO
-                }
-            )
-            rtcEngine = engine
-            _state.update { it.copy(engineReady = true, errorMessage = null) }
-            Log.d(TAG, "Native Agora RtcEngineEx created cleanly")
-            engine
-        } catch (t: Throwable) {
-            Log.e(TAG, "Failed to initialize Agora RtcEngineEx", t)
-            _state.update {
-                it.copy(
-                    engineReady = false,
-                    errorMessage = "Camera engine failed to start: ${t.message ?: t.javaClass.simpleName}"
+        synchronized(engineLifecycleLock) {
+            rtcEngine?.let { return it }
+            val cleanAppId = appId.trim().ifEmpty { AgoraChannelMath.AGORA_APP_ID }
+            val ctxForAgora = safeAppContext
+            return try {
+                val config = RtcEngineConfig()
+                config.mContext = ctxForAgora
+                config.mAppId = cleanAppId
+                config.mEventHandler = primaryHandler
+                config.mChannelProfile = Constants.CHANNEL_PROFILE_LIVE_BROADCASTING
+                config.mAudioScenario = Constants.AUDIO_SCENARIO_DEFAULT
+
+                val created = RtcEngine.create(config)
+                    ?: throw IllegalStateException("Agora RtcEngine.create returned null")
+                val engine = created as RtcEngineEx
+                engine.enableVideo()
+                engine.enableAudio()
+                engine.setChannelProfile(Constants.CHANNEL_PROFILE_LIVE_BROADCASTING)
+                engine.setDefaultAudioRoutetoSpeakerphone(true)
+                engine.setEnableSpeakerphone(true)
+                engine.setVideoEncoderConfiguration(
+                    VideoEncoderConfiguration(
+                        VideoEncoderConfiguration.VD_1280x720,
+                        VideoEncoderConfiguration.FRAME_RATE.FRAME_RATE_FPS_30,
+                        VideoEncoderConfiguration.STANDARD_BITRATE,
+                        VideoEncoderConfiguration.ORIENTATION_MODE.ORIENTATION_MODE_FIXED_PORTRAIT
+                    ).apply {
+                        degradationPrefer = VideoEncoderConfiguration.DEGRADATION_PREFERENCE.MAINTAIN_FRAMERATE
+                        mirrorMode = VideoEncoderConfiguration.MIRROR_MODE_TYPE.MIRROR_MODE_AUTO
+                    }
                 )
+                rtcEngine = engine
+                _state.update { it.copy(engineReady = true, errorMessage = null) }
+                Log.d(TAG, "Native Agora RtcEngineEx created cleanly")
+                engine
+            } catch (t: Throwable) {
+                Log.e(TAG, "Failed to initialize Agora RtcEngineEx", t)
+                _state.update {
+                    it.copy(
+                        engineReady = false,
+                        errorMessage = "Camera engine failed to start: ${t.message ?: t.javaClass.simpleName}"
+                    )
+                }
+                null
             }
-            null
         }
     }
 
@@ -535,7 +540,9 @@ class NativeAgoraController(
             try { engine.stopPreview() } catch (_: Exception) {}
             try { engine.leaveChannel() } catch (_: Exception) {}
             bgExecutor.execute {
-                try { RtcEngine.destroy() } catch (_: Exception) {}
+                synchronized(engineLifecycleLock) {
+                    try { RtcEngine.destroy() } catch (_: Exception) {}
+                }
             }
         }
         _state.value = AgoraStatusState()
@@ -543,6 +550,7 @@ class NativeAgoraController(
 
     companion object {
         private const val TAG = "BanterNativeAgora"
+        private val engineLifecycleLock = Any()
 
         /**
          * Creates a hardware SurfaceView that notifies [onReady] strictly AFTER its Surface exists.

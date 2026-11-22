@@ -1009,7 +1009,7 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     private fun spawnFloatingHeart() {
-        val colors = listOf(0xFFF43F5EL, 0xFFFB7185L, 0xFFF59E0BL, 0xFFEC4899L, 0xFFA855F7L)
+        val colors = listOf(0xFFE11D48L, 0xFFF43F5EL, 0xFFFFFFFFL)
         val id = heartSeq.getAndIncrement()
         val heart = FloatingHeart(
             id = id,

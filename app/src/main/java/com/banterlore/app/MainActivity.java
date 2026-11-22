@@ -1862,7 +1862,14 @@ public class MainActivity extends Activity {
         }
     }
 
+    private long lastHardwareBackPressMs = 0L;
+
     private void handleHardwareBackPress() {
+        long now = SystemClock.uptimeMillis();
+        if (now - lastHardwareBackPressMs < 250L) {
+            return;
+        }
+        lastHardwareBackPressMs = now;
         if (hideSoftKeyboardIfVisible()) {
             return;
         }
@@ -1910,8 +1917,7 @@ public class MainActivity extends Activity {
         try {
             CookieManager.getInstance().flush();
         } catch (Exception ignored) {}
-        boolean inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode();
-        if (webView != null && !inPip && splashDismissed) {
+        if (webView != null && splashDismissed) {
             webView.onPause();
         }
         super.onPause();
@@ -1922,8 +1928,7 @@ public class MainActivity extends Activity {
         try {
             CookieManager.getInstance().flush();
         } catch (Exception ignored) {}
-        boolean inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode();
-        if (webView != null && !inPip && splashDismissed) {
+        if (webView != null && splashDismissed) {
             webView.onPause();
         }
         super.onStop();
@@ -1989,59 +1994,20 @@ public class MainActivity extends Activity {
     @Override
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
-        // STRICT REQUIREMENT: Only livestreams can enter Picture-in-Picture mode!
-        if (isWatchingLiveStream && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            enterLivestreamPictureInPicture();
-        }
+        // Picture-in-Picture is disabled so tapping Home backgrounds the app normally.
     }
 
     private void syncAutoEnterPiPState(boolean enabled) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            try {
-                PictureInPictureParams params = new PictureInPictureParams.Builder()
-                        .setAspectRatio(new Rational(9, 16))
-                        .setAutoEnterEnabled(enabled)
-                        .setSeamlessResizeEnabled(true)
-                        .build();
-                setPictureInPictureParams(params);
-            } catch (Exception e) {
-                Log.w("BanterLorePiP", "syncAutoEnterPiPState notice: " + e.getMessage());
-            }
-        }
+        // Picture-in-Picture is disabled by design.
     }
 
     public void enterLivestreamPictureInPicture() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            try {
-                PictureInPictureParams.Builder pipBuilder = new PictureInPictureParams.Builder();
-                Rational aspectRatio = new Rational(9, 16);
-                pipBuilder.setAspectRatio(aspectRatio);
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    pipBuilder.setAutoEnterEnabled(true);
-                    pipBuilder.setSeamlessResizeEnabled(true);
-                }
-                enterPictureInPictureMode(pipBuilder.build());
-            } catch (Exception e) {
-                Log.e("BanterLorePiP", "Error entering PiP mode for Livestream: " + e.getMessage());
-            }
-        }
+        // Picture-in-Picture is disabled by design.
     }
 
     @Override
     public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
-        if (webView != null) {
-            if (isInPictureInPictureMode) {
-                webView.onResume();
-            }
-            webView.evaluateJavascript(
-                "(function(){window.__banterLoreInPiP=" + isInPictureInPictureMode + ";" +
-                        "document.body.classList.toggle('banterlore-pip-mode'," + isInPictureInPictureMode + ");" +
-                        "window.dispatchEvent(new CustomEvent('banterlore:pip-change',{detail:{inPiP:" + isInPictureInPictureMode + "}}));" +
-                        "})()",
-                null
-            );
-        }
     }
 
     void scheduleSplashDismissalOnAppReady() {
@@ -2563,22 +2529,17 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void setWatchingLiveStream(boolean isWatching) {
-            MainActivity.this.isWatchingLiveStream = isWatching;
-            runOnUiThread(() -> syncAutoEnterPiPState(isWatching));
+            MainActivity.this.isWatchingLiveStream = false;
         }
 
         @JavascriptInterface
         public boolean isWatchingLiveStream() {
-            return MainActivity.this.isWatchingLiveStream;
+            return false;
         }
 
         @JavascriptInterface
         public void enterLiveStreamPiP() {
-            runOnUiThread(() -> {
-                if (MainActivity.this.isWatchingLiveStream) {
-                    MainActivity.this.enterLivestreamPictureInPicture();
-                }
-            });
+            // Picture-in-Picture is disabled by design.
         }
 
         @JavascriptInterface
@@ -4036,7 +3997,7 @@ public class MainActivity extends Activity {
                     if (webView != null) {
                         webView.evaluateJavascript("window.dispatchEvent(new Event('banterlore-pause-all'));", null);
                     }
-                    isWatchingLiveStream = true;
+                    isWatchingLiveStream = false;
                     Intent intent = new Intent(MainActivity.this, LiveStreamActivity.class);
                     intent.putExtra(LiveStreamActivity.EXTRA_ROLE, LiveStreamActivity.ROLE_HOST);
                     if (initialMode != null && !initialMode.trim().isEmpty()) {
@@ -4077,7 +4038,7 @@ public class MainActivity extends Activity {
                     if (webView != null) {
                         webView.evaluateJavascript("window.dispatchEvent(new Event('banterlore-pause-all'));", null);
                     }
-                    isWatchingLiveStream = true;
+                    isWatchingLiveStream = false;
                     Intent intent = new Intent(MainActivity.this, LiveStreamActivity.class);
                     intent.putExtra(LiveStreamActivity.EXTRA_ROLE, LiveStreamActivity.ROLE_VIEWER);
                     intent.putExtra(LiveStreamActivity.EXTRA_STREAM_JSON, streamJson);

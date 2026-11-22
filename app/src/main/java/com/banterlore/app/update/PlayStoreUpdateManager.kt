@@ -107,50 +107,49 @@ object PlayStoreUpdateManager {
         val rootCard = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(activity, 24), dp(activity, 26), dp(activity, 24), dp(activity, 22))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.parseColor("#1A1A24"), Color.parseColor("#101017"))
-            ).apply {
-                cornerRadius = dp(activity, 26).toFloat()
-                setStroke(dp(activity, 1), Color.parseColor("#35FF2E54"))
+            setPadding(dp(activity, 24), dp(activity, 26), dp(activity, 24), dp(activity, 20))
+            background = GradientDrawable().apply {
+                setColor(Color.WHITE)
+                cornerRadius = dp(activity, 22).toFloat()
+                setStroke(dp(activity, 1), Color.parseColor("#E5E7EB"))
             }
         }
 
-        // Logo Halo + BanterLore Logo
+        // Logo Container
         val logoContainer = LinearLayout(activity).apply {
             gravity = Gravity.CENTER
-            val size = dp(activity, 76)
+            val size = dp(activity, 70)
             layoutParams = LinearLayout.LayoutParams(size, size).apply {
                 bottomMargin = dp(activity, 14)
             }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#1FFF2E54"))
-                setStroke(dp(activity, 2), Color.parseColor("#66FF2E54"))
+                setColor(Color.parseColor("#F3F4F6"))
+                setStroke(dp(activity, 1), Color.parseColor("#E5E7EB"))
             }
         }
         val logoImage = ImageView(activity).apply {
-            val imgSize = dp(activity, 52)
+            val imgSize = dp(activity, 46)
             layoutParams = LinearLayout.LayoutParams(imgSize, imgSize)
             setImageResource(R.drawable.banterlore_logo)
             scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "BanterLore Logo"
         }
         logoContainer.addView(logoImage)
         rootCard.addView(logoContainer)
 
-        // Pill Badge: "NEW BANTERLORE UPDATE"
+        // Pill Badge: "UPDATE AVAILABLE"
         val badgeView = TextView(activity).apply {
-            text = "NEW BANTERLORE RELEASE"
-            setTextColor(Color.parseColor("#FF4B6E"))
+            text = "UPDATE AVAILABLE"
+            setTextColor(Color.parseColor("#111827"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
-            letterSpacing = 0.1f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            letterSpacing = 0.08f
             setPadding(dp(activity, 12), dp(activity, 4), dp(activity, 12), dp(activity, 4))
             background = GradientDrawable().apply {
                 cornerRadius = dp(activity, 50).toFloat()
-                setColor(Color.parseColor("#24FF2E54"))
-                setStroke(dp(activity, 1), Color.parseColor("#4DFF2E54"))
+                setColor(Color.parseColor("#F3F4F6"))
+                setStroke(dp(activity, 1), Color.parseColor("#E5E7EB"))
             }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -163,10 +162,10 @@ object PlayStoreUpdateManager {
 
         // Title
         val titleView = TextView(activity).apply {
-            text = "Upgrade Your BanterLore Experience"
-            setTextColor(Color.WHITE)
+            text = "New BanterLore Update"
+            setTextColor(Color.parseColor("#111827"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
-            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -179,8 +178,8 @@ object PlayStoreUpdateManager {
 
         // Subtitle description
         val messageView = TextView(activity).apply {
-            text = "A fresh version of BanterLore is ready on Google Play with faster creators' tools and smoother playback:"
-            setTextColor(Color.parseColor("#B8B8C7"))
+            text = "A newer version of BanterLore is available on Google Play with improvements and fixes:"
+            setTextColor(Color.parseColor("#374151"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             gravity = Gravity.CENTER
             setLineSpacing(dp(activity, 3).toFloat(), 1f)
@@ -198,9 +197,9 @@ object PlayStoreUpdateManager {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(activity, 14), dp(activity, 12), dp(activity, 14), dp(activity, 12))
             background = GradientDrawable().apply {
-                cornerRadius = dp(activity, 16).toFloat()
-                setColor(Color.parseColor("#18FFFFFF"))
-                setStroke(dp(activity, 1), Color.parseColor("#22FFFFFF"))
+                cornerRadius = dp(activity, 14).toFloat()
+                setColor(Color.parseColor("#F9FAFB"))
+                setStroke(dp(activity, 1), Color.parseColor("#E5E7EB"))
             }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -211,16 +210,16 @@ object PlayStoreUpdateManager {
         }
 
         val features = listOf(
-            "✦  Multi-photo carousel posts & Pro HD Camera Studio",
-            "✦  Livestream Picture-in-Picture & instant live gifts",
-            "✦  Faster chats, media sharing & performance boosts"
+            "•  Native HD Livestreams, Rooms & Together multi-guest",
+            "•  Multi-photo posts, words & improved camera studio",
+            "•  Faster chats, smoother playback & reliability fixes"
         )
         features.forEachIndexed { idx, feat ->
             val featRow = TextView(activity).apply {
                 text = feat
-                setTextColor(Color.parseColor("#ECECF4"))
+                setTextColor(Color.parseColor("#1F2937"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                typeface = Typeface.create("sans-serif", Typeface.NORMAL)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
@@ -234,18 +233,16 @@ object PlayStoreUpdateManager {
 
         // Primary CTA Button: Update Now
         val updateBtn = TextView(activity).apply {
-            text = "UPDATE ON GOOGLE PLAY"
+            text = "Update on Google Play"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
-            letterSpacing = 0.05f
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             gravity = Gravity.CENTER
+            minHeight = dp(activity, 48)
             setPadding(dp(activity, 18), dp(activity, 14), dp(activity, 18), dp(activity, 14))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.parseColor("#FE2C55"), Color.parseColor("#FF5838"))
-            ).apply {
-                cornerRadius = dp(activity, 16).toFloat()
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#111827"))
+                cornerRadius = dp(activity, 14).toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -288,10 +285,11 @@ object PlayStoreUpdateManager {
         // Secondary Button: Later
         val laterBtn = TextView(activity).apply {
             text = "Maybe Later"
-            setTextColor(Color.parseColor("#9A9AA8"))
+            setTextColor(Color.parseColor("#4B5563"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             gravity = Gravity.CENTER
+            minHeight = dp(activity, 48)
             setPadding(dp(activity, 16), dp(activity, 10), dp(activity, 16), dp(activity, 6))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -323,28 +321,27 @@ object PlayStoreUpdateManager {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(activity, 24), dp(activity, 24), dp(activity, 24), dp(activity, 20))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.parseColor("#1A1A24"), Color.parseColor("#101017"))
-            ).apply {
-                cornerRadius = dp(activity, 24).toFloat()
-                setStroke(dp(activity, 1), Color.parseColor("#35FF2E54"))
+            background = GradientDrawable().apply {
+                setColor(Color.WHITE)
+                cornerRadius = dp(activity, 22).toFloat()
+                setStroke(dp(activity, 1), Color.parseColor("#E5E7EB"))
             }
         }
         val logoImage = ImageView(activity).apply {
-            val imgSize = dp(activity, 48)
+            val imgSize = dp(activity, 46)
             layoutParams = LinearLayout.LayoutParams(imgSize, imgSize).apply {
                 bottomMargin = dp(activity, 12)
             }
             setImageResource(R.drawable.banterlore_logo)
+            contentDescription = "BanterLore Logo"
         }
         rootCard.addView(logoImage)
 
         val titleView = TextView(activity).apply {
-            text = "BanterLore Update Ready"
-            setTextColor(Color.WHITE)
+            text = "Update Ready to Install"
+            setTextColor(Color.parseColor("#111827"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -354,10 +351,11 @@ object PlayStoreUpdateManager {
         rootCard.addView(titleView)
 
         val msgView = TextView(activity).apply {
-            text = "The latest BanterLore update has finished downloading. Restart now to enjoy the new features."
-            setTextColor(Color.parseColor("#B8B8C7"))
+            text = "The latest BanterLore update has finished downloading. Restart now to install."
+            setTextColor(Color.parseColor("#374151"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             gravity = Gravity.CENTER
+            setLineSpacing(dp(activity, 3).toFloat(), 1f)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -366,16 +364,17 @@ object PlayStoreUpdateManager {
         rootCard.addView(msgView)
 
         val restartBtn = TextView(activity).apply {
-            text = "RESTART & INSTALL"
+            text = "Restart & Install"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             gravity = Gravity.CENTER
+            minHeight = dp(activity, 48)
             setPadding(dp(activity, 18), dp(activity, 13), dp(activity, 18), dp(activity, 13))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.parseColor("#FE2C55"), Color.parseColor("#FF5838"))
-            ).apply { cornerRadius = dp(activity, 14).toFloat() }
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#111827"))
+                cornerRadius = dp(activity, 14).toFloat()
+            }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT

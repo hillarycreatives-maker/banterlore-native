@@ -43,12 +43,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 
-private val BgInk = Color(0xFF09090D)
-private val CardDark = Color(0xFF15151C)
-private val RoseAccent = Color(0xFFE11D48)
-private val AmberAccent = Color(0xFFF59E0B)
-private val VioletAccent = Color(0xFF8B5CF6)
-private val EmeraldAccent = Color(0xFF10B981)
+private val BgInk = Color(0xFF0A0A0D)
+private val CardDark = Color(0xFF141418)
+private val SurfaceElevated = Color(0xFF1F1F26)
+private val BorderSubtle = Color(0x1FFFFFFF)
+private val BrandRed = Color(0xFFE11D48)
+private val TextSecondary = Color(0xFF9CA3AF)
+private val TextSoft = Color(0xFFE5E7EB)
 
 @Composable
 fun HostSetupWizard(
@@ -189,27 +190,26 @@ private fun SetupStep1ModePicker(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
             "Choose Your Livestream",
             color = Color.White,
-            fontSize = 24.sp,
+            fontSize = 21.sp,
             fontWeight = FontWeight.Black
         )
         Text(
             "Native HD camera broadcast with ultra-low latency.",
             color = Color.White.copy(alpha = 0.68f),
-            fontSize = 13.sp
+            fontSize = 12.sp
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(2.dp))
 
         ModeOptionCard(
             title = "Single Stream",
-            subtitle = "Go live solo fullscreen, chat in real time, launch polls, Q&A, and gift goals.",
+            subtitle = "Go live solo fullscreen with real-time chat, polls, Q&A, and gift goals.",
             badge = "SOLO HD",
-            accent = RoseAccent,
             icon = Icons.Filled.Videocam,
             tag = "mode_solo_card",
             onClick = { onSelectMode(LiveMode.SOLO) }
@@ -217,9 +217,8 @@ private fun SetupStep1ModePicker(
 
         ModeOptionCard(
             title = "Rooms (2-Person Live)",
-            subtitle = "Automatic 50/50 split-screen pairing with another live creator. Tap Next anytime to switch.",
+            subtitle = "Auto 50/50 split-screen pairing with another live creator. Tap Next anytime.",
             badge = "SPLIT 1v1",
-            accent = AmberAccent,
             icon = Icons.Filled.Splitscreen,
             tag = "mode_rooms_card",
             onClick = { onSelectMode(LiveMode.ROOMS) }
@@ -227,9 +226,8 @@ private fun SetupStep1ModePicker(
 
         ModeOptionCard(
             title = "Together (3–10 Spots)",
-            subtitle = "Host a multi-guest live stage with rounded boxes and approve viewers to join on camera.",
+            subtitle = "Host a multi-guest stage and approve viewers to join on camera.",
             badge = "MULTI-GUEST",
-            accent = VioletAccent,
             icon = Icons.Filled.Groups,
             tag = "mode_together_card",
             onClick = { onSelectMode(LiveMode.TOGETHER) }
@@ -242,50 +240,63 @@ private fun ModeOptionCard(
     title: String,
     subtitle: String,
     badge: String,
-    accent: Color,
     icon: ImageVector,
     tag: String,
     onClick: () -> Unit
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(CardDark)
-            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+            .border(1.dp, BorderSubtle, RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
-            .padding(18.dp)
+            .padding(horizontal = 14.dp, vertical = 14.dp)
             .testTag(tag)
     ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(54.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(accent.copy(alpha = 0.18f))
-                .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                .size(46.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(SurfaceElevated)
+                .border(1.dp, BorderSubtle, RoundedCornerShape(12.dp))
         ) {
-            Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(28.dp))
+            Icon(icon, contentDescription = title, tint = Color.White, modifier = Modifier.size(22.dp))
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Black)
-                Text(
-                    badge,
-                    color = accent,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Black,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(accent.copy(alpha = 0.16f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
-            }
-            Text(subtitle, color = Color.White.copy(alpha = 0.68f), fontSize = 12.sp, lineHeight = 17.sp)
+            Text(
+                badge,
+                color = TextSoft,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(SurfaceElevated)
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            )
+            Text(
+                title,
+                color = Color.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                subtitle,
+                color = TextSecondary,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
-        Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = Color.White.copy(alpha = 0.5f))
+        Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = TextSecondary)
     }
 }
 
@@ -325,10 +336,11 @@ private fun SetupStep2Details(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .background(RoseAccent.copy(alpha = 0.2f))
+                    .background(SurfaceElevated)
+                    .border(1.dp, BorderSubtle, RoundedCornerShape(999.dp))
                     .padding(horizontal = 10.dp, vertical = 4.dp)
             ) {
-                Text("RAW CAM", color = RoseAccent, fontSize = 10.sp, fontWeight = FontWeight.Black)
+                Text("HD CAMERA", color = TextSoft, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             }
         }
 
@@ -338,7 +350,7 @@ private fun SetupStep2Details(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(18.dp))
                 .background(CardDark)
-                .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(18.dp))
+                .border(1.dp, BorderSubtle, RoundedCornerShape(18.dp))
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -351,7 +363,7 @@ private fun SetupStep2Details(
                     Text("Feed Cover Photo (Optional)", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     Text(
                         "Shown only on Recommendations & Live feed. Never covers your camera.",
-                        color = Color.White.copy(alpha = 0.6f),
+                        color = TextSecondary,
                         fontSize = 11.sp,
                         lineHeight = 15.sp
                     )
@@ -359,7 +371,7 @@ private fun SetupStep2Details(
                 Spacer(Modifier.width(10.dp))
                 if (ui.coverUri != null) {
                     TextButton(onClick = onClearCoverPhoto) {
-                        Text("Remove", color = RoseAccent, fontWeight = FontWeight.Bold)
+                        Text("Remove", color = TextSoft, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -383,7 +395,7 @@ private fun SetupStep2Details(
                             .align(Alignment.BottomEnd)
                             .padding(8.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .background(Color.Black.copy(alpha = 0.7f))
+                            .background(Color.Black.copy(alpha = 0.72f))
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Text("Tap to change", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
@@ -400,7 +412,7 @@ private fun SetupStep2Details(
                 ) {
                     Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Add Feed Cover Photo", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Add Feed Cover Photo", color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -412,16 +424,16 @@ private fun SetupStep2Details(
             label = { Text("Livestream Title") },
             placeholder = { Text("What are we talking about live?") },
             singleLine = true,
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(14.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedTextColor = Color.White,
                 unfocusedTextColor = Color.White,
                 focusedContainerColor = CardDark,
                 unfocusedContainerColor = CardDark,
-                focusedBorderColor = RoseAccent,
-                unfocusedBorderColor = Color.White.copy(alpha = 0.16f),
-                focusedLabelColor = RoseAccent,
-                unfocusedLabelColor = Color.White.copy(alpha = 0.65f)
+                focusedBorderColor = Color.White.copy(alpha = 0.75f),
+                unfocusedBorderColor = BorderSubtle,
+                focusedLabelColor = Color.White,
+                unfocusedLabelColor = TextSecondary
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -436,16 +448,16 @@ private fun SetupStep2Details(
             placeholder = { Text("Say hello to everyone joining your live...") },
             minLines = 2,
             maxLines = 3,
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(14.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedTextColor = Color.White,
                 unfocusedTextColor = Color.White,
                 focusedContainerColor = CardDark,
                 unfocusedContainerColor = CardDark,
-                focusedBorderColor = RoseAccent,
-                unfocusedBorderColor = Color.White.copy(alpha = 0.16f),
-                focusedLabelColor = RoseAccent,
-                unfocusedLabelColor = Color.White.copy(alpha = 0.65f)
+                focusedBorderColor = Color.White.copy(alpha = 0.75f),
+                unfocusedBorderColor = BorderSubtle,
+                focusedLabelColor = Color.White,
+                unfocusedLabelColor = TextSecondary
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -457,17 +469,17 @@ private fun SetupStep2Details(
         Button(
             onClick = onNext,
             enabled = !ui.isStarting,
-            colors = ButtonDefaults.buttonColors(containerColor = RoseAccent),
-            shape = RoundedCornerShape(18.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = BrandRed, contentColor = Color.White),
+            shape = RoundedCornerShape(14.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .height(52.dp)
                 .testTag("setup_step2_primary_button")
         ) {
             if (ui.isStarting) {
                 CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(10.dp))
-                Text("Starting Camera...", fontWeight = FontWeight.Black, fontSize = 15.sp)
+                Text("Starting Camera...", fontWeight = FontWeight.Bold, fontSize = 15.sp)
             } else {
                 Text(
                     when (ui.mode) {
@@ -475,7 +487,7 @@ private fun SetupStep2Details(
                         LiveMode.TOGETHER -> "Next: Choose Guest Spots"
                         LiveMode.SOLO -> "Next: Gift Targets"
                     },
-                    fontWeight = FontWeight.Black,
+                    fontWeight = FontWeight.Bold,
                     fontSize = 15.sp
                 )
             }
@@ -524,20 +536,20 @@ private fun SetupStep3TogetherSpots(
             (3..10).forEach { count ->
                 val selected = ui.togetherSlots == count
                 Surface(
-                    color = if (selected) VioletAccent else CardDark,
-                    shape = RoundedCornerShape(14.dp),
+                    color = if (selected) Color.White else CardDark,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .border(
                             1.dp,
-                            if (selected) VioletAccent else Color.White.copy(alpha = 0.14f),
-                            RoundedCornerShape(14.dp)
+                            if (selected) Color.White else BorderSubtle,
+                            RoundedCornerShape(12.dp)
                         )
                         .clickable { onSetSlots(count) }
                         .testTag("together_spots_$count")
                 ) {
                     Text(
                         "$count Spots",
-                        color = Color.White,
+                        color = if (selected) Color.Black else Color.White,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
@@ -551,9 +563,9 @@ private fun SetupStep3TogetherSpots(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(20.dp))
                 .background(CardDark)
-                .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(22.dp))
+                .border(1.dp, BorderSubtle, RoundedCornerShape(20.dp))
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -562,11 +574,11 @@ private fun SetupStep3TogetherSpots(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(110.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(VioletAccent.copy(alpha = 0.22f))
-                    .border(1.5.dp, VioletAccent, RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(SurfaceElevated)
+                    .border(1.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
             ) {
-                Text("You (Host)", color = Color.White, fontWeight = FontWeight.Black, fontSize = 14.sp)
+                Text("You (Host)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
             }
             LazyVerticalGrid(
                 columns = GridCells.Fixed(if (ui.togetherSlots <= 4) 2 else 3),
@@ -579,11 +591,11 @@ private fun SetupStep3TogetherSpots(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .height(64.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color.White.copy(alpha = 0.06f))
-                            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White.copy(alpha = 0.04f))
+                            .border(1.dp, BorderSubtle, RoundedCornerShape(12.dp))
                     ) {
-                        Text("+ Spot $idx", color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("+ Spot $idx", color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -592,19 +604,19 @@ private fun SetupStep3TogetherSpots(
         Button(
             onClick = onGoLive,
             enabled = !ui.isStarting,
-            colors = ButtonDefaults.buttonColors(containerColor = VioletAccent),
-            shape = RoundedCornerShape(18.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = BrandRed, contentColor = Color.White),
+            shape = RoundedCornerShape(14.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .height(52.dp)
                 .testTag("start_together_live_button")
         ) {
             if (ui.isStarting) {
                 CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(10.dp))
-                Text("Launching Together...", fontWeight = FontWeight.Black)
+                Text("Launching Together...", fontWeight = FontWeight.Bold)
             } else {
-                Text("Go Live Together (${ui.togetherSlots} Spots)", fontWeight = FontWeight.Black, fontSize = 15.sp)
+                Text("Go Live Together (${ui.togetherSlots} Spots)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
             }
         }
     }
@@ -645,15 +657,15 @@ private fun SetupStep3GiftGoals(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(AmberAccent.copy(alpha = 0.2f))
-                            .border(1.dp, AmberAccent, RoundedCornerShape(999.dp))
+                            .background(SurfaceElevated)
+                            .border(1.dp, Color.White.copy(alpha = 0.4f), RoundedCornerShape(999.dp))
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
-                        Text("${g.gift.emoji} ${g.gift.name} x${g.target}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("${g.gift.emoji} ${g.gift.name} x${g.target}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         Icon(
                             Icons.Filled.Close,
                             contentDescription = "Remove goal",
-                            tint = Color.White,
+                            tint = TextSecondary,
                             modifier = Modifier
                                 .size(16.dp)
                                 .clickable { onRemoveGiftGoal(g.gift.id) }
@@ -672,13 +684,15 @@ private fun SetupStep3GiftGoals(
             categories.forEach { cat ->
                 val active = ui.selectedGiftCategory == cat
                 Surface(
-                    color = if (active) RoseAccent else CardDark,
+                    color = if (active) Color.White else CardDark,
                     shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier.clickable { onSetCategory(cat) }
+                    modifier = Modifier
+                        .border(1.dp, if (active) Color.White else BorderSubtle, RoundedCornerShape(999.dp))
+                        .clickable { onSetCategory(cat) }
                 ) {
                     Text(
                         cat,
-                        color = Color.White,
+                        color = if (active) Color.Black else Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
@@ -698,24 +712,24 @@ private fun SetupStep3GiftGoals(
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (goal != null) AmberAccent.copy(alpha = 0.2f) else CardDark)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (goal != null) SurfaceElevated else CardDark)
                         .border(
                             1.dp,
-                            if (goal != null) AmberAccent else Color.White.copy(alpha = 0.1f),
-                            RoundedCornerShape(16.dp)
+                            if (goal != null) Color.White else BorderSubtle,
+                            RoundedCornerShape(14.dp)
                         )
                         .clickable { onToggleGiftGoal(gift) }
                         .padding(10.dp)
                 ) {
                     Text(gift.emoji, fontSize = 26.sp)
                     Spacer(Modifier.height(3.dp))
-                    Text(gift.name, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(gift.name, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         if (goal != null) "Target: ${goal.target}" else "${gift.coins} coins",
-                        color = AmberAccent,
+                        color = if (goal != null) Color.White else TextSecondary,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Medium
                     )
                 }
             }
@@ -725,19 +739,19 @@ private fun SetupStep3GiftGoals(
             OutlinedButton(
                 onClick = { onGoLive(true) },
                 enabled = !ui.isStarting,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .weight(1f)
                     .height(52.dp)
                     .testTag("skip_goals_golive_button")
             ) {
-                Text("Skip", color = Color.White, fontWeight = FontWeight.Bold)
+                Text("Skip", color = Color.White, fontWeight = FontWeight.SemiBold)
             }
             Button(
                 onClick = { onGoLive(false) },
                 enabled = !ui.isStarting,
-                colors = ButtonDefaults.buttonColors(containerColor = RoseAccent),
-                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = BrandRed, contentColor = Color.White),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .weight(2f)
                     .height(52.dp)
@@ -746,7 +760,7 @@ private fun SetupStep3GiftGoals(
                 if (ui.isStarting) {
                     CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(20.dp))
                 } else {
-                    Text("Go Live Now", fontWeight = FontWeight.Black, fontSize = 15.sp)
+                    Text("Go Live Now", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 }
             }
         }
@@ -770,41 +784,41 @@ fun PermissionRequiredOverlay(
             verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
+                .clip(RoundedCornerShape(20.dp))
                 .background(CardDark)
-                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp))
+                .border(1.dp, BorderSubtle, RoundedCornerShape(20.dp))
                 .padding(24.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(64.dp)
+                    .size(58.dp)
                     .clip(CircleShape)
-                    .background(RoseAccent.copy(alpha = 0.18f))
+                    .background(SurfaceElevated)
             ) {
-                Icon(Icons.Filled.Videocam, contentDescription = null, tint = RoseAccent, modifier = Modifier.size(32.dp))
+                Icon(Icons.Filled.Videocam, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
             }
-            Text("Camera & Mic Needed", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
+            Text("Camera & Mic Needed", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
             Text(
                 "Allow Camera and Microphone access so BanterLore can open your phone's camera and stream live video.",
-                color = Color.White.copy(alpha = 0.72f),
+                color = TextSecondary,
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center,
                 lineHeight = 19.sp
             )
             Button(
                 onClick = onGrantClick,
-                colors = ButtonDefaults.buttonColors(containerColor = RoseAccent),
-                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = BrandRed, contentColor = Color.White),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp)
                     .testTag("grant_live_permissions_button")
             ) {
-                Text("Grant Camera & Mic", fontWeight = FontWeight.Black)
+                Text("Grant Camera & Mic", fontWeight = FontWeight.Bold)
             }
             TextButton(onClick = onClose) {
-                Text("Not Now", color = Color.White.copy(alpha = 0.7f))
+                Text("Not Now", color = TextSecondary)
             }
         }
     }
@@ -935,9 +949,9 @@ private fun RoomsAgoraStage(
                     }
                 )
                 if (partnerRemoteUid == 0) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().background(Color(0xAA09090D))) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().background(Color(0xAA0A0A0D))) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            CircularProgressIndicator(color = AmberAccent, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
+                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
                             Text("Connecting to ${partner.displayName}...", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         }
                     }
@@ -953,16 +967,22 @@ private fun RoomsAgoraStage(
                     Text(partner.displayName, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             } else {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        CircularProgressIndicator(color = AmberAccent, strokeWidth = 3.dp, modifier = Modifier.size(34.dp))
-                        Text("Searching for a Rooms partner...", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .padding(top = 64.dp)
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
+                        Text("Searching for a Rooms partner...", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         Text(
                             "You'll auto-pair as soon as another creator goes live in Rooms.",
-                            color = Color.White.copy(alpha = 0.6f),
-                            fontSize = 12.sp,
+                            color = TextSecondary,
+                            fontSize = 11.sp,
                             textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 28.dp)
+                            modifier = Modifier.padding(horizontal = 24.dp)
                         )
                     }
                 }
@@ -1042,152 +1062,167 @@ private fun TogetherAgoraStage(
         }
     }
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(BgInk)
-            .statusBarsPadding()
-            .padding(top = 86.dp, start = 12.dp, end = 12.dp, bottom = 210.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
-        // TOP ROUNDED HOST BOX
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(0.46f)
-                .clip(RoundedCornerShape(16.dp))
-                .background(CardDark)
-                .border(1.5.dp, VioletAccent.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+        val totalHeight = maxHeight
+        val hostFraction = when {
+            ui.togetherSlots <= 4 -> 0.44f
+            ui.togetherSlots <= 6 -> 0.38f
+            else -> 0.34f
+        }
+        val columns = if (ui.togetherSlots <= 4) 2 else 3
+        val rows = (ui.togetherSlots + columns - 1) / columns
+        val gridHeight = (totalHeight * (1f - hostFraction) - 8.dp).coerceAtLeast(120.dp)
+        val cellHeight = ((gridHeight - (8.dp * (rows - 1).coerceAtLeast(0))) / rows.coerceAtLeast(1))
+            .coerceIn(66.dp, 124.dp)
+
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (isHost && agora.isCameraMuted) {
-                CameraMutedPlaceholder("You (Host)", ui.hostAvatarUrl)
-            } else {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        NativeAgoraController.createBoundTextureView(ctx, cornerPx) { tv ->
+            // TOP ROUNDED HOST BOX
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(hostFraction)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(CardDark)
+                    .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
+            ) {
+                if (isHost && agora.isCameraMuted) {
+                    CameraMutedPlaceholder("You (Host)", ui.hostAvatarUrl)
+                } else {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            NativeAgoraController.createBoundTextureView(ctx, cornerPx) { tv ->
+                                if (isHost) {
+                                    agoraController.attachLocalVideoView(tv)
+                                    tv.tag = "local"
+                                } else if (hostRemoteUid != 0) {
+                                    agoraController.attachRemotePrimaryView(hostRemoteUid, tv)
+                                    tv.tag = hostRemoteUid
+                                }
+                            }
+                        },
+                        update = { tv: TextureView ->
+                            if (!tv.isAvailable) return@AndroidView
                             if (isHost) {
-                                agoraController.attachLocalVideoView(tv)
-                                tv.tag = "local"
-                            } else if (hostRemoteUid != 0) {
+                                if (tv.tag != "local") {
+                                    agoraController.attachLocalVideoView(tv)
+                                    tv.tag = "local"
+                                }
+                            } else if (hostRemoteUid != 0 && tv.tag != hostRemoteUid) {
                                 agoraController.attachRemotePrimaryView(hostRemoteUid, tv)
                                 tv.tag = hostRemoteUid
                             }
                         }
-                    },
-                    update = { tv: TextureView ->
-                        if (!tv.isAvailable) return@AndroidView
-                        if (isHost) {
-                            if (tv.tag != "local") {
-                                agoraController.attachLocalVideoView(tv)
-                                tv.tag = "local"
-                            }
-                        } else if (hostRemoteUid != 0 && tv.tag != hostRemoteUid) {
-                            agoraController.attachRemotePrimaryView(hostRemoteUid, tv)
-                            tv.tag = hostRemoteUid
-                        }
-                    }
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(8.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color.Black.copy(alpha = 0.7f))
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    if (isHost) "You (Host)" else "${ui.hostDisplayName} (Host)",
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
-        // RESPONSIVE 3..10 ROUNDED GUEST SPOTS GRID
-        val columns = if (ui.togetherSlots <= 4) 2 else 3
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(columns),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(0.54f)
-        ) {
-            items(ui.togetherSlots) { idx ->
-                val guest = ui.togetherGuests.getOrNull(idx)
+                    )
+                }
                 Box(
-                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .aspectRatio(if (columns == 2) 1.05f else 0.85f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(CardDark)
-                        .border(
-                            1.dp,
-                            if (guest != null) EmeraldAccent.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.14f),
-                            RoundedCornerShape(16.dp)
-                        )
-                        .clickable(enabled = guest == null && !isHost && !ui.viewerJoinedSeat) {
-                            onRequestSeat()
-                        }
+                        .align(Alignment.BottomStart)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
-                    if (guest != null) {
-                        val isMeInSeat = !isHost && ui.viewerJoinedSeat && guest.userId == ui.myUserId
-                        val guestUid = guest.agoraUid
-                        AndroidView(
-                            modifier = Modifier.fillMaxSize(),
-                            factory = { ctx ->
-                                NativeAgoraController.createBoundTextureView(ctx, cornerPx) { tv ->
+                    Text(
+                        if (isHost) "You (Host)" else "${ui.hostDisplayName} (Host)",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            // RESPONSIVE 3..10 ROUNDED GUEST SPOTS GRID (fits cleanly above chat)
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f - hostFraction)
+            ) {
+                items(ui.togetherSlots) { idx ->
+                    val guest = ui.togetherGuests.getOrNull(idx)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(cellHeight)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(CardDark)
+                            .border(
+                                1.dp,
+                                if (guest != null) Color.White.copy(alpha = 0.36f) else BorderSubtle,
+                                RoundedCornerShape(14.dp)
+                            )
+                            .clickable(enabled = guest == null && !isHost && !ui.viewerJoinedSeat) {
+                                onRequestSeat()
+                            }
+                    ) {
+                        if (guest != null) {
+                            val isMeInSeat = !isHost && ui.viewerJoinedSeat && guest.userId == ui.myUserId
+                            val guestUid = guest.agoraUid
+                            AndroidView(
+                                modifier = Modifier.fillMaxSize(),
+                                factory = { ctx ->
+                                    NativeAgoraController.createBoundTextureView(ctx, cornerPx) { tv ->
+                                        if (isMeInSeat) {
+                                            agoraController.attachLocalVideoView(tv)
+                                            tv.tag = "local_guest"
+                                        } else if (guestUid != 0 && agora.remotePrimaryUids.contains(guestUid)) {
+                                            agoraController.attachRemotePrimaryView(guestUid, tv)
+                                            tv.tag = guestUid
+                                        }
+                                    }
+                                },
+                                update = { tv ->
+                                    if (!tv.isAvailable) return@AndroidView
                                     if (isMeInSeat) {
-                                        agoraController.attachLocalVideoView(tv)
-                                        tv.tag = "local_guest"
-                                    } else if (guestUid != 0 && agora.remotePrimaryUids.contains(guestUid)) {
+                                        if (tv.tag != "local_guest") {
+                                            agoraController.attachLocalVideoView(tv)
+                                            tv.tag = "local_guest"
+                                        }
+                                    } else if (guestUid != 0 && agora.remotePrimaryUids.contains(guestUid) && tv.tag != guestUid) {
                                         agoraController.attachRemotePrimaryView(guestUid, tv)
                                         tv.tag = guestUid
                                     }
                                 }
-                            },
-                            update = { tv ->
-                                if (!tv.isAvailable) return@AndroidView
-                                if (isMeInSeat) {
-                                    if (tv.tag != "local_guest") {
-                                        agoraController.attachLocalVideoView(tv)
-                                        tv.tag = "local_guest"
-                                    }
-                                } else if (guestUid != 0 && agora.remotePrimaryUids.contains(guestUid) && tv.tag != guestUid) {
-                                    agoraController.attachRemotePrimaryView(guestUid, tv)
-                                    tv.tag = guestUid
-                                }
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(6.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color.Black.copy(alpha = 0.72f))
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    if (isMeInSeat) "You" else guest.displayName,
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                        )
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .padding(6.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(Color.Black.copy(alpha = 0.72f))
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                        ) {
-                            Text(
-                                if (isMeInSeat) "You" else guest.displayName,
-                                color = Color.White,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    } else {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(Icons.Filled.PersonAdd, contentDescription = null, tint = Color.White.copy(alpha = 0.45f), modifier = Modifier.size(20.dp))
-                            Text(
-                                if (isHost) "Spot ${idx + 1}" else "Tap to Join",
-                                color = Color.White.copy(alpha = 0.6f),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                        } else {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Icon(Icons.Filled.PersonAdd, contentDescription = null, tint = Color.White.copy(alpha = 0.45f), modifier = Modifier.size(18.dp))
+                                Text(
+                                    if (isHost) "Spot ${idx + 1}" else "Tap to Join",
+                                    color = Color.White.copy(alpha = 0.6f),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
                 }
@@ -1230,7 +1265,7 @@ private fun ViewerWaitingOverlay(
                 Text("$hostName ended the livestream", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Black)
                 Text("Tap Leave or switch to another live stream.", color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp)
             } else {
-                CircularProgressIndicator(color = RoseAccent, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
+                CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
                 Text("Connecting to $hostName's live video...", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             }
         }
@@ -1261,8 +1296,8 @@ fun ViewerHalfModeRecommendations(
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("More Live Right Now", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Black)
-            Text("${recommended.size} live", color = RoseAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Text("More Live Right Now", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text("${recommended.size} live", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
 
         if (recommended.isEmpty()) {
@@ -1317,7 +1352,7 @@ fun ViewerHalfModeRecommendations(
                                     .align(Alignment.TopStart)
                                     .padding(4.dp)
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(RoseAccent)
+                                    .background(BrandRed)
                                     .padding(horizontal = 5.dp, vertical = 2.dp)
                             ) {
                                 Text("LIVE", color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Black)
@@ -1333,19 +1368,19 @@ fun ViewerHalfModeRecommendations(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(stream.hostDisplayName, color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+                            Text(stream.hostDisplayName, color = TextSecondary, fontSize = 12.sp)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     stream.roomType.label,
-                                    color = AmberAccent,
+                                    color = TextSoft,
                                     fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
-                                        .background(AmberAccent.copy(alpha = 0.14f))
+                                        .background(SurfaceElevated)
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
-                                Text("${stream.viewerCount} watching", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp)
+                                Text("${stream.viewerCount} watching", color = TextSecondary, fontSize = 11.sp)
                             }
                         }
                     }
@@ -1403,14 +1438,14 @@ private fun HostAvatarCircle(avatarUrl: String?, displayName: String, size: andr
             modifier = Modifier
                 .size(size)
                 .clip(CircleShape)
-                .background(RoseAccent.copy(alpha = 0.8f))
-                .border(1.5.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                .background(SurfaceElevated)
+                .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
         ) {
             Text(
                 displayName.take(1).uppercase(),
                 color = Color.White,
                 fontSize = (size.value * 0.4f).sp,
-                fontWeight = FontWeight.Black
+                fontWeight = FontWeight.Bold
             )
         }
     }

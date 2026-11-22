@@ -127,10 +127,10 @@ class LiveStreamActivity : ComponentActivity() {
             MaterialTheme(
                 colorScheme = darkColorScheme(
                     primary = Color(0xFFE11D48),
-                    secondary = Color(0xFFF59E0B),
-                    tertiary = Color(0xFF8B5CF6),
-                    background = Color(0xFF09090D),
-                    surface = Color(0xFF15151C)
+                    secondary = Color(0xFFE5E7EB),
+                    tertiary = Color(0xFF9CA3AF),
+                    background = Color(0xFF0A0A0D),
+                    surface = Color(0xFF141418)
                 )
             ) {
                 LiveStreamRootScreen()
@@ -278,6 +278,51 @@ class LiveStreamActivity : ComponentActivity() {
                                 recommended = ui.recommendedStreams,
                                 onSelectStream = viewModel::switchViewerStream,
                                 modifier = Modifier.weight(0.56f)
+                            )
+                        }
+                    } else if (ui.mode == LiveMode.TOGETHER) {
+                        Column(modifier = Modifier.fillMaxSize().background(Color(0xFF09090D))) {
+                            LiveTopHud(
+                                ui = ui,
+                                agora = agora,
+                                onNextPartner = viewModel::nextRoomsPartner,
+                                onEndOrLeave = {
+                                    if (ui.role == LiveRole.HOST) {
+                                        showEndConfirm = true
+                                    } else {
+                                        viewModel.endBroadcast(showSummary = false)
+                                        finishWithStreamResult(null)
+                                    }
+                                },
+                                onOpenMenu = { showOptionsSheet = true },
+                                onToggleHalfMode = viewModel::toggleViewerHalfMode,
+                                onRetry = viewModel::retryCameraAndConnection
+                            )
+
+                            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                                ActiveLiveStage(
+                                    ui = ui,
+                                    agora = agora,
+                                    agoraController = viewModel.agoraController,
+                                    onRequestSeat = viewModel::requestTogetherSeat,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                FloatingHeartsLayer(hearts = ui.floatingHearts)
+                            }
+
+                            LiveBottomChatAndControls(
+                                ui = ui,
+                                agora = agora,
+                                onSendChat = viewModel::sendChatMessage,
+                                onSendLike = viewModel::sendLike,
+                                onFlipCamera = { viewModel.agoraController.flipCamera() },
+                                onToggleMic = { viewModel.agoraController.setMicMuted(!agora.isMicMuted) },
+                                onToggleCamera = { viewModel.agoraController.setCameraMuted(!agora.isCameraMuted) },
+                                onToggleRemoteAudio = { viewModel.agoraController.setRemoteAudioMuted(!agora.isRemoteAudioMuted) },
+                                onOpenGifts = { showGiftSheet = true },
+                                onRequestSeat = viewModel::requestTogetherSeat,
+                                onVotePoll = viewModel::voteInPoll,
+                                onClosePoll = viewModel::closeLivePoll
                             )
                         }
                     } else {

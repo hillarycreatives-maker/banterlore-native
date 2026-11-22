@@ -207,30 +207,28 @@ object PlayStoreRateManager {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(activity, 24), dp(activity, 26), dp(activity, 24), dp(activity, 20))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.parseColor("#1A1A24"), Color.parseColor("#101017"))
-            ).apply {
-                cornerRadius = dp(activity, 26).toFloat()
-                setStroke(dp(activity, 1), Color.parseColor("#35FF2E54"))
+            background = GradientDrawable().apply {
+                setColor(Color.WHITE)
+                cornerRadius = dp(activity, 22).toFloat()
+                setStroke(dp(activity, 1), Color.parseColor("#E5E7EB"))
             }
         }
 
-        // BanterLore Logo Halo
+        // BanterLore Logo Container
         val logoContainer = LinearLayout(activity).apply {
             gravity = Gravity.CENTER
-            val size = dp(activity, 72)
+            val size = dp(activity, 68)
             layoutParams = LinearLayout.LayoutParams(size, size).apply {
                 bottomMargin = dp(activity, 14)
             }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#1FFF2E54"))
-                setStroke(dp(activity, 2), Color.parseColor("#66FF2E54"))
+                setColor(Color.parseColor("#F3F4F6"))
+                setStroke(dp(activity, 1), Color.parseColor("#E5E7EB"))
             }
         }
         val logoImage = ImageView(activity).apply {
-            val imgSize = dp(activity, 48)
+            val imgSize = dp(activity, 44)
             layoutParams = LinearLayout.LayoutParams(imgSize, imgSize)
             setImageResource(R.drawable.banterlore_logo)
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -239,7 +237,7 @@ object PlayStoreRateManager {
         logoContainer.addView(logoImage)
         rootCard.addView(logoContainer)
 
-        // 5 Golden Interactive Stars (tapping any star goes straight to Play Store rating)
+        // 5 Interactive Stars (tapping any star goes straight to Play Store rating)
         val starsRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -257,7 +255,7 @@ object PlayStoreRateManager {
         for (i in 1..5) {
             val star = TextView(activity).apply {
                 text = "★"
-                setTextColor(Color.parseColor("#FBBF24"))
+                setTextColor(Color.parseColor("#111827"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
                 setPadding(dp(activity, 4), 0, dp(activity, 4), 0)
             }
@@ -268,9 +266,9 @@ object PlayStoreRateManager {
         // Title
         val titleView = TextView(activity).apply {
             text = "Enjoying BanterLore?"
-            setTextColor(Color.WHITE)
+            setTextColor(Color.parseColor("#111827"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
-            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -283,8 +281,8 @@ object PlayStoreRateManager {
 
         // Subtitle
         val messageView = TextView(activity).apply {
-            text = "If you're loving BanterLore, please take a quick moment to rate us on Google Play. Your review helps our community grow!"
-            setTextColor(Color.parseColor("#B8B8C7"))
+            text = "If you're enjoying BanterLore, please take a quick moment to rate us on Google Play. Your review helps our community grow."
+            setTextColor(Color.parseColor("#374151"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             gravity = Gravity.CENTER
             setLineSpacing(dp(activity, 3).toFloat(), 1f)
@@ -299,19 +297,16 @@ object PlayStoreRateManager {
 
         // Primary CTA Button: Rate on Google Play
         val rateBtn = TextView(activity).apply {
-            text = "RATE ON GOOGLE PLAY"
+            text = "Rate on Google Play"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
-            letterSpacing = 0.05f
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             gravity = Gravity.CENTER
             minHeight = dp(activity, 48)
             setPadding(dp(activity, 18), dp(activity, 14), dp(activity, 18), dp(activity, 14))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.parseColor("#FE2C55"), Color.parseColor("#FF5838"))
-            ).apply {
-                cornerRadius = dp(activity, 16).toFloat()
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#111827"))
+                cornerRadius = dp(activity, 14).toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -338,7 +333,7 @@ object PlayStoreRateManager {
 
         val laterBtn = TextView(activity).apply {
             text = "Maybe Later"
-            setTextColor(Color.parseColor("#9A9AA8"))
+            setTextColor(Color.parseColor("#4B5563"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             gravity = Gravity.CENTER
@@ -352,7 +347,7 @@ object PlayStoreRateManager {
 
         val alreadyBtn = TextView(activity).apply {
             text = "Already Rated"
-            setTextColor(Color.parseColor("#9A9AA8"))
+            setTextColor(Color.parseColor("#4B5563"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             gravity = Gravity.CENTER

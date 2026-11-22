@@ -29,10 +29,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 
-private val RoseLive = Color(0xFFE11D48)
-private val AmberLive = Color(0xFFF59E0B)
-private val VioletLive = Color(0xFF8B5CF6)
+private val BrandRed = Color(0xFFE11D48)
 private val SurfaceDark = Color(0xFF141418)
+private val SurfaceElevated = Color(0xFF1F1F26)
+private val BorderSubtle = Color(0x1FFFFFFF)
+private val TextSecondary = Color(0xFF9CA3AF)
+private val TextSoft = Color(0xFFE5E7EB)
 
 fun formatDuration(seconds: Int): String {
     val m = seconds / 60
@@ -80,7 +82,7 @@ fun LiveTopHud(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(RoseLive)
+                            .background(BrandRed)
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text("LIVE", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Black)
@@ -119,13 +121,13 @@ fun LiveTopHud(
                             modifier = Modifier
                                 .size(24.dp)
                                 .clip(CircleShape)
-                                .background(RoseLive.copy(alpha = 0.7f))
+                                .background(SurfaceElevated)
                         ) {
                             Text(
                                 ui.hostDisplayName.take(1).uppercase(),
                                 color = Color.White,
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.Black
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
@@ -148,7 +150,7 @@ fun LiveTopHud(
             ) {
                 if (ui.role == LiveRole.HOST && ui.mode == LiveMode.ROOMS) {
                     Surface(
-                        color = AmberLive,
+                        color = Color.White,
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier
                             .testTag("rooms_next_button")
@@ -158,7 +160,7 @@ fun LiveTopHud(
                             "Next >",
                             color = Color.Black,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Black,
+                            fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
                     }
@@ -181,7 +183,7 @@ fun LiveTopHud(
                     }
                 }
                 Surface(
-                    color = if (ui.role == LiveRole.HOST) RoseLive else Color.Black.copy(alpha = 0.65f),
+                    color = if (ui.role == LiveRole.HOST) BrandRed else Color.Black.copy(alpha = 0.65f),
                     shape = RoundedCornerShape(999.dp),
                     modifier = Modifier
                         .testTag("end_or_leave_live_button")
@@ -191,7 +193,7 @@ fun LiveTopHud(
                         if (ui.role == LiveRole.HOST) "End" else "Leave",
                         color = Color.White,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Black,
+                        fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
                 }
@@ -228,18 +230,18 @@ fun LiveTopHud(
                     Text("${ui.viewerCount}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Icon(Icons.Filled.Favorite, contentDescription = "Likes", tint = RoseLive, modifier = Modifier.size(13.dp))
+                    Icon(Icons.Filled.Favorite, contentDescription = "Likes", tint = Color.White, modifier = Modifier.size(13.dp))
                     Text("${ui.likesCount}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Icon(Icons.Filled.MonetizationOn, contentDescription = "Coins", tint = AmberLive, modifier = Modifier.size(13.dp))
+                    Icon(Icons.Filled.MonetizationOn, contentDescription = "Coins", tint = Color.White, modifier = Modifier.size(13.dp))
                     Text("${ui.coinsReceived}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
                 Box(
                     modifier = Modifier
                         .size(7.dp)
                         .clip(CircleShape)
-                        .background(if (agora.channelJoined) Color(0xFF22C55E) else AmberLive)
+                        .background(if (agora.channelJoined) Color(0xFF22C55E) else Color.White.copy(alpha = 0.45f))
                 )
             }
         }
@@ -268,9 +270,9 @@ fun LiveTopHud(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xDD991B1B))
-                    .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xEB1C1418))
+                    .border(1.dp, BrandRed.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 Text(
@@ -283,12 +285,14 @@ fun LiveTopHud(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     "Retry",
-                    color = AmberLive,
+                    color = Color.White,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Black,
+                    fontWeight = FontWeight.Bold,
                     modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(BrandRed)
                         .clickable(onClick = onRetry)
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
         }
@@ -329,20 +333,20 @@ fun LiveBottomChatAndControls(
         ui.activePoll?.let { poll ->
             Surface(
                 color = SurfaceDark.copy(alpha = 0.94f),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, VioletLive.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                    .border(1.dp, BorderSubtle, RoundedCornerShape(14.dp))
             ) {
                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("LIVE POLL: ${poll.question}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Text("POLL: ${poll.question}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                         if (ui.role == LiveRole.HOST) {
                             Text(
                                 "Close",
-                                color = RoseLive,
+                                color = TextSecondary,
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.clickable(onClick = onClosePoll).padding(4.dp)
                             )
                         }
@@ -358,13 +362,13 @@ fun LiveBottomChatAndControls(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (chosen) VioletLive.copy(alpha = 0.4f) else Color.White.copy(alpha = 0.08f))
+                                .background(if (chosen) Color.White else Color.White.copy(alpha = 0.08f))
                                 .clickable(enabled = poll.myVoteIndex == null) { onVotePoll(idx) }
                                 .padding(horizontal = 10.dp, vertical = 7.dp)
                         ) {
-                            Text(opt, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Text(opt, color = if (chosen) Color.Black else Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                             if (poll.myVoteIndex != null || ui.role == LiveRole.HOST) {
-                                Text("$pct% ($count)", color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text("$pct% ($count)", color = if (chosen) Color.Black else TextSoft, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -376,17 +380,17 @@ fun LiveBottomChatAndControls(
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = if (ui.viewerHalfMode) 110.dp else 175.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .heightIn(max = if (ui.viewerHalfMode || ui.mode == LiveMode.TOGETHER) 96.dp else 155.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             item(key = "welcome_banner") {
                 Row(
                     verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.Black.copy(alpha = 0.58f))
-                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.Black.copy(alpha = 0.62f))
+                        .border(1.dp, BorderSubtle, RoundedCornerShape(12.dp))
                         .padding(horizontal = 10.dp, vertical = 7.dp)
                 ) {
                     Box(
@@ -394,15 +398,15 @@ fun LiveBottomChatAndControls(
                         modifier = Modifier
                             .size(20.dp)
                             .clip(CircleShape)
-                            .background(AmberLive)
+                            .background(Color.White)
                     ) {
                         Text("B", color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Black)
                     }
                     Column {
-                        Text("BanterLore Live", color = AmberLive, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("BanterLore Live", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         Text(
                             ui.welcomeMessage.ifBlank { "Welcome! Keep live fun, respectful, and interactive." },
-                            color = Color.White.copy(alpha = 0.94f),
+                            color = TextSoft,
                             fontSize = 12.sp
                         )
                     }
@@ -414,26 +418,26 @@ fun LiveBottomChatAndControls(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(
-                            if (isGift) AmberLive.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.52f)
+                            if (isGift) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.56f)
                         )
                         .border(
                             1.dp,
-                            if (isGift) AmberLive.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.1f),
-                            RoundedCornerShape(14.dp)
+                            if (isGift) Color.White.copy(alpha = 0.35f) else BorderSubtle,
+                            RoundedCornerShape(12.dp)
                         )
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
                     Text(
                         "${msg.displayName}:",
-                        color = if (isGift) AmberLive else Color(0xFFFB7185),
+                        color = Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         if (isGift) "${msg.text} ${msg.giftEmoji.orEmpty()}" else msg.text,
-                        color = Color.White,
+                        color = TextSoft,
                         fontSize = 12.sp
                     )
                 }
@@ -467,9 +471,9 @@ fun LiveBottomChatAndControls(
                     agora.isRemoteAudioMuted,
                     onToggleRemoteAudio
                 )
-                QuickControlPill(Icons.Filled.CardGiftcard, "Gift", false, onOpenGifts, accent = AmberLive)
+                QuickControlPill(Icons.Filled.CardGiftcard, "Gift", false, onOpenGifts)
                 if (ui.mode == LiveMode.TOGETHER && !ui.viewerJoinedSeat) {
-                    QuickControlPill(Icons.Filled.PersonAdd, "Join Seat", false, onRequestSeat, accent = VioletLive)
+                    QuickControlPill(Icons.Filled.PersonAdd, "Join Seat", false, onRequestSeat)
                 }
             }
         }
@@ -491,7 +495,7 @@ fun LiveBottomChatAndControls(
                     unfocusedContainerColor = Color.White,
                     focusedTextColor = Color.Black,
                     unfocusedTextColor = Color.Black,
-                    focusedBorderColor = RoseLive,
+                    focusedBorderColor = Color.White,
                     unfocusedBorderColor = Color.White
                 ),
                 modifier = Modifier
@@ -508,10 +512,10 @@ fun LiveBottomChatAndControls(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .background(RoseLive)
+                        .background(Color.White)
                         .testTag("live_chat_send_button")
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send comment", tint = Color.White)
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send comment", tint = Color.Black)
                 }
             }
             IconButton(
@@ -519,7 +523,7 @@ fun LiveBottomChatAndControls(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .background(RoseLive)
+                    .background(BrandRed)
                     .testTag("live_heart_button")
             ) {
                 Icon(Icons.Filled.Favorite, contentDescription = "Like stream", tint = Color.White)
@@ -533,21 +537,20 @@ private fun QuickControlPill(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     activeAlert: Boolean,
-    onClick: () -> Unit,
-    accent: Color = Color.White
+    onClick: () -> Unit
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(if (activeAlert) RoseLive else Color.Black.copy(alpha = 0.62f))
-            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
+            .background(if (activeAlert) BrandRed else Color.Black.copy(alpha = 0.64f))
+            .border(1.dp, BorderSubtle, RoundedCornerShape(999.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 7.dp)
     ) {
-        Icon(icon, contentDescription = label, tint = if (activeAlert) Color.White else accent, modifier = Modifier.size(15.dp))
-        Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(15.dp))
+        Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -667,7 +670,7 @@ fun EndStreamConfirmDialog(
         confirmButton = {
             Button(
                 onClick = onConfirmEnd,
-                colors = ButtonDefaults.buttonColors(containerColor = RoseLive),
+                colors = ButtonDefaults.buttonColors(containerColor = BrandRed, contentColor = Color.White),
                 modifier = Modifier.testTag("confirm_end_stream_button")
             ) {
                 Text("Yes, End", fontWeight = FontWeight.Bold)
@@ -689,7 +692,7 @@ fun EditDetailsDialog(
         onDismissRequest = onDismiss,
         containerColor = SurfaceDark,
         titleContentColor = Color.White,
-        title = { Text("Edit Stream Details", fontWeight = FontWeight.Black) },
+        title = { Text("Edit Stream Details", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
@@ -706,12 +709,12 @@ fun EditDetailsDialog(
                 )
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Color.White) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = TextSecondary) } },
         confirmButton = {
             Button(
                 onClick = { onSave(title, welcome); onDismiss() },
-                colors = ButtonDefaults.buttonColors(containerColor = RoseLive)
-            ) { Text("Save") }
+                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
+            ) { Text("Save", fontWeight = FontWeight.Bold) }
         }
     )
 }
@@ -729,7 +732,7 @@ fun CreatePollDialog(
         onDismissRequest = onDismiss,
         containerColor = SurfaceDark,
         titleContentColor = Color.White,
-        title = { Text("Create Live Poll", fontWeight = FontWeight.Black) },
+        title = { Text("Create Live Poll", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = question, onValueChange = { question = it }, label = { Text("Question") }, singleLine = true)
@@ -738,7 +741,7 @@ fun CreatePollDialog(
                 OutlinedTextField(value = opt3, onValueChange = { opt3 = it }, label = { Text("Option 3 (Optional)") }, singleLine = true)
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Color.White) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = TextSecondary) } },
         confirmButton = {
             Button(
                 onClick = {
@@ -748,8 +751,8 @@ fun CreatePollDialog(
                         onDismiss()
                     }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = VioletLive)
-            ) { Text("Launch Poll") }
+                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
+            ) { Text("Launch Poll", fontWeight = FontWeight.Bold) }
         }
     )
 }
@@ -770,20 +773,20 @@ fun QaBottomSheet(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("Questions & Answers", fontSize = 16.sp, fontWeight = FontWeight.Black)
+            Text("Questions & Answers", fontSize = 16.sp, fontWeight = FontWeight.Bold)
             LazyColumn(modifier = Modifier.heightIn(max = 240.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (ui.questions.isEmpty()) {
-                    item { Text("No questions yet. Ask something below!", color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp) }
+                    item { Text("No questions yet. Ask something below!", color = TextSecondary, fontSize = 13.sp) }
                 }
                 items(ui.questions, key = { it.id }) { q ->
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color.White.copy(alpha = 0.06f))
+                            .background(SurfaceElevated)
                             .padding(10.dp)
                     ) {
-                        Text(q.displayName, color = AmberLive, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(q.displayName, color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                         Text(q.question, color = Color.White, fontSize = 13.sp)
                     }
                 }
@@ -803,8 +806,8 @@ fun QaBottomSheet(
                             qDraft = ""
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = RoseLive)
-                ) { Text("Ask") }
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
+                ) { Text("Ask", fontWeight = FontWeight.Bold) }
             }
         }
     }
@@ -826,9 +829,9 @@ fun TogetherGuestsSheet(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("Together Guests (${ui.togetherGuests.size}/${ui.togetherSlots})", fontSize = 16.sp, fontWeight = FontWeight.Black)
+            Text("Together Guests (${ui.togetherGuests.size}/${ui.togetherSlots})", fontSize = 16.sp, fontWeight = FontWeight.Bold)
             if (ui.togetherRequests.isEmpty()) {
-                Text("No pending join requests right now. Viewers can tap 'Join Seat' to request a spot.", color = Color.White.copy(alpha = 0.65f), fontSize = 13.sp)
+                Text("No pending join requests right now. Viewers can tap 'Join Seat' to request a spot.", color = TextSecondary, fontSize = 13.sp)
             } else {
                 ui.togetherRequests.forEach { req ->
                     Row(
@@ -837,7 +840,7 @@ fun TogetherGuestsSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(Color.White.copy(alpha = 0.07f))
+                            .background(SurfaceElevated)
                             .padding(12.dp)
                     ) {
                         Text(req.displayName, color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -845,8 +848,8 @@ fun TogetherGuestsSheet(
                             OutlinedButton(onClick = { onDecline(req.userId) }) { Text("Decline", color = Color.White, fontSize = 12.sp) }
                             Button(
                                 onClick = { onAccept(req) },
-                                colors = ButtonDefaults.buttonColors(containerColor = VioletLive)
-                            ) { Text("Accept", fontSize = 12.sp) }
+                                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
+                            ) { Text("Accept", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                         }
                     }
                 }
@@ -870,7 +873,7 @@ fun GiftPickerSheet(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("Send a BanterLore Gift", fontSize = 16.sp, fontWeight = FontWeight.Black)
+            Text("Send a BanterLore Gift", fontSize = 16.sp, fontWeight = FontWeight.Bold)
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -881,16 +884,16 @@ fun GiftPickerSheet(
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color.White.copy(alpha = 0.07f))
-                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(SurfaceElevated)
+                            .border(1.dp, BorderSubtle, RoundedCornerShape(14.dp))
                             .clickable { onSendGift(gift); onDismiss() }
                             .padding(10.dp)
                     ) {
                         Text(gift.emoji, fontSize = 26.sp)
                         Spacer(Modifier.height(4.dp))
-                        Text(gift.name, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${gift.coins} coins", color = AmberLive, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text(gift.name, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${gift.coins} coins", color = TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }
@@ -907,7 +910,7 @@ fun StreamEndedSummaryScreen(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF09090B))
+            .background(Color(0xFF0A0A0D))
             .padding(24.dp)
     ) {
         Column(
@@ -915,13 +918,13 @@ fun StreamEndedSummaryScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
+                .clip(RoundedCornerShape(20.dp))
                 .background(SurfaceDark)
-                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(24.dp))
+                .border(1.dp, BorderSubtle, RoundedCornerShape(20.dp))
                 .padding(24.dp)
         ) {
-            Text("Livestream Ended", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
-            Text(ui.title.ifBlank { "${ui.hostDisplayName}'s Live" }, color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp)
+            Text("Livestream Ended", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            Text(ui.title.ifBlank { "${ui.hostDisplayName}'s Live" }, color = TextSecondary, fontSize = 14.sp)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly
@@ -932,14 +935,14 @@ fun StreamEndedSummaryScreen(
             }
             Button(
                 onClick = onDone,
-                colors = ButtonDefaults.buttonColors(containerColor = RoseLive),
-                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp)
                     .testTag("stream_summary_done_button")
             ) {
-                Text("Back to BanterLore", fontWeight = FontWeight.Black, fontSize = 15.sp)
+                Text("Back to BanterLore", fontWeight = FontWeight.Bold, fontSize = 15.sp)
             }
         }
     }

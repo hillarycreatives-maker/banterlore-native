@@ -258,14 +258,14 @@ class AgoraLiveEngine(
             rtcEngine = null
         }
 
+        val safeCtx = this@AgoraLiveEngine.context.applicationContext ?: this@AgoraLiveEngine.context
         return try {
-            val config = RtcEngineConfig().apply {
-                mContext = context.applicationContext
-                mAppId = cleanAppId
-                mEventHandler = primaryHandler
-                mChannelProfile = Constants.CHANNEL_PROFILE_LIVE_BROADCASTING
-                mAudioScenario = Constants.AUDIO_SCENARIO_GAME_STREAMING
-            }
+            val config = RtcEngineConfig()
+            config.mContext = safeCtx
+            config.mAppId = cleanAppId
+            config.mEventHandler = primaryHandler
+            config.mChannelProfile = Constants.CHANNEL_PROFILE_LIVE_BROADCASTING
+            config.mAudioScenario = Constants.AUDIO_SCENARIO_GAME_STREAMING
             val engine = RtcEngine.create(config) as RtcEngineEx
             engine.enableVideo()
             engine.enableAudio()
