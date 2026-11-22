@@ -6,23 +6,24 @@
     android:layout_height="match_parent"
     android:background="#000000">
 
-    <!-- Hardware Camera2 + WebRTC Surface behind transparent WebView during Go Live -->
-    <org.webrtc.SurfaceViewRenderer
-        android:id="@+id/nativeLiveRenderer"
+    <!-- Hardware Agora RTC TextureView multi-slot stage behind transparent WebView -->
+    <FrameLayout
+        android:id="@+id/agoraVideoStage"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
+        android:background="#000000"
         android:visibility="gone"
         app:layout_constraintTop_toTopOf="parent"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent" />
 
-    <!-- WebView Overlay / Primary UI -->
+    <!-- WebView Overlay / Primary UI (always transparent at View layer; CSS sets #f0f2f5 for normal pages) -->
     <WebView
         android:id="@+id/webView"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#f0f2f5"
+        android:background="@android:color/transparent"
         app:layout_constraintTop_toTopOf="parent"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintStart_toStartOf="parent"

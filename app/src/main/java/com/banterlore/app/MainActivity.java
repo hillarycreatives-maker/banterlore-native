@@ -65,7 +65,7 @@ import com.banterlore.app.update.PlayStoreUpdateManager;
 
 import com.banterlore.app.camera.CameraActivity;
 import com.banterlore.app.camera.MediaPickerActivity;
-import com.banterlore.app.live.NativeLiveBroadcaster;
+import com.banterlore.app.live.AgoraLiveEngine;
 import com.banterlore.app.onboarding.OnboardingActivity;
 import com.banterlore.app.upload.SupabaseClient;
 import com.banterlore.app.work.UploadWorker;
@@ -88,17 +88,17 @@ import java.util.Map;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
-import org.webrtc.SurfaceViewRenderer;
 
 /**
  * Android host for BanterLore.
- * Bridges native CameraX, Media3 video player, Onboarding, WorkManager Uploads,
- * Haptics, Audio playback, and Contacts while delivering the web application bundle.
+ * Bridges native CameraX, Media3 video player, Agora RTC livestreaming, Onboarding,
+ * WorkManager Uploads, Haptics, Audio playback, and Contacts while delivering the web app bundle.
  */
 public class MainActivity extends Activity {
     private WebView webView;
-    private SurfaceViewRenderer nativeLiveRenderer;
-    private NativeLiveBroadcaster nativeLiveBroadcaster;
+    private FrameLayout agoraVideoStage;
+    private AgoraLiveEngine agoraLiveEngine;
+    private Runnable pendingAgoraActionAfterPerm;
     private FrameLayout splashContainer;
     private ImageView splashLogo;
     private final Handler splashHandler = new Handler(Looper.getMainLooper());
@@ -200,22 +200,29 @@ public class MainActivity extends Activity {
                 .addPathHandler("/", new RootSpaPathHandler(this))
                 .build();
 
-        nativeLiveRenderer = findViewById(R.id.nativeLiveRenderer);
-        if (nativeLiveRenderer != null) {
-            nativeLiveRenderer.setZOrderOnTop(false);
-            nativeLiveRenderer.setZOrderMediaOverlay(false);
-        }
-        nativeLiveBroadcaster = new NativeLiveBroadcaster(this, signal -> {
-            dispatchNativeLiveP2PSignal(signal);
-            return kotlin.Unit.INSTANCE;
-        });
+        agoraVideoStage = findViewById(R.id.agoraVideoStage);
 
         webView = findViewById(R.id.webView);
         if (webView == null) {
             webView = new WebView(this);
         }
-        webView.setBackgroundColor(Color.parseColor("#f0f2f5"));
+        webView.setBackgroundColor(Color.TRANSPARENT);
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        if (agoraVideoStage != null) {
+            try {
+                agoraLiveEngine = new AgoraLiveEngine(
+                        this,
+                        agoraVideoStage,
+                        () -> webView,
+                        eventJson -> {
+                            dispatchAgoraEventToWeb(eventJson);
+                            return kotlin.Unit.INSTANCE;
+                        }
+                );
+            } catch (Throwable t) {
+                Log.e("BanterLoreLive", "AgoraLiveEngine init deferred/failed: " + t.getMessage(), t);
+            }
+        }
         ViewCompat.setOnApplyWindowInsetsListener(webView, (v, windowInsets) -> {
             Insets sysBars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.ime());
             v.setPadding(sysBars.left, sysBars.top, sysBars.right, sysBars.bottom);
@@ -353,7 +360,7 @@ public class MainActivity extends Activity {
             }
         }
         PlayStoreUpdateManager.INSTANCE.checkForUpdates(this);
-        PlayStoreRateManager.INSTANCE.onAppLaunched(this, () -> nativeLiveRenderer != null && nativeLiveRenderer.getVisibility() == View.VISIBLE);
+        PlayStoreRateManager.INSTANCE.onAppLaunched(this, () -> agoraVideoStage != null && agoraVideoStage.getVisibility() == View.VISIBLE);
     }
 
     private void initFcmTokenRegistration() {
@@ -594,8 +601,14 @@ public class MainActivity extends Activity {
         } else if (requestCode == NATIVE_LIVE_PERM_REQUEST) {
             boolean camOk = Build.VERSION.SDK_INT < 23 || checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
             boolean micOk = Build.VERSION.SDK_INT < 23 || checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+            Runnable queued = pendingAgoraActionAfterPerm;
+            pendingAgoraActionAfterPerm = null;
             if (camOk && micOk) {
-                activateNativeLivePreview(pendingLivePreviewFacing);
+                if (queued != null) {
+                    queued.run();
+                } else {
+                    activateNativeLivePreview(pendingLivePreviewFacing);
+                }
             } else {
                 Toast.makeText(this, "Camera & Microphone permissions are required to Go Live.", Toast.LENGTH_SHORT).show();
             }
@@ -1313,9 +1326,23 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void activateNativeLivePreview(String facing) {
-        String cleanFacing = "environment".equalsIgnoreCase(facing) ? "environment" : "user";
-        pendingLivePreviewFacing = cleanFacing;
+    private void dispatchAgoraEventToWeb(JSONObject eventJson) {
+        if (eventJson == null) return;
+        final String quoted = JSONObject.quote(eventJson.toString());
+        runOnUiThread(() -> {
+            if (webView == null) return;
+            try {
+                webView.evaluateJavascript(
+                        "(function(){try{var e=JSON.parse(" + quoted + ");" +
+                                "if(typeof window.__banterLoreOnAgoraEvent==='function'){window.__banterLoreOnAgoraEvent(e);}" +
+                                "}catch(err){}})()",
+                        null
+                );
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private boolean ensureCameraAndMicPermissions(Runnable onGranted) {
         if (Build.VERSION.SDK_INT >= 23) {
             List<String> missing = new ArrayList<>();
             if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -1325,25 +1352,37 @@ public class MainActivity extends Activity {
                 missing.add(Manifest.permission.RECORD_AUDIO);
             }
             if (!missing.isEmpty()) {
+                pendingAgoraActionAfterPerm = onGranted;
                 requestPermissions(missing.toArray(new String[0]), NATIVE_LIVE_PERM_REQUEST);
-                return;
+                return false;
             }
+        }
+        return true;
+    }
+
+    private void activateNativeLivePreview(String facing) {
+        activateAgoraLocalPreview(AgoraLiveEngine.DEFAULT_APP_ID, facing);
+    }
+
+    private void activateAgoraLocalPreview(String appId, String facing) {
+        final String cleanAppId = (appId != null && !appId.trim().isEmpty()) ? appId.trim() : AgoraLiveEngine.DEFAULT_APP_ID;
+        final String cleanFacing = "environment".equalsIgnoreCase(facing) ? "environment" : "user";
+        pendingLivePreviewFacing = cleanFacing;
+        if (!ensureCameraAndMicPermissions(() -> activateAgoraLocalPreview(cleanAppId, cleanFacing))) {
+            return;
         }
         runOnUiThread(() -> {
             try {
                 releaseWebViewCameras();
-                if (nativeLiveRenderer != null) {
-                    nativeLiveRenderer.setVisibility(View.VISIBLE);
-                }
                 if (webView != null) {
                     webView.setBackgroundColor(Color.TRANSPARENT);
                     webView.invalidate();
                 }
-                if (nativeLiveBroadcaster != null && nativeLiveRenderer != null) {
-                    nativeLiveBroadcaster.startPreview(nativeLiveRenderer, cleanFacing);
+                if (agoraLiveEngine != null) {
+                    agoraLiveEngine.startLocalPreview(cleanAppId, cleanFacing);
                 }
             } catch (Exception e) {
-                Log.e("BanterLoreLive", "activateNativeLivePreview error", e);
+                Log.e("BanterLoreLive", "activateAgoraLocalPreview error", e);
             }
         });
     }
@@ -1369,7 +1408,7 @@ public class MainActivity extends Activity {
                 break;
             }
         }
-        boolean nativeCamActive = wantsVideo && nativeLiveRenderer != null && nativeLiveRenderer.getVisibility() == View.VISIBLE;
+        boolean nativeCamActive = wantsVideo && agoraLiveEngine != null && agoraLiveEngine.isActive();
         if (nativeCamActive) {
             deactivateNativeLiveBroadcast();
             new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
@@ -1388,169 +1427,30 @@ public class MainActivity extends Activity {
         }
     }
 
-    private int lastNativeBoxLeft = -9999;
-    private int lastNativeBoxTop = -9999;
-    private int lastNativeBoxW = -9999;
-    private int lastNativeBoxH = -9999;
-    private float lastNativeBoxRadiusDp = -1f;
-
     private void applyNativeLiveRendererViewport(boolean minimized, float topHeightRatio) {
+        if (agoraLiveEngine == null) return;
         if (minimized) {
-            applyNativeLiveRendererRect(0f, 0f, 1f, topHeightRatio, 215, 320, 0f);
+            agoraLiveEngine.setSlotRect("local", 0f, 0f, 1f, topHeightRatio, 0f, 215, 320);
         } else {
-            applyNativeLiveRendererRect(0f, 0f, 1f, 1f, 0, 0, 0f);
+            agoraLiveEngine.setSlotRect("local", 0f, 0f, 1f, 1f, 0f, 0, 0);
         }
-    }
-
-    private void applyNativeLiveRendererRect(float leftRatio, float topRatio, float widthRatio, float heightRatio, int minDpHeight, int maxDpHeight) {
-        applyNativeLiveRendererRect(leftRatio, topRatio, widthRatio, heightRatio, minDpHeight, maxDpHeight, 0f);
     }
 
     private void applyNativeLiveRendererRect(float leftRatio, float topRatio, float widthRatio, float heightRatio, int minDpHeight, int maxDpHeight, float cornerRadiusDp) {
-        if (nativeLiveRenderer == null) return;
-        try {
-            android.view.ViewGroup.LayoutParams rawLp = nativeLiveRenderer.getLayoutParams();
-            if (!(rawLp instanceof androidx.constraintlayout.widget.ConstraintLayout.LayoutParams)) return;
-            androidx.constraintlayout.widget.ConstraintLayout.LayoutParams lp =
-                    (androidx.constraintlayout.widget.ConstraintLayout.LayoutParams) rawLp;
-
-            float density = getResources().getDisplayMetrics().density;
-            float safeRadiusDp = Math.max(0f, cornerRadiusDp);
-            boolean isFull = leftRatio <= 0.001f && topRatio <= 0.001f && widthRatio >= 0.999f && heightRatio >= 0.999f && minDpHeight <= 0 && maxDpHeight <= 0 && safeRadiusDp <= 0.5f;
-
-            if (isFull) {
-                if (lastNativeBoxLeft == -1 && lastNativeBoxTop == -1 && lastNativeBoxW == -1 && lastNativeBoxH == -1 && Math.abs(lastNativeBoxRadiusDp) < 0.5f) {
-                    return;
-                }
-                lastNativeBoxLeft = -1;
-                lastNativeBoxTop = -1;
-                lastNativeBoxW = -1;
-                lastNativeBoxH = -1;
-                lastNativeBoxRadiusDp = 0f;
-
-                lp.topToTop = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID;
-                lp.bottomToBottom = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID;
-                lp.startToStart = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID;
-                lp.endToEnd = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID;
-                lp.width = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.MATCH_PARENT;
-                lp.height = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.MATCH_PARENT;
-                lp.leftMargin = 0;
-                lp.setMarginStart(0);
-                lp.topMargin = 0;
-                lp.rightMargin = 0;
-                lp.setMarginEnd(0);
-                lp.bottomMargin = 0;
-                if (Build.VERSION.SDK_INT >= 21) {
-                    nativeLiveRenderer.setClipToOutline(false);
-                    nativeLiveRenderer.setOutlineProvider(android.view.ViewOutlineProvider.BACKGROUND);
-                }
-            } else {
-                int padLeft = webView != null ? webView.getPaddingLeft() : 0;
-                int padTop = webView != null ? webView.getPaddingTop() : 0;
-                int padRight = webView != null ? webView.getPaddingRight() : 0;
-                int padBottom = webView != null ? webView.getPaddingBottom() : 0;
-
-                int parentW = (webView != null && webView.getWidth() > 0)
-                        ? webView.getWidth()
-                        : (nativeLiveRenderer.getParent() instanceof View && ((View) nativeLiveRenderer.getParent()).getWidth() > 0
-                            ? ((View) nativeLiveRenderer.getParent()).getWidth()
-                            : getResources().getDisplayMetrics().widthPixels);
-                int parentH = (webView != null && webView.getHeight() > 0)
-                        ? webView.getHeight()
-                        : (nativeLiveRenderer.getParent() instanceof View && ((View) nativeLiveRenderer.getParent()).getHeight() > 0
-                            ? ((View) nativeLiveRenderer.getParent()).getHeight()
-                            : getResources().getDisplayMetrics().heightPixels);
-
-                int availW = Math.max(1, parentW - padLeft - padRight);
-                int availH = Math.max(1, parentH - padTop - padBottom);
-
-                float lR = Math.max(0f, Math.min(0.95f, leftRatio));
-                float tR = Math.max(0f, Math.min(0.95f, topRatio));
-                float wR = Math.max(0.05f, Math.min(1f - lR, widthRatio));
-                float hR = Math.max(0.05f, Math.min(1f - tR, heightRatio));
-
-                int targetW = Math.max(1, Math.round(availW * wR));
-                int targetH = Math.max(1, Math.round(availH * hR));
-                if (minDpHeight > 0) {
-                    targetH = Math.max(Math.round(minDpHeight * density), targetH);
-                }
-                if (maxDpHeight > 0) {
-                    targetH = Math.min(Math.round(maxDpHeight * density), targetH);
-                }
-
-                int webOffsetX = webView != null ? webView.getLeft() : 0;
-                int webOffsetY = webView != null ? webView.getTop() : 0;
-                int startPx = webOffsetX + padLeft + Math.round(availW * lR);
-                int topPx = webOffsetY + padTop + Math.round(availH * tR);
-
-                if (Math.abs(startPx - lastNativeBoxLeft) <= 1
-                        && Math.abs(topPx - lastNativeBoxTop) <= 1
-                        && Math.abs(targetW - lastNativeBoxW) <= 1
-                        && Math.abs(targetH - lastNativeBoxH) <= 1
-                        && Math.abs(safeRadiusDp - lastNativeBoxRadiusDp) < 0.5f) {
-                    return;
-                }
-                lastNativeBoxLeft = startPx;
-                lastNativeBoxTop = topPx;
-                lastNativeBoxW = targetW;
-                lastNativeBoxH = targetH;
-                lastNativeBoxRadiusDp = safeRadiusDp;
-
-                lp.topToTop = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID;
-                lp.bottomToBottom = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.UNSET;
-                lp.startToStart = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID;
-                lp.endToEnd = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.UNSET;
-                lp.width = targetW;
-                lp.height = targetH;
-                lp.leftMargin = startPx;
-                lp.setMarginStart(startPx);
-                lp.topMargin = topPx;
-                lp.rightMargin = 0;
-                lp.setMarginEnd(0);
-                lp.bottomMargin = 0;
-
-                if (Build.VERSION.SDK_INT >= 21) {
-                    final float radiusPx = safeRadiusDp * density;
-                    if (radiusPx > 0.5f) {
-                        nativeLiveRenderer.setOutlineProvider(new android.view.ViewOutlineProvider() {
-                            @Override
-                            public void getOutline(View view, android.graphics.Outline outline) {
-                                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radiusPx);
-                            }
-                        });
-                        nativeLiveRenderer.setClipToOutline(true);
-                    } else {
-                        nativeLiveRenderer.setClipToOutline(false);
-                        nativeLiveRenderer.setOutlineProvider(android.view.ViewOutlineProvider.BACKGROUND);
-                    }
-                }
-            }
-            nativeLiveRenderer.setLayoutParams(lp);
-            nativeLiveRenderer.requestLayout();
-        } catch (Exception e) {
-            Log.w("BanterLoreLive", "applyNativeLiveRendererRect notice: " + e.getMessage());
-        }
+        if (agoraLiveEngine == null) return;
+        agoraLiveEngine.setSlotRect("local", leftRatio, topRatio, widthRatio, heightRatio, cornerRadiusDp, minDpHeight, maxDpHeight);
     }
 
     private void deactivateNativeLiveBroadcast() {
         runOnUiThread(() -> {
             try {
-                if (nativeLiveBroadcaster != null) {
-                    nativeLiveBroadcaster.stopAll();
+                if (agoraLiveEngine != null) {
+                    agoraLiveEngine.stopAll();
                 }
             } catch (Exception ignored) {}
             try {
-                lastNativeBoxLeft = -9999;
-                lastNativeBoxTop = -9999;
-                lastNativeBoxW = -9999;
-                lastNativeBoxH = -9999;
-                lastNativeBoxRadiusDp = -1f;
-                applyNativeLiveRendererViewport(false, 1.0f);
-                if (nativeLiveRenderer != null) {
-                    nativeLiveRenderer.setVisibility(View.GONE);
-                }
                 if (webView != null) {
-                    webView.setBackgroundColor(Color.parseColor("#f0f2f5"));
+                    webView.setBackgroundColor(Color.TRANSPARENT);
                     webView.invalidate();
                 }
             } catch (Exception ignored) {}
@@ -2020,8 +1920,8 @@ public class MainActivity extends Activity {
         }
         if (webView != null) {
             webView.onResume();
-            if (nativeLiveRenderer != null && nativeLiveRenderer.getVisibility() == View.VISIBLE) {
-                webView.setBackgroundColor(Color.TRANSPARENT);
+            webView.setBackgroundColor(Color.TRANSPARENT);
+            if (agoraVideoStage != null && agoraVideoStage.getVisibility() == View.VISIBLE) {
                 webView.invalidate();
             }
             syncNativeRotatedTokensToWeb();
@@ -2188,11 +2088,11 @@ public class MainActivity extends Activity {
         }
         PlayStoreUpdateManager.INSTANCE.unregister(this);
         PlayStoreRateManager.INSTANCE.cancelPendingPrompt();
-        if (nativeLiveBroadcaster != null) {
+        if (agoraLiveEngine != null) {
             try {
-                nativeLiveBroadcaster.release();
+                agoraLiveEngine.release();
             } catch (Exception ignored) {}
-            nativeLiveBroadcaster = null;
+            agoraLiveEngine = null;
         }
         if (webView != null) {
             try {
@@ -3227,58 +3127,145 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean isAgoraLiveSupported() {
+            return agoraLiveEngine != null;
+        }
+
+        @JavascriptInterface
         public void startNativeLivePreview(String facing) {
             activateNativeLivePreview(facing);
         }
 
         @JavascriptInterface
+        public void agoraStartPreview(String appId, String facing) {
+            activateAgoraLocalPreview(appId, facing);
+        }
+
+        @JavascriptInterface
+        public void agoraJoinChannel(String appId, String token, String channelName, int uid, boolean isBroadcaster, int hostUidHint) {
+            if (agoraLiveEngine == null) return;
+            final String cleanAppId = (appId != null && !appId.trim().isEmpty()) ? appId.trim() : AgoraLiveEngine.DEFAULT_APP_ID;
+            final String cleanToken = token != null ? token.trim() : "";
+            final String cleanChannel = channelName != null ? channelName.trim() : "";
+            Runnable doJoin = () -> runOnUiThread(() -> {
+                if (webView != null) {
+                    webView.setBackgroundColor(Color.TRANSPARENT);
+                    webView.invalidate();
+                }
+                if (agoraLiveEngine != null) {
+                    agoraLiveEngine.joinPrimaryChannel(cleanAppId, cleanToken, cleanChannel, uid, isBroadcaster, hostUidHint);
+                }
+            });
+            if (isBroadcaster) {
+                if (!ensureCameraAndMicPermissions(doJoin)) return;
+            }
+            doJoin.run();
+        }
+
+        @JavascriptInterface
+        public void agoraJoinSecondaryChannel(String appId, String token, String channelName, int uid) {
+            if (agoraLiveEngine == null) return;
+            final String cleanAppId = (appId != null && !appId.trim().isEmpty()) ? appId.trim() : AgoraLiveEngine.DEFAULT_APP_ID;
+            agoraLiveEngine.joinSecondaryChannel(cleanAppId, token != null ? token.trim() : "", channelName != null ? channelName.trim() : "", uid);
+        }
+
+        @JavascriptInterface
+        public void agoraLeaveSecondaryChannel() {
+            if (agoraLiveEngine != null) {
+                agoraLiveEngine.leaveSecondaryChannel();
+            }
+        }
+
+        @JavascriptInterface
+        public void agoraSwitchRole(boolean isBroadcaster, String newToken, boolean enableCamera, boolean enableMic) {
+            if (agoraLiveEngine == null) return;
+            Runnable doSwitch = () -> {
+                if (agoraLiveEngine != null) {
+                    agoraLiveEngine.switchRole(isBroadcaster, newToken, enableCamera, enableMic);
+                }
+            };
+            if (isBroadcaster && (enableCamera || enableMic)) {
+                if (!ensureCameraAndMicPermissions(doSwitch)) return;
+            }
+            doSwitch.run();
+        }
+
+        @JavascriptInterface
+        public void agoraRenewToken(String token) {
+            if (agoraLiveEngine != null && token != null) {
+                agoraLiveEngine.renewPrimaryToken(token.trim());
+            }
+        }
+
+        @JavascriptInterface
+        public void agoraSetSlotRect(String slotId, float leftRatio, float topRatio, float widthRatio, float heightRatio, float cornerRadiusDp) {
+            if (agoraLiveEngine != null) {
+                agoraLiveEngine.setSlotRect(slotId != null ? slotId : "local", leftRatio, topRatio, widthRatio, heightRatio, cornerRadiusDp, 0, 0);
+            }
+        }
+
+        @JavascriptInterface
+        public void agoraHideSlot(String slotId) {
+            if (agoraLiveEngine != null && slotId != null) {
+                agoraLiveEngine.hideSlot(slotId);
+            }
+        }
+
+        @JavascriptInterface
+        public void agoraSetRemoteAudioMuted(boolean muted) {
+            if (agoraLiveEngine != null) {
+                agoraLiveEngine.setRemoteAudioMuted(muted);
+            }
+        }
+
+        @JavascriptInterface
         public void flipNativeLiveCamera() {
-            if (nativeLiveBroadcaster == null) return;
-            nativeLiveBroadcaster.flipCamera(nowFront -> {
+            if (agoraLiveEngine == null) return;
+            agoraLiveEngine.flipCamera(nowFront -> {
                 String newFacing = nowFront ? "user" : "environment";
                 pendingLivePreviewFacing = newFacing;
-                if (webView != null) {
-                    webView.evaluateJavascript(
-                            "(function(){try{if(typeof window.__banterLoreOnNativeLiveFacing==='function'){window.__banterLoreOnNativeLiveFacing(" + JSONObject.quote(newFacing) + ");}}catch(e){}})()",
-                            null
-                    );
-                }
+                runOnUiThread(() -> {
+                    if (webView != null) {
+                        webView.evaluateJavascript(
+                                "(function(){try{if(typeof window.__banterLoreOnNativeLiveFacing==='function'){window.__banterLoreOnNativeLiveFacing(" + JSONObject.quote(newFacing) + ");}}catch(e){}})()",
+                                null
+                        );
+                    }
+                });
                 return kotlin.Unit.INSTANCE;
             });
         }
 
         @JavascriptInterface
         public void setNativeLiveAudioMuted(boolean muted) {
-            if (nativeLiveBroadcaster != null) {
-                nativeLiveBroadcaster.setAudioMuted(muted);
+            if (agoraLiveEngine != null) {
+                agoraLiveEngine.setAudioMuted(muted);
             }
         }
 
         @JavascriptInterface
         public void setNativeLiveVideoMuted(boolean muted) {
-            if (nativeLiveBroadcaster != null) {
-                nativeLiveBroadcaster.setVideoMuted(muted);
+            if (agoraLiveEngine != null) {
+                agoraLiveEngine.setVideoMuted(muted);
             }
         }
 
         @JavascriptInterface
         public void setNativeLiveTorch(boolean enabled) {
-            if (nativeLiveBroadcaster != null) {
-                nativeLiveBroadcaster.setTorchEnabled(enabled);
+            if (agoraLiveEngine != null) {
+                agoraLiveEngine.setTorchEnabled(enabled);
             }
         }
 
         @JavascriptInterface
         public void setNativeLiveZoomPreset(int preset) {
-            if (nativeLiveBroadcaster != null) {
-                nativeLiveBroadcaster.setZoomPreset(preset);
-            }
+            // Agora handles auto-framing cleanly across front & rear lenses
         }
 
         @JavascriptInterface
         public void setNativeLiveFrontClarity(boolean enabled) {
-            if (nativeLiveBroadcaster != null) {
-                nativeLiveBroadcaster.setFrontClarityEnabled(enabled);
+            if (agoraLiveEngine != null) {
+                agoraLiveEngine.setFrontClarityEnabled(enabled);
             }
         }
 
@@ -3300,7 +3287,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void captureNativeLiveSnapshot(String callbackId) {
             final String cbId = callbackId != null ? callbackId : "";
-            if (nativeLiveBroadcaster == null) {
+            if (agoraLiveEngine == null) {
                 runOnUiThread(() -> {
                     if (webView == null) return;
                     webView.evaluateJavascript(
@@ -3310,7 +3297,7 @@ public class MainActivity extends Activity {
                 });
                 return;
             }
-            nativeLiveBroadcaster.captureLiveSnapshot((dataUri, width, height) -> {
+            agoraLiveEngine.captureLocalSnapshot((dataUri, width, height) -> {
                 runOnUiThread(() -> {
                     if (webView == null) return;
                     String uriArg = dataUri != null ? JSONObject.quote(dataUri) : "null";
@@ -3325,75 +3312,12 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void startNativeLiveWhip(String streamId, String hostUserId, String primaryWhipUrl, String fallbackWhipUrl) {
-            if (nativeLiveBroadcaster == null) return;
-            nativeLiveBroadcaster.configureSessionIds(
-                    streamId != null ? streamId : "",
-                    hostUserId != null ? hostUserId : ""
-            );
-            nativeLiveBroadcaster.startWhipBroadcast(
-                    primaryWhipUrl != null ? primaryWhipUrl : "",
-                    fallbackWhipUrl,
-                    (ok, errorMsg) -> {
-                        try {
-                            JSONObject res = new JSONObject();
-                            res.put("ok", ok);
-                            res.put("error", errorMsg != null ? errorMsg : "");
-                            final String quoted = JSONObject.quote(res.toString());
-                            runOnUiThread(() -> {
-                                if (webView == null) return;
-                                webView.evaluateJavascript(
-                                        "(function(){try{var r=JSON.parse(" + quoted + ");" +
-                                                "if(typeof window.__banterLoreOnNativeWhipResult==='function'){window.__banterLoreOnNativeWhipResult(r);}" +
-                                                "}catch(e){}})()",
-                                        null
-                                );
-                            });
-                        } catch (Exception ignored) {}
-                        return kotlin.Unit.INSTANCE;
-                    }
-            );
+            // Superseded by Agora RTC (agoraJoinChannel)
         }
 
         @JavascriptInterface
         public void handleNativeLiveP2PSignal(String eventName, String payloadJson) {
-            if (nativeLiveBroadcaster == null || eventName == null || payloadJson == null) return;
-            try {
-                JSONObject p = new JSONObject(payloadJson);
-                if ("viewer_request_video".equals(eventName)) {
-                    String viewerId = p.optString("viewerId", "");
-                    if (!viewerId.isEmpty()) {
-                        nativeLiveBroadcaster.handleViewerRequestVideo(viewerId);
-                    }
-                } else if ("webrtc_answer".equals(eventName)) {
-                    String fromId = p.optString("fromViewerId", p.optString("fromId", ""));
-                    JSONObject ans = p.optJSONObject("answer");
-                    if (!fromId.isEmpty() && ans != null) {
-                        nativeLiveBroadcaster.handleViewerAnswer(
-                                fromId,
-                                ans.optString("type", "answer"),
-                                ans.optString("sdp", "")
-                        );
-                    }
-                } else if ("webrtc_ice".equals(eventName)) {
-                    String fromId = p.optString("fromId", "");
-                    JSONObject cand = p.optJSONObject("candidate");
-                    if (!fromId.isEmpty() && cand != null) {
-                        nativeLiveBroadcaster.handleViewerIce(
-                                fromId,
-                                cand.optString("sdpMid", "0"),
-                                cand.optInt("sdpMLineIndex", 0),
-                                cand.optString("candidate", "")
-                        );
-                    }
-                } else if ("viewer_leave".equals(eventName)) {
-                    String viewerId = p.optString("viewerId", "");
-                    if (!viewerId.isEmpty()) {
-                        nativeLiveBroadcaster.closeViewerPeer(viewerId);
-                    }
-                }
-            } catch (Exception e) {
-                Log.w("BanterLoreLive", "handleNativeLiveP2PSignal error: " + e.getMessage());
-            }
+            // Superseded by Agora RTC
         }
 
         @JavascriptInterface

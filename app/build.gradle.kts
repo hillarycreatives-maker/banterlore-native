@@ -77,6 +77,9 @@ android {
         versionCode = ciVersionCode ?: 19
         versionName = "1.19"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
     }
 
     buildTypes {
@@ -107,6 +110,11 @@ android {
     }
     buildFeatures {
         compose = true
+    }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
 }
 
@@ -153,8 +161,10 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
-    // WebRTC (Native WebRTC implementation for Android)
-    implementation("io.getstream:stream-webrtc-android:1.3.10")
+    // WebRTC (replaced by Agora RTC for livestreaming — commented out to keep APK fast and small)
+    // implementation("io.getstream:stream-webrtc-android:1.3.10")
+    // Agora RTC Core SDK for low-latency HD livestreaming (Solo, Rooms, Together) — lightweight modular artifact
+    implementation("io.agora.rtc:full-rtc-basic:4.5.1")
     // Google Play In-App Updates & Install Referrer (Deferred Deep Linking)
     implementation("com.google.android.play:app-update-ktx:2.1.0")
     implementation("com.android.installreferrer:installreferrer:2.2")

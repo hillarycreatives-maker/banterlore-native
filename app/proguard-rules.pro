@@ -60,3 +60,7 @@
 -dontwarn com.google.android.play.core.**
 -keep class com.android.installreferrer.** { *; }
 -dontwarn com.android.installreferrer.**
+
+# Keep Agora RTC SDK native JNI bindings intact for Release builds
+-keep class io.agora.** { *; }
+-dontwarn io.agora.**
