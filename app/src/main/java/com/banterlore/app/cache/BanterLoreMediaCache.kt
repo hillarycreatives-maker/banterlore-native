@@ -16,23 +16,47 @@ import androidx.media3.datasource.cache.SimpleCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.File
+import java.net.URL
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
 @OptIn(UnstableApi::class)
 object BanterLoreMediaCache {
     private const val TAG = "BanterLoreMediaCache"
-    private const val MAX_CACHE_BYTES = 200 * 1024 * 1024L // 200 MB disk budget
-    const val DEFAULT_PRECACHE_BYTES = 2 * 1024 * 1024L // 2 MB per video (instant initial playback)
+    private const val MAX_CACHE_BYTES = 320 * 1024 * 1024L // 320 MB persistent LRU disk budget
+    const val DEFAULT_PRECACHE_BYTES = 3 * 1024 * 1024L    // 3 MB per video (~10s of 720p ready immediately)
 
     @Volatile
     private var simpleCacheInstance: SimpleCache? = null
 
-    private val scope = CoroutineScope(Dispatchers.IO + Job())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val preCacheSemaphore = Semaphore(2) // Keep network bandwidth free for the active video
     private val activePreCacheJobs = ConcurrentHashMap<String, Job>()
     private val preCachedUrls = Collections.synchronizedSet(mutableSetOf<String>())
+
+    @JvmStatic
+    fun isReady(): Boolean = simpleCacheInstance != null
+
+    @JvmStatic
+    fun isActivelyCaching(url: String): Boolean = activePreCacheJobs.containsKey(url)
+
+    @JvmStatic
+    fun warmUpAsync(context: Context) {
+        if (simpleCacheInstance != null) return
+        val appContext = context.applicationContext
+        scope.launch {
+            try {
+                getSimpleCache(appContext)
+            } catch (e: Exception) {
+                Log.w(TAG, "SimpleCache async warmup notice: ${e.message}")
+            }
+        }
+    }
 
     @Synchronized
     fun getSimpleCache(context: Context): SimpleCache {
@@ -67,8 +91,8 @@ object BanterLoreMediaCache {
     }
 
     /**
-     * Pre-caches the first [bytesToPrecache] (default: 2 MB) of upcoming video/audio URLs in background.
-     * Guarantees zero buffering when the user scrolls to the next post or starts track playback.
+     * Pre-caches the first [bytesToPrecache] (default: 3 MB) of upcoming video/audio URLs in background.
+     * Directly wired into BanterLoreWebMediaProxy so WebView <video> starts at 0ms from disk.
      */
     fun preCacheMedia(
         context: Context,
@@ -86,53 +110,91 @@ object BanterLoreMediaCache {
 
             val job = scope.launch {
                 try {
-                    val cache = getSimpleCache(appContext)
-                    val uri = Uri.parse(url)
+                    preCacheSemaphore.withPermit {
+                        val cache = getSimpleCache(appContext)
+                        if (url.contains(".m3u8", ignoreCase = true)) {
+                            preCacheHlsHeadSegments(cache, url)
+                            preCachedUrls.add(url)
+                            return@withPermit
+                        }
 
-                    // Skip if already in cache
-                    if (cache.isCached(url, 0, bytesToPrecache.coerceAtMost(512 * 1024L))) {
+                        // Skip if already in cache
+                        if (cache.isCached(url, 0, bytesToPrecache.coerceAtMost(512 * 1024L))) {
+                            preCachedUrls.add(url)
+                            return@withPermit
+                        }
+
+                        Log.d(TAG, "Starting background pre-cache ($bytesToPrecache bytes) for: $url")
+                        cacheByteRange(cache, url, bytesToPrecache)
                         preCachedUrls.add(url)
-                        return@launch
+                        Log.d(TAG, "Pre-cache completed successfully: $url")
                     }
-
-                    Log.d(TAG, "Starting background pre-cache ($bytesToPrecache bytes) for: $url")
-                    val upstream = DefaultHttpDataSource.Factory()
-                        .setAllowCrossProtocolRedirects(true)
-                        .setConnectTimeoutMs(10000)
-                        .setReadTimeoutMs(10000)
-                        .setUserAgent("BanterLorePrecache/1.0")
-                        .createDataSource()
-
-                    val cacheDataSource = CacheDataSource(
-                        cache,
-                        upstream,
-                        CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR
-                    )
-
-                    val dataSpec = DataSpec.Builder()
-                        .setUri(uri)
-                        .setKey(url)
-                        .setPosition(0)
-                        .setLength(bytesToPrecache)
-                        .build()
-
-                    val writer = CacheWriter(
-                        cacheDataSource,
-                        dataSpec,
-                        ByteArray(32 * 1024),
-                        null
-                    )
-                    writer.cache()
-                    preCachedUrls.add(url)
-                    Log.d(TAG, "Pre-cache completed successfully: $url")
                 } catch (e: Exception) {
-                    // Pre-caching is speculative; network termination or EOF is non-fatal
                     Log.d(TAG, "Pre-cache finished with notice for $url: ${e.message}")
                 } finally {
                     activePreCacheJobs.remove(url)
                 }
             }
             activePreCacheJobs[url] = job
+        }
+    }
+
+    private fun cacheByteRange(cache: SimpleCache, url: String, bytesToPrecache: Long) {
+        val upstream = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(12_000)
+            .setUserAgent("BanterLorePrecache/1.0")
+            .createDataSource()
+
+        val cacheDataSource = CacheDataSource(
+            cache,
+            upstream,
+            CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR
+        )
+
+        val dataSpec = DataSpec.Builder()
+            .setUri(Uri.parse(url))
+            .setKey(url)
+            .setPosition(0)
+            .setLength(bytesToPrecache)
+            .build()
+
+        CacheWriter(cacheDataSource, dataSpec, ByteArray(32 * 1024), null).cache()
+    }
+
+    private fun preCacheHlsHeadSegments(cache: SimpleCache, playlistUrl: String) {
+        try {
+            val conn = (URL(playlistUrl).openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 8_000
+                readTimeout = 8_000
+                instanceFollowRedirects = true
+            }
+            val text = try {
+                if (conn.responseCode !in 200..299) return
+                conn.inputStream.bufferedReader().use { it.readText() }
+            } finally {
+                conn.disconnect()
+            }
+            val base = URL(playlistUrl)
+            val lines = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.toList()
+            if (lines.isEmpty()) return
+            // If master playlist points to variant .m3u8, recurse one level on first variant
+            val firstLine = lines.first()
+            if (firstLine.contains(".m3u8", ignoreCase = true)) {
+                val variantUrl = URL(base, firstLine).toString()
+                preCacheHlsHeadSegments(cache, variantUrl)
+                return
+            }
+            // Cache first 2 media segments (.ts / .m4s) for instant HLS start
+            for (seg in lines.take(2)) {
+                val segUrl = URL(base, seg).toString()
+                if (!cache.isCached(segUrl, 0, 64 * 1024L)) {
+                    cacheByteRange(cache, segUrl, 2 * 1024 * 1024L)
+                }
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "HLS head precache notice for $playlistUrl: ${e.message}")
         }
     }
 

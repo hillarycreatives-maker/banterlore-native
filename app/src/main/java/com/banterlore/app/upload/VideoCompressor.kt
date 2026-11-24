@@ -48,9 +48,9 @@ object VideoCompressor {
     private const val TAG = "VideoCompressor"
 
     private const val TARGET_MAX_SHORT_SIDE = 720
-    private const val TARGET_BITRATE_720P = 2_500_000   // 2.5 Mbps (~0.31 MB/sec)
-    private const val TARGET_BITRATE_SD = 1_600_000     // 1.6 Mbps for <= 540p clips
-    private const val PASS_THROUGH_MAX_BITRATE = 2_900_000L
+    private const val TARGET_BITRATE_720P = 2_200_000   // 2.2 Mbps (~0.275 MB/sec — smooth on mobile networks)
+    private const val TARGET_BITRATE_SD = 1_400_000     // 1.4 Mbps for <= 540p clips
+    private const val PASS_THROUGH_MAX_BITRATE = 3_000_000L // Pass through crisp 720p camera clips cleanly
     private const val PASS_THROUGH_TINY_BYTES = 1_500_000L // <= 1.5 MB already H.264 SDR MP4
     private const val I_FRAME_INTERVAL_SEC = 1.0f
 

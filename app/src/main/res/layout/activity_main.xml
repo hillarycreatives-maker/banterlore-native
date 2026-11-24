@@ -21,8 +21,8 @@
     <!-- WebView Overlay / Primary UI (always transparent at View layer; CSS sets #f0f2f5 for normal pages) -->
     <WebView
         android:id="@+id/webView"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
         android:background="@android:color/transparent"
         app:layout_constraintTop_toTopOf="parent"
         app:layout_constraintBottom_toBottomOf="parent"

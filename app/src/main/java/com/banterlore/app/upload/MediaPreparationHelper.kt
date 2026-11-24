@@ -122,15 +122,12 @@ object MediaPreparationHelper {
             bitmap
         }
 
-        val outputFile = File(context.cacheDir, "prep_${System.currentTimeMillis()}.webp")
+        val outputFile = File(
+            context.cacheDir,
+            "prep_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.jpg"
+        )
         FileOutputStream(outputFile).use { outputStream ->
-            val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                Bitmap.CompressFormat.WEBP_LOSSY
-            } else {
-                @Suppress("DEPRECATION")
-                Bitmap.CompressFormat.WEBP
-            }
-            processed.compress(format, 86, outputStream)
+            processed.compress(Bitmap.CompressFormat.JPEG, 82, outputStream)
             outputStream.flush()
         }
 

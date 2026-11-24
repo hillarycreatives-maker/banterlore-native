@@ -82,6 +82,7 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
     private var realtimeSession: LiveSupabaseService.RealtimeSession? = null
     private var timerJob: Job? = null
     private var roomsPollJob: Job? = null
+    private var globalHeartbeatJob: Job? = null
     private val heartSeq = AtomicLong(1L)
     private var initialized = false
 
@@ -399,18 +400,8 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                     isRoomsMode = st.mode == LiveMode.ROOMS
                 )
 
-                // Notify global feed that stream started
-                realtimeSession?.sendBroadcast(
-                    topic = realtimeSession!!.globalTopic,
-                    event = "stream_started",
-                    payload = JSONObject().apply {
-                        put("id", record.id)
-                        put("user_id", record.userId)
-                        put("title", record.title)
-                        put("room_type", record.roomType.wireValue)
-                        put("is_live", true)
-                    }
-                )
+                // Start global presence + periodic heartbeat loop so all viewers & Live feed discover this stream immediately
+                startGlobalLiveHeartbeatLoop(record)
 
                 // If Rooms mode, start auto-pairing loop
                 if (st.mode == LiveMode.ROOMS) {
@@ -502,6 +493,68 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    private fun buildGlobalStreamPayload(record: LiveStreamRecord): JSONObject {
+        val st = _uiState.value
+        val profileObj = JSONObject().apply {
+            put("id", record.userId)
+            put("user_id", record.userId)
+            put("display_name", st.hostDisplayName.ifBlank { record.hostDisplayName })
+            put("username", st.hostUsername.ifBlank { record.hostUsername })
+            put("avatar_url", (st.hostAvatarUrl ?: record.hostAvatarUrl) ?: JSONObject.NULL)
+        }
+        return JSONObject().apply {
+            put("id", record.id)
+            put("user_id", record.userId)
+            put("title", st.title.ifBlank { record.title })
+            put("description", "")
+            put("stream_key", record.streamKey)
+            put("playback_url", "agora://${AgoraChannelMath.streamIdToChannel(record.id)}")
+            put("thumbnail_url", (record.thumbnailUrl ?: st.hostAvatarUrl ?: record.hostAvatarUrl) ?: JSONObject.NULL)
+            put("welcome_message", st.welcomeMessage.ifBlank { record.welcomeMessage ?: "" })
+            put("room_type", record.roomType.wireValue)
+            put("together_slots", record.togetherSlots)
+            put("is_live", true)
+            put("status", "live")
+            put("viewer_count", maxOf(1, st.viewerCount))
+            put("likes_count", st.likesCount)
+            put("coins_received", st.coinsReceived)
+            put("profiles", profileObj)
+            put("host_profile", profileObj)
+        }
+    }
+
+    private fun announceLiveOnGlobalTopic(record: LiveStreamRecord, isInitial: Boolean) {
+        val session = realtimeSession ?: return
+        val payload = buildGlobalStreamPayload(record)
+        session.trackGlobalPresence(payload)
+        if (isInitial) {
+            session.sendBroadcast(
+                topic = session.globalTopic,
+                event = "stream_started",
+                payload = payload
+            )
+        }
+        session.sendBroadcast(
+            topic = session.globalTopic,
+            event = "stream_heartbeat",
+            payload = JSONObject().apply {
+                put("streamId", record.id)
+                put("session", payload)
+            }
+        )
+    }
+
+    private fun startGlobalLiveHeartbeatLoop(record: LiveStreamRecord) {
+        globalHeartbeatJob?.cancel()
+        globalHeartbeatJob = viewModelScope.launch {
+            delay(1500L)
+            while (_uiState.value.isLiveActive && _uiState.value.role == LiveRole.HOST) {
+                announceLiveOnGlobalTopic(record, isInitial = false)
+                delay(8000L)
+            }
+        }
+    }
+
     private fun openRealtime(
         streamId: String,
         myUserId: String,
@@ -521,7 +574,15 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
             isHost = isHost,
             isRoomsMode = isRoomsMode,
             onBroadcast = { topic, event, payload -> handleRealtimeEvent(topic, event, payload) },
-            onPresenceCount = { count -> _uiState.update { it.copy(viewerCount = maxOf(1, count)) } }
+            onPresenceCount = { count -> _uiState.update { it.copy(viewerCount = maxOf(1, count)) } },
+            onGlobalTopicJoined = {
+                if (isHost) {
+                    val rec = _uiState.value.activeStream
+                    if (rec != null) {
+                        announceLiveOnGlobalTopic(rec, isInitial = true)
+                    }
+                }
+            }
         )
     }
 
@@ -975,6 +1036,7 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
         val st = _uiState.value
         timerJob?.cancel()
         roomsPollJob?.cancel()
+        globalHeartbeatJob?.cancel()
         val streamId = st.activeStream?.id
         if (st.role == LiveRole.HOST && !streamId.isNullOrBlank()) {
             realtimeSession?.sendBroadcast(
@@ -1059,6 +1121,7 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
     override fun onCleared() {
         timerJob?.cancel()
         roomsPollJob?.cancel()
+        globalHeartbeatJob?.cancel()
         realtimeSession?.close()
         agoraController.release()
         super.onCleared()

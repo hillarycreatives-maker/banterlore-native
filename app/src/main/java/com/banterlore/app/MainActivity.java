@@ -226,10 +226,27 @@ public class MainActivity extends Activity {
             }
         }
         ViewCompat.setOnApplyWindowInsetsListener(webView, (v, windowInsets) -> {
-            Insets sysBars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.ime());
-            v.setPadding(sysBars.left, sysBars.top, sysBars.right, sysBars.bottom);
-            return windowInsets;
+            Insets sysBars = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.systemBars()
+                            | WindowInsetsCompat.Type.displayCutout()
+                            | WindowInsetsCompat.Type.ime()
+            );
+            android.view.ViewGroup.LayoutParams rawLp = v.getLayoutParams();
+            if (rawLp instanceof android.view.ViewGroup.MarginLayoutParams) {
+                android.view.ViewGroup.MarginLayoutParams mlp = (android.view.ViewGroup.MarginLayoutParams) rawLp;
+                if (mlp.leftMargin != sysBars.left
+                        || mlp.topMargin != sysBars.top
+                        || mlp.rightMargin != sysBars.right
+                        || mlp.bottomMargin != sysBars.bottom) {
+                    mlp.setMargins(sysBars.left, sysBars.top, sysBars.right, sysBars.bottom);
+                    v.setLayoutParams(mlp);
+                }
+            } else {
+                v.setPadding(sysBars.left, sysBars.top, sysBars.right, sysBars.bottom);
+            }
+            return WindowInsetsCompat.CONSUMED;
         });
+        ViewCompat.requestApplyInsets(webView);
         webView.setWebChromeClient(new WebChromeClient() {
             @Nullable
             @Override
@@ -351,6 +368,7 @@ public class MainActivity extends Activity {
             return kotlin.Unit.INSTANCE;
         });
         SupabaseClient.init(this);
+        com.banterlore.app.cache.BanterLoreMediaCache.warmUpAsync(this);
         lastSyncedNativeRotationMs = SupabaseClient.getLastNativeTokenRotationMs(this);
         webView.loadUrl("https://appassets.androidplatform.net/");
         handleAuthIntent(getIntent());
@@ -2315,6 +2333,16 @@ public class MainActivity extends Activity {
                         return serveLocalFileWithRangeSupport(cachedUpload, request, true);
                     }
                 }
+
+                // Strictly non-blocking L1 RAM / L2 Disk / local SimpleCache fast-path
+                // (never blocks WebView IO threads on network or locks; cache misses return null immediately)
+                try {
+                    WebResourceResponse proxiedMedia = com.banterlore.app.cache.BanterLoreWebMediaProxy
+                            .interceptMediaRequest(view.getContext().getApplicationContext(), request);
+                    if (proxiedMedia != null) {
+                        return proxiedMedia;
+                    }
+                } catch (Throwable ignored) {}
             }
 
             WebResourceResponse response = loader.shouldInterceptRequest(request.getUrl());
@@ -3470,9 +3498,28 @@ public class MainActivity extends Activity {
                     if (!u.isEmpty()) urls.add(u);
                 }
                 long bytes = bytesToPrecache > 0 ? bytesToPrecache : com.banterlore.app.cache.BanterLoreMediaCache.DEFAULT_PRECACHE_BYTES;
-                WorkUploadScheduler.enqueueMediaPreCache(MainActivity.this, urls, bytes);
+                // Run immediately on IO coroutines (zero WorkManager scheduling latency!)
+                com.banterlore.app.cache.BanterLoreMediaCache.INSTANCE.preCacheMedia(MainActivity.this, urls, bytes);
             } catch (Exception e) {
                 android.util.Log.e("BanterLoreBridge", "preCacheMedia error: " + e.getMessage());
+            }
+        }
+
+        @JavascriptInterface
+        public void preCacheImages(String urlsJson) {
+            try {
+                if (urlsJson == null || urlsJson.isEmpty()) return;
+                org.json.JSONArray array = new org.json.JSONArray(urlsJson);
+                java.util.List<String> urls = new java.util.ArrayList<>();
+                for (int i = 0; i < array.length(); i++) {
+                    String u = array.optString(i, "");
+                    if (!u.isEmpty()) urls.add(u);
+                }
+                if (!urls.isEmpty()) {
+                    com.banterlore.app.cache.BanterLoreWebMediaProxy.preCacheImages(MainActivity.this, urls);
+                }
+            } catch (Exception e) {
+                android.util.Log.e("BanterLoreBridge", "preCacheImages error: " + e.getMessage());
             }
         }
 
@@ -3480,7 +3527,7 @@ public class MainActivity extends Activity {
         public void preCacheNextPost(String url) {
             if (url != null && !url.isEmpty()) {
                 java.util.List<String> list = java.util.Collections.singletonList(url);
-                WorkUploadScheduler.enqueueMediaPreCache(
+                com.banterlore.app.cache.BanterLoreMediaCache.INSTANCE.preCacheMedia(
                         MainActivity.this,
                         list,
                         com.banterlore.app.cache.BanterLoreMediaCache.DEFAULT_PRECACHE_BYTES
@@ -3501,6 +3548,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void clearMediaCache() {
             com.banterlore.app.cache.BanterLoreMediaCache.INSTANCE.clearCache(MainActivity.this);
+            com.banterlore.app.cache.BanterLoreWebMediaProxy.clearImageCache(MainActivity.this);
         }
 
         @JavascriptInterface
@@ -3535,6 +3583,7 @@ public class MainActivity extends Activity {
                         fos.write(buf, 0, r);
                     }
                 }
+                com.banterlore.app.cache.BanterLoreWebMediaProxy.warmUploadedImageFromFile(MainActivity.this, remoteUrl.trim(), dstFile);
             } catch (Exception e) {
                 Log.w("BanterLoreCache", "registerUploadedMediaAlias notice: " + e.getMessage());
             }
@@ -4238,6 +4287,7 @@ public class MainActivity extends Activity {
                 }
                 out.flush();
             }
+            com.banterlore.app.cache.BanterLoreWebMediaProxy.warmUploadedImageFromFile(context, remoteUrl.trim(), dstFile);
         } catch (Exception ignored) {}
     }
 

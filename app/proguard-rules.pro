@@ -71,3 +71,6 @@
 -keep class com.banterlore.app.live.LiveStreamViewModel {
     public <init>(android.app.Application);
 }
+
+# Keep native media cache & WebView media proxy classes intact in release builds
+-keep class com.banterlore.app.cache.** { *; }

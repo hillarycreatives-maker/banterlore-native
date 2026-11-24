@@ -260,14 +260,15 @@ class CameraEngine(
         var bound = false
         if (canUseHardwareVideoRecorder) {
             try {
-                // Prefer smooth FHD (1080p) -> HD (720p) at steady 4.8 Mbps H.264 (never 4K/8Mbps stalls!)
+                // Prefer crisp HD (720p) -> FHD (1080p) at steady 2.8 Mbps H.264:
+                // ~42% smaller files, fast upload, zero re-encode pass-through, and buffer-free mobile streaming
                 val qualitySelector = QualitySelector.fromOrderedList(
-                    listOf(Quality.FHD, Quality.HD, Quality.SD),
+                    listOf(Quality.HD, Quality.FHD, Quality.SD),
                     FallbackStrategy.lowerQualityOrHigherThan(Quality.HD)
                 )
                 val recorder = Recorder.Builder()
                     .setQualitySelector(qualitySelector)
-                    .setTargetVideoEncodingBitRate(4_800_000)
+                    .setTargetVideoEncodingBitRate(2_800_000)
                     .setAspectRatio(AspectRatio.RATIO_16_9)
                     .build()
 
@@ -795,7 +796,7 @@ class CameraEngine(
 
             val tmpFile = File(file.parentFile, "${file.name}.opt.tmp")
             FileOutputStream(tmpFile).use { fos ->
-                finalBmp.compress(Bitmap.CompressFormat.JPEG, 90, fos)
+                finalBmp.compress(Bitmap.CompressFormat.JPEG, 84, fos)
             }
             if (finalBmp !== orientedBmp) {
                 try { finalBmp.recycle() } catch (_: Exception) {}

@@ -282,10 +282,12 @@ internal fun MediaPickerScreen(
         }
     }
 
+    var photoPermRequestedOnce by remember { mutableStateOf(false) }
+
     LaunchedEffect(Unit) {
         hasFullAccess = hasFullMediaPermission(context, videosOnly)
         hasPartialAccess = hasVisualMediaAccess(context, videosOnly)
-        if (!hasFullAccess && !hasPartialAccess && !permissionRequestedOnce) {
+        if (!hasFullAccess && !permissionRequestedOnce) {
             permissionRequestedOnce = true
             permissionLauncher.launch(requiredPermissions)
         }
@@ -336,6 +338,15 @@ internal fun MediaPickerScreen(
             val listForPage = if (pagerState.currentPage == 1) photos else videos
             if (listForPage.none { it.bucketId == selectedBucketId }) {
                 selectedBucketId = "ALL"
+            }
+        }
+        if (pagerState.currentPage == 1 && !videosOnly) {
+            val hasImgPerm = hasPhotoPermission(context)
+            if (!hasImgPerm && !photoPermRequestedOnce) {
+                photoPermRequestedOnce = true
+                permissionLauncher.launch(requiredPermissions)
+            } else if (hasImgPerm && photos.isEmpty() && !isLoadingMedia) {
+                reloadNonce++
             }
         }
     }
@@ -502,8 +513,11 @@ internal fun MediaPickerScreen(
                             CircularProgressIndicator(color = BanterRed, strokeWidth = 3.dp)
                         }
                     } else if (list.isEmpty()) {
+                        val missingTabPermission = if (isPhotoPage) !hasPhotoPermission(context) else !hasVideoPermission(context)
                         EmptyMediaTabView(
                             isPhotoTab = isPhotoPage,
+                            needsPermission = missingTabPermission || (Build.VERSION.SDK_INT >= 34 && !hasFullAccess),
+                            onRequestPermission = { permissionLauncher.launch(requiredPermissions) },
                             onUseSystemPicker = {
                                 if (isPhotoPage) {
                                     systemPhotoPicker.launch(
@@ -1121,6 +1135,8 @@ private fun PermissionDeniedEmptyState(
 @Composable
 private fun EmptyMediaTabView(
     isPhotoTab: Boolean,
+    needsPermission: Boolean = false,
+    onRequestPermission: () -> Unit = {},
     onUseSystemPicker: () -> Unit
 ) {
     Column(
@@ -1138,19 +1154,42 @@ private fun EmptyMediaTabView(
         )
         Spacer(modifier = Modifier.height(12.dp))
         Text(
-            text = if (isPhotoTab) "No photos found in this album" else "No videos found in this album",
+            text = when {
+                isPhotoTab && needsPermission -> "Allow photo access to view your gallery"
+                !isPhotoTab && needsPermission -> "Allow video access to view your gallery"
+                isPhotoTab -> "No photos found in this album"
+                else -> "No videos found in this album"
+            },
             color = InkPrimary,
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold
         )
         Spacer(modifier = Modifier.height(14.dp))
+        if (needsPermission) {
+            Button(
+                onClick = onRequestPermission,
+                colors = ButtonDefaults.buttonColors(containerColor = BanterRed, contentColor = Color.White),
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier
+                    .height(44.dp)
+                    .testTag(if (isPhotoTab) "allow_photos_permission_btn" else "allow_videos_permission_btn")
+            ) {
+                Text(
+                    text = if (isPhotoTab) "Allow Photos Access" else "Allow Videos Access",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
         OutlinedButton(
             onClick = onUseSystemPicker,
             shape = RoundedCornerShape(22.dp),
-            modifier = Modifier.height(44.dp)
+            modifier = Modifier
+                .height(44.dp)
+                .testTag(if (isPhotoTab) "browse_photos_picker_btn" else "browse_videos_picker_btn")
         ) {
             Text(
-                text = "Browse System Picker",
+                text = if (isPhotoTab) "Select Photos from Device" else "Browse System Picker",
                 color = InkPrimary,
                 fontWeight = FontWeight.Medium
             )
@@ -1180,34 +1219,44 @@ private fun buildMediaPermissionArray(videosOnly: Boolean = false): Array<String
     }
 }
 
-private fun hasFullMediaPermission(context: Context, videosOnly: Boolean = false): Boolean {
+private fun hasPhotoPermission(context: Context): Boolean {
     return if (Build.VERSION.SDK_INT >= 33) {
-        if (videosOnly) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
-        } else {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
-        }
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
     } else {
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+    }
+}
+
+private fun hasVideoPermission(context: Context): Boolean {
+    return if (Build.VERSION.SDK_INT >= 33) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+    } else {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+    }
+}
+
+private fun hasFullMediaPermission(context: Context, videosOnly: Boolean = false): Boolean {
+    return if (videosOnly) {
+        hasVideoPermission(context)
+    } else {
+        hasPhotoPermission(context) && hasVideoPermission(context)
     }
 }
 
 private fun hasVisualMediaAccess(context: Context, videosOnly: Boolean = false): Boolean {
     if (hasFullMediaPermission(context, videosOnly)) return true
     if (Build.VERSION.SDK_INT >= 34) {
-        return ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
-        ) == PackageManager.PERMISSION_GRANTED
-    }
-    return if (Build.VERSION.SDK_INT == 33) {
-        if (videosOnly) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
-        } else {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
-                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            return true
         }
+    }
+    return if (Build.VERSION.SDK_INT >= 33) {
+        if (videosOnly) hasVideoPermission(context)
+        else hasPhotoPermission(context) || hasVideoPermission(context)
     } else false
 }
 
@@ -1358,6 +1407,7 @@ private suspend fun stagePickedUrisToCache(
                 }
             }
             if (dest.exists() && dest.length() > 0L) {
+                var finalStaged = dest
                 // Ensure gallery-picked MP4 videos get FastStart moov-at-front optimization
                 // so they stream and start instantaneously like HLS / camera recordings.
                 if (isVideo && ext.equals(".mp4", ignoreCase = true)) {
@@ -1374,8 +1424,23 @@ private suspend fun stagePickedUrisToCache(
                     } catch (_: Exception) {
                         try { fastTmp.delete() } catch (_: Exception) {}
                     }
+                } else if (!isVideo && !ext.equals(".gif", ignoreCase = true) && dest.length() > 400_000L) {
+                    // Downscale & compress oversized 4-15 MB camera-roll photos to crisp 1440px WebP
+                    // right at pick time so previewing, uploading, and feed rendering are instant.
+                    try {
+                        val optWebp = com.banterlore.app.upload.MediaPreparationHelper.prepareImageFileForUpload(context, dest, 1440)
+                        if (optWebp != null && optWebp.exists() && optWebp.length() > 0L && optWebp.length() < dest.length()) {
+                            val webpDest = File(capturesDir, "bl_pick_${ts}_$idx.webp")
+                            optWebp.copyTo(webpDest, overwrite = true)
+                            optWebp.delete()
+                            dest.delete()
+                            finalStaged = webpDest
+                        } else {
+                            optWebp?.delete()
+                        }
+                    } catch (_: Exception) {}
                 }
-                staged.add(dest.canonicalPath)
+                staged.add(finalStaged.canonicalPath)
             }
         } catch (e: Exception) {
             Log.w("BanterLorePicker", "Failed staging URI $uri: ${e.message}")
