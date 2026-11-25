@@ -534,13 +534,14 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                 payload = payload
             )
         }
+        val heartbeatPayload = JSONObject(payload.toString()).apply {
+            put("streamId", record.id)
+            put("timestamp", System.currentTimeMillis())
+        }
         session.sendBroadcast(
             topic = session.globalTopic,
             event = "stream_heartbeat",
-            payload = JSONObject().apply {
-                put("streamId", record.id)
-                put("session", payload)
-            }
+            payload = heartbeatPayload
         )
     }
 

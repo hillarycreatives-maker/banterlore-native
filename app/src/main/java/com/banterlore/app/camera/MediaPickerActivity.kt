@@ -150,6 +150,10 @@ private object MediaThumbCache {
 
 class MediaPickerActivity : ComponentActivity() {
 
+    override fun attachBaseContext(newBase: Context?) {
+        super.attachBaseContext(com.banterlore.app.utils.FontScaleHelper.lockMediumFontScale(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -166,39 +170,41 @@ class MediaPickerActivity : ComponentActivity() {
         val appendPhotos = if (videosOnly) false else (intent?.getBooleanExtra("append_photos", false) ?: false)
 
         setContent {
-            MaterialTheme(
-                colorScheme = lightColorScheme(
-                    primary = BanterRed,
-                    onPrimary = Color.White,
-                    background = WhiteSurface,
-                    onBackground = InkPrimary,
-                    surface = WhiteSurface,
-                    onSurface = InkPrimary,
-                    surfaceVariant = LightChipBg,
-                    onSurfaceVariant = InkSecondary,
-                    outline = HairlineBorder
-                )
-            ) {
-                MediaPickerScreen(
-                    initialTabIndex = initialTabIndex,
-                    appendPhotos = appendPhotos,
-                    videosOnly = videosOnly,
-                    onClose = {
-                        setResult(RESULT_CANCELED)
-                        finish()
-                    },
-                    onConfirmUris = { mediaType, paths ->
-                        val resultIntent = Intent().apply {
-                            putExtra("media_type", mediaType)
-                            putExtra("source", "picker")
-                            putExtra("append_photos", appendPhotos)
-                            putExtra("picker_target", pickerTarget)
-                            putStringArrayListExtra("file_paths", ArrayList(paths))
+            com.banterlore.app.utils.FontScaleHelper.LockMediumFontScale {
+                MaterialTheme(
+                    colorScheme = lightColorScheme(
+                        primary = BanterRed,
+                        onPrimary = Color.White,
+                        background = WhiteSurface,
+                        onBackground = InkPrimary,
+                        surface = WhiteSurface,
+                        onSurface = InkPrimary,
+                        surfaceVariant = LightChipBg,
+                        onSurfaceVariant = InkSecondary,
+                        outline = HairlineBorder
+                    )
+                ) {
+                    MediaPickerScreen(
+                        initialTabIndex = initialTabIndex,
+                        appendPhotos = appendPhotos,
+                        videosOnly = videosOnly,
+                        onClose = {
+                            setResult(RESULT_CANCELED)
+                            finish()
+                        },
+                        onConfirmUris = { mediaType, paths ->
+                            val resultIntent = Intent().apply {
+                                putExtra("media_type", mediaType)
+                                putExtra("source", "picker")
+                                putExtra("append_photos", appendPhotos)
+                                putExtra("picker_target", pickerTarget)
+                                putStringArrayListExtra("file_paths", ArrayList(paths))
+                            }
+                            setResult(RESULT_OK, resultIntent)
+                            finish()
                         }
-                        setResult(RESULT_OK, resultIntent)
-                        finish()
-                    }
-                )
+                    )
+                }
             }
         }
     }

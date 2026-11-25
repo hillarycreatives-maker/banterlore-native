@@ -58,6 +58,7 @@ import android.util.Rational;
 import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.banterlore.app.update.PlayStoreRateManager;
@@ -72,6 +73,7 @@ import com.banterlore.app.upload.SupabaseClient;
 import com.banterlore.app.work.UploadWorker;
 import com.banterlore.app.work.WorkUploadScheduler;
 import com.banterlore.app.utils.ContactsHelper;
+import com.banterlore.app.utils.FontScaleHelper;
 import com.banterlore.app.utils.HapticsHelper;
 import com.banterlore.app.utils.InstallReferrerHelper;
 
@@ -96,12 +98,19 @@ import org.json.JSONObject;
  * WorkManager Uploads, Haptics, Audio playback, and Contacts while delivering the web app bundle.
  */
 public class MainActivity extends Activity {
+    private View mainRoot;
+    private FrameLayout webViewContainer;
     private WebView webView;
     private FrameLayout agoraVideoStage;
     private AgoraLiveEngine agoraLiveEngine;
     private Runnable pendingAgoraActionAfterPerm;
     private FrameLayout splashContainer;
     private ImageView splashLogo;
+
+    @Override
+    protected void attachBaseContext(Context newBase) {
+        super.attachBaseContext(FontScaleHelper.lockMediumFontScale(newBase));
+    }
     private final Handler splashHandler = new Handler(Looper.getMainLooper());
     private long splashStartElapsedMs = 0L;
     private volatile boolean splashDismissed = false;
@@ -178,13 +187,16 @@ public class MainActivity extends Activity {
                 pendingCaptureUri = Uri.parse(persistedUri);
             }
         }
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         setContentView(R.layout.activity_main);
+        mainRoot = findViewById(R.id.mainRoot);
+        webViewContainer = findViewById(R.id.webViewContainer);
         splashContainer = findViewById(R.id.splashContainer);
         splashLogo = findViewById(R.id.splashLogo);
         splashStartElapsedMs = SystemClock.elapsedRealtime();
 
-        getWindow().setStatusBarColor(Color.BLACK);
-        getWindow().setNavigationBarColor(Color.BLACK);
+        getWindow().setStatusBarColor(Color.TRANSPARENT);
+        getWindow().setNavigationBarColor(Color.TRANSPARENT);
         WindowInsetsControllerCompat insetsController = new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());
         insetsController.setAppearanceLightStatusBars(false);
         insetsController.setAppearanceLightNavigationBars(false);
@@ -225,28 +237,53 @@ public class MainActivity extends Activity {
                 Log.e("BanterLoreLive", "AgoraLiveEngine init deferred/failed: " + t.getMessage(), t);
             }
         }
-        ViewCompat.setOnApplyWindowInsetsListener(webView, (v, windowInsets) -> {
+        final View insetHost = mainRoot != null ? mainRoot : webView;
+        final View insetTarget = webViewContainer != null ? webViewContainer : webView;
+        int initialTopInset = getFallbackStatusBarHeight();
+        if (initialTopInset > 0 && insetTarget.getPaddingTop() == 0) {
+            insetTarget.setPadding(0, initialTopInset, 0, 0);
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(insetHost, (v, windowInsets) -> {
             Insets sysBars = windowInsets.getInsets(
                     WindowInsetsCompat.Type.systemBars()
                             | WindowInsetsCompat.Type.displayCutout()
-                            | WindowInsetsCompat.Type.ime()
             );
-            android.view.ViewGroup.LayoutParams rawLp = v.getLayoutParams();
-            if (rawLp instanceof android.view.ViewGroup.MarginLayoutParams) {
-                android.view.ViewGroup.MarginLayoutParams mlp = (android.view.ViewGroup.MarginLayoutParams) rawLp;
-                if (mlp.leftMargin != sysBars.left
-                        || mlp.topMargin != sysBars.top
-                        || mlp.rightMargin != sysBars.right
-                        || mlp.bottomMargin != sysBars.bottom) {
-                    mlp.setMargins(sysBars.left, sysBars.top, sysBars.right, sysBars.bottom);
-                    v.setLayoutParams(mlp);
-                }
-            } else {
-                v.setPadding(sysBars.left, sysBars.top, sysBars.right, sysBars.bottom);
+            Insets stableBars = windowInsets.getInsetsIgnoringVisibility(
+                    WindowInsetsCompat.Type.statusBars()
+                            | WindowInsetsCompat.Type.navigationBars()
+                            | WindowInsetsCompat.Type.displayCutout()
+            );
+            Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+
+            int topInset = Math.max(sysBars.top, stableBars.top);
+            if (topInset <= 0) {
+                topInset = getFallbackStatusBarHeight();
             }
-            return WindowInsetsCompat.CONSUMED;
+            int bottomInset = Math.max(Math.max(sysBars.bottom, stableBars.bottom), ime.bottom);
+            int leftInset = Math.max(sysBars.left, stableBars.left);
+            int rightInset = Math.max(sysBars.right, stableBars.right);
+
+            if (insetTarget.getPaddingLeft() != leftInset
+                    || insetTarget.getPaddingTop() != topInset
+                    || insetTarget.getPaddingRight() != rightInset
+                    || insetTarget.getPaddingBottom() != bottomInset) {
+                insetTarget.setPadding(leftInset, topInset, rightInset, bottomInset);
+                insetTarget.requestLayout();
+            }
+            return windowInsets;
         });
-        ViewCompat.requestApplyInsets(webView);
+        insetHost.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(@NonNull View v) {
+                ViewCompat.requestApplyInsets(v);
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(@NonNull View v) {}
+        });
+        if (insetHost.isAttachedToWindow()) {
+            ViewCompat.requestApplyInsets(insetHost);
+        }
         webView.setWebChromeClient(new WebChromeClient() {
             @Nullable
             @Override
@@ -319,8 +356,9 @@ public class MainActivity extends Activity {
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
         settings.setSupportZoom(false);
-        settings.setUseWideViewPort(false);
-        settings.setLoadWithOverviewMode(false);
+        settings.setTextZoom(100);
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(true);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         settings.setUserAgentString(settings.getUserAgentString() + " BanterLoreAndroid/1.0");
@@ -1981,6 +2019,7 @@ public class MainActivity extends Activity {
         }
         if (webView != null) {
             webView.onResume();
+            webView.getSettings().setTextZoom(100);
             webView.setBackgroundColor(Color.TRANSPARENT);
             if (agoraVideoStage != null && agoraVideoStage.getVisibility() == View.VISIBLE) {
                 webView.invalidate();
@@ -1989,6 +2028,9 @@ public class MainActivity extends Activity {
             deliverPendingAuthCallback();
             syncOnboardedNameWithWebClient(webView);
             deliverCompletedWorkUploads();
+        }
+        if (mainRoot != null) {
+            ViewCompat.requestApplyInsets(mainRoot);
         }
         if (awaitingExternalOAuth && pendingAuthCallback == null) {
             splashHandler.postDelayed(() -> {
@@ -2007,6 +2049,43 @@ public class MainActivity extends Activity {
             }, 450L);
         }
         PlayStoreUpdateManager.INSTANCE.checkForUpdates(this);
+    }
+
+    private int getFallbackStatusBarHeight() {
+        try {
+            int resId = getResources().getIdentifier("status_bar_height", "dimen", "android");
+            if (resId > 0) {
+                return getResources().getDimensionPixelSize(resId);
+            }
+        } catch (Exception ignored) {}
+        return 0;
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            if (webView != null) {
+                webView.getSettings().setTextZoom(100);
+            }
+            if (mainRoot != null) {
+                ViewCompat.requestApplyInsets(mainRoot);
+            }
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(@NonNull Configuration newConfig) {
+        if (newConfig.fontScale != FontScaleHelper.FIXED_MEDIUM_FONT_SCALE) {
+            newConfig.fontScale = FontScaleHelper.FIXED_MEDIUM_FONT_SCALE;
+        }
+        super.onConfigurationChanged(newConfig);
+        if (webView != null) {
+            webView.getSettings().setTextZoom(100);
+        }
+        if (mainRoot != null) {
+            ViewCompat.requestApplyInsets(mainRoot);
+        }
     }
 
     @Override
@@ -2060,8 +2139,12 @@ public class MainActivity extends Activity {
         splashDismissed = true;
         splashHandler.removeCallbacksAndMessages(null);
 
-        getWindow().setStatusBarColor(Color.parseColor("#f0f2f5"));
-        getWindow().setNavigationBarColor(Color.parseColor("#f0f2f5"));
+        if (mainRoot != null) {
+            mainRoot.setBackgroundColor(Color.WHITE);
+            ViewCompat.requestApplyInsets(mainRoot);
+        }
+        getWindow().setStatusBarColor(Color.WHITE);
+        getWindow().setNavigationBarColor(Color.WHITE);
         WindowInsetsControllerCompat insetsController = new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());
         insetsController.setAppearanceLightStatusBars(true);
         insetsController.setAppearanceLightNavigationBars(true);

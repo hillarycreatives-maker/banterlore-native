@@ -10,6 +10,10 @@ import androidx.compose.ui.graphics.Color
 
 class NativeFeedActivity : ComponentActivity() {
 
+    override fun attachBaseContext(newBase: android.content.Context?) {
+        super.attachBaseContext(com.banterlore.app.utils.FontScaleHelper.lockMediumFontScale(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -22,19 +26,21 @@ class NativeFeedActivity : ComponentActivity() {
         com.banterlore.app.update.PlayStoreUpdateManager.checkForUpdates(this)
 
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    primary = Color(0xFFFE2C55),
-                    secondary = Color(0xFF25F4EE),
-                    background = Color.Black,
-                    surface = Color(0xFF16161D)
-                )
-            ) {
-                NativeFeedScreen(
-                    repository = repository,
-                    initialPostId = initialPostId,
-                    onBack = { finish() }
-                )
+            com.banterlore.app.utils.FontScaleHelper.LockMediumFontScale {
+                MaterialTheme(
+                    colorScheme = darkColorScheme(
+                        primary = Color(0xFFFE2C55),
+                        secondary = Color(0xFF25F4EE),
+                        background = Color.Black,
+                        surface = Color(0xFF16161D)
+                    )
+                ) {
+                    NativeFeedScreen(
+                        repository = repository,
+                        initialPostId = initialPostId,
+                        onBack = { finish() }
+                    )
+                }
             }
         }
     }

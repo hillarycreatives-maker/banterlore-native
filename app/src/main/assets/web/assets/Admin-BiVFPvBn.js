@@ -487,7 +487,6 @@ const Un=n.forwardRef(({className:i,...l},N)=>e.jsxDEV("div",{className:"relativ
             try{await m.from("direct_messages").update({is_deleted:!0,message:"Message removed by our team"}).eq("id",r.content_id)}catch{}
           }else if(ct==="live"){
             await Promise.allSettled([
-              m.from("live_streams").update({status:"ended",ended_at:nowIso}).eq("id",r.content_id),
               m.from("streams").update({is_live:!1,viewer_count:0}).eq("id",r.content_id)
             ]);
           }else if(ct==="story"){
@@ -1266,7 +1265,6 @@ const BL_AdminLiveMonitor=()=>{
     try{
       const nowIso=new Date().toISOString();
       await Promise.allSettled([
-        m.from("live_streams").update({status:"ended",ended_at:nowIso}).eq("id",item.id),
         m.from("streams").update({is_live:!1,viewer_count:0}).eq("id",item.id)
       ]);
       if(item.hostId){
@@ -1283,7 +1281,6 @@ const BL_AdminLiveMonitor=()=>{
     setBusyId(item.id);
     try{
       await Promise.allSettled([
-        m.from("live_streams").delete().eq("id",item.id),
         m.from("streams").delete().eq("id",item.id)
       ]);
       await BL_logAdminAction("REMOVE_UPCOMING_LIVE",item.title,"Removed scheduled event "+item.id.slice(0,8));

@@ -77,6 +77,7 @@
             android:hardwareAccelerated="true"
             android:supportsPictureInPicture="false"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:windowSoftInputMode="adjustResize"
             android:launchMode="singleTask">
 
             <!-- 1. App Launcher -->
@@ -103,7 +104,7 @@
                 <data android:host="www.banterlore.app" />
             </intent-filter>
 
-            <intent-filter android:autoVerify="true">
+            <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
@@ -147,16 +148,9 @@
             android:theme="@style/Theme.BanterLore" />
 
         <activity
-            android:name=".player.NativeFeedActivity"
-            android:exported="false"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
-            android:theme="@style/Theme.BanterLore" />
-
-        <activity
             android:name=".live.LiveStreamActivity"
             android:exported="false"
             android:hardwareAccelerated="true"
-            android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
             android:theme="@style/Theme.BanterLore" />

@@ -407,7 +407,7 @@ class SupabaseFeedRepository(private val context: Context) {
         val songs = mutableListOf<PublishedSong>()
         try {
             val token = authToken()
-            val url = "$supabaseUrl/rest/v1/posted_songs?select=id,title,artist_name,handle,is_verified,genre,cover_url,created_at&order=created_at.desc&limit=25"
+            val url = "$supabaseUrl/rest/v1/posted_songs?select=id,title,artist_name,handle,is_verified,genre,cover_url,created_at&is_active=eq.true&audio_url=not.is.null&order=created_at.desc&limit=25"
             val request = Request.Builder()
                 .url(url)
                 .addHeader("apikey", anonKey)

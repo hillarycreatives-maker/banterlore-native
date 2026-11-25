@@ -185,6 +185,10 @@ private val WORDS_BG_PRESETS = listOf(
 
 class CameraActivity : ComponentActivity() {
 
+    override fun attachBaseContext(newBase: android.content.Context?) {
+        super.attachBaseContext(com.banterlore.app.utils.FontScaleHelper.lockMediumFontScale(newBase))
+    }
+
     private var cameraEngine: CameraEngine? = null
 
     private val permissionLauncher = registerForActivityResult(
@@ -223,8 +227,9 @@ class CameraActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         setContent {
-            val hostView = LocalView.current
-            MaterialTheme(
+            com.banterlore.app.utils.FontScaleHelper.LockMediumFontScale {
+                val hostView = LocalView.current
+                MaterialTheme(
                 colorScheme = lightColorScheme(
                     primary = StudioRed,
                     onPrimary = Color.White,
@@ -308,6 +313,7 @@ class CameraActivity : ComponentActivity() {
                     },
                     onEngineReady = { engine -> cameraEngine = engine }
                 )
+            }
             }
         }
     }

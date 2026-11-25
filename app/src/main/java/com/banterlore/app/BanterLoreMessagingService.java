@@ -7,29 +7,138 @@ import android.util.Log;
 
 import androidx.annotation.NonNull;
 
+import com.banterlore.app.upload.SupabaseClient;
 import com.google.firebase.messaging.FirebaseMessagingService;
 import com.google.firebase.messaging.RemoteMessage;
 
+import org.json.JSONObject;
+
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 import java.util.Map;
+import java.util.TimeZone;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
 
 public class BanterLoreMessagingService extends FirebaseMessagingService {
     private static final String TAG = "BanterLoreFCM";
     private static final String PREFS = "banterlore_native_runtime";
     private static final String TOKEN_KEY = "fcm_token";
+    private static final ExecutorService TOKEN_SYNC_EXECUTOR = Executors.newSingleThreadExecutor();
+    private static final MediaType JSON_MEDIA_TYPE = MediaType.parse("application/json; charset=utf-8");
 
     @Override
     public void onNewToken(@NonNull String token) {
         Log.d(TAG, "New FCM Token received: " + token);
+        String cleanToken = token.trim();
         getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit()
-                .putString(TOKEN_KEY, token)
+                .putString(TOKEN_KEY, cleanToken)
                 .apply();
         try {
             android.content.Intent i = new android.content.Intent("com.banterlore.app.FCM_TOKEN_UPDATED");
-            i.putExtra("token", token);
+            i.putExtra("token", cleanToken);
             i.setPackage(getPackageName());
             sendBroadcast(i);
         } catch (Exception ignored) {}
+
+        final Context appCtx = getApplicationContext();
+        TOKEN_SYNC_EXECUTOR.execute(() -> syncTokenToSupabase(appCtx, cleanToken));
+    }
+
+    private static void syncTokenToSupabase(Context context, String fcmToken) {
+        if (TextUtils.isEmpty(fcmToken)) return;
+        try {
+            SupabaseClient.init(context);
+            String uid = SupabaseClient.getCurrentUserId();
+            if (TextUtils.isEmpty(uid)) {
+                uid = NotificationHelper.getCurrentAccountId(context);
+            }
+            if (TextUtils.isEmpty(uid)) return;
+
+            String jwt = SupabaseClient.getCurrentUserToken();
+            if (TextUtils.isEmpty(jwt)) {
+                jwt = SupabaseClient.refreshAccessTokenBlocking(context);
+            }
+            if (TextUtils.isEmpty(jwt)) return;
+
+            OkHttpClient http = new OkHttpClient.Builder()
+                    .connectTimeout(15, TimeUnit.SECONDS)
+                    .readTimeout(15, TimeUnit.SECONDS)
+                    .build();
+
+            SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
+            sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+            String nowIso = sdf.format(new Date());
+
+            String handle = SupabaseClient.getCurrentUserHandle();
+            String displayName = SupabaseClient.getCurrentUserName();
+
+            // 1. Upsert into user_fcm_tokens
+            try {
+                JSONObject body = new JSONObject();
+                body.put("user_id", uid);
+                body.put("fcm_token", fcmToken);
+                if (!TextUtils.isEmpty(handle)) body.put("account_handle", handle);
+                if (!TextUtils.isEmpty(displayName)) body.put("account_name", displayName);
+                body.put("platform", "android");
+                body.put("updated_at", nowIso);
+
+                Request req = new Request.Builder()
+                        .url(SupabaseClient.SUPABASE_URL + "/rest/v1/user_fcm_tokens?on_conflict=user_id,fcm_token")
+                        .post(RequestBody.create(body.toString(), JSON_MEDIA_TYPE))
+                        .header("apikey", SupabaseClient.ANON_KEY)
+                        .header("Authorization", "Bearer " + jwt)
+                        .header("Prefer", "resolution=merge-duplicates,return=minimal")
+                        .build();
+                try (Response resp = http.newCall(req).execute()) {
+                    if (resp.code() == 401) {
+                        String refreshed = SupabaseClient.refreshAccessTokenBlocking(context);
+                        if (!TextUtils.isEmpty(refreshed)) {
+                            jwt = refreshed;
+                            Request retry = req.newBuilder().header("Authorization", "Bearer " + jwt).build();
+                            try (Response retryResp = http.newCall(retry).execute()) {
+                                Log.d(TAG, "Background user_fcm_tokens retry HTTP " + retryResp.code());
+                            }
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Background user_fcm_tokens sync notice: " + e.getMessage());
+            }
+
+            // 2. Upsert into fcm_tokens
+            try {
+                JSONObject body2 = new JSONObject();
+                body2.put("user_id", uid);
+                body2.put("token", fcmToken);
+                body2.put("device_info", "android-native-fcm");
+                body2.put("updated_at", nowIso);
+
+                Request req2 = new Request.Builder()
+                        .url(SupabaseClient.SUPABASE_URL + "/rest/v1/fcm_tokens?on_conflict=token")
+                        .post(RequestBody.create(body2.toString(), JSON_MEDIA_TYPE))
+                        .header("apikey", SupabaseClient.ANON_KEY)
+                        .header("Authorization", "Bearer " + jwt)
+                        .header("Prefer", "resolution=merge-duplicates,return=minimal")
+                        .build();
+                try (Response resp2 = http.newCall(req2).execute()) {
+                    Log.d(TAG, "Background fcm_tokens sync HTTP " + resp2.code());
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Background fcm_tokens sync notice: " + e.getMessage());
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "syncTokenToSupabase notice: " + e.getMessage());
+        }
     }
 
     @Override

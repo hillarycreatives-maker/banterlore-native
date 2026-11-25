@@ -584,6 +584,12 @@ public class DirectReplyReceiver extends BroadcastReceiver {
         NotificationManagerCompat.from(context).notify(notificationId, builder.build());
 
         if (autoDismiss) {
+            if (!TextUtils.isEmpty(route) && route.startsWith("/messages/")) {
+                String pId = route.substring("/messages/".length()).split("[?#/]")[0].trim();
+                if (!TextUtils.isEmpty(pId)) {
+                    NotificationHelper.clearDmNotificationHistory(context, pId);
+                }
+            }
             MAIN_HANDLER.postDelayed(() -> {
                 try {
                     NotificationManagerCompat.from(context).cancel(notificationId);

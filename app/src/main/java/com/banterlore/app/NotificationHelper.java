@@ -266,8 +266,9 @@ public class NotificationHelper {
                     continue;
                 }
                 String t = obj.optString("title", "");
-                if (t.contains("🎭") || "Time for a laugh!".equalsIgnoreCase(t.trim())) {
-                    obj.put("title", "Time for a Laugh on BanterLore");
+                String tp = obj.optString("type", "");
+                if (isRemovedLaughNotification(tp, t)) {
+                    continue;
                 }
                 filtered.put(obj);
             }
@@ -275,6 +276,114 @@ public class NotificationHelper {
         } catch (Exception e) {
             return "[]";
         }
+    }
+
+    public static boolean isRemovedLaughNotification(String type, String title) {
+        String t = (type != null ? type : "").toLowerCase();
+        String tl = (title != null ? title : "").toLowerCase();
+        return tl.contains("time for a laugh")
+                || t.contains("daily_highlight")
+                || t.equals("inspiration")
+                || t.contains("joke");
+    }
+
+    public static boolean isOfficialBanterLoreNotification(String type, String title, String route) {
+        String t = (type != null ? type : "").toLowerCase();
+        String tl = (title != null ? title : "").toLowerCase();
+        String r = (route != null ? route : "").toLowerCase();
+        return t.contains("verification")
+                || t.contains("system")
+                || t.contains("admin")
+                || t.contains("team")
+                || t.contains("staff")
+                || t.contains("official")
+                || t.contains("announcement")
+                || r.contains("#verification-badge-details")
+                || tl.contains("verification")
+                || tl.contains("verified")
+                || tl.contains("banterlore team")
+                || tl.contains("release approved")
+                || tl.contains("recommendations restored")
+                || tl.contains("notice from banterlore")
+                || tl.contains("ended by our team")
+                || tl.contains("congratulations");
+    }
+
+    private static final String KEY_DM_HISTORY_PREFIX = "dm_push_history_";
+
+    private static String extractDmPartnerId(String route) {
+        if (TextUtils.isEmpty(route) || !route.startsWith("/messages/")) return "";
+        if (route.contains("group_invite=") || route.contains("story_id=")) return "";
+        String partnerId = route.substring("/messages/".length());
+        int qIdx = partnerId.indexOf('?');
+        if (qIdx >= 0) partnerId = partnerId.substring(0, qIdx);
+        int hIdx = partnerId.indexOf('#');
+        if (hIdx >= 0) partnerId = partnerId.substring(0, hIdx);
+        int sIdx = partnerId.indexOf('/');
+        if (sIdx >= 0) partnerId = partnerId.substring(0, sIdx);
+        return partnerId.trim();
+    }
+
+    private static synchronized org.json.JSONArray appendDmNotificationMessage(
+            Context context, String targetUid, String partnerId, String messageText
+    ) {
+        org.json.JSONArray arr = new org.json.JSONArray();
+        if (TextUtils.isEmpty(partnerId)) return arr;
+        try {
+            String acct = !TextUtils.isEmpty(targetUid) ? targetUid : (getCurrentAccountId(context) != null ? getCurrentAccountId(context) : "");
+            String key = KEY_DM_HISTORY_PREFIX + acct + "_" + partnerId;
+            android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
+            String raw = prefs.getString(key, "[]");
+            org.json.JSONArray existing = new org.json.JSONArray(raw);
+            long now = System.currentTimeMillis();
+            boolean isDup = false;
+            for (int i = 0; i < existing.length(); i++) {
+                org.json.JSONObject item = existing.optJSONObject(i);
+                if (item == null) continue;
+                long ts = item.optLong("ts", 0L);
+                // Keep only messages from the last 12 hours
+                if (now - ts > 12L * 3600L * 1000L) continue;
+                if (messageText.equals(item.optString("text", "")) && Math.abs(now - ts) < 6000L) {
+                    isDup = true;
+                }
+                arr.put(item);
+            }
+            if (!isDup) {
+                org.json.JSONObject entry = new org.json.JSONObject();
+                entry.put("text", messageText);
+                entry.put("ts", now);
+                arr.put(entry);
+            }
+            // Keep most recent 6 messages stacked in the same conversation card
+            org.json.JSONArray trimmed = new org.json.JSONArray();
+            int start = Math.max(0, arr.length() - 6);
+            for (int i = start; i < arr.length(); i++) {
+                trimmed.put(arr.get(i));
+            }
+            prefs.edit().putString(key, trimmed.toString()).apply();
+            return trimmed;
+        } catch (Exception e) {
+            return arr;
+        }
+    }
+
+    public static synchronized void clearDmNotificationHistory(Context context, String partnerId) {
+        if (context == null || TextUtils.isEmpty(partnerId)) return;
+        try {
+            String p = partnerId.trim();
+            String acct = getCurrentAccountId(context);
+            android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
+            android.content.SharedPreferences.Editor ed = prefs.edit();
+            ed.remove(KEY_DM_HISTORY_PREFIX + (acct != null ? acct : "") + "_" + p);
+            ed.remove(KEY_DM_HISTORY_PREFIX + "_" + p);
+            ed.apply();
+
+            int groupedId = resolveGroupedNotificationId(0, "message", "", "/messages/" + p, acct != null ? acct : "");
+            int legacyId = Math.abs(("dm_partner_" + p).hashCode());
+            NotificationManagerCompat nm = NotificationManagerCompat.from(context);
+            nm.cancel(groupedId);
+            if (legacyId != groupedId) nm.cancel(legacyId);
+        } catch (Exception ignored) {}
     }
 
     public static void markNotificationAsRead(Context context, String notifId) {
@@ -456,7 +565,9 @@ public class NotificationHelper {
             if (TextUtils.isEmpty(partnerId)) {
                 prefs.edit().remove(KEY_ACTIVE_CHAT_PARTNER).apply();
             } else {
-                prefs.edit().putString(KEY_ACTIVE_CHAT_PARTNER, partnerId.trim()).apply();
+                String clean = partnerId.trim();
+                prefs.edit().putString(KEY_ACTIVE_CHAT_PARTNER, clean).apply();
+                clearDmNotificationHistory(context, clean);
             }
         } catch (Exception ignored) {}
     }
@@ -515,6 +626,13 @@ public class NotificationHelper {
     private static int resolveGroupedNotificationId(int fallbackId, String type, String title, String route, String targetUserId) {
         try {
             String r = route != null ? route : "";
+            // 1. Always group Direct Messages from the same sender into ONE single notification card
+            String dmPartner = extractDmPartnerId(r);
+            if (!TextUtils.isEmpty(dmPartner)) {
+                String key = "dm_partner_" + (targetUserId != null ? targetUserId : "") + "_" + dmPartner;
+                return Math.abs(key.hashCode());
+            }
+
             String t = ((type != null ? type : "") + " " + (title != null ? title : "")).toLowerCase();
             int qIdx = r.indexOf('?');
             String basePath = qIdx >= 0 ? r.substring(0, qIdx) : r;
@@ -556,11 +674,12 @@ public class NotificationHelper {
     ) {
         createNotificationChannels(context);
 
-        final String rawCleanTitle = TextUtils.isEmpty(title) ? "BanterLore" : title.replace("🎭", "").trim();
-        final String finalTitle = "Time for a laugh!".equalsIgnoreCase(rawCleanTitle)
-                ? "Time for a Laugh on BanterLore"
-                : rawCleanTitle;
-        final String baseMessage = TextUtils.isEmpty(message) ? "You have a new update." : message.trim();
+        final String finalTitle = TextUtils.isEmpty(title) ? "BanterLore" : title.replace("🎭", "").trim();
+        if (isRemovedLaughNotification(type, finalTitle)) {
+            Log.d(TAG, "Skipping removed Time for a Laugh notification: " + finalTitle);
+            return;
+        }
+        final String baseMessage = TextUtils.isEmpty(message) ? "Tap to view details" : message.trim();
         final String finalRoute = sanitizeRoute(route, type, finalTitle);
 
         if (isNotificationMuted(context, type, finalRoute, finalTitle, baseMessage)) {
@@ -579,6 +698,9 @@ public class NotificationHelper {
         final String cleanTargetDisplay = !TextUtils.isEmpty(targetDisplayName) ? targetDisplayName.trim() : "";
         final int effectiveNotifId = resolveGroupedNotificationId(notificationId, finalType, finalTitle, finalRoute, cleanTargetId);
 
+        final boolean isOfficial = !CHANNEL_MESSAGES.equals(channelId)
+                && isOfficialBanterLoreNotification(finalType, finalTitle, finalRoute);
+
         String currentUid = getCurrentAccountId(context);
         boolean hasTargetAccount = !TextUtils.isEmpty(cleanTargetId);
         boolean isLoggedOutOrDifferent = hasTargetAccount && (TextUtils.isEmpty(currentUid) || !cleanTargetId.equals(currentUid));
@@ -596,26 +718,27 @@ public class NotificationHelper {
                 ? ("BanterLore • For " + accountLabel)
                 : (!TextUtils.isEmpty(accountLabel) && TextUtils.isEmpty(currentUid)
                     ? ("BanterLore • For " + accountLabel)
-                    : baseSubText);
+                    : (isOfficial ? "BanterLore" : baseSubText));
 
         final String finalMessage = (isLoggedOutOrDifferent && !TextUtils.isEmpty(accountLabel) && !baseMessage.contains(accountLabel))
                 ? ("[" + accountLabel + "] " + baseMessage)
                 : baseMessage;
 
-        if (!TextUtils.isEmpty(imageUrl)) {
+        // Official BanterLore notifications ALWAYS use the BanterLore logo (no user avatar fetch)
+        if (!isOfficial && !TextUtils.isEmpty(imageUrl)) {
             IMAGE_LOADER_EXECUTOR.execute(() -> {
                 Bitmap loadedBitmap = fetchBitmap(imageUrl);
                 MAIN_HANDLER.post(() -> dispatchNotification(
                         context, finalTitle, finalMessage, effectiveNotifId, finalRoute,
                         channelId, finalType, finalSubText, category, imageUrl, loadedBitmap,
-                        cleanTargetId, cleanTargetEmail, cleanTargetHandle, cleanTargetDisplay
+                        cleanTargetId, cleanTargetEmail, cleanTargetHandle, cleanTargetDisplay, false
                 ));
             });
         } else {
             dispatchNotification(
                     context, finalTitle, finalMessage, effectiveNotifId, finalRoute,
                     channelId, finalType, finalSubText, category, null, null,
-                    cleanTargetId, cleanTargetEmail, cleanTargetHandle, cleanTargetDisplay
+                    cleanTargetId, cleanTargetEmail, cleanTargetHandle, cleanTargetDisplay, isOfficial
             );
         }
     }
@@ -636,17 +759,29 @@ public class NotificationHelper {
             String targetUserId,
             String targetEmail,
             String targetHandle,
-            String targetDisplayName
+            String targetDisplayName,
+            boolean isOfficialBanterLore
     ) {
+        String storedRecordId = "push_" + notificationId;
+        // Official BanterLore alerts open a dedicated detail page inside Notifications when tapped
+        String effectiveRoute = route;
+        if (isOfficialBanterLore) {
+            if (route == null || route.isEmpty() || "/notifications".equals(route) || route.startsWith("/notifications#")) {
+                effectiveRoute = "/notifications?detail=" + Uri.encode(storedRecordId);
+            } else {
+                effectiveRoute = "/notifications?detail=" + Uri.encode(storedRecordId) + "&cta=" + Uri.encode(route);
+            }
+        }
+
         Intent intent = new Intent(context, MainActivity.class);
         intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        intent.putExtra("notification_route", route);
+        intent.putExtra("notification_route", effectiveRoute);
         if (!TextUtils.isEmpty(targetUserId)) intent.putExtra("target_user_id", targetUserId);
         if (!TextUtils.isEmpty(targetEmail)) intent.putExtra("target_email", targetEmail);
         if (!TextUtils.isEmpty(targetHandle)) intent.putExtra("target_handle", targetHandle);
         if (!TextUtils.isEmpty(targetDisplayName)) intent.putExtra("target_display_name", targetDisplayName);
         intent.setAction(Intent.ACTION_VIEW);
-        intent.setData(Uri.parse("banterlore://open?route=" + Uri.encode(route) + "&t=" + System.currentTimeMillis()));
+        intent.setData(Uri.parse("banterlore://open?route=" + Uri.encode(effectiveRoute) + "&t=" + System.currentTimeMillis()));
 
         PendingIntent pendingIntent = PendingIntent.getActivity(
                 context,
@@ -655,16 +790,22 @@ public class NotificationHelper {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
-        Bitmap largeIcon = optionalBitmap != null ? optionalBitmap : getBrandedLargeIcon(context);
+        Bitmap largeIcon = isOfficialBanterLore
+                ? getBrandedLargeIcon(context)
+                : (optionalBitmap != null ? optionalBitmap : getBrandedLargeIcon(context));
         boolean isHighPriority = CHANNEL_MESSAGES.equals(channelId)
                 || CHANNEL_SOCIAL.equals(channelId)
                 || CHANNEL_RECOMMENDATIONS.equals(channelId)
                 || CHANNEL_FRIENDS.equals(channelId)
-                || CHANNEL_COLLABORATIONS.equals(channelId);
+                || CHANNEL_COLLABORATIONS.equals(channelId)
+                || CHANNEL_LIVE.equals(channelId);
 
         int smallIconRes = CHANNEL_MESSAGES.equals(channelId)
                 ? R.drawable.ic_stat_banter_message
                 : R.drawable.ic_stat_banterlore;
+
+        // Official BanterLore notifications show ONLY a clean title + short tap cue in push shade (full text lives on the detail page)
+        String pushPreviewText = isOfficialBanterLore ? "Tap to view details" : message;
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(smallIconRes)
@@ -673,12 +814,8 @@ public class NotificationHelper {
                 .setColorized(false)
                 .setTicker("BanterLore • " + title)
                 .setContentTitle(title)
-                .setContentText(message)
+                .setContentText(pushPreviewText)
                 .setSubText(subText)
-                .setStyle(new NotificationCompat.BigTextStyle()
-                        .setBigContentTitle(title)
-                        .bigText(message)
-                        .setSummaryText(subText))
                 .setContentIntent(pendingIntent)
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(false)
@@ -690,35 +827,48 @@ public class NotificationHelper {
                         : NotificationCompat.PRIORITY_DEFAULT)
                 .setDefaults(NotificationCompat.DEFAULT_ALL);
 
-        // Attach inline Direct Reply (RemoteInput) + MessagingStyle for direct messages when recipient account is logged in
-        boolean isDirectMessageRoute = CHANNEL_MESSAGES.equals(channelId)
-                && route != null
-                && route.startsWith("/messages/")
-                && !route.contains("group_invite=")
-                && !route.contains("story_id=");
-        if (isDirectMessageRoute) {
-            String partnerId = route.substring("/messages/".length());
-            int qIdx = partnerId.indexOf('?');
-            if (qIdx >= 0) partnerId = partnerId.substring(0, qIdx);
-            int hIdx = partnerId.indexOf('#');
-            if (hIdx >= 0) partnerId = partnerId.substring(0, hIdx);
-            int sIdx = partnerId.indexOf('/');
-            if (sIdx >= 0) partnerId = partnerId.substring(0, sIdx);
-            partnerId = partnerId.trim();
+        if (!isOfficialBanterLore) {
+            builder.setStyle(new NotificationCompat.BigTextStyle()
+                    .setBigContentTitle(title)
+                    .bigText(message)
+                    .setSummaryText(subText));
+        }
 
+        // Attach inline Direct Reply (RemoteInput) + stacked MessagingStyle for direct messages so multiple DMs from one sender group into ONE notification
+        String partnerId = CHANNEL_MESSAGES.equals(channelId) ? extractDmPartnerId(route) : "";
+        boolean isDirectMessageRoute = !TextUtils.isEmpty(partnerId);
+        if (isDirectMessageRoute) {
             try {
+                org.json.JSONArray stackedHistory = appendDmNotificationMessage(context, targetUserId, partnerId, message);
                 androidx.core.app.Person.Builder senderBuilder = new androidx.core.app.Person.Builder()
                         .setName(title)
-                        .setKey(!TextUtils.isEmpty(partnerId) ? partnerId : title);
+                        .setKey(partnerId);
                 if (optionalBitmap != null) {
                     senderBuilder.setIcon(androidx.core.graphics.drawable.IconCompat.createWithBitmap(optionalBitmap));
                 }
+                androidx.core.app.Person senderPerson = senderBuilder.build();
                 androidx.core.app.Person mePerson = new androidx.core.app.Person.Builder()
                         .setName("You")
                         .setKey("me")
                         .build();
-                NotificationCompat.MessagingStyle messagingStyle = new NotificationCompat.MessagingStyle(mePerson)
-                        .addMessage(message, System.currentTimeMillis(), senderBuilder.build());
+                NotificationCompat.MessagingStyle messagingStyle = new NotificationCompat.MessagingStyle(mePerson);
+                if (stackedHistory.length() > 1) {
+                    messagingStyle.setConversationTitle(title + " (" + stackedHistory.length() + " new)");
+                    builder.setNumber(stackedHistory.length());
+                }
+                if (stackedHistory.length() > 0) {
+                    for (int i = 0; i < stackedHistory.length(); i++) {
+                        org.json.JSONObject entry = stackedHistory.optJSONObject(i);
+                        if (entry == null) continue;
+                        String txt = entry.optString("text", "");
+                        long ts = entry.optLong("ts", System.currentTimeMillis());
+                        if (!TextUtils.isEmpty(txt)) {
+                            messagingStyle.addMessage(txt, ts, senderPerson);
+                        }
+                    }
+                } else {
+                    messagingStyle.addMessage(message, System.currentTimeMillis(), senderPerson);
+                }
                 builder.setStyle(messagingStyle);
             } catch (Throwable ignored) {}
 
@@ -734,7 +884,7 @@ public class NotificationHelper {
                     && hasAuth
                     && (TextUtils.isEmpty(targetUserId) || targetUserId.equals(currentUid));
 
-            if (isTargetAccountLoggedIn && !TextUtils.isEmpty(partnerId) && !partnerId.equals(currentUid)) {
+            if (isTargetAccountLoggedIn && !partnerId.equals(currentUid)) {
                 androidx.core.app.RemoteInput remoteInput = new androidx.core.app.RemoteInput.Builder(DirectReplyReceiver.KEY_TEXT_REPLY)
                         .setLabel("Reply to " + title)
                         .build();
@@ -783,7 +933,7 @@ public class NotificationHelper {
 
         // Store non-DM alerts in Notification Center history so users can revisit anytime
         if (!CHANNEL_MESSAGES.equals(channelId)) {
-            saveNotificationRecord(context, "push_" + notificationId, title, message, route, rawType, channelId, rawImageUrl);
+            saveNotificationRecord(context, storedRecordId, title, message, route, isOfficialBanterLore ? "official" : rawType, channelId, isOfficialBanterLore ? "" : rawImageUrl);
         }
     }
 

@@ -252,53 +252,17 @@ class LiveSupabaseService(private val context: Context) {
         try { SupabaseClient.refreshAccessTokenBlocking(context) } catch (_: Exception) {}
         val token = bearerToken()
         val profileId = resolveProfileIdBlocking(userId)
-        val userIdCandidates = listOfNotNull(userId.takeIf { it.isNotBlank() }, profileId)
+        // Prefer profileId first because `streams.user_id` references `profiles.id`
+        val userIdCandidates = listOfNotNull(profileId, userId.takeIf { it.isNotBlank() })
             .distinct()
 
         val id = UUID.randomUUID().toString()
         val keyPrefix = userId.replace(Regex("[^a-zA-Z0-9]"), "").take(8).ifEmpty { "live" }
         val streamKey = "live_${keyPrefix}_${System.currentTimeMillis().toString(36)}"
         val finalTitle = title.trim().ifEmpty { "$displayName's Live" }
-        val nowIso = isoNow()
         val agoraUrl = "agora://${AgoraChannelMath.streamIdToChannel(id)}"
 
-        // 1. Insert into `live_streams` (used by BanterLore Live feed & Live store)
-        var lsInserted = false
-        for (uidCand in userIdCandidates) {
-            if (lsInserted) break
-            try {
-                val row = JSONObject().apply {
-                    put("id", id)
-                    put("user_id", uidCand)
-                    put("livepeer_stream_id", id)
-                    put("stream_key", streamKey)
-                    put("playback_id", streamKey)
-                    put("playback_url", agoraUrl)
-                    put("rtmp_ingest_url", agoraUrl)
-                    put("whip_url", agoraUrl)
-                    put("title", finalTitle)
-                    put("status", "live")
-                    put("started_at", nowIso)
-                }
-                var (code, body) = postRestTable("live_streams", row, token)
-                if (code !in 200..299 && (body.contains("PGRST204") || body.contains("whip_url") || body.contains("column"))) {
-                    row.remove("whip_url")
-                    val retry = postRestTable("live_streams", row, token)
-                    code = retry.first
-                    body = retry.second
-                }
-                if (code in 200..299) {
-                    lsInserted = true
-                    Log.d(TAG, "live_streams insert succeeded for id=$id uid=$uidCand")
-                } else {
-                    Log.w(TAG, "live_streams insert failed ($code) uid=$uidCand: $body")
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "live_streams insert notice: ${e.message}")
-            }
-        }
-
-        // 2. Insert into `streams` (metadata table used by Rooms/Together/Recommendations/Live feed)
+        // Insert into `streams` base table (note: `live_streams` is a read-only SQL view backed by `streams`)
         var streamsInserted = false
         for (uidCand in userIdCandidates) {
             if (streamsInserted) break
@@ -347,6 +311,17 @@ class LiveSupabaseService(private val context: Context) {
             }
         }
 
+        if (streamsInserted) {
+            notifyFollowersWentLiveAsync(
+                hostUserId = userId,
+                hostProfileId = profileId,
+                hostDisplayName = displayName,
+                streamTitle = finalTitle,
+                streamId = id,
+                token = token
+            )
+        }
+
         LiveStreamRecord(
             id = id,
             userId = userId,
@@ -364,6 +339,66 @@ class LiveSupabaseService(private val context: Context) {
         )
     }
 
+    private fun notifyFollowersWentLiveAsync(
+        hostUserId: String,
+        hostProfileId: String?,
+        hostDisplayName: String,
+        streamTitle: String,
+        streamId: String,
+        token: String
+    ) {
+        Thread {
+            try {
+                val hostIds = listOfNotNull(hostUserId.takeIf { it.isNotBlank() }, hostProfileId?.takeIf { it.isNotBlank() }).distinct()
+                if (hostIds.isEmpty()) return@Thread
+                val filter = if (hostIds.size > 1) {
+                    "following_id=in.(${hostIds.joinToString(",")})"
+                } else {
+                    "following_id=eq.${hostIds.first()}"
+                }
+                val followsReq = Request.Builder()
+                    .url("${SupabaseClient.SUPABASE_URL}/rest/v1/follows?$filter&select=follower_id&limit=40")
+                    .header("apikey", SupabaseClient.ANON_KEY)
+                    .header("Authorization", "Bearer $token")
+                    .get()
+                    .build()
+                val followerIds = linkedSetOf<String>()
+                http.newCall(followsReq).execute().use { resp ->
+                    if (!resp.isSuccessful) return@Thread
+                    val arr = JSONArray(resp.body?.string().orEmpty().ifBlank { "[]" })
+                    for (i in 0 until arr.length()) {
+                        val fid = arr.optJSONObject(i)?.optString("follower_id", "")?.trim().orEmpty()
+                        if (fid.isNotEmpty() && !hostIds.contains(fid)) followerIds.add(fid)
+                    }
+                }
+                if (followerIds.isEmpty()) return@Thread
+
+                // Send real-time FCM push + Alert Center alert to each follower via send-notification Edge Function
+                for (followerId in followerIds.take(25)) {
+                    try {
+                        val body = JSONObject().apply {
+                            put("eventType", "friend_activity")
+                            put("recipientUserId", followerId)
+                            put("actorName", hostDisplayName)
+                            put("title", "$hostDisplayName is LIVE now")
+                            put("message", "$streamTitle • Tap to watch live")
+                            put("actionUrl", "/live?stream=$streamId")
+                        }
+                        val pushReq = Request.Builder()
+                            .url("${SupabaseClient.SUPABASE_URL}/functions/v1/send-notification")
+                            .post(body.toString().toRequestBody(jsonMedia))
+                            .header("apikey", SupabaseClient.ANON_KEY)
+                            .header("Authorization", "Bearer $token")
+                            .build()
+                        http.newCall(pushReq).execute().close()
+                    } catch (_: Exception) {}
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "notifyFollowersWentLiveAsync notice: ${e.message}")
+            }
+        }.start()
+    }
+
     suspend fun updateStreamMetadata(streamId: String, title: String?, welcomeMessage: String?) =
         withContext(Dispatchers.IO) {
             try {
@@ -379,18 +414,6 @@ class LiveSupabaseService(private val context: Context) {
                     .header("Prefer", "return=minimal")
                     .build()
                 http.newCall(req).execute().close()
-
-                if (!title.isNullOrBlank()) {
-                    val lsPatch = JSONObject().put("title", title.trim())
-                    val req2 = Request.Builder()
-                        .url("${SupabaseClient.SUPABASE_URL}/rest/v1/live_streams?id=eq.$streamId")
-                        .patch(lsPatch.toString().toRequestBody(jsonMedia))
-                        .header("apikey", SupabaseClient.ANON_KEY)
-                        .header("Authorization", "Bearer ${bearerToken()}")
-                        .header("Prefer", "return=minimal")
-                        .build()
-                    http.newCall(req2).execute().close()
-                }
             } catch (e: Exception) {
                 Log.w(TAG, "updateStreamMetadata notice: ${e.message}")
             }
@@ -400,38 +423,14 @@ class LiveSupabaseService(private val context: Context) {
         SupabaseClient.init(context)
         try { SupabaseClient.refreshAccessTokenBlocking(context) } catch (_: Exception) {}
         val token = bearerToken()
-        val endedPatch = JSONObject().apply {
-            put("status", "ended")
-            put("ended_at", isoNow())
-        }
-        try {
-            val req = Request.Builder()
-                .url("${SupabaseClient.SUPABASE_URL}/rest/v1/live_streams?id=eq.$streamId")
-                .patch(endedPatch.toString().toRequestBody(jsonMedia))
-                .header("apikey", SupabaseClient.ANON_KEY)
-                .header("Authorization", "Bearer $token")
-                .header("Prefer", "return=minimal")
-                .build()
-            http.newCall(req).execute().close()
-        } catch (_: Exception) {}
 
         val uids = buildList {
             if (!userId.isNullOrBlank()) {
-                add(userId)
-                resolveProfileIdBlocking(userId)?.let { if (it != userId) add(it) }
+                resolveProfileIdBlocking(userId)?.let { add(it) }
+                if (!contains(userId)) add(userId)
             }
         }
         for (uid in uids) {
-            try {
-                val req2 = Request.Builder()
-                    .url("${SupabaseClient.SUPABASE_URL}/rest/v1/live_streams?user_id=eq.$uid&status=eq.live")
-                    .patch(endedPatch.toString().toRequestBody(jsonMedia))
-                    .header("apikey", SupabaseClient.ANON_KEY)
-                    .header("Authorization", "Bearer $token")
-                    .header("Prefer", "return=minimal")
-                    .build()
-                http.newCall(req2).execute().close()
-            } catch (_: Exception) {}
             try {
                 val reqS = Request.Builder()
                     .url("${SupabaseClient.SUPABASE_URL}/rest/v1/streams?user_id=eq.$uid&is_live=eq.true")

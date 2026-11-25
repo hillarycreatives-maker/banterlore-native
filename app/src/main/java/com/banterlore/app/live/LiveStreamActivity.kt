@@ -26,9 +26,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import android.content.Context
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.banterlore.app.upload.SupabaseClient
+import com.banterlore.app.utils.FontScaleHelper
 
 /**
  * Pure Native Android Agora Livestream Activity — ZERO WebView compositing.
@@ -40,6 +42,10 @@ import com.banterlore.app.upload.SupabaseClient
  * - Material 3 native ModalBottomSheets & AlertDialogs (never blocked or overlapped)
  */
 class LiveStreamActivity : ComponentActivity() {
+
+    override fun attachBaseContext(newBase: Context?) {
+        super.attachBaseContext(FontScaleHelper.lockMediumFontScale(newBase))
+    }
 
     private val viewModel: LiveStreamViewModel by viewModels()
 
@@ -124,16 +130,18 @@ class LiveStreamActivity : ComponentActivity() {
         }
 
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    primary = Color(0xFFE11D48),
-                    secondary = Color(0xFFE5E7EB),
-                    tertiary = Color(0xFF9CA3AF),
-                    background = Color(0xFF0A0A0D),
-                    surface = Color(0xFF141418)
-                )
-            ) {
-                LiveStreamRootScreen()
+            FontScaleHelper.LockMediumFontScale {
+                MaterialTheme(
+                    colorScheme = darkColorScheme(
+                        primary = Color(0xFFE11D48),
+                        secondary = Color(0xFFE5E7EB),
+                        tertiary = Color(0xFF9CA3AF),
+                        background = Color(0xFF0A0A0D),
+                        surface = Color(0xFF141418)
+                    )
+                ) {
+                    LiveStreamRootScreen()
+                }
             }
         }
     }

@@ -152,7 +152,6 @@
         try {
           var doc = document.documentElement;
           if (doc) {
-            doc.style.setProperty('font-size', '16px', 'important');
             doc.style.setProperty('-webkit-text-size-adjust', '100%', 'important');
             doc.style.setProperty('text-size-adjust', '100%', 'important');
           }
@@ -457,25 +456,28 @@
         }
       })();
     </script>
-    <!-- Device Font & Display Scale Normalizer: Prevents layout explosion from Android system font scaling -->
+    <!-- Device Font & Display Scale Normalizer: Locks app to medium font scale across all devices -->
     <script>
       (function() {
-        try {
-          var probe = document.createElement("div");
-          probe.style.cssText = "position:absolute;left:-9999px;top:-9999px;font-size:1rem;line-height:1;width:1rem;height:1px;padding:0;margin:0;border:none;pointer-events:none;opacity:0;";
-          document.documentElement.appendChild(probe);
-          var remPx = parseFloat(window.getComputedStyle(probe).width || "16");
-          document.documentElement.removeChild(probe);
-          var scale = remPx > 0 ? remPx / 16 : 1;
-          var w = window.innerWidth || document.documentElement.clientWidth || 375;
-          var targetBasePx = 16 / scale;
-          if (w < 360) targetBasePx *= 0.92;
-          else if (w < 385) targetBasePx *= 0.96;
-          targetBasePx = Math.max(10, Math.min(18, targetBasePx));
-          document.documentElement.style.fontSize = targetBasePx + "px";
-          document.documentElement.style.setProperty("--app-device-font-scale", scale.toFixed(3));
-          document.documentElement.style.setProperty("--app-target-root-px", targetBasePx + "px");
-        } catch (e) {}
+        function applyConsistentMediumScale() {
+          try {
+            var doc = document.documentElement;
+            if (!doc) return;
+            var w = window.innerWidth || doc.clientWidth || 390;
+            var targetBasePx = 16;
+            if (w < 350) targetBasePx = 14.2;
+            else if (w < 375) targetBasePx = 14.8;
+            else if (w < 395) targetBasePx = 15.4;
+            doc.style.setProperty("font-size", targetBasePx + "px", "important");
+            doc.style.setProperty("-webkit-text-size-adjust", "100%", "important");
+            doc.style.setProperty("text-size-adjust", "100%", "important");
+            doc.style.setProperty("--app-device-font-scale", "1.000");
+            doc.style.setProperty("--app-target-root-px", targetBasePx + "px");
+          } catch (e) {}
+        }
+        applyConsistentMediumScale();
+        window.addEventListener("resize", applyConsistentMediumScale);
+        window.addEventListener("orientationchange", applyConsistentMediumScale);
       })();
     </script>
     <script>

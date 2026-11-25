@@ -108,6 +108,10 @@ import java.util.TimeZone
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 class OnboardingActivity : ComponentActivity() {
 
+    override fun attachBaseContext(newBase: android.content.Context?) {
+        super.attachBaseContext(com.banterlore.app.utils.FontScaleHelper.lockMediumFontScale(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.BLACK),
@@ -123,8 +127,10 @@ class OnboardingActivity : ComponentActivity() {
         SupabaseClient.currentUserId = userId
 
         setContent {
-            MaterialTheme {
-                OnboardingFlow(userId = userId)
+            com.banterlore.app.utils.FontScaleHelper.LockMediumFontScale {
+                MaterialTheme {
+                    OnboardingFlow(userId = userId)
+                }
             }
         }
     }

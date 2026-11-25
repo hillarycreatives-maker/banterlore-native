@@ -394,4 +394,23 @@ object WorkUploadScheduler {
             pollRequest
         )
     }
+
+    @JvmStatic
+    fun scheduleContactWatch(context: Context) {
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+
+        val contactWatchRequest = PeriodicWorkRequestBuilder<ContactWatchWorker>(
+            4, TimeUnit.HOURS
+        )
+            .setConstraints(constraints)
+            .build()
+
+        WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
+            "banterlore_contact_watch_work",
+            ExistingPeriodicWorkPolicy.KEEP,
+            contactWatchRequest
+        )
+    }
 }
