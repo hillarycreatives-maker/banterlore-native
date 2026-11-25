@@ -538,7 +538,7 @@ internal fun MediaPickerScreen(
                         )
                     } else {
                         LazyVerticalGrid(
-                            columns = GridCells.Fixed(3),
+                            columns = GridCells.Adaptive(minSize = 112.dp),
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(2.dp),
                             horizontalArrangement = Arrangement.spacedBy(2.dp),

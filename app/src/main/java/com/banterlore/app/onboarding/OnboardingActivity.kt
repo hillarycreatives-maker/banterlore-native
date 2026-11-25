@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -209,10 +210,16 @@ class OnboardingActivity : ComponentActivity() {
             }
         }
 
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(ComposeColor(0xFF0F0F12))
+                .background(ComposeColor(0xFF0F0F12)),
+            contentAlignment = Alignment.TopCenter
+        ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 560.dp)
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
@@ -743,6 +750,7 @@ class OnboardingActivity : ComponentActivity() {
                     )
                 }
             }
+        }
         }
     }
 }

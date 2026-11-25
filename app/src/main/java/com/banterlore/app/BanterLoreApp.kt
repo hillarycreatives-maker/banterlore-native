@@ -24,6 +24,6 @@ class BanterLoreApp : Application() {
         try { WorkUploadScheduler.scheduleNotificationPolling(this) } catch (t: Throwable) { Log.w(TAG, "scheduleNotificationPolling: ${t.message}") }
         try { WorkUploadScheduler.scheduleContactWatch(this) } catch (t: Throwable) { Log.w(TAG, "scheduleContactWatch: ${t.message}") }
         try { ReminderScheduler.cancelReminder(this) } catch (t: Throwable) { Log.w(TAG, "cancelReminder: ${t.message}") }
-        Log.d(TAG, "BanterLoreApp initialized")
+        Log.d(TAG, "BanterLoreApp initialized and ready")
     }
 }

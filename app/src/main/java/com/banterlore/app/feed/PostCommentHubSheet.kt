@@ -594,9 +594,9 @@ fun PostCommentHubSheet(
                             )
                         }
 
-                        // 2-Column Grid of Recent Videos
+                        // Adaptive Grid of Recent Videos
                         LazyVerticalGrid(
-                            columns = GridCells.Fixed(2),
+                            columns = GridCells.Adaptive(minSize = 160.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             contentPadding = PaddingValues(bottom = 20.dp),

@@ -875,7 +875,7 @@ fun GiftPickerSheet(
         ) {
             Text("Send a BanterLore Gift", fontSize = 16.sp, fontWeight = FontWeight.Bold)
             LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
+                columns = GridCells.Adaptive(minSize = 104.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.height(290.dp)

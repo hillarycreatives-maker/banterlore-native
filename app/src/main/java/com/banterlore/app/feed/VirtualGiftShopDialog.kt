@@ -170,7 +170,7 @@ fun VirtualGiftShopDialog(
 
                 // Grid of gifts
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(4),
+                    columns = GridCells.Adaptive(minSize = 80.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(240.dp),
