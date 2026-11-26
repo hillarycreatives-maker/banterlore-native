@@ -26,7 +26,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Pure native Android Agora RTC 4.5.1 controller — ZERO WebView compositing.
@@ -54,6 +57,9 @@ class NativeAgoraController(
     private var boundLocalView: View? = null
     @Volatile
     private var shouldRunLocalPreview: Boolean = false
+    private val previewRequestSeq = AtomicLong(0L)
+    private val primaryRequestSeq = AtomicLong(0L)
+    private val secondaryRequestSeq = AtomicLong(0L)
 
     private val primaryHandler = object : IRtcEngineEventHandler() {
         override fun onJoinChannelSuccess(channel: String?, uid: Int, elapsed: Int) {
@@ -169,57 +175,78 @@ class NativeAgoraController(
     }
 
     fun ensureEngine(appId: String = AgoraChannelMath.AGORA_APP_ID): RtcEngineEx? {
-        synchronized(engineLifecycleLock) {
-            rtcEngine?.let { return it }
-            val cleanAppId = appId.trim().ifEmpty { AgoraChannelMath.AGORA_APP_ID }
-            val ctxForAgora = safeAppContext
-            return try {
-                val config = RtcEngineConfig()
-                config.mContext = ctxForAgora
-                config.mAppId = cleanAppId
-                config.mEventHandler = primaryHandler
-                config.mChannelProfile = Constants.CHANNEL_PROFILE_LIVE_BROADCASTING
-                config.mAudioScenario = Constants.AUDIO_SCENARIO_DEFAULT
-
-                val created = RtcEngine.create(config)
-                    ?: throw IllegalStateException("Agora RtcEngine.create returned null")
-                val engine = created as RtcEngineEx
-                engine.enableVideo()
-                engine.enableAudio()
-                engine.setChannelProfile(Constants.CHANNEL_PROFILE_LIVE_BROADCASTING)
-                engine.setDefaultAudioRoutetoSpeakerphone(true)
-                engine.setEnableSpeakerphone(true)
-                engine.setVideoEncoderConfiguration(
-                    VideoEncoderConfiguration(
-                        VideoEncoderConfiguration.VD_1280x720,
-                        VideoEncoderConfiguration.FRAME_RATE.FRAME_RATE_FPS_30,
-                        VideoEncoderConfiguration.STANDARD_BITRATE,
-                        VideoEncoderConfiguration.ORIENTATION_MODE.ORIENTATION_MODE_FIXED_PORTRAIT
-                    ).apply {
-                        degradationPrefer = VideoEncoderConfiguration.DEGRADATION_PREFERENCE.MAINTAIN_FRAMERATE
-                        mirrorMode = VideoEncoderConfiguration.MIRROR_MODE_TYPE.MIRROR_MODE_AUTO
-                    }
-                )
-                rtcEngine = engine
-                _state.update { it.copy(engineReady = true, errorMessage = null) }
-                Log.d(TAG, "Native Agora RtcEngineEx created cleanly")
-                engine
-            } catch (t: Throwable) {
-                Log.e(TAG, "Failed to initialize Agora RtcEngineEx", t)
-                _state.update {
-                    it.copy(
-                        engineReady = false,
-                        errorMessage = "Camera engine failed to start: ${t.message ?: t.javaClass.simpleName}"
-                    )
+        while (true) {
+            val pendingRelease = engineReleaseLatch
+            if (pendingRelease != null) {
+                try {
+                    if (!pendingRelease.await(15, TimeUnit.SECONDS)) return null
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return null
                 }
-                null
             }
+            var retryAfterRelease = false
+            val engine = synchronized(engineLifecycleLock) {
+                if (engineReleaseLatch != null) {
+                    retryAfterRelease = true
+                    null
+                } else {
+                    rtcEngine?.let { return it }
+                    val cleanAppId = appId.trim().ifEmpty { AgoraChannelMath.AGORA_APP_ID }
+                    val ctxForAgora = safeAppContext
+                    try {
+                        val config = RtcEngineConfig()
+                        config.mContext = ctxForAgora
+                        config.mAppId = cleanAppId
+                        config.mEventHandler = primaryHandler
+                        config.mChannelProfile = Constants.CHANNEL_PROFILE_LIVE_BROADCASTING
+                        config.mAudioScenario = Constants.AUDIO_SCENARIO_DEFAULT
+
+                        val created = RtcEngine.create(config)
+                            ?: throw IllegalStateException("Agora RtcEngine.create returned null")
+                        val newEngine = created as RtcEngineEx
+                        newEngine.enableVideo()
+                        newEngine.enableAudio()
+                        newEngine.setChannelProfile(Constants.CHANNEL_PROFILE_LIVE_BROADCASTING)
+                        newEngine.setDefaultAudioRoutetoSpeakerphone(true)
+                        newEngine.setEnableSpeakerphone(true)
+                        newEngine.setVideoEncoderConfiguration(
+                            VideoEncoderConfiguration(
+                                VideoEncoderConfiguration.VD_1280x720,
+                                VideoEncoderConfiguration.FRAME_RATE.FRAME_RATE_FPS_30,
+                                VideoEncoderConfiguration.STANDARD_BITRATE,
+                                VideoEncoderConfiguration.ORIENTATION_MODE.ORIENTATION_MODE_FIXED_PORTRAIT
+                            ).apply {
+                                degradationPrefer = VideoEncoderConfiguration.DEGRADATION_PREFERENCE.MAINTAIN_FRAMERATE
+                                mirrorMode = VideoEncoderConfiguration.MIRROR_MODE_TYPE.MIRROR_MODE_AUTO
+                            }
+                        )
+                        rtcEngine = newEngine
+                        _state.update { it.copy(engineReady = true, errorMessage = null) }
+                        Log.d(TAG, "Native Agora RtcEngineEx created cleanly")
+                        newEngine
+                    } catch (t: Throwable) {
+                        Log.e(TAG, "Failed to initialize Agora RtcEngineEx", t)
+                        _state.update {
+                            it.copy(
+                                engineReady = false,
+                                errorMessage = "Camera engine failed to start: ${t.message ?: t.javaClass.simpleName}"
+                            )
+                        }
+                        null
+                    }
+                }
+            }
+            if (retryAfterRelease) continue
+            return engine
         }
     }
 
     fun startLocalPreview(frontCamera: Boolean = _state.value.isFrontCamera) {
         shouldRunLocalPreview = true
+        val requestSeq = previewRequestSeq.incrementAndGet()
         mainHandler.post {
+            if (requestSeq != previewRequestSeq.get() || !shouldRunLocalPreview) return@post
             val engine = ensureEngine() ?: return@post
             try {
                 val camDir = if (frontCamera) {
@@ -302,18 +329,33 @@ class NativeAgoraController(
         token: String,
         channelName: String,
         uid: Int,
-        isBroadcaster: Boolean
+        isBroadcaster: Boolean,
+        forceRejoin: Boolean = false
     ) {
         shouldRunLocalPreview = isBroadcaster
+        val requestSeq = primaryRequestSeq.incrementAndGet()
         mainHandler.post {
+            if (requestSeq != primaryRequestSeq.get()) return@post
             val engine = ensureEngine(appId) ?: return@post
             val cleanChannel = channelName.trim()
             if (cleanChannel.isEmpty()) return@post
             try {
-                if (_state.value.channelJoined && _state.value.channelName != cleanChannel) {
+                val currentChannel = _state.value.channelName
+                if (forceRejoin || (currentChannel.isNotBlank() && currentChannel != cleanChannel)) {
                     try { engine.leaveChannel() } catch (_: Exception) {}
                 }
                 val cur = _state.value
+                _state.update {
+                    it.copy(
+                        channelJoined = false,
+                        remotePrimaryUids = emptySet(),
+                        channelName = cleanChannel,
+                        localUid = uid,
+                        isBroadcaster = isBroadcaster,
+                        connectionStateText = "Connecting...",
+                        errorMessage = null
+                    )
+                }
                 val options = ChannelMediaOptions().apply {
                     channelProfile = Constants.CHANNEL_PROFILE_LIVE_BROADCASTING
                     clientRoleType = if (isBroadcaster) {
@@ -342,14 +384,14 @@ class NativeAgoraController(
 
                 val rc = engine.joinChannel(token.ifBlank { null }, cleanChannel, uid, options)
                 Log.d(TAG, "joinChannel($cleanChannel, uid=$uid, host=$isBroadcaster) rc=$rc")
-                _state.update {
-                    it.copy(
-                        channelName = cleanChannel,
-                        localUid = uid,
-                        isBroadcaster = isBroadcaster,
-                        connectionStateText = if (rc == 0) "Connecting..." else "Join failed ($rc)",
-                        errorMessage = if (rc != 0) "Could not join live room (code $rc)." else null
-                    )
+                if (rc != 0) {
+                    _state.update {
+                        it.copy(
+                            channelJoined = false,
+                            connectionStateText = "Join failed ($rc)",
+                            errorMessage = "Could not join live room (code $rc)."
+                        )
+                    }
                 }
             } catch (t: Throwable) {
                 Log.e(TAG, "joinPrimaryChannel error", t)
@@ -358,8 +400,16 @@ class NativeAgoraController(
         }
     }
 
-    fun joinSecondaryChannel(appId: String, token: String, channelName: String, uid: Int) {
+    fun joinSecondaryChannel(
+        appId: String,
+        token: String,
+        channelName: String,
+        uid: Int,
+        shouldJoin: () -> Boolean = { true }
+    ) {
+        val requestSeq = secondaryRequestSeq.incrementAndGet()
         mainHandler.post {
+            if (requestSeq != secondaryRequestSeq.get() || !shouldJoin()) return@post
             val engine = ensureEngine(appId) ?: return@post
             leaveSecondaryInternal(engine)
             val clean = channelName.trim()
@@ -378,6 +428,11 @@ class NativeAgoraController(
                 }
                 val rc = engine.joinChannelEx(token.ifBlank { null }, conn, options, secondaryHandler)
                 Log.d(TAG, "joinChannelEx($clean, uid=$uid) rc=$rc")
+                if (rc != 0) {
+                    _state.update {
+                        it.copy(secondaryJoined = false, secondaryRemoteUid = 0, errorMessage = "Could not join Rooms partner (code $rc).")
+                    }
+                }
             } catch (t: Throwable) {
                 Log.e(TAG, "joinSecondaryChannel error", t)
             }
@@ -385,6 +440,7 @@ class NativeAgoraController(
     }
 
     fun leaveSecondaryChannel() {
+        secondaryRequestSeq.incrementAndGet()
         mainHandler.post {
             rtcEngine?.let { leaveSecondaryInternal(it) }
         }
@@ -399,10 +455,24 @@ class NativeAgoraController(
         _state.update { it.copy(secondaryJoined = false, secondaryRemoteUid = 0) }
     }
 
-    fun switchRole(isBroadcaster: Boolean, newToken: String?, enableCamera: Boolean, enableMic: Boolean) {
-        shouldRunLocalPreview = isBroadcaster && enableCamera
+    fun switchRole(
+        isBroadcaster: Boolean,
+        newToken: String?,
+        enableCamera: Boolean,
+        enableMic: Boolean,
+        shouldApply: () -> Boolean = { true },
+        onResult: ((Boolean) -> Unit)? = null
+    ) {
         mainHandler.post {
-            val engine = rtcEngine ?: return@post
+            if (!shouldApply()) {
+                onResult?.invoke(false)
+                return@post
+            }
+            val engine = rtcEngine ?: run {
+                onResult?.invoke(false)
+                return@post
+            }
+            shouldRunLocalPreview = isBroadcaster && enableCamera
             try {
                 if (!newToken.isNullOrBlank()) {
                     engine.renewToken(newToken)
@@ -420,7 +490,13 @@ class NativeAgoraController(
                     autoSubscribeAudio = true
                     autoSubscribeVideo = true
                 }
-                engine.updateChannelMediaOptions(options)
+                val result = engine.updateChannelMediaOptions(options)
+                if (result != 0) {
+                    shouldRunLocalPreview = _state.value.isBroadcaster && !_state.value.isCameraMuted
+                    _state.update { it.copy(errorMessage = "Could not change live stage role (code $result).") }
+                    onResult?.invoke(false)
+                    return@post
+                }
                 if (isBroadcaster) {
                     engine.enableLocalAudio(true)
                     engine.muteLocalAudioStream(!enableMic)
@@ -442,15 +518,19 @@ class NativeAgoraController(
                         isMicMuted = !enableMic
                     )
                 }
+                onResult?.invoke(true)
             } catch (t: Throwable) {
                 Log.e(TAG, "switchRole error", t)
+                shouldRunLocalPreview = _state.value.isBroadcaster && !_state.value.isCameraMuted
+                onResult?.invoke(false)
             }
         }
     }
 
-    fun renewPrimaryToken(token: String) {
+    fun renewPrimaryToken(token: String, expectedChannelName: String? = null) {
         if (token.isBlank()) return
         mainHandler.post {
+            if (!expectedChannelName.isNullOrBlank() && _state.value.channelName != expectedChannelName) return@post
             try { rtcEngine?.renewToken(token) } catch (_: Exception) {}
         }
     }
@@ -531,17 +611,31 @@ class NativeAgoraController(
     }
 
     fun release() {
+        previewRequestSeq.incrementAndGet()
+        primaryRequestSeq.incrementAndGet()
+        secondaryRequestSeq.incrementAndGet()
         shouldRunLocalPreview = false
         boundLocalView = null
-        val engine = rtcEngine
-        rtcEngine = null
+        val releaseLatch = CountDownLatch(1)
+        val engine = synchronized(engineLifecycleLock) {
+            val current = rtcEngine
+            rtcEngine = null
+            if (current != null) engineReleaseLatch = releaseLatch
+            current
+        }
         if (engine != null) {
             try { leaveSecondaryInternal(engine) } catch (_: Exception) {}
             try { engine.stopPreview() } catch (_: Exception) {}
             try { engine.leaveChannel() } catch (_: Exception) {}
             bgExecutor.execute {
-                synchronized(engineLifecycleLock) {
-                    try { RtcEngine.destroy() } catch (_: Exception) {}
+                try {
+                    RtcEngine.destroy()
+                } catch (_: Exception) {
+                } finally {
+                    synchronized(engineLifecycleLock) {
+                        if (engineReleaseLatch === releaseLatch) engineReleaseLatch = null
+                    }
+                    releaseLatch.countDown()
                 }
             }
         }
@@ -551,6 +645,8 @@ class NativeAgoraController(
     companion object {
         private const val TAG = "BanterNativeAgora"
         private val engineLifecycleLock = Any()
+        @Volatile
+        private var engineReleaseLatch: CountDownLatch? = null
 
         /**
          * Creates a hardware SurfaceView that notifies [onReady] strictly AFTER its Surface exists.

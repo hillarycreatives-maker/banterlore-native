@@ -58,12 +58,15 @@ class LiveStreamActivity : ComponentActivity() {
         val camOk = grants[Manifest.permission.CAMERA] == true || hasPermission(Manifest.permission.CAMERA)
         val micOk = grants[Manifest.permission.RECORD_AUDIO] == true || hasPermission(Manifest.permission.RECORD_AUDIO)
         val allGranted = camOk && micOk
+        val pendingSeatInvite = viewModel.uiState.value.pendingTogetherSeatInvite
         viewModel.onPermissionsResult(allGranted)
-        if (allGranted && pendingStartBroadcastAfterPerm) {
+        if (pendingSeatInvite) {
+            viewModel.onTogetherSeatPermissionResult(allGranted)
+        } else if (allGranted && pendingStartBroadcastAfterPerm) {
             val skip = pendingSkipGoalsAfterPerm
             pendingStartBroadcastAfterPerm = false
             viewModel.startBroadcast(skipGoals = skip)
-        } else if (!allGranted) {
+        } else if (!allGranted && pendingStartBroadcastAfterPerm) {
             pendingStartBroadcastAfterPerm = false
             Toast.makeText(
                 this,
@@ -168,12 +171,16 @@ class LiveStreamActivity : ComponentActivity() {
             }
         }
 
-        // Request Camera/Mic automatically if viewer gets promoted into a Together seat
-        LaunchedEffect(ui.viewerJoinedSeat) {
-            if (ui.viewerJoinedSeat && (!hasPermission(Manifest.permission.CAMERA) || !hasPermission(Manifest.permission.RECORD_AUDIO))) {
-                cameraMicPermissionLauncher.launch(
-                    arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
-                )
+        // Request Camera/Mic before promoting a viewer whose Together invitation was accepted.
+        LaunchedEffect(ui.pendingTogetherSeatInvite) {
+            if (ui.pendingTogetherSeatInvite) {
+                if (hasPermission(Manifest.permission.CAMERA) && hasPermission(Manifest.permission.RECORD_AUDIO)) {
+                    viewModel.onTogetherSeatPermissionResult(true)
+                } else {
+                    cameraMicPermissionLauncher.launch(
+                        arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+                    )
+                }
             }
         }
 

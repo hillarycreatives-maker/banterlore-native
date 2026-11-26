@@ -264,6 +264,7 @@ class LiveSupabaseService(private val context: Context) {
 
         // Insert into `streams` base table (note: `live_streams` is a read-only SQL view backed by `streams`)
         var streamsInserted = false
+        var lastInsertError: String? = null
         for (uidCand in userIdCandidates) {
             if (streamsInserted) break
             try {
@@ -304,23 +305,27 @@ class LiveSupabaseService(private val context: Context) {
                     streamsInserted = true
                     Log.d(TAG, "streams insert succeeded for id=$id uid=$uidCand")
                 } else {
+                    lastInsertError = "HTTP $code: $body"
                     Log.w(TAG, "streams insert failed ($code) uid=$uidCand: $body")
                 }
             } catch (e: Exception) {
+                lastInsertError = e.message
                 Log.w(TAG, "streams insert notice: ${e.message}")
             }
         }
 
-        if (streamsInserted) {
-            notifyFollowersWentLiveAsync(
-                hostUserId = userId,
-                hostProfileId = profileId,
-                hostDisplayName = displayName,
-                streamTitle = finalTitle,
-                streamId = id,
-                token = token
-            )
+        if (!streamsInserted) {
+            throw IllegalStateException("Supabase rejected the live stream record. ${lastInsertError.orEmpty()}")
         }
+
+        notifyFollowersWentLiveAsync(
+            hostUserId = userId,
+            hostProfileId = profileId,
+            hostDisplayName = displayName,
+            streamTitle = finalTitle,
+            streamId = id,
+            token = token
+        )
 
         LiveStreamRecord(
             id = id,
@@ -419,41 +424,27 @@ class LiveSupabaseService(private val context: Context) {
             }
         }
 
-    suspend fun endLiveStream(streamId: String, userId: String?) = withContext(Dispatchers.IO) {
+    suspend fun endLiveStream(streamId: String) = withContext(Dispatchers.IO) {
         SupabaseClient.init(context)
         try { SupabaseClient.refreshAccessTokenBlocking(context) } catch (_: Exception) {}
         val token = bearerToken()
-
-        val uids = buildList {
-            if (!userId.isNullOrBlank()) {
-                resolveProfileIdBlocking(userId)?.let { add(it) }
-                if (!contains(userId)) add(userId)
-            }
-        }
-        for (uid in uids) {
-            try {
-                val reqS = Request.Builder()
-                    .url("${SupabaseClient.SUPABASE_URL}/rest/v1/streams?user_id=eq.$uid&is_live=eq.true")
-                    .patch(JSONObject().put("is_live", false).toString().toRequestBody(jsonMedia))
-                    .header("apikey", SupabaseClient.ANON_KEY)
-                    .header("Authorization", "Bearer $token")
-                    .header("Prefer", "return=minimal")
-                    .build()
-                http.newCall(reqS).execute().close()
-            } catch (_: Exception) {}
-        }
-
         try {
             val sPatch = JSONObject().put("is_live", false)
             val req3 = Request.Builder()
-                .url("${SupabaseClient.SUPABASE_URL}/rest/v1/streams?id=eq.$streamId")
+                .url("${SupabaseClient.SUPABASE_URL}/rest/v1/streams?${streamEndRowFilter(streamId)}")
                 .patch(sPatch.toString().toRequestBody(jsonMedia))
                 .header("apikey", SupabaseClient.ANON_KEY)
                 .header("Authorization", "Bearer $token")
                 .header("Prefer", "return=minimal")
                 .build()
-            http.newCall(req3).execute().close()
-        } catch (_: Exception) {}
+            http.newCall(req3).execute().use { response ->
+                if (!response.isSuccessful) {
+                    Log.w(TAG, "Could not end stream $streamId (HTTP ${response.code})")
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not end stream $streamId: ${e.message}")
+        }
     }
 
     suspend fun fetchActiveStreams(excludeStreamId: String? = null): List<LiveStreamRecord> =

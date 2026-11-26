@@ -1,14 +1,23 @@
 package com.banterlore.app
 
 import com.banterlore.app.upload.Mp4FastStart
+import com.banterlore.app.live.LiveSessionGuard
+import com.banterlore.app.live.canAdmitTogetherGuest
+import com.banterlore.app.live.canPromoteTogetherGuest
+import com.banterlore.app.live.reserveTogetherSeat
+import com.banterlore.app.live.streamEndRowFilter
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class AppLogicUnitTest {
 
@@ -114,5 +123,82 @@ class AppLogicUnitTest {
             "/profile/creator123"
         )
         assertEquals("/user/creator123", legacyProfileRoute)
+    }
+
+    @Test
+    fun liveSessionGuard_rejectsStartupThatCompletesAfterEnd() {
+        val guard = LiveSessionGuard()
+        val startup = guard.begin()
+
+        assertTrue(guard.isCurrent(startup))
+        assertTrue(guard.end())
+        assertFalse(guard.isCurrent(startup))
+        assertFalse(guard.end())
+    }
+
+    @Test
+    fun liveSessionGuard_rejectsOldViewerConnectionAfterSwitch() {
+        val guard = LiveSessionGuard()
+        val firstStream = guard.begin()
+        val secondStream = guard.begin()
+
+        assertFalse(guard.isCurrent(firstStream))
+        assertTrue(guard.isCurrent(secondStream))
+    }
+
+    @Test
+    fun togetherAdmission_respectsCapacityAndExistingReservation() {
+        assertFalse(canAdmitTogetherGuest(activeGuestCount = 3, pendingInviteCount = 0, guestLimit = 3))
+        assertFalse(canAdmitTogetherGuest(activeGuestCount = 2, pendingInviteCount = 1, guestLimit = 3))
+        assertTrue(canAdmitTogetherGuest(activeGuestCount = 2, pendingInviteCount = 1, guestLimit = 3, alreadyReserved = true))
+        assertFalse(canPromoteTogetherGuest(invitationAccepted = true, mediaPermissionsGranted = false))
+        assertFalse(canPromoteTogetherGuest(invitationAccepted = false, mediaPermissionsGranted = true))
+        assertTrue(canPromoteTogetherGuest(invitationAccepted = true, mediaPermissionsGranted = true))
+    }
+
+    @Test
+    fun togetherAdmission_concurrentReservationsNeverExceedCapacity() {
+        val capacity = 4
+        val reservations = AtomicReference<Set<String>>(emptySet())
+        val accepted = AtomicInteger(0)
+        val ready = CountDownLatch(12)
+        val start = CountDownLatch(1)
+        val done = CountDownLatch(12)
+
+        repeat(12) { index ->
+            Thread {
+                ready.countDown()
+                start.await()
+                try {
+                    val userId = "guest-$index"
+                    while (true) {
+                        val current = reservations.get()
+                        val next = reserveTogetherSeat(
+                            activeGuestIds = emptySet(),
+                            pendingInviteUserIds = current,
+                            guestLimit = capacity,
+                            userId = userId
+                        ) ?: break
+                        if (reservations.compareAndSet(current, next)) {
+                            accepted.incrementAndGet()
+                            break
+                        }
+                    }
+                } finally {
+                    done.countDown()
+                }
+            }.start()
+        }
+
+        assertTrue(ready.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        start.countDown()
+        assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(capacity, accepted.get())
+        assertEquals(capacity, reservations.get().size)
+    }
+
+    @Test
+    fun streamEndFilter_targetsOnlyTheRequestedStreamRow() {
+        assertEquals("id=eq.stream-123", streamEndRowFilter("stream-123"))
     }
 }

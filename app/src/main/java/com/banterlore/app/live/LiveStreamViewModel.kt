@@ -49,7 +49,10 @@ data class LiveUiState(
     val roomsSearching: Boolean = false,
     val togetherGuests: List<TogetherGuest> = emptyList(),
     val togetherRequests: List<TogetherJoinRequest> = emptyList(),
+    val togetherInvitedUserIds: Set<String> = emptySet(),
     val viewerJoinedSeat: Boolean = false,
+    val pendingTogetherSeatInvite: Boolean = false,
+    val joiningTogetherSeat: Boolean = false,
     val viewerHalfMode: Boolean = false,
     val recommendedStreams: List<LiveStreamRecord> = emptyList(),
     val permissionsGranted: Boolean = false,
@@ -65,11 +68,20 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
     val agoraController: NativeAgoraController = NativeAgoraController(appCtx) { channelName, isSecondary ->
         if (!isSecondary) {
             viewModelScope.launch {
+                val sessionEpoch = sessionGuard.current()
                 val st = _uiState.value
+                val activeChannel = st.activeStream?.id?.let { AgoraChannelMath.streamIdToChannel(it) }
+                if (!st.isLiveActive || activeChannel != channelName) return@launch
                 val uid = AgoraChannelMath.userIdToAgoraUid(st.myUserId.ifBlank { "guest" })
                 val roleStr = if (agoraController.state.value.isBroadcaster) "publisher" else "subscriber"
                 val tk = supabase.fetchAgoraToken(channelName, roleStr, uid)
-                if (tk.ok) agoraController.renewPrimaryToken(tk.token)
+                if (tk.ok && sessionGuard.isCurrent(sessionEpoch) &&
+                    _uiState.value.activeStream?.id == st.activeStream?.id &&
+                    agoraState.value.channelName == channelName &&
+                    agoraState.value.isBroadcaster == roleStr.equals("publisher", ignoreCase = true)
+                ) {
+                    agoraController.renewPrimaryToken(tk.token, channelName)
+                }
             }
         }
     }
@@ -84,6 +96,9 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
     private var roomsPollJob: Job? = null
     private var globalHeartbeatJob: Job? = null
     private val heartSeq = AtomicLong(1L)
+    private val sessionGuard = LiveSessionGuard()
+    private val roomsConnectionSeq = AtomicLong(0L)
+    private val primaryConnectionSeq = AtomicLong(0L)
     private var initialized = false
 
     fun initHostMode(initialModeWire: String?, preferredPartnerJson: String?) {
@@ -172,7 +187,8 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
             )
         }
 
-        connectViewerToStream(parsed, myUid, myName, myHandle)
+        val sessionEpoch = sessionGuard.begin()
+        connectViewerToStream(parsed, myUid, myName, myHandle, sessionEpoch)
         loadRecommendedStreams(parsed.id)
     }
 
@@ -180,9 +196,14 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
         stream: LiveStreamRecord,
         myUid: String,
         myName: String,
-        myHandle: String
+        myHandle: String,
+        sessionEpoch: Long
     ) {
+        if (!sessionGuard.isCurrent(sessionEpoch)) return
+        val connectionAttempt = primaryConnectionSeq.incrementAndGet()
         realtimeSession?.close()
+        realtimeSession = null
+        roomsConnectionSeq.incrementAndGet()
         agoraController.leaveSecondaryChannel()
 
         val channel = AgoraChannelMath.streamIdToChannel(stream.id)
@@ -191,13 +212,18 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             _uiState.update { it.copy(statusBanner = "Connecting to ${stream.hostDisplayName}'s live...") }
             val tk = supabase.fetchAgoraToken(channel, "subscriber", agoraUid)
+            if (!sessionGuard.isCurrent(sessionEpoch) ||
+                primaryConnectionSeq.get() != connectionAttempt ||
+                _uiState.value.activeStream?.id != stream.id
+            ) return@launch
             if (tk.ok) {
                 agoraController.joinPrimaryChannel(
                     appId = tk.appId,
                     token = tk.token,
                     channelName = channel,
                     uid = agoraUid,
-                    isBroadcaster = false
+                    isBroadcaster = false,
+                    forceRejoin = true
                 )
                 _uiState.update { it.copy(statusBanner = null) }
             } else {
@@ -206,7 +232,7 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
 
             // If watching a paired Rooms stream, also subscribe to partner's Agora channel
             if (stream.roomType == LiveMode.ROOMS && !stream.partnerStreamId.isNullOrBlank()) {
-                subscribeToPartnerChannel(stream.partnerStreamId)
+                subscribeToPartnerChannel(stream.partnerStreamId, sessionEpoch)
             }
         }
 
@@ -217,14 +243,31 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
             myUsername = myHandle,
             myAvatarUrl = null,
             isHost = false,
-            isRoomsMode = stream.roomType == LiveMode.ROOMS
+            isRoomsMode = stream.roomType == LiveMode.ROOMS,
+            sessionEpoch = sessionEpoch
         )
     }
 
     fun switchViewerStream(nextStream: LiveStreamRecord) {
         val st = _uiState.value
+        if (st.role != LiveRole.VIEWER || !st.isLiveActive) return
         val myName = SupabaseClient.currentUserName?.takeIf { it.isNotBlank() } ?: "Viewer"
         val myHandle = SupabaseClient.currentUserHandle?.takeIf { it.isNotBlank() } ?: "viewer"
+        val sessionEpoch = sessionGuard.begin()
+        roomsConnectionSeq.incrementAndGet()
+        if (st.viewerJoinedSeat) {
+            realtimeSession?.sendBroadcast(
+                event = "together_guest_left",
+                payload = JSONObject().put("user_id", st.myUserId)
+            )
+        } else if (st.pendingTogetherSeatInvite || st.joiningTogetherSeat) {
+            realtimeSession?.sendBroadcast(
+                event = "together_invite_declined",
+                payload = JSONObject().put("user_id", st.myUserId)
+            )
+        }
+        realtimeSession?.close()
+        realtimeSession = null
         _uiState.update {
             it.copy(
                 activeStream = nextStream,
@@ -241,7 +284,10 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                 activePoll = null,
                 questions = emptyList(),
                 togetherGuests = emptyList(),
+                togetherInvitedUserIds = emptySet(),
                 viewerJoinedSeat = false,
+                pendingTogetherSeatInvite = false,
+                joiningTogetherSeat = false,
                 streamEndedByHostNotice = false,
                 roomsPartner = if (!nextStream.partnerStreamId.isNullOrBlank()) {
                     RoomsPartner(
@@ -253,14 +299,17 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                 } else null
             )
         }
-        connectViewerToStream(nextStream, st.myUserId, myName, myHandle)
+        connectViewerToStream(nextStream, st.myUserId, myName, myHandle, sessionEpoch)
         loadRecommendedStreams(nextStream.id)
     }
 
     private fun loadRecommendedStreams(excludeId: String) {
+        val sessionEpoch = sessionGuard.current()
         viewModelScope.launch {
             val streams = supabase.fetchActiveStreams(excludeStreamId = excludeId)
-            _uiState.update { it.copy(recommendedStreams = streams) }
+            if (sessionGuard.isCurrent(sessionEpoch) && _uiState.value.activeStream?.id == excludeId) {
+                _uiState.update { it.copy(recommendedStreams = streams) }
+            }
         }
     }
 
@@ -332,17 +381,20 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
         if (skipGoals) {
             _uiState.update { it.copy(giftGoals = emptyList()) }
         }
+        val sessionEpoch = sessionGuard.begin()
         _uiState.update { it.copy(isStarting = true, statusBanner = "Starting camera & live room...") }
 
         // 1. Open native Agora camera preview immediately
         agoraController.startLocalPreview(agoraState.value.isFrontCamera)
 
         viewModelScope.launch {
+            var createdRecord: LiveStreamRecord? = null
             try {
                 val tempId = UUID.randomUUID().toString()
                 val uploadedCover = st.coverUri?.let { uri ->
                     supabase.uploadCoverPhoto(tempId, uri)
                 }
+                if (!sessionGuard.isCurrent(sessionEpoch)) return@launch
                 val record = supabase.createLiveStream(
                     userId = st.myUserId,
                     displayName = st.hostDisplayName,
@@ -354,6 +406,28 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                     togetherSlots = st.togetherSlots,
                     coverUrl = uploadedCover
                 )
+                createdRecord = record
+                if (!sessionGuard.isCurrent(sessionEpoch)) {
+                    supabase.endLiveStream(record.id)
+                    return@launch
+                }
+
+                // 2. Fetch signed Agora publisher token from Supabase Edge Function & join channel
+                val channel = AgoraChannelMath.streamIdToChannel(record.id)
+                val myAgoraUid = AgoraChannelMath.userIdToAgoraUid(st.myUserId)
+                val tk = supabase.fetchAgoraToken(channel, "publisher", myAgoraUid)
+                if (!sessionGuard.isCurrent(sessionEpoch)) {
+                    supabase.endLiveStream(record.id)
+                    return@launch
+                }
+                if (!tk.ok) {
+                    rollbackFailedStart(
+                        sessionEpoch,
+                        record,
+                        tk.error ?: "Agora token server unavailable. Check Supabase agora-token."
+                    )
+                    return@launch
+                }
 
                 _uiState.update {
                     it.copy(
@@ -365,29 +439,16 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                         statusBanner = "Joining Agora live channel..."
                     )
                 }
+                startTimer(sessionEpoch)
 
-                startTimer()
-
-                // 2. Fetch signed Agora publisher token from Supabase Edge Function & join channel
-                val channel = AgoraChannelMath.streamIdToChannel(record.id)
-                val myAgoraUid = AgoraChannelMath.userIdToAgoraUid(st.myUserId)
-                val tk = supabase.fetchAgoraToken(channel, "publisher", myAgoraUid)
-                if (tk.ok) {
-                    agoraController.joinPrimaryChannel(
-                        appId = tk.appId,
-                        token = tk.token,
-                        channelName = channel,
-                        uid = myAgoraUid,
-                        isBroadcaster = true
-                    )
-                    _uiState.update { it.copy(statusBanner = null) }
-                } else {
-                    _uiState.update {
-                        it.copy(
-                            statusBanner = tk.error ?: "Agora token server unavailable. Check Supabase agora-token."
-                        )
-                    }
-                }
+                agoraController.joinPrimaryChannel(
+                    appId = tk.appId,
+                    token = tk.token,
+                    channelName = channel,
+                    uid = myAgoraUid,
+                    isBroadcaster = true
+                )
+                _uiState.update { it.copy(statusBanner = null) }
 
                 // 3. Open Supabase Realtime channel for chat, gifts, likes, presence, Rooms & Together
                 openRealtime(
@@ -397,55 +458,102 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                     myUsername = st.hostUsername,
                     myAvatarUrl = st.hostAvatarUrl,
                     isHost = true,
-                    isRoomsMode = st.mode == LiveMode.ROOMS
+                    isRoomsMode = st.mode == LiveMode.ROOMS,
+                    sessionEpoch = sessionEpoch
                 )
 
                 // Start global presence + periodic heartbeat loop so all viewers & Live feed discover this stream immediately
-                startGlobalLiveHeartbeatLoop(record)
+                startGlobalLiveHeartbeatLoop(record, sessionEpoch)
 
                 // If Rooms mode, start auto-pairing loop
                 if (st.mode == LiveMode.ROOMS) {
                     val existingPartner = _uiState.value.roomsPartner
                     if (existingPartner != null) {
-                        subscribeToPartnerChannel(existingPartner.streamId)
+                        subscribeToPartnerChannel(existingPartner.streamId, sessionEpoch)
                     } else {
-                        startRoomsAutoMatchLoop(record)
+                        startRoomsAutoMatchLoop(record, sessionEpoch)
                     }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "startBroadcast error", e)
-                _uiState.update {
-                    it.copy(
-                        isStarting = false,
-                        statusBanner = "Could not start broadcast: ${e.message}"
-                    )
+                if (!sessionGuard.isCurrent(sessionEpoch)) {
+                    createdRecord?.let { supabase.endLiveStream(it.id) }
+                    return@launch
+                }
+                rollbackFailedStart(
+                    sessionEpoch,
+                    createdRecord,
+                    "Could not start broadcast: ${e.message ?: "Please try again."}"
+                )
+            }
+        }
+    }
+
+    private suspend fun rollbackFailedStart(
+        sessionEpoch: Long,
+        record: LiveStreamRecord?,
+        error: String
+    ) {
+        if (!sessionGuard.isCurrent(sessionEpoch)) return
+        record?.let { supabase.endLiveStream(it.id) }
+        if (!sessionGuard.end()) return
+        roomsConnectionSeq.incrementAndGet()
+        timerJob?.cancel()
+        roomsPollJob?.cancel()
+        globalHeartbeatJob?.cancel()
+        val session = realtimeSession
+        if (record != null) {
+            session?.sendBroadcast(event = "stream_ended", payload = JSONObject().put("streamId", record.id))
+            session?.sendBroadcast(
+                topic = session.globalTopic,
+                event = "stream_ended",
+                payload = JSONObject().put("streamId", record.id)
+            )
+        }
+        session?.close()
+        realtimeSession = null
+        agoraController.release()
+        _uiState.update {
+            it.copy(
+                isStarting = false,
+                isLiveActive = false,
+                activeStream = null,
+                roomsSearching = false,
+                statusBanner = error
+            )
+        }
+    }
+
+    private fun startTimer(sessionEpoch: Long) {
+        timerJob?.cancel()
+        timerJob = viewModelScope.launch {
+            while (sessionGuard.isCurrent(sessionEpoch) && _uiState.value.isLiveActive) {
+                delay(1000L)
+                if (sessionGuard.isCurrent(sessionEpoch) && _uiState.value.isLiveActive) {
+                    _uiState.update { it.copy(elapsedSeconds = it.elapsedSeconds + 1) }
                 }
             }
         }
     }
 
-    private fun startTimer() {
-        timerJob?.cancel()
-        timerJob = viewModelScope.launch {
-            while (true) {
-                delay(1000L)
-                _uiState.update { it.copy(elapsedSeconds = it.elapsedSeconds + 1) }
-            }
-        }
-    }
-
-    private fun startRoomsAutoMatchLoop(myStream: LiveStreamRecord) {
+    private fun startRoomsAutoMatchLoop(myStream: LiveStreamRecord, sessionEpoch: Long) {
         roomsPollJob?.cancel()
         roomsPollJob = viewModelScope.launch {
-            while (_uiState.value.isLiveActive && _uiState.value.mode == LiveMode.ROOMS) {
+            while (sessionGuard.isCurrent(sessionEpoch) &&
+                _uiState.value.isLiveActive &&
+                _uiState.value.activeStream?.id == myStream.id &&
+                _uiState.value.mode == LiveMode.ROOMS
+            ) {
                 if (_uiState.value.roomsPartner == null) {
                     _uiState.update { it.copy(roomsSearching = true) }
                     val candidates = supabase.fetchActiveStreams(excludeStreamId = myStream.id)
                         .filter { it.roomType == LiveMode.ROOMS && it.userId != myStream.userId }
+                    if (!sessionGuard.isCurrent(sessionEpoch) || _uiState.value.activeStream?.id != myStream.id) return@launch
                     val picked = candidates.firstOrNull()
-                    if (picked != null) {
-                        realtimeSession?.sendBroadcast(
-                            topic = realtimeSession!!.roomsTopic,
+                    val session = realtimeSession
+                    if (picked != null && session != null) {
+                        session.sendBroadcast(
+                            topic = session.roomsTopic,
                             event = "room_offer",
                             payload = JSONObject().apply {
                                 put("toStreamId", picked.id)
@@ -466,11 +574,13 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
 
     fun nextRoomsPartner() {
         val st = _uiState.value
+        if (st.role != LiveRole.HOST || st.mode != LiveMode.ROOMS || !st.isLiveActive) return
         val curPartner = st.roomsPartner
         val myStream = st.activeStream ?: return
         if (curPartner != null) {
-            realtimeSession?.sendBroadcast(
-                topic = realtimeSession!!.roomsTopic,
+            val session = realtimeSession
+            session?.sendBroadcast(
+                topic = session.roomsTopic,
                 event = "room_unpair",
                 payload = JSONObject().apply {
                     put("toStreamId", curPartner.streamId)
@@ -478,17 +588,30 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                 }
             )
         }
+        roomsConnectionSeq.incrementAndGet()
         agoraController.leaveSecondaryChannel()
         _uiState.update { it.copy(roomsPartner = null, roomsSearching = true, toastMessage = "Searching for next creator...") }
     }
 
-    private fun subscribeToPartnerChannel(partnerStreamId: String) {
+    private fun subscribeToPartnerChannel(partnerStreamId: String, sessionEpoch: Long = sessionGuard.current()) {
+        if (partnerStreamId.isBlank() || !sessionGuard.isCurrent(sessionEpoch)) return
+        val requestSeq = roomsConnectionSeq.incrementAndGet()
+        val ownStreamId = _uiState.value.activeStream?.id.orEmpty()
         viewModelScope.launch {
             val partnerChannel = AgoraChannelMath.streamIdToChannel(partnerStreamId)
             val subUid = AgoraChannelMath.userIdToAgoraUid("p_${_uiState.value.myUserId}")
             val tk = supabase.fetchAgoraToken(partnerChannel, "subscriber", subUid)
-            if (tk.ok) {
-                agoraController.joinSecondaryChannel(tk.appId, tk.token, partnerChannel, subUid)
+            if (tk.ok && sessionGuard.isCurrent(sessionEpoch) &&
+                roomsConnectionSeq.get() == requestSeq &&
+                _uiState.value.activeStream?.id == ownStreamId &&
+                _uiState.value.roomsPartner?.streamId == partnerStreamId
+            ) {
+                agoraController.joinSecondaryChannel(tk.appId, tk.token, partnerChannel, subUid) {
+                    sessionGuard.isCurrent(sessionEpoch) &&
+                        roomsConnectionSeq.get() == requestSeq &&
+                        _uiState.value.activeStream?.id == ownStreamId &&
+                        _uiState.value.roomsPartner?.streamId == partnerStreamId
+                }
             }
         }
     }
@@ -545,11 +668,15 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
         )
     }
 
-    private fun startGlobalLiveHeartbeatLoop(record: LiveStreamRecord) {
+    private fun startGlobalLiveHeartbeatLoop(record: LiveStreamRecord, sessionEpoch: Long) {
         globalHeartbeatJob?.cancel()
         globalHeartbeatJob = viewModelScope.launch {
             delay(1500L)
-            while (_uiState.value.isLiveActive && _uiState.value.role == LiveRole.HOST) {
+            while (sessionGuard.isCurrent(sessionEpoch) &&
+                _uiState.value.isLiveActive &&
+                _uiState.value.role == LiveRole.HOST &&
+                _uiState.value.activeStream?.id == record.id
+            ) {
                 announceLiveOnGlobalTopic(record, isInitial = false)
                 delay(8000L)
             }
@@ -563,7 +690,8 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
         myUsername: String,
         myAvatarUrl: String?,
         isHost: Boolean,
-        isRoomsMode: Boolean
+        isRoomsMode: Boolean,
+        sessionEpoch: Long
     ) {
         realtimeSession?.close()
         realtimeSession = supabase.openRealtimeSession(
@@ -574,10 +702,18 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
             myAvatarUrl = myAvatarUrl,
             isHost = isHost,
             isRoomsMode = isRoomsMode,
-            onBroadcast = { topic, event, payload -> handleRealtimeEvent(topic, event, payload) },
-            onPresenceCount = { count -> _uiState.update { it.copy(viewerCount = maxOf(1, count)) } },
+            onBroadcast = { topic, event, payload ->
+                if (sessionGuard.isCurrent(sessionEpoch) && _uiState.value.activeStream?.id == streamId) {
+                    handleRealtimeEvent(topic, event, payload)
+                }
+            },
+            onPresenceCount = { count ->
+                if (sessionGuard.isCurrent(sessionEpoch) && _uiState.value.activeStream?.id == streamId) {
+                    _uiState.update { it.copy(viewerCount = maxOf(1, count)) }
+                }
+            },
             onGlobalTopicJoined = {
-                if (isHost) {
+                if (isHost && sessionGuard.isCurrent(sessionEpoch) && _uiState.value.activeStream?.id == streamId) {
                     val rec = _uiState.value.activeStream
                     if (rec != null) {
                         announceLiveOnGlobalTopic(rec, isInitial = true)
@@ -678,7 +814,7 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
             }
             "together_join_request" -> {
                 val uId = payload.optString("user_id")
-                if (uId.isBlank()) return
+                if (uId.isBlank() || st.role != LiveRole.HOST || st.mode != LiveMode.TOGETHER || !st.isLiveActive) return
                 if (payload.optBoolean("cancel", false)) {
                     _uiState.update { cur -> cur.copy(togetherRequests = cur.togetherRequests.filterNot { it.userId == uId }) }
                 } else {
@@ -700,6 +836,28 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
             "together_invite_accept" -> {
                 val targetId = payload.optString("user_id")
                 if (targetId.isBlank()) return
+                if (st.role == LiveRole.VIEWER && targetId == st.myUserId && !st.viewerJoinedSeat) {
+                    if (st.mode != LiveMode.TOGETHER || st.joiningTogetherSeat || st.pendingTogetherSeatInvite) return
+                    if (canPromoteTogetherGuest(invitationAccepted = true, mediaPermissionsGranted = st.permissionsGranted)) {
+                        promoteViewerToTogetherGuest()
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                pendingTogetherSeatInvite = true,
+                                toastMessage = "Allow camera and microphone access to join the live stage."
+                            )
+                        }
+                    }
+                }
+                if (st.role == LiveRole.HOST) {
+                    _uiState.update { cur ->
+                        cur.copy(togetherRequests = cur.togetherRequests.filterNot { it.userId == targetId })
+                    }
+                }
+            }
+            "together_guest_joined" -> {
+                val targetId = payload.optString("user_id")
+                if (targetId.isBlank()) return
                 val guest = TogetherGuest(
                     userId = targetId,
                     displayName = payload.optString("display_name", "Guest"),
@@ -710,19 +868,38 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                     micOn = true
                 )
                 _uiState.update { cur ->
-                    val nextGuests = if (cur.togetherGuests.any { it.userId == targetId }) {
-                        cur.togetherGuests
-                    } else {
-                        (cur.togetherGuests + guest).take(cur.togetherSlots)
-                    }
+                    val alreadyJoined = cur.togetherGuests.any { it.userId == targetId }
+                    val reserved = cur.togetherInvitedUserIds.contains(targetId)
+                    val hasCapacity = canAdmitTogetherGuest(
+                        activeGuestCount = cur.togetherGuests.size,
+                        pendingInviteCount = cur.togetherInvitedUserIds.size,
+                        guestLimit = cur.togetherSlots,
+                        alreadyReserved = reserved
+                    )
                     cur.copy(
-                        togetherGuests = nextGuests,
+                        togetherGuests = if (alreadyJoined) cur.togetherGuests
+                        else if (hasCapacity) cur.togetherGuests + guest
+                        else cur.togetherGuests,
+                        togetherInvitedUserIds = cur.togetherInvitedUserIds - targetId,
                         togetherRequests = cur.togetherRequests.filterNot { it.userId == targetId }
                     )
                 }
-                // If I am the viewer whose join request was accepted, upgrade to broadcaster!
-                if (st.role == LiveRole.VIEWER && targetId == st.myUserId && !st.viewerJoinedSeat) {
-                    promoteViewerToTogetherGuest()
+            }
+            "together_invite_declined" -> {
+                val targetId = payload.optString("user_id")
+                if (targetId.isNotBlank()) {
+                    _uiState.update { cur -> cur.copy(togetherInvitedUserIds = cur.togetherInvitedUserIds - targetId) }
+                }
+            }
+            "together_guest_left" -> {
+                val targetId = payload.optString("user_id")
+                if (targetId.isNotBlank()) {
+                    _uiState.update { cur ->
+                        cur.copy(
+                            togetherGuests = cur.togetherGuests.filterNot { it.userId == targetId },
+                            togetherInvitedUserIds = cur.togetherInvitedUserIds - targetId
+                        )
+                    }
                 }
             }
             "room_offer" -> {
@@ -740,8 +917,9 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                     if (partner.streamId.isNotBlank()) {
                         _uiState.update { it.copy(roomsPartner = partner, roomsSearching = false) }
                         subscribeToPartnerChannel(partner.streamId)
-                        realtimeSession?.sendBroadcast(
-                            topic = realtimeSession!!.roomsTopic,
+                        val session = realtimeSession
+                        session?.sendBroadcast(
+                            topic = session.roomsTopic,
                             event = "room_accept",
                             payload = JSONObject().apply {
                                 put("toStreamId", partner.streamId)
@@ -776,6 +954,7 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
             }
             "room_unpair" -> {
                 if (payload.optString("toStreamId") == myStreamId) {
+                    roomsConnectionSeq.incrementAndGet()
                     agoraController.leaveSecondaryChannel()
                     _uiState.update { it.copy(roomsPartner = null, roomsSearching = true) }
                 }
@@ -788,34 +967,110 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    private fun promoteViewerToTogetherGuest() {
+    private fun promoteViewerToTogetherGuest(invitationAccepted: Boolean = true) {
         val st = _uiState.value
+        if (st.role != LiveRole.VIEWER || st.mode != LiveMode.TOGETHER || st.viewerJoinedSeat || st.joiningTogetherSeat) return
+        if (!canPromoteTogetherGuest(invitationAccepted, st.permissionsGranted)) {
+            if (invitationAccepted) {
+                _uiState.update {
+                    it.copy(
+                        pendingTogetherSeatInvite = true,
+                        toastMessage = "Allow camera and microphone access to join the live stage."
+                    )
+                }
+            }
+            return
+        }
         val streamId = st.activeStream?.id ?: return
+        val sessionEpoch = sessionGuard.current()
+        primaryConnectionSeq.incrementAndGet()
+        _uiState.update { it.copy(pendingTogetherSeatInvite = false, joiningTogetherSeat = true) }
         viewModelScope.launch {
             val channel = AgoraChannelMath.streamIdToChannel(streamId)
             val myAgoraUid = AgoraChannelMath.userIdToAgoraUid(st.myUserId)
             val tk = supabase.fetchAgoraToken(channel, "publisher", myAgoraUid)
-            if (tk.ok) {
-                agoraController.switchRole(
-                    isBroadcaster = true,
-                    newToken = tk.token,
-                    enableCamera = true,
-                    enableMic = true
-                )
+            if (!sessionGuard.isCurrent(sessionEpoch) || _uiState.value.activeStream?.id != streamId) return@launch
+            if (!tk.ok) {
                 _uiState.update {
-                    it.copy(
-                        viewerJoinedSeat = true,
-                        toastMessage = "You joined the Together live stage!"
-                    )
+                    it.copy(joiningTogetherSeat = false, toastMessage = tk.error ?: "Sign in required to join on camera.")
                 }
-            } else {
-                _uiState.update { it.copy(toastMessage = tk.error ?: "Sign in required to join on camera.") }
+                realtimeSession?.sendBroadcast(
+                    event = "together_invite_declined",
+                    payload = JSONObject().put("user_id", st.myUserId)
+                )
+                return@launch
             }
+            agoraController.switchRole(
+                isBroadcaster = true,
+                newToken = tk.token,
+                enableCamera = true,
+                enableMic = true,
+                shouldApply = {
+                    sessionGuard.isCurrent(sessionEpoch) &&
+                        _uiState.value.activeStream?.id == streamId &&
+                        _uiState.value.mode == LiveMode.TOGETHER
+                },
+                onResult = { success ->
+                    if (!sessionGuard.isCurrent(sessionEpoch) || _uiState.value.activeStream?.id != streamId) return@switchRole
+                    if (success) {
+                        val current = _uiState.value
+                        _uiState.update {
+                            it.copy(
+                                joiningTogetherSeat = false,
+                                viewerJoinedSeat = true,
+                                toastMessage = "You joined the Together live stage!"
+                            )
+                        }
+                        val session = realtimeSession
+                        session?.sendBroadcast(
+                            event = "together_guest_joined",
+                            payload = JSONObject().apply {
+                                put("user_id", current.myUserId)
+                                put("display_name", SupabaseClient.currentUserName ?: "Viewer")
+                                put("username", SupabaseClient.currentUserHandle ?: "viewer")
+                                put("avatar_url", JSONObject.NULL)
+                            }
+                        )
+                    } else {
+                        _uiState.update {
+                            it.copy(joiningTogetherSeat = false, toastMessage = "Could not join the live stage. Please try again.")
+                        }
+                        realtimeSession?.sendBroadcast(
+                            event = "together_invite_declined",
+                            payload = JSONObject().put("user_id", st.myUserId)
+                        )
+                    }
+                }
+            )
         }
+    }
+
+    fun onTogetherSeatPermissionResult(granted: Boolean) {
+        val st = _uiState.value
+        if (!st.pendingTogetherSeatInvite) return
+        if (!granted) {
+            _uiState.update {
+                it.copy(
+                    pendingTogetherSeatInvite = false,
+                    permissionsGranted = false,
+                    toastMessage = "Camera and microphone permissions are required to join the live stage."
+                )
+            }
+            realtimeSession?.sendBroadcast(
+                event = "together_invite_declined",
+                payload = JSONObject().put("user_id", st.myUserId)
+            )
+            return
+        }
+        _uiState.update { it.copy(permissionsGranted = true, pendingTogetherSeatInvite = false) }
+        promoteViewerToTogetherGuest(invitationAccepted = true)
     }
 
     fun requestTogetherSeat() {
         val st = _uiState.value
+        if (st.role != LiveRole.VIEWER || st.mode != LiveMode.TOGETHER || !st.isLiveActive ||
+            st.myUserId.isBlank() || st.viewerJoinedSeat || st.pendingTogetherSeatInvite || st.joiningTogetherSeat
+        ) return
         val myName = SupabaseClient.currentUserName?.takeIf { it.isNotBlank() } ?: "Viewer"
         val myHandle = SupabaseClient.currentUserHandle?.takeIf { it.isNotBlank() } ?: "viewer"
         realtimeSession?.sendBroadcast(
@@ -830,21 +1085,39 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun acceptTogetherRequest(req: TogetherJoinRequest) {
-        val guest = TogetherGuest(
-            userId = req.userId,
-            displayName = req.displayName,
-            username = req.username,
-            avatarUrl = req.avatarUrl,
-            agoraUid = AgoraChannelMath.userIdToAgoraUid(req.userId)
-        )
-        _uiState.update { cur ->
-            cur.copy(
-                togetherRequests = cur.togetherRequests.filterNot { it.userId == req.userId },
-                togetherGuests = if (cur.togetherGuests.any { it.userId == req.userId }) cur.togetherGuests
-                else (cur.togetherGuests + guest).take(cur.togetherSlots)
+        val st = _uiState.value
+        if (st.role != LiveRole.HOST || st.mode != LiveMode.TOGETHER || !st.isLiveActive || req.userId.isBlank()) return
+        val streamId = st.activeStream?.id ?: return
+        val sessionEpoch = sessionGuard.current()
+        val session = realtimeSession ?: return
+        while (true) {
+            val cur = _uiState.value
+            if (!sessionGuard.isCurrent(sessionEpoch) || cur.role != LiveRole.HOST ||
+                !cur.isLiveActive || cur.mode != LiveMode.TOGETHER || cur.activeStream?.id != streamId ||
+                cur.togetherGuests.any { it.userId == req.userId } || cur.togetherInvitedUserIds.contains(req.userId)
+            ) return
+            val reservedInvites = reserveTogetherSeat(
+                activeGuestIds = cur.togetherGuests.mapTo(mutableSetOf()) { it.userId },
+                pendingInviteUserIds = cur.togetherInvitedUserIds,
+                guestLimit = cur.togetherSlots,
+                userId = req.userId
             )
+            val hasCapacity = reservedInvites != null
+            val next = if (hasCapacity) {
+                cur.copy(
+                    togetherRequests = cur.togetherRequests.filterNot { it.userId == req.userId },
+                    togetherInvitedUserIds = reservedInvites!!
+                )
+            } else {
+                cur.copy(toastMessage = "All Together seats are full.")
+            }
+            if (_uiState.compareAndSet(cur, next)) {
+                if (!hasCapacity) return
+                break
+            }
         }
-        realtimeSession?.sendBroadcast(
+        if (!sessionGuard.isCurrent(sessionEpoch) || _uiState.value.activeStream?.id != streamId) return
+        session.sendBroadcast(
             event = "together_invite_accept",
             payload = JSONObject().apply {
                 put("user_id", req.userId)
@@ -1007,15 +1280,22 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
 
     fun retryCameraAndConnection() {
         val st = _uiState.value
+        if (!st.isLiveActive) return
+        val sessionEpoch = sessionGuard.current()
         if (st.role == LiveRole.HOST) {
+            val connectionAttempt = primaryConnectionSeq.incrementAndGet()
             agoraController.startLocalPreview(agoraState.value.isFrontCamera)
             val stream = st.activeStream ?: return
             viewModelScope.launch {
                 val ch = AgoraChannelMath.streamIdToChannel(stream.id)
                 val uid = AgoraChannelMath.userIdToAgoraUid(st.myUserId)
                 val tk = supabase.fetchAgoraToken(ch, "publisher", uid)
+                if (!sessionGuard.isCurrent(sessionEpoch) ||
+                    primaryConnectionSeq.get() != connectionAttempt ||
+                    _uiState.value.activeStream?.id != stream.id
+                ) return@launch
                 if (tk.ok) {
-                    agoraController.joinPrimaryChannel(tk.appId, tk.token, ch, uid, true)
+                    agoraController.joinPrimaryChannel(tk.appId, tk.token, ch, uid, true, forceRejoin = true)
                     _uiState.update { it.copy(statusBanner = null) }
                 } else {
                     _uiState.update { it.copy(statusBanner = tk.error) }
@@ -1025,7 +1305,7 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
             val stream = st.activeStream ?: return
             val myName = SupabaseClient.currentUserName?.takeIf { it.isNotBlank() } ?: "Viewer"
             val myHandle = SupabaseClient.currentUserHandle?.takeIf { it.isNotBlank() } ?: "viewer"
-            connectViewerToStream(stream, st.myUserId, myName, myHandle)
+            connectViewerToStream(stream, st.myUserId, myName, myHandle, sessionEpoch)
         }
     }
 
@@ -1034,31 +1314,51 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun endBroadcast(showSummary: Boolean = true) {
+        if (!sessionGuard.end()) return
         val st = _uiState.value
+        roomsConnectionSeq.incrementAndGet()
         timerJob?.cancel()
         roomsPollJob?.cancel()
         globalHeartbeatJob?.cancel()
         val streamId = st.activeStream?.id
+        val session = realtimeSession
+        if (st.role == LiveRole.VIEWER && !st.myUserId.isBlank()) {
+            if (st.viewerJoinedSeat) {
+                session?.sendBroadcast(
+                    event = "together_guest_left",
+                    payload = JSONObject().put("user_id", st.myUserId)
+                )
+            } else if (st.pendingTogetherSeatInvite || st.joiningTogetherSeat) {
+                session?.sendBroadcast(
+                    event = "together_invite_declined",
+                    payload = JSONObject().put("user_id", st.myUserId)
+                )
+            }
+        }
         if (st.role == LiveRole.HOST && !streamId.isNullOrBlank()) {
-            realtimeSession?.sendBroadcast(
+            session?.sendBroadcast(
                 event = "stream_ended",
                 payload = JSONObject().put("streamId", streamId)
             )
-            realtimeSession?.sendBroadcast(
-                topic = realtimeSession!!.globalTopic,
+            session?.sendBroadcast(
+                topic = session.globalTopic,
                 event = "stream_ended",
                 payload = JSONObject().put("streamId", streamId)
             )
             viewModelScope.launch {
-                supabase.endLiveStream(streamId, st.myUserId)
+                supabase.endLiveStream(streamId)
             }
         }
-        realtimeSession?.close()
+        session?.close()
         realtimeSession = null
         agoraController.release()
         _uiState.update {
             it.copy(
+                isStarting = false,
                 isLiveActive = false,
+                pendingTogetherSeatInvite = false,
+                joiningTogetherSeat = false,
+                togetherInvitedUserIds = emptySet(),
                 streamEndedSummary = showSummary && st.role == LiveRole.HOST
             )
         }
