@@ -4,24 +4,69 @@
     <meta charset="UTF-8" />
     <meta name="color-scheme" id="app-color-scheme-meta" content="light" />
     <meta name="viewport" id="app-viewport-meta" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, shrink-to-fit=no, viewport-fit=cover" />
+    <script>
+      (function() {
+        try {
+          var host = window.location.hostname || "";
+          var ua = navigator.userAgent || "";
+          var isNativeAndroid =
+            host === "appassets.androidplatform.net" ||
+            /BanterLoreAndroid/i.test(ua) ||
+            !!(window.AndroidBridge && window.AndroidBridge.isAndroidApp);
+          if (isNativeAndroid) {
+            var vp = document.getElementById("app-viewport-meta") || document.querySelector('meta[name="viewport"]');
+            if (vp) {
+              var content = vp.getAttribute("content") || "";
+              vp.setAttribute("content", content.replace(/viewport-fit\s*=\s*cover/i, "viewport-fit=auto"));
+            }
+            if (document.documentElement) {
+              document.documentElement.classList.add("banterlore-android-native");
+            }
+          }
+        } catch (e) {}
+      })();
+    </script>
     <style>
       :root, html, body, #root {
-        color-scheme: light !important;
-        background-color: #f0f2f5 !important;
+        color-scheme: light;
+        background-color: #ffffff;
+        color: #0a0a0a;
       }
-      html.dark, body.dark, .dark {
-        --background: 214 20% 95% !important;
-        --foreground: 0 0% 2% !important;
-        --card: 0 0% 100% !important;
-        --card-foreground: 0 0% 2% !important;
-        --popover: 0 0% 100% !important;
-        --popover-foreground: 0 0% 2% !important;
-        --muted: 210 20% 96% !important;
-        --muted-foreground: 220 9% 46% !important;
-        --border: 220 13% 91% !important;
-        --accent: 210 20% 96% !important;
-        --accent-foreground: 0 0% 2% !important;
-        background-color: #f0f2f5 !important;
+      html.banterlore-android-native,
+      html.banterlore-android-native body,
+      html.banterlore-android-native #root {
+        width: 100% !important;
+        height: 100% !important;
+        min-height: 100% !important;
+        margin: 0 !important;
+        padding: 0 !important;
+      }
+      html.banterlore-android-native [data-nav-locked="true"] {
+        padding-top: 0px !important;
+        padding-bottom: 0px !important;
+      }
+      html.dark, html.dark body, html.dark #root, body.dark, .dark {
+        color-scheme: dark;
+        --background: 0 0% 4% !important;
+        --foreground: 0 0% 98% !important;
+        --card: 0 0% 9% !important;
+        --card-foreground: 0 0% 98% !important;
+        --popover: 0 0% 9% !important;
+        --popover-foreground: 0 0% 98% !important;
+        --primary: 350 89% 55% !important;
+        --primary-foreground: 0 0% 100% !important;
+        --secondary: 0 0% 14% !important;
+        --secondary-foreground: 0 0% 98% !important;
+        --muted: 0 0% 14% !important;
+        --muted-foreground: 0 0% 66% !important;
+        --accent: 0 0% 16% !important;
+        --accent-foreground: 0 0% 98% !important;
+        --border: 0 0% 18% !important;
+        --input: 0 0% 20% !important;
+        --nav-bg: 0 0% 4% !important;
+        --nav-foreground: 0 0% 98% !important;
+        background-color: #0a0a0a !important;
+        color: #fafafa;
       }
       :root.banterlore-native-live-cam,
       html.banterlore-native-live-cam,
@@ -78,7 +123,8 @@
             }
           }
           if (meta) {
-            meta.setAttribute("content", on ? "normal" : "light");
+            var curTheme = (html && html.classList.contains("dark")) ? "dark" : "light";
+            meta.setAttribute("content", on ? "normal" : curTheme);
           }
         } catch (e) {}
       };
@@ -86,18 +132,20 @@
     <script>
       (function() {
         try {
-          localStorage.setItem("theme", "light");
-          if (document.documentElement) {
-            document.documentElement.classList.remove("dark");
-            document.documentElement.classList.add("light");
+          var saved = localStorage.getItem("banterlore-theme");
+          var theme = (saved === "dark" || saved === "light") ? saved : "light";
+          var root = document.documentElement;
+          if (root) {
+            root.classList.remove("light", "dark");
+            root.classList.add(theme);
           }
-          var obs = new MutationObserver(function() {
-            if (document.documentElement && document.documentElement.classList.contains("dark")) {
-              document.documentElement.classList.remove("dark");
-              document.documentElement.classList.add("light");
-            }
-          });
-          obs.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+          var metaScheme = document.getElementById("app-color-scheme-meta");
+          if (metaScheme) metaScheme.setAttribute("content", theme);
+          var metaColor = document.querySelector('meta[name="theme-color"]');
+          if (metaColor) metaColor.setAttribute("content", theme === "dark" ? "#0a0a0a" : "#ffffff");
+          if (window.AndroidBridge && typeof window.AndroidBridge.setSystemTheme === "function") {
+            window.AndroidBridge.setSystemTheme(theme);
+          }
         } catch(e) {}
       })();
     </script>
@@ -162,7 +210,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="BanterLore" />
-    <meta name="theme-color" content="#f0f2f5" />
+    <meta name="theme-color" content="#ffffff" />
     <link rel="manifest" href="./manifest.json" />
     <link rel="apple-touch-icon" href="./app-icon.png" />
     <link rel="icon" href="./favicon.png" type="image/png" />
@@ -522,6 +570,170 @@
   <link rel="modulepreload" href="/assets/vendor-firebase-CGblQaaN.js">
   <link rel="modulepreload" href="/assets/UploadDashboard-CxqQSQMa.js">
   <link rel="stylesheet" href="/assets/index-C3n_mMuA.css">
+  <style id="banterlore-3color-system">
+    /* BanterLore Clean 3-Color System:
+       Light mode = White background + Black text + Red highlight
+       Dark mode  = Black/dark background + White text + Red highlight */
+    .bg-primary\/5,
+    .bg-primary\/10,
+    .bg-primary\/15,
+    .bg-primary\/20,
+    .bg-primary\/25,
+    .bg-primary\/30,
+    .bg-red-500\/5,
+    .bg-red-500\/10,
+    .bg-red-500\/15,
+    .bg-red-500\/20,
+    .bg-red-600\/10,
+    .bg-red-600\/20,
+    .bg-rose-500\/10,
+    .bg-rose-500\/15,
+    .bg-rose-500\/20,
+    .bg-rose-500\/25,
+    .bg-rose-600\/20,
+    .bg-rose-600\/30,
+    .bg-emerald-500\/5,
+    .bg-emerald-500\/10,
+    .bg-emerald-500\/15,
+    .bg-emerald-500\/20,
+    .bg-emerald-500\/25,
+    .bg-emerald-500\/30,
+    .bg-emerald-600\/15,
+    .bg-emerald-600\/20,
+    .bg-emerald-600\/30,
+    .bg-green-500\/10,
+    .bg-green-500\/20,
+    .bg-amber-400\/10,
+    .bg-amber-400\/20,
+    .bg-amber-400\/30,
+    .bg-amber-500\/10,
+    .bg-amber-500\/15,
+    .bg-amber-500\/20,
+    .bg-amber-500\/25,
+    .bg-amber-500\/30,
+    .bg-yellow-500\/10,
+    .bg-yellow-500\/20,
+    .bg-orange-500\/10,
+    .bg-orange-500\/15,
+    .bg-orange-500\/20,
+    .bg-purple-500\/10,
+    .bg-purple-500\/15,
+    .bg-purple-500\/20,
+    .bg-violet-500\/10,
+    .bg-violet-500\/20,
+    .bg-pink-500\/10,
+    .bg-pink-500\/15,
+    .bg-pink-500\/20,
+    .bg-cyan-500\/15,
+    .bg-cyan-500\/20,
+    .bg-teal-500\/10,
+    .bg-blue-500\/10,
+    .bg-blue-500\/20 {
+      background-color: hsl(var(--card)) !important;
+    }
+
+    /* Replace pinkish/red tinted gradient washes with crisp card surface */
+    .from-primary\/10,
+    .from-primary\/15,
+    .from-primary\/20,
+    .from-primary\/25,
+    .from-primary\/30,
+    .from-primary\/40,
+    .via-primary\/5,
+    .via-primary\/10,
+    .via-primary\/20,
+    .to-primary\/5,
+    .to-primary\/10 {
+      --tw-gradient-from: hsl(var(--card)) var(--tw-gradient-from-position) !important;
+      --tw-gradient-via: hsl(var(--card)) var(--tw-gradient-via-position) !important;
+      --tw-gradient-to: hsl(var(--card)) var(--tw-gradient-to-position) !important;
+    }
+
+    /* Neutralize tinted pastel/rainbow borders to crisp neutral border */
+    .border-primary\/10,
+    .border-primary\/20,
+    .border-primary\/25,
+    .border-primary\/30,
+    .border-primary\/40,
+    .border-emerald-500\/20,
+    .border-emerald-500\/30,
+    .border-emerald-500\/35,
+    .border-emerald-500\/40,
+    .border-emerald-500\/50,
+    .border-green-500\/20,
+    .border-green-500\/40,
+    .border-amber-200,
+    .border-amber-300,
+    .border-amber-400\/30,
+    .border-amber-400\/40,
+    .border-amber-500\/20,
+    .border-amber-500\/30,
+    .border-amber-500\/40,
+    .border-amber-500\/50,
+    .border-orange-500\/20,
+    .border-orange-500\/30,
+    .border-purple-500\/20,
+    .border-purple-500\/40,
+    .border-pink-400\/40,
+    .border-pink-500\/20,
+    .border-pink-500\/30,
+    .border-pink-500\/40,
+    .border-cyan-500\/20,
+    .border-blue-500\/20,
+    .border-blue-500\/40,
+    .border-red-500\/20,
+    .border-red-500\/25,
+    .border-red-500\/30,
+    .border-red-500\/40,
+    .border-rose-300\/50 {
+      border-color: hsl(var(--border)) !important;
+    }
+
+    /* Unify discordant multi-color UI accent text into BanterLore Red highlight */
+    .text-emerald-300,
+    .text-emerald-400,
+    .text-emerald-500,
+    .text-emerald-600,
+    .text-green-400,
+    .text-green-500,
+    .text-green-600,
+    .text-amber-300,
+    .text-amber-400,
+    .text-amber-500,
+    .text-amber-600,
+    .text-yellow-300,
+    .text-yellow-400,
+    .text-yellow-500,
+    .text-yellow-600,
+    .text-orange-400,
+    .text-orange-500,
+    .text-orange-600,
+    .text-purple-300,
+    .text-purple-400,
+    .text-purple-500,
+    .text-purple-600,
+    .text-violet-300,
+    .text-violet-400,
+    .text-indigo-500,
+    .text-pink-300,
+    .text-pink-400,
+    .text-pink-500,
+    .text-fuchsia-400,
+    .text-cyan-300,
+    .text-cyan-400,
+    .text-cyan-500,
+    .text-teal-500 {
+      color: hsl(var(--primary)) !important;
+    }
+
+    /* Preserve native live camera full transparency */
+    html.banterlore-native-live-cam,
+    html.banterlore-native-live-cam body,
+    html.banterlore-native-live-cam #root {
+      background: transparent !important;
+      background-color: transparent !important;
+    }
+  </style>
 </head>
 
   <body>

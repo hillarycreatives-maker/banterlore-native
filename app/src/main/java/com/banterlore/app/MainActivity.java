@@ -114,6 +114,7 @@ public class MainActivity extends Activity {
     private final Handler splashHandler = new Handler(Looper.getMainLooper());
     private long splashStartElapsedMs = 0L;
     private volatile boolean splashDismissed = false;
+    private volatile String currentSystemTheme = "light";
     private WebViewAssetLoader assetLoader;
     private String pendingAuthCallback;
     private String pendingNotificationRoute;
@@ -197,6 +198,10 @@ public class MainActivity extends Activity {
 
         getWindow().setStatusBarColor(Color.TRANSPARENT);
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            getWindow().setStatusBarContrastEnforced(false);
+            getWindow().setNavigationBarContrastEnforced(false);
+        }
         WindowInsetsControllerCompat insetsController = new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());
         insetsController.setAppearanceLightStatusBars(false);
         insetsController.setAppearanceLightNavigationBars(false);
@@ -255,13 +260,16 @@ public class MainActivity extends Activity {
             );
             Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
 
-            int topInset = Math.max(sysBars.top, stableBars.top);
-            if (topInset <= 0) {
-                topInset = getFallbackStatusBarHeight();
+            int topInset = sysBars.top;
+            if (topInset <= 0 && windowInsets.isVisible(WindowInsetsCompat.Type.statusBars())) {
+                topInset = stableBars.top > 0 ? stableBars.top : getFallbackStatusBarHeight();
             }
-            int bottomInset = Math.max(Math.max(sysBars.bottom, stableBars.bottom), ime.bottom);
-            int leftInset = Math.max(sysBars.left, stableBars.left);
-            int rightInset = Math.max(sysBars.right, stableBars.right);
+            int bottomInset = Math.max(sysBars.bottom, ime.bottom);
+            if (bottomInset <= 0 && windowInsets.isVisible(WindowInsetsCompat.Type.navigationBars())) {
+                bottomInset = stableBars.bottom;
+            }
+            int leftInset = sysBars.left;
+            int rightInset = sysBars.right;
 
             if (insetTarget.getPaddingLeft() != leftInset
                     || insetTarget.getPaddingTop() != topInset
@@ -270,7 +278,8 @@ public class MainActivity extends Activity {
                 insetTarget.setPadding(leftInset, topInset, rightInset, bottomInset);
                 insetTarget.requestLayout();
             }
-            return windowInsets;
+            // Consume system bar, cutout & IME insets so child WebView never applies duplicate env(safe-area-inset-*) gaps
+            return WindowInsetsCompat.CONSUMED;
         });
         insetHost.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override
@@ -408,6 +417,7 @@ public class MainActivity extends Activity {
         SupabaseClient.init(this);
         com.banterlore.app.cache.BanterLoreMediaCache.warmUpAsync(this);
         lastSyncedNativeRotationMs = SupabaseClient.getLastNativeTokenRotationMs(this);
+        try { webView.clearCache(true); } catch (Exception ignored) {}
         webView.loadUrl("https://appassets.androidplatform.net/");
         handleAuthIntent(getIntent());
         deliverNotificationRoute(getIntent());
@@ -2139,15 +2149,7 @@ public class MainActivity extends Activity {
         splashDismissed = true;
         splashHandler.removeCallbacksAndMessages(null);
 
-        if (mainRoot != null) {
-            mainRoot.setBackgroundColor(Color.WHITE);
-            ViewCompat.requestApplyInsets(mainRoot);
-        }
-        getWindow().setStatusBarColor(Color.WHITE);
-        getWindow().setNavigationBarColor(Color.WHITE);
-        WindowInsetsControllerCompat insetsController = new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());
-        insetsController.setAppearanceLightStatusBars(true);
-        insetsController.setAppearanceLightNavigationBars(true);
+        applySystemThemeBars(currentSystemTheme);
 
         if (splashContainer == null) return;
         splashContainer.animate()
@@ -2162,6 +2164,31 @@ public class MainActivity extends Activity {
                     }
                 })
                 .start();
+    }
+
+    private void applySystemThemeBars(String theme) {
+        boolean isDark = "dark".equalsIgnoreCase(theme);
+        currentSystemTheme = isDark ? "dark" : "light";
+        if (isFinishing() || isDestroyed()) return;
+        try {
+            int bgColor = isDark ? Color.parseColor("#0A0A0A") : Color.WHITE;
+            if (mainRoot != null) {
+                mainRoot.setBackgroundColor(bgColor);
+            }
+            android.view.Window window = getWindow();
+            if (window != null) {
+                window.setStatusBarColor(bgColor);
+                window.setNavigationBarColor(bgColor);
+                View decorView = window.getDecorView();
+                if (decorView != null) {
+                    WindowInsetsControllerCompat insetsController = new WindowInsetsControllerCompat(window, decorView);
+                    insetsController.setAppearanceLightStatusBars(!isDark);
+                    insetsController.setAppearanceLightNavigationBars(!isDark);
+                }
+            }
+        } catch (Exception e) {
+            Log.w("BanterLoreTheme", "applySystemThemeBars skipped: " + e.getMessage());
+        }
     }
 
     @Override
@@ -3992,6 +4019,17 @@ public class MainActivity extends Activity {
                     try {
                         if (webView != null) webView.loadUrl("https://appassets.androidplatform.net/assets/web/index.html");
                     } catch (Exception ignored) {}
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void setSystemTheme(String theme) {
+            final String resolved = "dark".equalsIgnoreCase(theme) ? "dark" : "light";
+            currentSystemTheme = resolved;
+            runOnUiThread(() -> {
+                if (splashDismissed && !isFinishing() && !isDestroyed()) {
+                    applySystemThemeBars(resolved);
                 }
             });
         }
