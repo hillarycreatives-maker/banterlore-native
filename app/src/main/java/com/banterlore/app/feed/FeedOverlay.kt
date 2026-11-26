@@ -222,7 +222,7 @@ fun FeedOverlay(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .navigationBarsPadding()
-                .padding(start = 14.dp, end = 76.dp, bottom = 58.dp)
+                .padding(start = 14.dp, end = 76.dp, bottom = 48.dp)
                 .testTag("post_caption_container"),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -332,7 +332,7 @@ fun FeedOverlay(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .navigationBarsPadding()
-                .padding(start = 14.dp, bottom = 14.dp)
+                .padding(start = 14.dp, bottom = 6.dp)
                 .testTag("horizontal_action_bar"),
             horizontalArrangement = Arrangement.spacedBy(18.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -432,7 +432,7 @@ fun FeedOverlay(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 12.dp, bottom = 14.dp)
+                .padding(end = 12.dp, bottom = 6.dp)
                 .testTag("vertical_right_column"),
             verticalArrangement = Arrangement.spacedBy(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally

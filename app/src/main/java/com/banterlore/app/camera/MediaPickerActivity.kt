@@ -748,7 +748,7 @@ internal fun MediaPickerScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(bottom = 16.dp)
+                    .padding(bottom = 8.dp)
             ) {
                 Text(
                     text = "Select Album",

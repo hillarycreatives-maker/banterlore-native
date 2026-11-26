@@ -270,7 +270,7 @@ fun NativeFeedScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -388,7 +388,7 @@ fun NativeFeedScreen(
                         .fillMaxSize()
                         .statusBarsPadding()
                         .navigationBarsPadding()
-                        .padding(16.dp),
+                        .padding(8.dp),
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column {

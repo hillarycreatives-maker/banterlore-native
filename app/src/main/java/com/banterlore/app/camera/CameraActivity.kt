@@ -640,7 +640,7 @@ fun CameraStudioScreen(
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
                         .zIndex(4f),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -846,7 +846,7 @@ fun CameraStudioScreen(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(bottom = 14.dp)
+                        .padding(bottom = 6.dp)
                         .zIndex(4f),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {

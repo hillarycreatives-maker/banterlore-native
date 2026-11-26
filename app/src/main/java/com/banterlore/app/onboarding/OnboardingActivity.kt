@@ -223,7 +223,7 @@ class OnboardingActivity : ComponentActivity() {
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(24.dp)
+                .padding(horizontal = 24.dp, vertical = 8.dp)
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {

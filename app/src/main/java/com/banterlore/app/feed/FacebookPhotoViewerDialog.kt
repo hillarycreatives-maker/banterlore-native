@@ -192,7 +192,7 @@ fun FacebookPhotoViewerDialog(
                         )
                     )
                     .statusBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
@@ -264,7 +264,7 @@ fun FacebookPhotoViewerDialog(
                         )
                     )
                     .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
             ) {
                 // Post caption (expandable)
                 if (post.caption.isNotBlank()) {
