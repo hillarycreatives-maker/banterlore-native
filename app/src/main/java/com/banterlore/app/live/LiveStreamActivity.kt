@@ -156,11 +156,36 @@ class LiveStreamActivity : ComponentActivity() {
 
         var showOptionsSheet by remember { mutableStateOf(false) }
         var showEndConfirm by remember { mutableStateOf(false) }
+        var showViewerLeaveConfirm by remember { mutableStateOf(false) }
         var showEditDetails by remember { mutableStateOf(false) }
         var showCreatePoll by remember { mutableStateOf(false) }
         var showQaSheet by remember { mutableStateOf(false) }
         var showGuestsSheet by remember { mutableStateOf(false) }
         var showGiftSheet by remember { mutableStateOf(false) }
+
+        fun handleReturnOrLeaveAction() {
+            when {
+                ui.role == LiveRole.HOST && ui.isLiveActive -> showEndConfirm = true
+                ui.role == LiveRole.HOST && !ui.isLiveActive && ui.setupStep > 1 -> viewModel.setSetupStep(ui.setupStep - 1)
+                ui.role == LiveRole.HOST -> {
+                    viewModel.endBroadcast(showSummary = false)
+                    finishWithStreamResult(null)
+                }
+                ui.role == LiveRole.VIEWER && ui.mode == LiveMode.TOGETHER -> {
+                    showViewerLeaveConfirm = true
+                }
+                ui.role == LiveRole.VIEWER && !ui.viewerHalfMode -> {
+                    viewModel.setViewerHalfMode(true)
+                }
+                ui.role == LiveRole.VIEWER -> {
+                    showViewerLeaveConfirm = true
+                }
+                else -> {
+                    viewModel.endBroadcast(showSummary = false)
+                    finishWithStreamResult(null)
+                }
+            }
+        }
 
         // Surface short toast notifications cleanly
         LaunchedEffect(ui.toastMessage) {
@@ -194,13 +219,9 @@ class LiveStreamActivity : ComponentActivity() {
                 showGuestsSheet -> showGuestsSheet = false
                 showGiftSheet -> showGiftSheet = false
                 showEndConfirm -> showEndConfirm = false
+                showViewerLeaveConfirm -> showViewerLeaveConfirm = false
                 ui.streamEndedSummary -> finishWithStreamResult(ui.activeStream?.id)
-                ui.role == LiveRole.HOST && ui.isLiveActive -> showEndConfirm = true
-                ui.role == LiveRole.HOST && !ui.isLiveActive && ui.setupStep > 1 -> viewModel.setSetupStep(ui.setupStep - 1)
-                else -> {
-                    viewModel.endBroadcast(showSummary = false)
-                    finishWithStreamResult(null)
-                }
+                else -> handleReturnOrLeaveAction()
             }
         }
 
@@ -266,7 +287,7 @@ class LiveStreamActivity : ComponentActivity() {
                 }
                 else -> {
                     // ACTIVE LIVESTREAM SCREEN (Host or Viewer)
-                    if (ui.role == LiveRole.VIEWER && ui.viewerHalfMode) {
+                    if (ui.role == LiveRole.VIEWER && ui.mode != LiveMode.TOGETHER && ui.viewerHalfMode) {
                         Column(modifier = Modifier.fillMaxSize().background(Color.Black)) {
                             Box(modifier = Modifier.fillMaxWidth().weight(0.44f)) {
                                 ActiveLiveStage(
@@ -280,10 +301,7 @@ class LiveStreamActivity : ComponentActivity() {
                                     ui = ui,
                                     agora = agora,
                                     onNextPartner = viewModel::nextRoomsPartner,
-                                    onEndOrLeave = {
-                                        viewModel.endBroadcast(showSummary = false)
-                                        finishWithStreamResult(null)
-                                    },
+                                    onEndOrLeave = { handleReturnOrLeaveAction() },
                                     onOpenMenu = { showOptionsSheet = true },
                                     onToggleHalfMode = viewModel::toggleViewerHalfMode,
                                     onRetry = viewModel::retryCameraAndConnection
@@ -301,14 +319,7 @@ class LiveStreamActivity : ComponentActivity() {
                                 ui = ui,
                                 agora = agora,
                                 onNextPartner = viewModel::nextRoomsPartner,
-                                onEndOrLeave = {
-                                    if (ui.role == LiveRole.HOST) {
-                                        showEndConfirm = true
-                                    } else {
-                                        viewModel.endBroadcast(showSummary = false)
-                                        finishWithStreamResult(null)
-                                    }
-                                },
+                                onEndOrLeave = { handleReturnOrLeaveAction() },
                                 onOpenMenu = { showOptionsSheet = true },
                                 onToggleHalfMode = viewModel::toggleViewerHalfMode,
                                 onRetry = viewModel::retryCameraAndConnection
@@ -357,14 +368,7 @@ class LiveStreamActivity : ComponentActivity() {
                                     ui = ui,
                                     agora = agora,
                                     onNextPartner = viewModel::nextRoomsPartner,
-                                    onEndOrLeave = {
-                                        if (ui.role == LiveRole.HOST) {
-                                            showEndConfirm = true
-                                        } else {
-                                            viewModel.endBroadcast(showSummary = false)
-                                            finishWithStreamResult(null)
-                                        }
-                                    },
+                                    onEndOrLeave = { handleReturnOrLeaveAction() },
                                     onOpenMenu = { showOptionsSheet = true },
                                     onToggleHalfMode = viewModel::toggleViewerHalfMode,
                                     onRetry = viewModel::retryCameraAndConnection
@@ -416,6 +420,17 @@ class LiveStreamActivity : ComponentActivity() {
                     onConfirmEnd = {
                         showEndConfirm = false
                         viewModel.endBroadcast(showSummary = true)
+                    }
+                )
+            }
+
+            if (showViewerLeaveConfirm) {
+                LeaveStreamConfirmDialog(
+                    onDismiss = { showViewerLeaveConfirm = false },
+                    onConfirmLeave = {
+                        showViewerLeaveConfirm = false
+                        viewModel.endBroadcast(showSummary = false)
+                        finishWithStreamResult(null)
                     }
                 )
             }

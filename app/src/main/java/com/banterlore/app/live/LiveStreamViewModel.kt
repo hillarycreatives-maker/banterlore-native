@@ -166,6 +166,7 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                 role = LiveRole.VIEWER,
                 isLiveActive = true,
                 mode = parsed.roomType,
+                viewerHalfMode = false,
                 activeStream = parsed,
                 title = parsed.title,
                 welcomeMessage = parsed.welcomeMessage.orEmpty(),
@@ -272,6 +273,7 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
             it.copy(
                 activeStream = nextStream,
                 mode = nextStream.roomType,
+                viewerHalfMode = false,
                 title = nextStream.title,
                 welcomeMessage = nextStream.welcomeMessage.orEmpty(),
                 togetherSlots = nextStream.togetherSlots,
@@ -1271,11 +1273,20 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun toggleViewerHalfMode() {
-        if (_uiState.value.role != LiveRole.VIEWER) return
-        _uiState.update { it.copy(viewerHalfMode = !it.viewerHalfMode) }
+    fun setViewerHalfMode(enabled: Boolean) {
+        val st = _uiState.value
+        if (st.role != LiveRole.VIEWER) return
+        val safeEnabled = if (st.mode == LiveMode.TOGETHER) false else enabled
+        if (st.viewerHalfMode == safeEnabled) return
+        _uiState.update { it.copy(viewerHalfMode = safeEnabled) }
         val curId = _uiState.value.activeStream?.id.orEmpty()
-        if (_uiState.value.viewerHalfMode) loadRecommendedStreams(curId)
+        if (safeEnabled) loadRecommendedStreams(curId)
+    }
+
+    fun toggleViewerHalfMode() {
+        val st = _uiState.value
+        if (st.role != LiveRole.VIEWER || st.mode == LiveMode.TOGETHER) return
+        setViewerHalfMode(!st.viewerHalfMode)
     }
 
     fun retryCameraAndConnection() {

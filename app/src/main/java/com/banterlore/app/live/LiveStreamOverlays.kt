@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -64,12 +65,29 @@ fun LiveTopHud(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Left: LIVE pill + Host badge
+            // Left: Return button (viewer) + LIVE pill + Host badge
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.weight(1f)
             ) {
+                if (ui.role == LiveRole.VIEWER) {
+                    IconButton(
+                        onClick = onEndOrLeave,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.58f))
+                            .testTag("live_return_button")
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Return",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -165,7 +183,7 @@ fun LiveTopHud(
                         )
                     }
                 }
-                if (ui.role == LiveRole.VIEWER) {
+                if (ui.role == LiveRole.VIEWER && ui.mode != LiveMode.TOGETHER) {
                     IconButton(
                         onClick = onToggleHalfMode,
                         modifier = Modifier
@@ -674,6 +692,33 @@ fun EndStreamConfirmDialog(
                 modifier = Modifier.testTag("confirm_end_stream_button")
             ) {
                 Text("Yes, End", fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+@Composable
+fun LeaveStreamConfirmDialog(
+    onDismiss: () -> Unit,
+    onConfirmLeave: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceDark,
+        titleContentColor = Color.White,
+        textContentColor = Color.White.copy(alpha = 0.8f),
+        title = { Text("Exit Livestream?", fontWeight = FontWeight.Black) },
+        text = { Text("Are you sure you want to exit this livestream?") },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) { Text("No", color = Color.White) }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirmLeave,
+                colors = ButtonDefaults.buttonColors(containerColor = BrandRed, contentColor = Color.White),
+                modifier = Modifier.testTag("confirm_leave_stream_button")
+            ) {
+                Text("Yes, Exit", fontWeight = FontWeight.Bold)
             }
         }
     )

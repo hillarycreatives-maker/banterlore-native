@@ -216,6 +216,7 @@ public class MainActivity extends Activity {
                 .setDomain("appassets.androidplatform.net")
                 .setHttpAllowed(true)
                 .addPathHandler("/__native_capture__/", new NativeCapturePathHandler(this))
+                .addPathHandler("/__itunes_media__/", new ItunesMediaProxyHandler())
                 .addPathHandler("/", new RootSpaPathHandler(this))
                 .build();
 
@@ -1008,6 +1009,7 @@ public class MainActivity extends Activity {
 
         boolean hasImage = false;
         boolean hasVideo = false;
+        boolean hasAudio = false;
         boolean hasNonVisualType = false;
 
         if (acceptTypes != null) {
@@ -1022,6 +1024,11 @@ public class MainActivity extends Activity {
                     } else if (t.startsWith("video/") || t.equals(".mp4") || t.equals(".mov")
                             || t.equals(".webm") || t.equals(".mkv")) {
                         hasVideo = true;
+                    } else if (t.startsWith("audio/") || t.equals(".mp3") || t.equals(".wav")
+                            || t.equals(".m4a") || t.equals(".aac") || t.equals(".ogg")
+                            || t.equals(".flac") || t.equals(".opus")) {
+                        hasAudio = true;
+                        hasNonVisualType = true;
                     } else {
                         hasNonVisualType = true;
                     }
@@ -1075,6 +1082,22 @@ public class MainActivity extends Activity {
             return allowMultiple
                     ? new ActivityResultContracts.PickMultipleVisualMedia().createIntent(this, request)
                     : new ActivityResultContracts.PickVisualMedia().createIntent(this, request);
+        }
+
+        if (hasAudio && !hasImage && !hasVideo) {
+            Intent audioIntent = new Intent(Intent.ACTION_GET_CONTENT);
+            audioIntent.addCategory(Intent.CATEGORY_OPENABLE);
+            audioIntent.setType("audio/*");
+            audioIntent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                    "audio/*", "audio/mpeg", "audio/mp4", "audio/x-m4a",
+                    "audio/wav", "audio/x-wav", "audio/aac", "audio/ogg",
+                    "audio/flac", "audio/webm"
+            });
+            audioIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if (allowMultiple) {
+                audioIntent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            }
+            return Intent.createChooser(audioIntent, "Select Audio Track");
         }
 
         Intent fallback = params != null ? params.createIntent() : new Intent(Intent.ACTION_GET_CONTENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
@@ -1549,7 +1572,9 @@ public class MainActivity extends Activity {
                         "var eid=" + quotedEnded + ";" +
                         "if(eid){window.dispatchEvent(new CustomEvent('banterlore:stream-ended',{detail:{streamId:eid}}));}" +
                         "window.dispatchEvent(new CustomEvent('banterlore:refresh-live'));" +
+                        "window.dispatchEvent(new Event('banterlore-live-closed'));" +
                         "window.dispatchEvent(new Event('banterlore-resume-all'));" +
+                        "setTimeout(function(){try{window.dispatchEvent(new Event('banterlore-live-closed'));window.dispatchEvent(new Event('banterlore-resume-all'));}catch(e){}},180);" +
                         "}catch(e){}})()";
                 webView.evaluateJavascript(js, null);
             });
@@ -4165,7 +4190,7 @@ public class MainActivity extends Activity {
                     releaseWebViewCameras();
                     deactivateNativeLiveBroadcast();
                     if (webView != null) {
-                        webView.evaluateJavascript("window.dispatchEvent(new Event('banterlore-pause-all'));", null);
+                        webView.evaluateJavascript("(function(){try{window.dispatchEvent(new Event('banterlore-live-opened'));window.dispatchEvent(new Event('banterlore-pause-all'));}catch(e){}})();", null);
                     }
                     isWatchingLiveStream = false;
                     Intent intent = new Intent(MainActivity.this, LiveStreamActivity.class);
@@ -4206,7 +4231,7 @@ public class MainActivity extends Activity {
                 try {
                     deactivateNativeLiveBroadcast();
                     if (webView != null) {
-                        webView.evaluateJavascript("window.dispatchEvent(new Event('banterlore-pause-all'));", null);
+                        webView.evaluateJavascript("(function(){try{window.dispatchEvent(new Event('banterlore-live-opened'));window.dispatchEvent(new Event('banterlore-pause-all'));}catch(e){}})();", null);
                     }
                     isWatchingLiveStream = false;
                     Intent intent = new Intent(MainActivity.this, LiveStreamActivity.class);
@@ -4339,6 +4364,88 @@ public class MainActivity extends Activity {
 
                 headers.put("Content-Length", String.valueOf(targetFile.length()));
                 return new WebResourceResponse(mime, null, 200, "OK", headers, new FileInputStream(targetFile));
+            } catch (Exception e) {
+                return new WebResourceResponse("text/plain", "UTF-8", 500, "Error", headers, new ByteArrayInputStream(new byte[0]));
+            }
+        }
+    }
+
+    /** CORS-free proxy strictly allowlisted to official Apple/iTunes preview audio & artwork CDNs for R2 mirroring. */
+    private static final class ItunesMediaProxyHandler implements WebViewAssetLoader.PathHandler {
+        private static final int MAX_BYTES = 12 * 1024 * 1024;
+
+        private static boolean isAllowedAppleHost(@Nullable String host) {
+            if (host == null || host.isEmpty()) return false;
+            String h = host.toLowerCase(java.util.Locale.US);
+            return h.equals("audio-ssl.itunes.apple.com")
+                    || h.equals("itunes.apple.com")
+                    || h.endsWith(".mzstatic.com")
+                    || h.equals("mzstatic.com");
+        }
+
+        @Override
+        public WebResourceResponse handle(String path) {
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Access-Control-Allow-Origin", "*");
+            headers.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+            headers.put("Access-Control-Allow-Headers", "*");
+            headers.put("Cache-Control", "no-store");
+
+            try {
+                String clean = path == null ? "" : path.trim();
+                int q = clean.indexOf('?');
+                if (q >= 0) clean = clean.substring(0, q);
+                while (clean.startsWith("/")) clean = clean.substring(1);
+                if (clean.isEmpty()) {
+                    return new WebResourceResponse("text/plain", "UTF-8", 400, "Bad Request", headers, new ByteArrayInputStream(new byte[0]));
+                }
+                byte[] decoded = android.util.Base64.decode(clean, android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP);
+                String targetUrl = new String(decoded, StandardCharsets.UTF_8).trim();
+                Uri parsed = Uri.parse(targetUrl);
+                if (!"https".equalsIgnoreCase(parsed.getScheme()) || !isAllowedAppleHost(parsed.getHost())) {
+                    return new WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", headers, new ByteArrayInputStream(new byte[0]));
+                }
+
+                java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(targetUrl).openConnection();
+                conn.setInstanceFollowRedirects(true);
+                conn.setConnectTimeout(12000);
+                conn.setReadTimeout(20000);
+                conn.setRequestMethod("GET");
+                conn.setRequestProperty("User-Agent", "BanterLoreAndroid/1.0");
+                int status = conn.getResponseCode();
+                if (status < 200 || status >= 300) {
+                    conn.disconnect();
+                    return new WebResourceResponse("text/plain", "UTF-8", status > 0 ? status : 502, "Upstream Error", headers, new ByteArrayInputStream(new byte[0]));
+                }
+                String rawMime = conn.getContentType();
+                String mime = "application/octet-stream";
+                if (rawMime != null && !rawMime.isEmpty()) {
+                    int semi = rawMime.indexOf(';');
+                    mime = (semi >= 0 ? rawMime.substring(0, semi) : rawMime).trim();
+                } else if (targetUrl.toLowerCase(java.util.Locale.US).contains(".m4a")) {
+                    mime = "audio/mp4";
+                } else if (targetUrl.toLowerCase(java.util.Locale.US).contains(".jpg") || targetUrl.toLowerCase(java.util.Locale.US).contains(".jpeg")) {
+                    mime = "image/jpeg";
+                }
+                java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+                try (InputStream in = conn.getInputStream()) {
+                    byte[] buf = new byte[32768];
+                    int read;
+                    int total = 0;
+                    while ((read = in.read(buf)) > 0) {
+                        total += read;
+                        if (total > MAX_BYTES) {
+                            conn.disconnect();
+                            return new WebResourceResponse("text/plain", "UTF-8", 413, "Payload Too Large", headers, new ByteArrayInputStream(new byte[0]));
+                        }
+                        baos.write(buf, 0, read);
+                    }
+                } finally {
+                    conn.disconnect();
+                }
+                byte[] bytes = baos.toByteArray();
+                headers.put("Content-Length", String.valueOf(bytes.length));
+                return new WebResourceResponse(mime, null, 200, "OK", headers, new ByteArrayInputStream(bytes));
             } catch (Exception e) {
                 return new WebResourceResponse("text/plain", "UTF-8", 500, "Error", headers, new ByteArrayInputStream(new byte[0]));
             }

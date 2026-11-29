@@ -1,1 +1,370 @@
-import{j as e,D as z,i as B,k as O,l as q,m as H,L as U,bn as I,B as D,C as u,J as N,s as W,bf as pr,a6 as imgComp}from"./index-BlZXKlh4.js";import{r as t,bG as G,o as J,u as Y,S as K,a1 as Q,a0 as X,L as Z,I as ee}from"./vendor-lucide-DK1Ma6XY.js";function oe({open:_,onOpenChange:f,track:s,userId:T,onPublished:C}){const[a,E]=t.useState(null),[h,y]=t.useState(null),[m,V]=t.useState(null),[R,F]=t.useState(180),[c,x]=t.useState(0),[v,w]=t.useState(!1),[g,b]=t.useState(!1),i=t.useRef(null);t.useEffect(()=>{s&&(V(s.image_url||null),x(s.preview_start_seconds??0),E(null),y(null))},[s]);const A=r=>{if(!(r.type.startsWith("audio/")||/\.(mp3|wav|m4a|aac|ogg|flac|opus|webm)$/i.test(r.name||""))){u.error("Please select an audio file (.mp3, .wav, .m4a)");return}if(r.size>80*1024*1024){u.error("Audio master file must be under 80MB");return}E(r);const l=URL.createObjectURL(r),o=new Audio(l);o.onloadedmetadata=()=>{const p=Math.round(o.duration)||180;F(p),x(0),URL.revokeObjectURL(l)}},k=r=>{if(!(r.type.startsWith("image/")||/\.(jpe?g|png|webp|gif|heic|heif|avif)$/i.test(r.name||""))){u.error("Please select an image file (.jpg, .png)");return}y(r),V(URL.createObjectURL(r))},L=()=>{if(!a&&!(s!=null&&s.audio_url)){u.error("Upload a master audio file to preview the 1-minute segment");return}if(g&&i.current){i.current.pause(),b(!1);return}const r=a?URL.createObjectURL(a):s==null?void 0:s.audio_url;r&&(i.current?i.current.src=r:i.current=new Audio(r),i.current.currentTime=c,i.current.play().catch(()=>{}),b(!0),i.current.ontimeupdate=()=>{i.current&&i.current.currentTime>=c+60&&(i.current.pause(),i.current.currentTime=c,b(!1))},i.current.onended=()=>b(!1))},P=r=>{const l=Math.floor(r/60),o=Math.floor(r%60);return`${l}:${o<10?"0":""}${o}`},$=async()=>{if(s){if(!a&&!s.audio_url){u.error("You must upload the master audio file to distribute this track.");return}w(!0);const upId=`song_${Date.now()}`;pr.registerExternalUpload(upId,{channel:"artist",mediaType:"song",previewUrl:m||null,caption:s.title||"Track Master",progress:5});u.info("Uploading track to Artist Profile... Check your Artist Profile for live progress.");try{let r=s.audio_url,l=null,o=m;if(a){const j=(a.name.split(".").pop()||"mp3").toLowerCase(),_am=a.type||(j==="wav"?"audio/wav":j==="m4a"?"audio/mp4":j==="ogg"?"audio/ogg":j==="flac"?"audio/flac":"audio/mpeg"),n=`${T}/artist-tracks/${s.id}-master.${j}`,{error:d}=await N.from("audio-uploads").upload(n,a,{upsert:!0,cacheControl:"public, max-age=31536000, immutable",contentType:_am,onProgress:pct=>{pr.updateExternalUpload(upId,{progress:Math.min(75,Math.max(8,Math.round(8+pct*.67))),status:"uploading"})}});if(d)throw d;const{data:M}=N.from("audio-uploads").getPublicUrl(n);r=M.publicUrl,l=n}if(h){pr.updateExternalUpload(upId,{progress:78,status:"uploading"});let _cov=h;if((h.type||"")!=="image/gif"){try{const opt=await imgComp(h,"cover",{maxWidth:1440,maxHeight:1440,quality:.88,mimeType:"image/webp"});opt&&opt.size>0&&(_cov=opt)}catch{}}const j=(_cov.type==="image/webp"?"webp":(_cov.name.split(".").pop()||"jpg").toLowerCase()),_cm=_cov.type||(j==="png"?"image/png":j==="webp"?"image/webp":"image/jpeg"),n=`${T}/artist-tracks/${s.id}-cover_${Date.now()}.${j}`,{error:d}=await N.from("audio-uploads").upload(n,_cov,{upsert:!0,cacheControl:"public, max-age=31536000, immutable",contentType:_cm,onProgress:pct=>{pr.updateExternalUpload(upId,{progress:Math.min(92,78+Math.round(pct*.14)),status:"uploading"})}});if(d)throw d;const{data:M}=N.from("audio-uploads").getPublicUrl(n);o=M.publicUrl}if(!o)throw new Error("Cover artwork is required to publish this release.");pr.updateExternalUpload(upId,{progress:95,status:"processing"});const _ids=[T];try{const _pid=typeof window<"u"&&window.__banterLoreResolveProfileId?await window.__banterLoreResolveProfileId(T):null;_pid&&_pid!==T&&_ids.push(_pid)}catch{}const _stripCol=(err,obj)=>{const msg=String((err&&err.message)||""),low=msg.toLowerCase();if((err&&(err.code==="PGRST204"||err.code==="42703"))||low.includes("column")){const m1=msg.match(/'([a-zA-Z0-9_]+)'/)||msg.match(/"([a-zA-Z0-9_]+)"/);if(m1&&m1[1]&&m1[1] in obj){const nx={...obj};delete nx[m1[1]];return nx}for(const k of["storage_path","preview_start_seconds","preview_end_seconds","track_price","caption"])if(k in obj){const nx={...obj};delete nx[k];return nx}}return null};const _updFields={audio_url:r,image_url:o,...l?{storage_path:l}:{},track_price:0,preview_start_seconds:c,preview_end_seconds:c+60,is_active:!0};const _sid=String(s.id||""),_isVirt=Boolean(s._virtual||_sid.startsWith("itunes_")||!/^[0-9a-f-]{32,36}$/i.test(_sid));let _saved=null,_lastErr=null;const _runUpd=async targetId=>{let cur={..._updFields};for(let st=0;st<6;st++){const{data:ud,error:ue}=await W.from("posted_songs").update(cur).eq("id",targetId).select("*").maybeSingle();if(!ue)return{data:ud,error:null};const nxt=_stripCol(ue,cur);if(nxt){cur=nxt;continue}return{data:null,error:ue}}return{data:null,error:new Error("Failed to update track")}};if(!_isVirt){const _r1=await _runUpd(_sid);_saved=_r1.data;_lastErr=_r1.error}if(!_saved){try{const{data:_ex}=await W.from("posted_songs").select("id").in("user_id",_ids).eq("title",s.title).limit(1);if(Array.isArray(_ex)&&_ex[0]&&_ex[0].id){const _r2=await _runUpd(_ex[0].id);_saved=_r2.data;_lastErr=_r2.error}}catch{}}if(!_saved){for(const uid of _ids){let cur={user_id:uid,title:s.title||"Untitled Release",caption:s.caption||"Official Catalog Release",..._updFields};for(let st=0;st<7;st++){const{data:idRow,error:ie}=await W.from("posted_songs").insert(cur).select("*").maybeSingle();if(!ie){_saved=idRow||{...cur,id:_sid};_lastErr=null;break}if(ie.code==="23503"){_lastErr=ie;break}const nxt=_stripCol(ie,cur);if(nxt){cur=nxt;continue}_lastErr=ie;break}if(_saved)break}}if(!_saved&&_lastErr)throw _lastErr;pr.completeExternalUpload(upId),window.dispatchEvent(new CustomEvent("banterlore:refresh-artist-catalog",{detail:{silent:!0}})),u.success(`"${s.title}" is now officially published & live on Banterlore!`),i.current&&(i.current.pause(),i.current=null),C(_saved),f(!1)}catch(r){pr.updateExternalUpload(upId,{status:"error",error:(r==null?void 0:r.message)||"Upload failed"}),setTimeout(()=>pr.cancelUpload(upId),5e3),u.error((r==null?void 0:r.message)||"Failed to publish release")}finally{w(!1)}}},S=Math.max(0,R-60);return e.jsxDEV(z,{open:_,onOpenChange:f,children:e.jsxDEV(B,{className:"max-w-md w-[95vw] sm:max-w-lg p-0 overflow-hidden border border-border bg-card",children:[e.jsxDEV("div",{className:"p-6 border-b border-border bg-card/90",children:e.jsxDEV(O,{children:[e.jsxDEV("div",{className:"flex items-center gap-2 mb-1",children:[e.jsxDEV("div",{className:"w-8 h-8 rounded-full bg-primary/10 flex items-center justify-center text-primary",children:e.jsxDEV(G,{size:16},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:233,columnNumber:17},this)},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:232,columnNumber:15},this),e.jsxDEV(q,{className:"font-heading text-lg tracking-wide uppercase",children:"Distribute & Publish Release (Free)"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:235,columnNumber:15},this)]},void 0,!0,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:231,columnNumber:13},this),e.jsxDEV(H,{className:"text-xs text-muted-foreground",children:["Official release flow for ",e.jsxDEV("strong",{children:s==null?void 0:s.title},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:240,columnNumber:41},this),". Upload your original master and pick a 1-minute segment for the feed. Distribution is free."]},void 0,!0,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:239,columnNumber:13},this)]},void 0,!0,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:230,columnNumber:11},this)},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:229,columnNumber:9},this),e.jsxDEV("div",{className:"p-6 space-y-4 max-h-[75vh] overflow-y-auto",children:[e.jsxDEV("div",{className:"flex items-center gap-3 p-3 rounded-xl border border-border bg-background",children:[e.jsxDEV("div",{className:"relative group shrink-0",children:[m?e.jsxDEV("img",{src:m,alt:"Cover",className:"w-16 h-16 rounded-lg object-cover border border-border"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:250,columnNumber:17},this):e.jsxDEV("div",{className:"w-16 h-16 rounded-lg bg-muted border border-dashed border-border flex items-center justify-center",children:e.jsxDEV(J,{className:"h-6 w-6 text-muted-foreground"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:257,columnNumber:19},this)},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:256,columnNumber:17},this),e.jsxDEV("label",{htmlFor:"release-cover-input",className:"absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 rounded-lg flex items-center justify-center text-[10px] text-white font-medium cursor-pointer transition-opacity",children:"Change"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:260,columnNumber:15},this),e.jsxDEV("input",{id:"release-cover-input",type:"file",accept:"image/*",className:"sr-only",onChange:r=>{var o;const l=(o=r.target.files)==null?void 0:o[0];l&&k(l)}},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:266,columnNumber:15},this)]},void 0,!0,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:248,columnNumber:13},this),e.jsxDEV("div",{className:"flex-1 min-w-0",children:[e.jsxDEV("h4",{className:"font-heading text-sm font-semibold truncate",children:s==null?void 0:s.title},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:279,columnNumber:15},this),e.jsxDEV("p",{className:"text-xs text-muted-foreground",children:a?`Master: ${a.name}`:s!=null&&s.audio_url?"Master Audio: Uploaded":"No master audio attached yet"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:280,columnNumber:15},this),e.jsxDEV("label",{htmlFor:"release-cover-input-btn",className:"inline-block mt-1 text-[11px] text-primary hover:underline cursor-pointer",children:m?"Update Artwork":"Upload Artwork"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:283,columnNumber:15},this),e.jsxDEV("input",{id:"release-cover-input-btn",type:"file",accept:"image/*",className:"sr-only",onChange:r=>{var o;const l=(o=r.target.files)==null?void 0:o[0];l&&k(l)}},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:289,columnNumber:15},this)]},void 0,!0,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:278,columnNumber:13},this)]},void 0,!0,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:247,columnNumber:11},this),e.jsxDEV("div",{className:"space-y-1.5",children:[e.jsxDEV(U,{className:"text-xs font-semibold",children:"1. Master Audio File (.mp3, .wav, .flac)"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:304,columnNumber:13},this),e.jsxDEV("div",{className:"border border-dashed border-border rounded-xl p-4 text-center hover:border-primary/50 transition-colors bg-background/50",children:[e.jsxDEV("input",{id:"release-audio-input",type:"file",accept:"audio/*",className:"sr-only",onChange:r=>{var o;const l=(o=r.target.files)==null?void 0:o[0];l&&A(l)}},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:306,columnNumber:15},this),e.jsxDEV("label",{htmlFor:"release-audio-input",className:"flex flex-col items-center justify-center cursor-pointer gap-1.5",children:[e.jsxDEV("div",{className:"w-10 h-10 rounded-full bg-primary/10 flex items-center justify-center text-primary",children:e.jsxDEV(Y,{size:18},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:321,columnNumber:19},this)},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:320,columnNumber:17},this),e.jsxDEV("p",{className:"text-xs font-medium text-foreground",children:a?a.name:s!=null&&s.audio_url?"Replace existing master audio file":"Upload Original Master Audio"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:323,columnNumber:17},this),e.jsxDEV("p",{className:"text-[10px] text-muted-foreground",children:"High quality lossy or lossless format (up to 80MB)"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:326,columnNumber:17},this)]},void 0,!0,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:316,columnNumber:15},this)]},void 0,!0,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:305,columnNumber:13},this)]},void 0,!0,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:303,columnNumber:11},this),e.jsxDEV("div",{className:"space-y-2 rounded-xl border border-border p-3.5 bg-muted/20",children:[e.jsxDEV("div",{className:"flex items-center justify-between",children:[e.jsxDEV(U,{className:"text-xs font-semibold flex items-center gap-1.5",children:[e.jsxDEV(K,{size:14,className:"text-primary"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:337,columnNumber:17},this),"2. Select 1-Minute Segment (Feed Hook)"]},void 0,!0,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:336,columnNumber:15},this),e.jsxDEV("span",{className:"text-xs font-mono font-bold text-primary",children:[P(c)," – ",P(c+60)]},void 0,!0,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:340,columnNumber:15},this)]},void 0,!0,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:335,columnNumber:13},this),e.jsxDEV("p",{className:"text-[11px] text-muted-foreground leading-snug",children:"This 60-second snippet will automatically play on the Banterlore multi-directional swipe feed and preview player."},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:344,columnNumber:13},this),e.jsxDEV("div",{className:"pt-2",children:[e.jsxDEV(I,{value:[c],min:0,max:S,step:1,onValueChange:r=>x(r[0]),className:"my-3"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:349,columnNumber:15},this),e.jsxDEV("div",{className:"flex justify-between text-[10px] font-mono text-muted-foreground",children:[e.jsxDEV("span",{children:"Start: 0:00"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:358,columnNumber:17},this),e.jsxDEV("span",{children:["Max Start: ",P(S)]},void 0,!0,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:359,columnNumber:17},this)]},void 0,!0,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:357,columnNumber:15},this)]},void 0,!0,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:348,columnNumber:13},this),e.jsxDEV(D,{type:"button",variant:"outline",size:"sm",onClick:L,disabled:!a&&!(s!=null&&s.audio_url),className:"w-full text-xs gap-1.5 mt-1",children:[g?e.jsxDEV(Q,{size:14},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:371,columnNumber:35},this):e.jsxDEV(X,{size:14},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:371,columnNumber:57},this),g?"Pause 60s Preview":"Listen to 60s Segment"]},void 0,!0,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:363,columnNumber:13},this)]},void 0,!0,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:334,columnNumber:11},this),e.jsxDEV("div",{className:"pt-2 flex gap-2",children:[e.jsxDEV(D,{type:"button",variant:"outline",onClick:()=>f(!1),disabled:v,className:"flex-1 text-xs",children:"Cancel"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:378,columnNumber:13},this),e.jsxDEV(D,{type:"button",onClick:$,disabled:v||!a&&!(s!=null&&s.audio_url)||!m,className:"flex-1 text-xs gap-1.5",children:v?e.jsxDEV(e.Fragment,{children:[e.jsxDEV(Z,{className:"h-4 w-4 animate-spin"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:395,columnNumber:19},this),"Publishing Release…"]},void 0,!0,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:394,columnNumber:17},this):e.jsxDEV(e.Fragment,{children:[e.jsxDEV(ee,{size:15},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:400,columnNumber:19},this),"Distribute Release (Free)"]},void 0,!0,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:399,columnNumber:17},this)},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:387,columnNumber:13},this)]},void 0,!0,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:377,columnNumber:11},this)]},void 0,!0,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:245,columnNumber:9},this)]},void 0,!0,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:227,columnNumber:7},this)},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/dashboard/PublishTrackModal.tsx",lineNumber:226,columnNumber:5},this)}export{oe as P};
+import{j as e,D as z,i as B,k as O,l as q,m as H,B as D,C as u,J as N,s as W,bf as pr}from"./index-BlZXKlh4.js";import{r as t,bG as G,o as J,u as Y,a1 as Q,a0 as X,L as Z,I as ee}from"./vendor-lucide-DK1Ma6XY.js";
+
+const _isPreviewOnly=(tr)=>{if(!tr)return!1;const sp=String(tr.storage_path||"").toLowerCase(),au=String(tr.audio_url||"").toLowerCase();if(sp.includes("-master.")||au.includes("-master."))return!1;if(sp.startsWith("preview_only:")||sp.startsWith("ref_preview:"))return!0;if(au.includes("/artist-previews/")||au.includes("-preview30.")||au.includes("mzstatic.com"))return!0;return!1};
+
+const _fmtTime=(sec)=>{const s=Math.max(0,Math.floor(Number(sec)||0)),m=Math.floor(s/60),r=s%60;return`${m}:${r<10?"0":""}${r}`};
+
+const _fmtSize=(bytes)=>{const b=Number(bytes)||0;if(b<1024*1024)return`${Math.max(1,Math.round(b/1024))} KB`;return`${(b/(1024*1024)).toFixed(1)} MB`};
+
+const _toB64Url=(str)=>{try{const bytes=new TextEncoder().encode(str);let bin="";for(let i=0;i<bytes.length;i++)bin+=String.fromCharCode(bytes[i]);return btoa(bin).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"")}catch{return""}};
+
+const _mirrorCoverIfNeeded=async(userId,trackId,imgUrl)=>{
+  if(!imgUrl||typeof imgUrl!=="string")return imgUrl||null;
+  if(!/mzstatic\.com|apple\.com/i.test(imgUrl))return imgUrl;
+  try{
+    const isNative=typeof window<"u"&&(!!window.AndroidBridge||/appassets\.androidplatform\.net/i.test(window.location.hostname||""));
+    let res=null;
+    if(isNative){
+      const b64=_toB64Url(imgUrl);
+      if(b64)res=await fetch(`/__itunes_media__/${b64}`).catch(()=>null);
+    }
+    if(!res||!res.ok)res=await fetch(imgUrl).catch(()=>null);
+    if(!res||!res.ok)return imgUrl;
+    const blob=await res.blob();
+    if(!blob||blob.size<500)return imgUrl;
+    const slug=String(trackId||Date.now()).replace(/[^a-zA-Z0-9_-]/g,"_").slice(0,48);
+    const key=`${userId}/artist-tracks/${slug}-cover.jpg`;
+    const file=new File([blob],`${slug}-cover.jpg`,{type:blob.type||"image/jpeg"});
+    const{error}=await N.from("audio-uploads").upload(key,file,{upsert:!0,cacheControl:"public, max-age=31536000, immutable",contentType:file.type});
+    if(error)return imgUrl;
+    const{data}=N.from("audio-uploads").getPublicUrl(key);
+    return(data&&data.publicUrl)||imgUrl;
+  }catch{return imgUrl}
+};
+
+function oe({open:_,onOpenChange:f,track:s,userId:T,onPublished:C}){
+  const[a,E]=t.useState(null);
+  const[blobUrl,setBlobUrl]=t.useState(null);
+  const[dur,setDur]=t.useState(0);
+  const[curTime,setCurTime]=t.useState(0);
+  const[v,w]=t.useState(!1);
+  const[g,b]=t.useState(!1);
+  const audioRef=t.useRef(null);
+  const fileInputRef=t.useRef(null);
+  const lastTrackIdRef=t.useRef(null);
+  const blobUrlRef=t.useRef(null);
+
+  const stopAudio=t.useCallback(()=>{
+    if(audioRef.current){
+      try{audioRef.current.pause();audioRef.current.currentTime=0;}catch{}
+      audioRef.current=null;
+    }
+    b(!1);
+    setCurTime(0);
+  },[]);
+
+  t.useEffect(()=>{
+    const tid=s?String(s.id||s.title||""):null;
+    if(!_){
+      stopAudio();
+      if(blobUrlRef.current){try{URL.revokeObjectURL(blobUrlRef.current);}catch{}blobUrlRef.current=null;}
+      setBlobUrl(null);
+      E(null);
+      setDur(0);
+      lastTrackIdRef.current=null;
+      return;
+    }
+    if(tid&&lastTrackIdRef.current!==tid){
+      lastTrackIdRef.current=tid;
+      stopAudio();
+      if(blobUrlRef.current){try{URL.revokeObjectURL(blobUrlRef.current);}catch{}blobUrlRef.current=null;}
+      setBlobUrl(null);
+      E(null);
+      setDur(0);
+    }
+  },[_,s&&s.id,s&&s.title,stopAudio]);
+
+  t.useEffect(()=>()=>{
+    stopAudio();
+    if(blobUrlRef.current){try{URL.revokeObjectURL(blobUrlRef.current);}catch{}blobUrlRef.current=null;}
+  },[stopAudio]);
+
+  const coverUrl=(s&&s.image_url)||null;
+  const hasFullMaster=Boolean(s&&s.is_active&&s.audio_url&&!_isPreviewOnly(s));
+
+  const onPickAudio=(r)=>{
+    if(!r)return;
+    const okType=(r.type&&r.type.startsWith("audio/"))||/\.(mp3|wav|m4a|aac|ogg|flac|opus|webm|mp4)$/i.test(r.name||"");
+    if(!okType){u.error("Please select an audio file (.mp3, .wav, .m4a, .aac, .flac)");return;}
+    if(r.size>80*1024*1024){u.error("Audio file must be under 80MB");return;}
+    stopAudio();
+    if(blobUrlRef.current){try{URL.revokeObjectURL(blobUrlRef.current);}catch{}}
+    const url=URL.createObjectURL(r);
+    blobUrlRef.current=url;
+    setBlobUrl(url);
+    E(r);
+    setDur(0);
+    setCurTime(0);
+    const probe=new Audio(url);
+    probe.preload="metadata";
+    probe.onloadedmetadata=()=>{
+      const d=Number(probe.duration);
+      if(Number.isFinite(d)&&d>0)setDur(d);
+    };
+  };
+
+  const togglePlay=()=>{
+    const src=blobUrl||(hasFullMaster?s.audio_url:null);
+    if(!src){u.error("Choose your audio file from storage first");return;}
+    if(g&&audioRef.current){
+      audioRef.current.pause();
+      b(!1);
+      return;
+    }
+    if(!audioRef.current||audioRef.current.src!==src){
+      if(audioRef.current){try{audioRef.current.pause();}catch{}}
+      const el=new Audio(src);
+      el.onloadedmetadata=()=>{const d=Number(el.duration);if(Number.isFinite(d)&&d>0)setDur(d);};
+      el.ontimeupdate=()=>{setCurTime(el.currentTime||0);};
+      el.onended=()=>{b(!1);setCurTime(0);};
+      el.onerror=()=>{b(!1);u.error("Could not play this audio file. Please try another file.");};
+      audioRef.current=el;
+    }
+    audioRef.current.play().then(()=>b(!0)).catch(()=>{b(!1);});
+  };
+
+  const onSeek=(ev)=>{
+    const val=Number(ev.target.value)||0;
+    setCurTime(val);
+    if(audioRef.current){try{audioRef.current.currentTime=val;}catch{}}
+  };
+
+  const doUpload=async()=>{
+    if(!s)return;
+    if(!a){u.error("Choose your full audio file from storage first.");return;}
+    stopAudio();
+    w(!0);
+    const upId=`song_${Date.now()}`;
+    pr.registerExternalUpload(upId,{channel:"artist",mediaType:"song",previewUrl:coverUrl,caption:s.title||"Full Song",progress:5});
+    u.info("Uploading full song to Banterlore...");
+    try{
+      const ext=(a.name.split(".").pop()||"mp3").toLowerCase().replace(/[^a-z0-9]/g,"")||"mp3";
+      const mime=a.type||(ext==="wav"?"audio/wav":ext==="m4a"?"audio/mp4":ext==="ogg"?"audio/ogg":ext==="flac"?"audio/flac":ext==="aac"?"audio/aac":"audio/mpeg");
+      const safeId=String(s.id||Date.now()).replace(/[^a-zA-Z0-9_-]/g,"_").slice(0,60);
+      const storageKey=`${T}/artist-tracks/${safeId}-master.${ext}`;
+      const{error:upErr}=await N.from("audio-uploads").upload(storageKey,a,{
+        upsert:!0,
+        cacheControl:"public, max-age=31536000, immutable",
+        contentType:mime,
+        onProgress:pct=>{pr.updateExternalUpload(upId,{progress:Math.min(84,Math.max(8,Math.round(8+pct*.76))),status:"uploading"});}
+      });
+      if(upErr)throw upErr;
+      const{data:pub}=N.from("audio-uploads").getPublicUrl(storageKey);
+      const audioUrl=(pub&&pub.publicUrl)||"";
+      if(!audioUrl)throw new Error("Could not generate public audio URL");
+
+      pr.updateExternalUpload(upId,{progress:88,status:"processing"});
+      const finalCover=await _mirrorCoverIfNeeded(T,safeId,coverUrl);
+
+      const _ids=[T];
+      try{
+        const _pid=typeof window<"u"&&window.__banterLoreResolveProfileId?await window.__banterLoreResolveProfileId(T):null;
+        _pid&&_pid!==T&&_ids.push(_pid);
+      }catch{}
+
+      const _stripCol=(err,obj)=>{
+        const msg=String((err&&err.message)||""),low=msg.toLowerCase();
+        if((err&&(err.code==="PGRST204"||err.code==="42703"))||low.includes("column")){
+          const m1=msg.match(/'([a-zA-Z0-9_]+)'/)||msg.match(/"([a-zA-Z0-9_]+)"/);
+          if(m1&&m1[1]&&m1[1]in obj){const nx={...obj};delete nx[m1[1]];return nx;}
+          for(const k of["storage_path","preview_start_seconds","preview_end_seconds","track_price","caption"]){
+            if(k in obj){const nx={...obj};delete nx[k];return nx;}
+          }
+        }
+        return null;
+      };
+
+      const _updFields={
+        audio_url:audioUrl,
+        ...(finalCover?{image_url:finalCover}:{}),
+        storage_path:storageKey,
+        track_price:0,
+        preview_start_seconds:0,
+        preview_end_seconds:60,
+        is_active:!0
+      };
+
+      const _sid=String(s.id||"");
+      const _isVirt=Boolean(s._virtual||_sid.startsWith("itunes_")||!/^[0-9a-f-]{32,36}$/i.test(_sid));
+      let _saved=null,_lastErr=null;
+
+      const _runUpd=async(targetId)=>{
+        let cur={..._updFields};
+        for(let st=0;st<6;st++){
+          const{data:ud,error:ue}=await W.from("posted_songs").update(cur).eq("id",targetId).select("*").maybeSingle();
+          if(!ue)return{data:ud,error:null};
+          const nxt=_stripCol(ue,cur);
+          if(nxt){cur=nxt;continue;}
+          return{data:null,error:ue};
+        }
+        return{data:null,error:new Error("Failed to update track")};
+      };
+
+      if(!_isVirt){
+        const _r1=await _runUpd(_sid);
+        _saved=_r1.data;
+        _lastErr=_r1.error;
+      }
+      if(!_saved){
+        try{
+          const{data:_ex}=await W.from("posted_songs").select("id").in("user_id",_ids).eq("title",s.title).limit(1);
+          if(Array.isArray(_ex)&&_ex[0]&&_ex[0].id){
+            const _r2=await _runUpd(_ex[0].id);
+            _saved=_r2.data;
+            _lastErr=_r2.error;
+          }
+        }catch{}
+      }
+      if(!_saved){
+        for(const uid of _ids){
+          let cur={user_id:uid,title:s.title||"Untitled Release",caption:s.caption||"Official Catalog Release",..._updFields};
+          for(let st=0;st<7;st++){
+            const{data:idRow,error:ie}=await W.from("posted_songs").insert(cur).select("*").maybeSingle();
+            if(!ie){_saved=idRow||{...cur,id:_sid};_lastErr=null;break;}
+            if(ie.code==="23503"){_lastErr=ie;break;}
+            const nxt=_stripCol(ie,cur);
+            if(nxt){cur=nxt;continue;}
+            _lastErr=ie;break;
+          }
+          if(_saved)break;
+        }
+      }
+      if(!_saved&&_lastErr)throw _lastErr;
+
+      pr.completeExternalUpload(upId);
+      try{window.__banterLoreClearFeedCaches&&window.__banterLoreClearFeedCaches();}catch{}
+      window.dispatchEvent(new CustomEvent("banterlore:refresh-artist-catalog",{detail:{silent:!0}}));
+      u.success(`"${s.title}" full song is now live on Banterlore!`);
+      stopAudio();
+      C&&C(_saved);
+      f(!1);
+    }catch(err){
+      pr.updateExternalUpload(upId,{status:"error",error:(err&&err.message)||"Upload failed"});
+      setTimeout(()=>pr.cancelUpload(upId),5e3);
+      u.error((err&&err.message)||"Failed to upload full song");
+    }finally{
+      w(!1);
+    }
+  };
+
+  const openFilePicker=(ev)=>{
+    ev&&ev.stopPropagation&&ev.stopPropagation();
+    if(fileInputRef.current){
+      fileInputRef.current.value="";
+      fileInputRef.current.click();
+    }
+  };
+
+  return e.jsxDEV(z,{open:_,onOpenChange:(nx)=>{if(!v)f(nx);},children:e.jsxDEV(B,{
+    className:"max-w-md w-[95vw] sm:max-w-lg p-0 overflow-hidden border border-border bg-card text-foreground",
+    onInteractOutside:ev=>ev.preventDefault(),
+    onPointerDownOutside:ev=>ev.preventDefault(),
+    onFocusOutside:ev=>ev.preventDefault(),
+    children:[
+      e.jsxDEV("div",{className:"p-5 border-b border-border bg-card",children:e.jsxDEV(O,{children:[
+        e.jsxDEV("div",{className:"flex items-center gap-2.5 mb-1",children:[
+          e.jsxDEV("div",{className:"w-8 h-8 rounded-full border border-border bg-background flex items-center justify-center text-primary",children:e.jsxDEV(G,{size:16},void 0,!1,void 0,this)},void 0,!1,void 0,this),
+          e.jsxDEV(q,{className:"font-heading text-base tracking-wide uppercase text-foreground",children:hasFullMaster?"Replace Full Song":"Upload Full Song"},void 0,!1,void 0,this)
+        ]},void 0,!0,void 0,this),
+        e.jsxDEV(H,{className:"text-xs text-muted-foreground",children:"Select your full audio file from storage, listen to confirm it, and upload. Artwork and details are kept automatically from iTunes."},void 0,!1,void 0,this)
+      ]},void 0,!0,void 0,this)},void 0,!1,void 0,this),
+
+      e.jsxDEV("div",{className:"p-5 space-y-4 max-h-[75vh] overflow-y-auto",children:[
+        e.jsxDEV("div",{className:"flex items-center gap-3 p-3 rounded-xl border border-border bg-background",children:[
+          coverUrl
+            ?e.jsxDEV("img",{src:coverUrl,alt:(s&&s.title)||"Cover",className:"w-14 h-14 rounded-lg object-cover border border-border shrink-0"},void 0,!1,void 0,this)
+            :e.jsxDEV("div",{className:"w-14 h-14 rounded-lg bg-card border border-border flex items-center justify-center shrink-0",children:e.jsxDEV(J,{className:"h-5 w-5 text-muted-foreground"},void 0,!1,void 0,this)},void 0,!1,void 0,this),
+          e.jsxDEV("div",{className:"flex-1 min-w-0",children:[
+            e.jsxDEV("h4",{className:"font-heading text-sm font-bold text-foreground truncate",children:(s&&s.title)||"Track"},void 0,!1,void 0,this),
+            e.jsxDEV("p",{className:"text-[11px] text-muted-foreground truncate mt-0.5",children:(s&&s.caption)||"Official iTunes artwork & details"},void 0,!1,void 0,this),
+            e.jsxDEV("p",{className:"text-[11px] font-medium text-primary mt-0.5",children:a?`Selected: ${a.name}`:hasFullMaster?"Full song currently live":"30s preview active · Full song not uploaded yet"},void 0,!1,void 0,this)
+          ]},void 0,!0,void 0,this)
+        ]},void 0,!0,void 0,this),
+
+        e.jsxDEV("input",{
+          ref:fileInputRef,
+          id:"release-audio-input",
+          type:"file",
+          accept:"audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac",
+          className:"sr-only",
+          onClick:ev=>{ev.stopPropagation();ev.currentTarget.value="";},
+          onChange:ev=>{
+            ev.stopPropagation();
+            const f0=ev.target&&ev.target.files&&ev.target.files[0];
+            if(f0)onPickAudio(f0);
+          }
+        },void 0,!1,void 0,this),
+
+        !a
+          ?e.jsxDEV("button",{
+            type:"button",
+            onClick:openFilePicker,
+            disabled:v,
+            className:"w-full border border-dashed border-border rounded-xl p-6 text-center hover:border-primary transition-colors bg-background flex flex-col items-center justify-center gap-2 cursor-pointer",
+            children:[
+              e.jsxDEV("div",{className:"w-11 h-11 rounded-full border border-border bg-card flex items-center justify-center text-primary",children:e.jsxDEV(Y,{size:20},void 0,!1,void 0,this)},void 0,!1,void 0,this),
+              e.jsxDEV("p",{className:"text-sm font-semibold text-foreground",children:"Choose Audio from Local Storage"},void 0,!1,void 0,this),
+              e.jsxDEV("p",{className:"text-[11px] text-muted-foreground",children:"MP3, WAV, M4A, AAC or FLAC (up to 80MB)"},void 0,!1,void 0,this)
+            ]
+          },void 0,!0,void 0,this)
+          :e.jsxDEV("div",{className:"rounded-xl border border-border bg-background p-4 space-y-3",children:[
+            e.jsxDEV("div",{className:"flex items-center justify-between gap-2",children:[
+              e.jsxDEV("div",{className:"min-w-0 flex-1",children:[
+                e.jsxDEV("p",{className:"text-xs font-bold text-foreground truncate",children:a.name},void 0,!1,void 0,this),
+                e.jsxDEV("p",{className:"text-[11px] text-muted-foreground font-mono mt-0.5",children:[_fmtSize(a.size),dur>0?` · ${_fmtTime(dur)}`:""]},void 0,!0,void 0,this)
+              ]},void 0,!0,void 0,this),
+              e.jsxDEV("button",{
+                type:"button",
+                onClick:openFilePicker,
+                disabled:v,
+                className:"text-xs font-semibold text-primary hover:underline shrink-0 cursor-pointer",
+                children:"Change"
+              },void 0,!1,void 0,this)
+            ]},void 0,!0,void 0,this),
+
+            e.jsxDEV("div",{className:"flex items-center gap-3 pt-1",children:[
+              e.jsxDEV("button",{
+                type:"button",
+                onClick:togglePlay,
+                disabled:v,
+                className:"w-10 h-10 rounded-full bg-primary text-primary-foreground flex items-center justify-center shrink-0 shadow cursor-pointer active:scale-95 transition-transform",
+                "aria-label":g?"Pause audio":"Play audio to confirm",
+                children:g?e.jsxDEV(Q,{size:16},void 0,!1,void 0,this):e.jsxDEV(X,{size:16},void 0,!1,void 0,this)
+              },void 0,!1,void 0,this),
+              e.jsxDEV("div",{className:"flex-1 space-y-1",children:[
+                e.jsxDEV("input",{
+                  type:"range",
+                  min:0,
+                  max:dur>0?Math.ceil(dur):100,
+                  step:0.5,
+                  value:Math.min(curTime,dur>0?Math.ceil(dur):100),
+                  onChange:onSeek,
+                  className:"w-full accent-primary cursor-pointer h-1.5"
+                },void 0,!1,void 0,this),
+                e.jsxDEV("div",{className:"flex justify-between text-[10px] font-mono text-muted-foreground",children:[
+                  e.jsxDEV("span",{children:_fmtTime(curTime)},void 0,!1,void 0,this),
+                  e.jsxDEV("span",{children:g?"Playing to confirm...":"Tap play to confirm your track"},void 0,!1,void 0,this),
+                  e.jsxDEV("span",{children:dur>0?_fmtTime(dur):"--:--"},void 0,!1,void 0,this)
+                ]},void 0,!0,void 0,this)
+              ]},void 0,!0,void 0,this)
+            ]},void 0,!0,void 0,this)
+          ]},void 0,!0,void 0,this),
+
+        e.jsxDEV("div",{className:"pt-1 flex gap-2",children:[
+          e.jsxDEV(D,{type:"button",variant:"outline",onClick:()=>{stopAudio();f(!1);},disabled:v,className:"flex-1 h-11 text-xs font-semibold",children:"Cancel"},void 0,!1,void 0,this),
+          e.jsxDEV(D,{
+            type:"button",
+            onClick:doUpload,
+            disabled:v||!a,
+            className:"flex-1 h-11 text-xs font-bold gap-1.5 bg-primary text-primary-foreground hover:bg-primary/90",
+            children:v
+              ?e.jsxDEV(e.Fragment,{children:[e.jsxDEV(Z,{className:"h-4 w-4 animate-spin"},void 0,!1,void 0,this),"Uploading..."]},void 0,!0,void 0,this)
+              :e.jsxDEV(e.Fragment,{children:[e.jsxDEV(ee,{size:15},void 0,!1,void 0,this),"Upload Full Song"]},void 0,!0,void 0,this)
+          },void 0,!1,void 0,this)
+        ]},void 0,!0,void 0,this)
+      ]},void 0,!0,void 0,this)
+    ]
+  },void 0,!0,void 0,this)},void 0,!1,void 0,this);
+}
+
+export{oe as P};
