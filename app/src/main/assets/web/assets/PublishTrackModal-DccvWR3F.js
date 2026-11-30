@@ -32,7 +32,7 @@ const _mirrorCoverIfNeeded=async(userId,trackId,imgUrl)=>{
   }catch{return imgUrl}
 };
 
-function oe({open:_,onOpenChange:f,track:s,userId:T,onPublished:C}){
+function oe({open:_,onOpenChange:f,track:s,userId:T,artistName:artistNameProp,onPublished:C}){
   const[a,E]=t.useState(null);
   const[blobUrl,setBlobUrl]=t.useState(null);
   const[dur,setDur]=t.useState(0);
@@ -162,21 +162,49 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,onPublished:C}){
         _pid&&_pid!==T&&_ids.push(_pid);
       }catch{}
 
+      let resolvedArtist=String((s&&s.artist_name)||artistNameProp||"").trim();
+      if(!resolvedArtist||resolvedArtist==="Verified Artist"){
+        try{
+          const{data:_prof}=await W.from("profiles").select("display_name, username").or(`user_id.eq.${T},id.eq.${T}`).limit(1).maybeSingle();
+          const pName=String((_prof&&(_prof.display_name||_prof.username))||"").trim();
+          if(pName)resolvedArtist=pName;
+        }catch{}
+      }
+      if(!resolvedArtist)resolvedArtist="Verified Artist";
+
       const _stripCol=(err,obj)=>{
         const msg=String((err&&err.message)||""),low=msg.toLowerCase();
         if((err&&(err.code==="PGRST204"||err.code==="42703"))||low.includes("column")){
           const m1=msg.match(/'([a-zA-Z0-9_]+)'/)||msg.match(/"([a-zA-Z0-9_]+)"/);
-          if(m1&&m1[1]&&m1[1]in obj){const nx={...obj};delete nx[m1[1]];return nx;}
-          for(const k of["storage_path","preview_start_seconds","preview_end_seconds","track_price","caption"]){
+          if(m1&&m1[1]&&m1[1]in obj&&m1[1]!=="user_id"&&m1[1]!=="title"){const nx={...obj};delete nx[m1[1]];return nx;}
+          for(const k of["style","storage_path","preview_start_seconds","preview_end_seconds","track_price","caption"]){
             if(k in obj){const nx={...obj};delete nx[k];return nx;}
+          }
+        }
+        if(err&&err.code==="23502"){
+          const m2=msg.match(/column\s+"([a-zA-Z0-9_]+)"/i)||msg.match(/column\s+'([a-zA-Z0-9_]+)'/i);
+          if(m2&&m2[1]){
+            const col=m2[1];
+            const nx={...obj};
+            if(col==="artist_name")nx[col]=resolvedArtist;
+            else if(col==="title")nx[col]=String((s&&s.title)||"Untitled Release").trim()||"Untitled Release";
+            else if(col==="audio_url")nx[col]=audioUrl;
+            else if(col==="image_url"||col==="cover_url")nx[col]=finalCover||"";
+            else if(col==="style")nx[col]=String((s&&(s.style||s.primaryGenreName))||"Music");
+            else if(!(col in nx)||nx[col]==null)nx[col]="";
+            else return null;
+            return nx;
           }
         }
         return null;
       };
 
+      const _genre=String((s&&(s.style||s.primaryGenreName))||"").trim();
       const _updFields={
+        artist_name:resolvedArtist,
         audio_url:audioUrl,
         ...(finalCover?{image_url:finalCover}:{}),
+        ...(_genre?{style:_genre}:{}),
         storage_path:storageKey,
         track_price:0,
         preview_start_seconds:0,
@@ -190,7 +218,7 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,onPublished:C}){
 
       const _runUpd=async(targetId)=>{
         let cur={..._updFields};
-        for(let st=0;st<6;st++){
+        for(let st=0;st<8;st++){
           const{data:ud,error:ue}=await W.from("posted_songs").update(cur).eq("id",targetId).select("*").maybeSingle();
           if(!ue)return{data:ud,error:null};
           const nxt=_stripCol(ue,cur);
@@ -217,8 +245,8 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,onPublished:C}){
       }
       if(!_saved){
         for(const uid of _ids){
-          let cur={user_id:uid,title:s.title||"Untitled Release",caption:s.caption||"Official Catalog Release",..._updFields};
-          for(let st=0;st<7;st++){
+          let cur={user_id:uid,title:s.title||"Untitled Release",artist_name:resolvedArtist,caption:s.caption||`By ${resolvedArtist}`,..._updFields};
+          for(let st=0;st<9;st++){
             const{data:idRow,error:ie}=await W.from("posted_songs").insert(cur).select("*").maybeSingle();
             if(!ie){_saved=idRow||{...cur,id:_sid};_lastErr=null;break;}
             if(ie.code==="23503"){_lastErr=ie;break;}
@@ -331,7 +359,7 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,onPublished:C}){
                 "aria-label":g?"Pause audio":"Play audio to confirm",
                 children:g?e.jsxDEV(Q,{size:16},void 0,!1,void 0,this):e.jsxDEV(X,{size:16},void 0,!1,void 0,this)
               },void 0,!1,void 0,this),
-              e.jsxDEV("div",{className:"flex-1 space-y-1",children:[
+              e.jsxDEV("div",{className:"flex-1 min-w-0 space-y-1",children:[
                 e.jsxDEV("input",{
                   type:"range",
                   min:0,
@@ -341,10 +369,10 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,onPublished:C}){
                   onChange:onSeek,
                   className:"w-full accent-primary cursor-pointer h-1.5"
                 },void 0,!1,void 0,this),
-                e.jsxDEV("div",{className:"flex justify-between text-[10px] font-mono text-muted-foreground",children:[
-                  e.jsxDEV("span",{children:_fmtTime(curTime)},void 0,!1,void 0,this),
-                  e.jsxDEV("span",{children:g?"Playing to confirm...":"Tap play to confirm your track"},void 0,!1,void 0,this),
-                  e.jsxDEV("span",{children:dur>0?_fmtTime(dur):"--:--"},void 0,!1,void 0,this)
+                e.jsxDEV("div",{className:"flex items-center justify-between gap-2 text-[10px] font-mono text-muted-foreground",children:[
+                  e.jsxDEV("span",{className:"shrink-0",children:_fmtTime(curTime)},void 0,!1,void 0,this),
+                  e.jsxDEV("span",{className:"truncate text-center",children:g?"Playing to confirm...":"Tap play to confirm"},void 0,!1,void 0,this),
+                  e.jsxDEV("span",{className:"shrink-0",children:dur>0?_fmtTime(dur):"--:--"},void 0,!1,void 0,this)
                 ]},void 0,!0,void 0,this)
               ]},void 0,!0,void 0,this)
             ]},void 0,!0,void 0,this)
@@ -360,7 +388,7 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,onPublished:C}){
             children:v
               ?e.jsxDEV(e.Fragment,{children:[e.jsxDEV(Z,{className:"h-4 w-4 animate-spin"},void 0,!1,void 0,this),"Uploading..."]},void 0,!0,void 0,this)
               :e.jsxDEV(e.Fragment,{children:[e.jsxDEV(ee,{size:15},void 0,!1,void 0,this),"Upload Full Song"]},void 0,!0,void 0,this)
-          },void 0,!1,void 0,this)
+          },void 0,!0,void 0,this)
         ]},void 0,!0,void 0,this)
       ]},void 0,!0,void 0,this)
     ]
