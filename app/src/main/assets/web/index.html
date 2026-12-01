@@ -562,6 +562,231 @@
         };
       })();
     </script>
+    <script>
+      // BanterLore Foreground-Only Media Guard:
+      // Ensures songs, videos, audio posts, and Web Audio NEVER play when the user leaves the app.
+      (function() {
+        if (window.__banterLoreMediaGuardInstalled) return;
+        window.__banterLoreMediaGuardInstalled = true;
+
+        var useWeakRef = typeof WeakRef === "function";
+        var trackedMedia = new Set();
+        var trackedAudioContexts = new Set();
+        window.__banterLoreAppInBackground = !!document.hidden;
+
+        function isAppBackgrounded() {
+          return window.__banterLoreAppInBackground === true || document.hidden === true;
+        }
+
+        function registerMedia(el) {
+          if (!el || typeof el.pause !== "function") return;
+          try {
+            if (!el.__blMediaTracked) {
+              el.__blMediaTracked = true;
+              var guardPlayback = function() {
+                if (isAppBackgrounded()) {
+                  try { el.pause(); } catch (e) {}
+                }
+              };
+              try {
+                el.addEventListener("play", guardPlayback);
+                el.addEventListener("playing", guardPlayback);
+              } catch (e) {}
+              trackedMedia.add(useWeakRef ? new WeakRef(el) : el);
+            }
+          } catch (e) {}
+        }
+
+        function registerAudioContext(ctx) {
+          if (!ctx || typeof ctx.suspend !== "function") return;
+          try {
+            if (!ctx.__blCtxTracked) {
+              ctx.__blCtxTracked = true;
+              trackedAudioContexts.add(useWeakRef ? new WeakRef(ctx) : ctx);
+            }
+          } catch (e) {}
+        }
+
+        // 1. Track all detached `new Audio(...)` instances (invisible to document.querySelectorAll)
+        try {
+          var NativeAudio = window.Audio;
+          if (typeof NativeAudio === "function") {
+            var WrappedAudio = function Audio(src) {
+              var inst = arguments.length > 0 ? new NativeAudio(src) : new NativeAudio();
+              registerMedia(inst);
+              return inst;
+            };
+            WrappedAudio.prototype = NativeAudio.prototype;
+            try { Object.setPrototypeOf(WrappedAudio, NativeAudio); } catch (e) {}
+            window.Audio = WrappedAudio;
+          }
+        } catch (e) {}
+
+        // 2. Track & guard every HTMLMediaElement.prototype.play() call
+        try {
+          if (typeof HTMLMediaElement !== "undefined" && HTMLMediaElement.prototype && typeof HTMLMediaElement.prototype.play === "function") {
+            var nativePlay = HTMLMediaElement.prototype.play;
+            HTMLMediaElement.prototype.play = function() {
+              registerMedia(this);
+              if (isAppBackgrounded()) {
+                try { this.pause(); } catch (e) {}
+                var err;
+                try {
+                  err = new DOMException("Playback blocked while app is in background", "AbortError");
+                } catch (e) {
+                  err = new Error("AbortError: Playback blocked while app is in background");
+                  err.name = "AbortError";
+                }
+                return Promise.reject(err);
+              }
+              return nativePlay.apply(this, arguments);
+            };
+          }
+        } catch (e) {}
+
+        // 3. Track all Web Audio contexts so sound effects / synths suspend in background
+        try {
+          ["AudioContext", "webkitAudioContext"].forEach(function(key) {
+            var NativeCtx = window[key];
+            if (typeof NativeCtx === "function") {
+              var WrappedCtx = function(options) {
+                var ctx = arguments.length > 0 ? new NativeCtx(options) : new NativeCtx();
+                registerAudioContext(ctx);
+                return ctx;
+              };
+              WrappedCtx.prototype = NativeCtx.prototype;
+              try { Object.setPrototypeOf(WrappedCtx, NativeCtx); } catch (e) {}
+              window[key] = WrappedCtx;
+            }
+          });
+        } catch (e) {}
+
+        // 4. Catch native <video autoPlay> / <audio autoPlay> starts in capture phase
+        var onDocumentMediaStart = function(e) {
+          var target = e && e.target;
+          if (!target || typeof target.pause !== "function") return;
+          registerMedia(target);
+          if (isAppBackgrounded()) {
+            try { target.pause(); } catch (err) {}
+          }
+        };
+        document.addEventListener("play", onDocumentMediaStart, true);
+        document.addEventListener("playing", onDocumentMediaStart, true);
+
+        function pauseEveryMediaNow() {
+          try {
+            document.querySelectorAll("video, audio").forEach(function(el) {
+              registerMedia(el);
+              try {
+                if (!el.paused) el.pause();
+              } catch (e) {}
+            });
+          } catch (e) {}
+
+          try {
+            trackedMedia.forEach(function(entry) {
+              var el = useWeakRef ? entry.deref() : entry;
+              if (!el) {
+                trackedMedia.delete(entry);
+                return;
+              }
+              try {
+                if (!el.paused) el.pause();
+              } catch (e) {}
+            });
+          } catch (e) {}
+
+          try {
+            trackedAudioContexts.forEach(function(entry) {
+              var ctx = useWeakRef ? entry.deref() : entry;
+              if (!ctx) {
+                trackedAudioContexts.delete(entry);
+                return;
+              }
+              try {
+                if (ctx.state === "running") {
+                  ctx.suspend().catch(function() {});
+                }
+              } catch (e) {}
+            });
+          } catch (e) {}
+
+          try {
+            if ("mediaSession" in navigator) {
+              navigator.mediaSession.metadata = null;
+              navigator.mediaSession.playbackState = "none";
+            }
+          } catch (e) {}
+        }
+
+        window.__banterLorePauseAllTrackedMedia = pauseEveryMediaNow;
+
+        var silencingBg = false;
+        window.__banterLoreAppBackgrounded = function() {
+          window.__banterLoreAppInBackground = true;
+          pauseEveryMediaNow();
+          if (!silencingBg) {
+            silencingBg = true;
+            try {
+              window.dispatchEvent(new CustomEvent("banterlore-pause-all"));
+              window.dispatchEvent(new CustomEvent("banterlore-pause-all-media"));
+              window.dispatchEvent(new CustomEvent("banterlore-stop-all-media"));
+              window.dispatchEvent(new CustomEvent("banterlore-app-backgrounded"));
+            } catch (e) {} finally {
+              silencingBg = false;
+            }
+          }
+          // Catch any buffering media whose play() microtask resolved right as backgrounding began
+          setTimeout(function() {
+            if (isAppBackgrounded()) pauseEveryMediaNow();
+          }, 60);
+          setTimeout(function() {
+            if (isAppBackgrounded()) pauseEveryMediaNow();
+          }, 250);
+        };
+
+        window.__banterLoreAppForegrounded = function() {
+          window.__banterLoreAppInBackground = false;
+          try {
+            window.dispatchEvent(new CustomEvent("banterlore-app-foregrounded"));
+          } catch (e) {}
+        };
+
+        document.addEventListener("visibilitychange", function() {
+          if (document.hidden) {
+            window.__banterLoreAppBackgrounded();
+          } else {
+            window.__banterLoreAppForegrounded();
+          }
+        }, true);
+
+        window.addEventListener("pagehide", function() {
+          window.__banterLoreAppBackgrounded();
+        }, true);
+
+        document.addEventListener("freeze", function() {
+          window.__banterLoreAppBackgrounded();
+        }, true);
+
+        window.addEventListener("pageshow", function() {
+          if (!document.hidden) {
+            window.__banterLoreAppForegrounded();
+          }
+        }, true);
+
+        document.addEventListener("resume", function() {
+          if (!document.hidden) {
+            window.__banterLoreAppForegrounded();
+          }
+        }, true);
+
+        window.addEventListener("focus", function() {
+          if (!document.hidden) {
+            window.__banterLoreAppInBackground = false;
+          }
+        }, true);
+      })();
+    </script>
   <script type="module" src="/assets/index-BlZXKlh4.js"></script>
   <link rel="modulepreload" href="/assets/vendor-lucide-DK1Ma6XY.js">
   <link rel="modulepreload" href="/assets/vendor-recharts-DYZCVu2z.js">

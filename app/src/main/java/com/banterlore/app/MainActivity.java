@@ -214,7 +214,7 @@ public class MainActivity extends Activity {
 
         assetLoader = new WebViewAssetLoader.Builder()
                 .setDomain("appassets.androidplatform.net")
-                .setHttpAllowed(true)
+                .setHttpAllowed(false)
                 .addPathHandler("/__native_capture__/", new NativeCapturePathHandler(this))
                 .addPathHandler("/__itunes_media__/", new ItunesMediaProxyHandler())
                 .addPathHandler("/", new RootSpaPathHandler(this))
@@ -226,8 +226,26 @@ public class MainActivity extends Activity {
         if (webView == null) {
             webView = new WebView(this);
         }
-        webView.setBackgroundColor(Color.TRANSPARENT);
+        webView.setBackgroundColor(Color.WHITE);
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            webView.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                int w = right - left;
+                int h = bottom - top;
+                if (w <= 0 || h <= 0) return;
+                float density = getResources().getDisplayMetrics().density;
+                int edgePx = Math.round(40f * density);
+                int maxBandPx = Math.min(h, Math.round(200f * density));
+                int bandTop = Math.max(0, (h - maxBandPx) / 2);
+                int bandBottom = Math.min(h, bandTop + maxBandPx);
+                List<android.graphics.Rect> rects = new ArrayList<>(2);
+                rects.add(new android.graphics.Rect(0, bandTop, edgePx, bandBottom));
+                rects.add(new android.graphics.Rect(Math.max(0, w - edgePx), bandTop, w, bandBottom));
+                try {
+                    v.setSystemGestureExclusionRects(rects);
+                } catch (Throwable ignored) {}
+            });
+        }
         if (agoraVideoStage != null) {
             try {
                 agoraLiveEngine = new AgoraLiveEngine(
@@ -359,8 +377,11 @@ public class MainActivity extends Activity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
-        settings.setAllowFileAccess(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowFileAccessFromFileURLs(false);
+        settings.setAllowUniversalAccessFromFileURLs(false);
         settings.setAllowContentAccess(true);
+        settings.setGeolocationEnabled(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setBuiltInZoomControls(false);
@@ -372,7 +393,7 @@ public class MainActivity extends Activity {
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         settings.setUserAgentString(settings.getUserAgentString() + " BanterLoreAndroid/1.0");
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        webView.setLayerType(View.LAYER_TYPE_NONE, null);
 
         if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.FORCE_DARK)) {
             androidx.webkit.WebSettingsCompat.setForceDark(settings, androidx.webkit.WebSettingsCompat.FORCE_DARK_OFF);
@@ -1548,7 +1569,8 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {}
             try {
                 if (webView != null) {
-                    webView.setBackgroundColor(Color.TRANSPARENT);
+                    int bgColor = "dark".equalsIgnoreCase(currentSystemTheme) ? Color.parseColor("#0A0A0A") : Color.WHITE;
+                    webView.setBackgroundColor(bgColor);
                     webView.invalidate();
                 }
             } catch (Exception ignored) {}
@@ -1989,10 +2011,12 @@ public class MainActivity extends Activity {
             "})()", result -> {
                 String clean = result != null ? result.replace("\"", "") : "exit";
                 if ("exit".equals(clean)) {
+                    pauseWebViewMediaForBackground();
                     moveTaskToBack(true);
                 }
             });
         } else {
+            pauseWebViewMediaForBackground();
             moveTaskToBack(true);
         }
     }
@@ -2003,8 +2027,41 @@ public class MainActivity extends Activity {
         handleHardwareBackPress();
     }
 
+    private void pauseWebViewMediaForBackground() {
+        if (webView == null) return;
+        try {
+            webView.evaluateJavascript(
+                    "(function(){try{" +
+                            "if(typeof window.__banterLoreAppBackgrounded==='function'){window.__banterLoreAppBackgrounded();}" +
+                            "else{" +
+                            "window.__banterLoreAppInBackground=true;" +
+                            "document.querySelectorAll('video, audio').forEach(function(el){try{el.pause();}catch(e){}});" +
+                            "window.dispatchEvent(new CustomEvent('banterlore-pause-all'));" +
+                            "window.dispatchEvent(new CustomEvent('banterlore-pause-all-media'));" +
+                            "window.dispatchEvent(new CustomEvent('banterlore-stop-all-media'));" +
+                            "}" +
+                            "}catch(e){}})()",
+                    null
+            );
+        } catch (Exception ignored) {}
+    }
+
+    private void notifyWebViewAppForegrounded() {
+        if (webView == null) return;
+        try {
+            webView.evaluateJavascript(
+                    "(function(){try{" +
+                            "if(typeof window.__banterLoreAppForegrounded==='function'){window.__banterLoreAppForegrounded();}" +
+                            "else{window.__banterLoreAppInBackground=false;}" +
+                            "}catch(e){}})()",
+                    null
+            );
+        } catch (Exception ignored) {}
+    }
+
     @Override
     protected void onPause() {
+        pauseWebViewMediaForBackground();
         try {
             CookieManager.getInstance().flush();
         } catch (Exception ignored) {}
@@ -2016,6 +2073,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        pauseWebViewMediaForBackground();
         try {
             CookieManager.getInstance().flush();
         } catch (Exception ignored) {}
@@ -2054,9 +2112,12 @@ public class MainActivity extends Activity {
         }
         if (webView != null) {
             webView.onResume();
+            notifyWebViewAppForegrounded();
             webView.getSettings().setTextZoom(100);
-            webView.setBackgroundColor(Color.TRANSPARENT);
-            if (agoraVideoStage != null && agoraVideoStage.getVisibility() == View.VISIBLE) {
+            boolean liveStageVisible = agoraVideoStage != null && agoraVideoStage.getVisibility() == View.VISIBLE;
+            int resumeBgColor = "dark".equalsIgnoreCase(currentSystemTheme) ? Color.parseColor("#0A0A0A") : Color.WHITE;
+            webView.setBackgroundColor(liveStageVisible ? Color.TRANSPARENT : resumeBgColor);
+            if (liveStageVisible) {
                 webView.invalidate();
             }
             syncNativeRotatedTokensToWeb();
@@ -2125,6 +2186,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onUserLeaveHint() {
+        pauseWebViewMediaForBackground();
         super.onUserLeaveHint();
         // Picture-in-Picture is disabled so tapping Home backgrounds the app normally.
     }
@@ -2199,6 +2261,9 @@ public class MainActivity extends Activity {
             int bgColor = isDark ? Color.parseColor("#0A0A0A") : Color.WHITE;
             if (mainRoot != null) {
                 mainRoot.setBackgroundColor(bgColor);
+            }
+            if (webView != null && (agoraVideoStage == null || agoraVideoStage.getVisibility() != View.VISIBLE)) {
+                webView.setBackgroundColor(bgColor);
             }
             android.view.Window window = getWindow();
             if (window != null) {
@@ -2311,6 +2376,9 @@ public class MainActivity extends Activity {
                 if ("intent".equalsIgnoreCase(scheme)) {
                     try {
                         Intent parsedIntent = Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME);
+                        parsedIntent.addCategory(Intent.CATEGORY_BROWSABLE);
+                        parsedIntent.setComponent(null);
+                        parsedIntent.setSelector(null);
                         parsedIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                         if (parsedIntent.getData() != null && "banterlore".equalsIgnoreCase(parsedIntent.getData().getScheme())) {
                             if (view.getContext() instanceof MainActivity) {
@@ -2391,17 +2459,20 @@ public class MainActivity extends Activity {
             Uri url = request.getUrl();
             String path = url != null ? url.getPath() : "";
 
-            if ("OPTIONS".equalsIgnoreCase(request.getMethod())) {
+            String method = request.getMethod() != null ? request.getMethod().toUpperCase(java.util.Locale.US) : "GET";
+            boolean isReadMethod = "GET".equals(method) || "HEAD".equals(method) || "OPTIONS".equals(method);
+
+            if ("OPTIONS".equals(method)) {
                 Map<String, String> headers = new HashMap<>();
-                headers.put("Access-Control-Allow-Origin", "*");
-                headers.put("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS, HEAD");
+                headers.put("Access-Control-Allow-Origin", "https://appassets.androidplatform.net");
+                headers.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
                 headers.put("Access-Control-Allow-Headers", "*");
                 return new WebResourceResponse("text/plain", "UTF-8", 200, "OK", headers, new ByteArrayInputStream(new byte[0]));
             }
 
-            // Supply default platform economy parameters and exchange rates for missing backend tables
+            // Supply read-only default platform economy parameters and exchange rates for missing backend tables
             if (path != null) {
-                if (path.contains("platform_economy_settings")) {
+                if (path.contains("platform_economy_settings") && isReadMethod) {
                     String json = "{\"coin_to_ksh\":2,\"gift_receiver_percent\":90,\"song_unlock_cost_coins\":0.25,\"song_owner_share_coins\":0.2,\"movie_creator_pool_percent\":90,\"withdrawal_fee_percent\":0,\"withdrawal_fee_flat_ksh\":0,\"withdrawal_mpesa_fee_percent\":0,\"withdrawal_bank_fee_percent\":0,\"withdrawal_paypal_fee_percent\":0}";
                     String accept = request.getRequestHeaders() != null ? request.getRequestHeaders().get("Accept") : "";
                     if (accept != null && !accept.contains("vnd.pgrst.object")) {
@@ -2409,17 +2480,25 @@ public class MainActivity extends Activity {
                     }
                     Map<String, String> headers = new HashMap<>();
                     headers.put("Content-Type", "application/json");
-                    headers.put("Access-Control-Allow-Origin", "*");
-                    headers.put("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS, HEAD");
+                    headers.put("Access-Control-Allow-Origin", "https://appassets.androidplatform.net");
+                    headers.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
                     headers.put("Access-Control-Allow-Headers", "*");
                     return new WebResourceResponse("application/json", "UTF-8", 200, "OK", headers,
                             new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));
                 }
 
                 if (path.contains("exchange_rates")) {
+                    if (!isReadMethod) {
+                        Map<String, String> roHeaders = new HashMap<>();
+                        roHeaders.put("Access-Control-Allow-Origin", "https://appassets.androidplatform.net");
+                        roHeaders.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+                        return new WebResourceResponse("application/json", "UTF-8", 405, "Method Not Allowed", roHeaders,
+                                new ByteArrayInputStream("{\"error\":\"Read-only endpoint\"}".getBytes(StandardCharsets.UTF_8)));
+                    }
                     String currency = url != null ? url.getQueryParameter("currency_code") : null;
                     if (currency == null || currency.isEmpty()) currency = "USD";
-                    currency = currency.replace("eq.", "").trim().toUpperCase(java.util.Locale.US);
+                    currency = currency.replace("eq.", "").trim().toUpperCase(java.util.Locale.US).replaceAll("[^A-Z]", "");
+                    if (currency.isEmpty() || currency.length() > 5) currency = "USD";
                     double rate = getFallbackRatePerKsh(currency);
                     String json = "{\"currency_code\":\"" + currency + "\",\"rate_per_ksh\":" + rate + "}";
                     String accept = request.getRequestHeaders() != null ? request.getRequestHeaders().get("Accept") : "";
@@ -2428,19 +2507,26 @@ public class MainActivity extends Activity {
                     }
                     Map<String, String> headers = new HashMap<>();
                     headers.put("Content-Type", "application/json");
-                    headers.put("Access-Control-Allow-Origin", "*");
-                    headers.put("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS, HEAD");
+                    headers.put("Access-Control-Allow-Origin", "https://appassets.androidplatform.net");
+                    headers.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
                     headers.put("Access-Control-Allow-Headers", "*");
                     return new WebResourceResponse("application/json", "UTF-8", 200, "OK", headers,
                             new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));
                 }
 
                 if (path.contains("exchange-rates")) {
+                    if (!isReadMethod) {
+                        Map<String, String> roHeaders = new HashMap<>();
+                        roHeaders.put("Access-Control-Allow-Origin", "https://appassets.androidplatform.net");
+                        roHeaders.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+                        return new WebResourceResponse("application/json", "UTF-8", 405, "Method Not Allowed", roHeaders,
+                                new ByteArrayInputStream("{\"error\":\"Read-only endpoint\"}".getBytes(StandardCharsets.UTF_8)));
+                    }
                     String json = "{\"success\":true,\"base\":\"KES\",\"rates\":{\"KES\":1.0,\"USD\":0.00775,\"EUR\":0.00715,\"GBP\":0.00610,\"NGN\":12.40,\"GHS\":0.120,\"ZAR\":0.140,\"UGX\":28.60,\"TZS\":20.80,\"RWF\":10.60,\"ETB\":0.94,\"EGP\":0.38,\"MAD\":0.077,\"XAF\":4.68,\"XOF\":4.68,\"ZMW\":0.21,\"BWP\":0.105,\"NAD\":0.140,\"MZN\":0.495,\"AOA\":7.05,\"CDF\":22.0,\"CAD\":0.0108,\"AUD\":0.0118,\"MXN\":0.155,\"BRL\":0.044,\"ARS\":7.80,\"COP\":33.0,\"CLP\":7.50,\"JMD\":1.22,\"SEK\":0.083,\"CHF\":0.0068,\"INR\":0.655,\"JPY\":1.18,\"AED\":0.0285}}";
                     Map<String, String> headers = new HashMap<>();
                     headers.put("Content-Type", "application/json");
-                    headers.put("Access-Control-Allow-Origin", "*");
-                    headers.put("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS, HEAD");
+                    headers.put("Access-Control-Allow-Origin", "https://appassets.androidplatform.net");
+                    headers.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
                     headers.put("Access-Control-Allow-Headers", "*");
                     return new WebResourceResponse("application/json", "UTF-8", 200, "OK", headers,
                             new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));
@@ -2480,6 +2566,14 @@ public class MainActivity extends Activity {
                 } catch (Throwable ignored) {}
             }
 
+            if (url != null && "appassets.androidplatform.net".equalsIgnoreCase(url.getHost()) && !isReadMethod) {
+                Map<String, String> roHeaders = new HashMap<>();
+                roHeaders.put("Access-Control-Allow-Origin", "https://appassets.androidplatform.net");
+                roHeaders.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+                return new WebResourceResponse("text/plain", "UTF-8", 405, "Method Not Allowed", roHeaders,
+                        new ByteArrayInputStream("Read-only local asset".getBytes(StandardCharsets.UTF_8)));
+            }
+
             WebResourceResponse response = loader.shouldInterceptRequest(request.getUrl());
             if (response != null) {
                 Map<String, String> headers = response.getResponseHeaders();
@@ -2488,8 +2582,8 @@ public class MainActivity extends Activity {
                 } else {
                     headers = new HashMap<>(headers);
                 }
-                headers.put("Access-Control-Allow-Origin", "*");
-                headers.put("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS, HEAD");
+                headers.put("Access-Control-Allow-Origin", "https://appassets.androidplatform.net");
+                headers.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
                 headers.put("Access-Control-Allow-Headers", "*");
                 response.setResponseHeaders(headers);
             }
@@ -2748,14 +2842,20 @@ public class MainActivity extends Activity {
         public void openExternalBrowser(String url) {
             if (url == null || url.trim().isEmpty()) return;
             try {
-                String lower = url.toLowerCase(java.util.Locale.US);
+                String cleanUrl = url.trim();
+                Uri parsed = Uri.parse(cleanUrl);
+                String scheme = parsed != null ? parsed.getScheme() : null;
+                if (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme)) {
+                    return;
+                }
+                String lower = cleanUrl.toLowerCase(java.util.Locale.US);
                 if (lower.contains("accounts.google.com")
                         || lower.contains("/auth/v1/authorize")
                         || lower.contains("supabase.co/auth")
                         || lower.contains("provider=google")) {
                     awaitingExternalOAuth = true;
                 }
-                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                Intent intent = new Intent(Intent.ACTION_VIEW, parsed);
                 startActivity(intent);
             } catch (Exception error) {
                 awaitingExternalOAuth = false;
@@ -3098,6 +3198,339 @@ public class MainActivity extends Activity {
                         tryStartIntent(new Intent(Intent.ACTION_VIEW, Uri.parse(cleanUrl)));
                     } catch (Exception e) {
                         Log.e("BanterLoreBridge", "openSocialAppWithMedia error: " + e.getMessage());
+                    }
+                });
+            }).start();
+        }
+
+        private final Map<String, String> shareIconDataUrlCache = new HashMap<>();
+
+        private String drawableToBase64Png(android.graphics.drawable.Drawable drawable) {
+            if (drawable == null) return "";
+            try {
+                int size = 96;
+                android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888);
+                android.graphics.Canvas canvas = new android.graphics.Canvas(bmp);
+                drawable.setBounds(0, 0, size, size);
+                drawable.draw(canvas);
+                java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+                bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, baos);
+                bmp.recycle();
+                return "data:image/png;base64," + android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP);
+            } catch (Exception e) {
+                return "";
+            }
+        }
+
+        private String getCachedAppIconDataUrl(PackageManager pm, String pkg) {
+            if (pkg == null || pkg.isEmpty()) return "";
+            synchronized (shareIconDataUrlCache) {
+                String cached = shareIconDataUrlCache.get(pkg);
+                if (cached != null) return cached;
+            }
+            String dataUrl = "";
+            try {
+                android.graphics.drawable.Drawable icon = pm.getApplicationIcon(pkg);
+                dataUrl = drawableToBase64Png(icon);
+            } catch (Exception ignored) {}
+            synchronized (shareIconDataUrlCache) {
+                shareIconDataUrlCache.put(pkg, dataUrl);
+            }
+            return dataUrl;
+        }
+
+        private int getAppSharePriority(String pkg) {
+            if (pkg == null) return 999;
+            switch (pkg) {
+                case "com.whatsapp": return 1;
+                case "com.whatsapp.w4b": return 2;
+                case "com.facebook.katana": return 3;
+                case "com.facebook.lite": return 4;
+                case "com.instagram.android": return 5;
+                case "com.zhiliaoapp.musically": return 6;
+                case "com.ss.android.ugc.trill": return 7;
+                case "org.telegram.messenger": return 8;
+                case "org.telegram.plus": return 9;
+                case "com.twitter.android": return 10;
+                case "com.snapchat.android": return 11;
+                case "com.facebook.orca": return 12;
+                case "com.facebook.mlite": return 13;
+                case "com.google.android.apps.messaging": return 14;
+                case "com.android.mms": return 15;
+                case "com.google.android.gm": return 16;
+                default: return 100;
+            }
+        }
+
+        private int classifyShareTargetOrder(String labelLower, String activityLower) {
+            String combined = (labelLower + " " + activityLower).toLowerCase(java.util.Locale.US);
+            if (combined.contains("story") || combined.contains("stories") || combined.contains("status")) return 1;
+            if (combined.contains("message") || combined.contains("messenger") || combined.contains("direct")
+                    || combined.contains("chat") || combined.contains("inbox") || combined.contains("dm")
+                    || combined.contains("send")) return 2;
+            if (combined.contains("feed") || combined.contains("post") || combined.contains("timeline")
+                    || combined.contains("news") || combined.contains("reel") || combined.contains("tweet")
+                    || combined.contains("compose") || combined.contains("share")) return 3;
+            return 4;
+        }
+
+        private String classifyShareTargetCategory(int order) {
+            if (order == 1) return "stories";
+            if (order == 2) return "messages";
+            if (order == 3) return "posts";
+            return "other";
+        }
+
+        private JSONObject buildShareTargetJson(String id, String label, String subtitle, String category, int order, String pkg, String activityName, String action, String legacyKey) throws Exception {
+            JSONObject t = new JSONObject();
+            t.put("id", id);
+            t.put("label", label);
+            t.put("subtitle", subtitle);
+            t.put("category", category);
+            t.put("order", order);
+            t.put("packageName", pkg != null ? pkg : "");
+            t.put("activityName", activityName != null ? activityName : "");
+            t.put("action", action != null ? action : Intent.ACTION_SEND);
+            t.put("legacyKey", legacyKey != null ? legacyKey : "");
+            return t;
+        }
+
+        @JavascriptInterface
+        public String getInstalledShareApps() {
+            try {
+                PackageManager pm = getPackageManager();
+                String myPkg = getPackageName();
+                java.util.LinkedHashMap<String, List<android.content.pm.ResolveInfo>> byPkg = new java.util.LinkedHashMap<>();
+
+                String[] mimeTypes = new String[]{"text/plain", "image/*"};
+                for (String mime : mimeTypes) {
+                    Intent q = new Intent(Intent.ACTION_SEND);
+                    q.setType(mime);
+                    List<android.content.pm.ResolveInfo> infos = pm.queryIntentActivities(q, PackageManager.MATCH_DEFAULT_ONLY);
+                    if (infos == null) continue;
+                    for (android.content.pm.ResolveInfo ri : infos) {
+                        if (ri == null || ri.activityInfo == null || !ri.activityInfo.exported) continue;
+                        String pkg = ri.activityInfo.packageName;
+                        if (pkg == null || pkg.isEmpty() || pkg.equals(myPkg)) continue;
+                        if (pkg.equals("com.android.bluetooth") || pkg.equals("com.android.nfc")
+                                || pkg.equals("com.google.android.gms") || pkg.equals("com.android.printspooler")) continue;
+                        List<android.content.pm.ResolveInfo> list = byPkg.get(pkg);
+                        if (list == null) {
+                            list = new ArrayList<>();
+                            byPkg.put(pkg, list);
+                        }
+                        boolean dup = false;
+                        for (android.content.pm.ResolveInfo existing : list) {
+                            if (existing.activityInfo != null && existing.activityInfo.name.equals(ri.activityInfo.name)) {
+                                dup = true;
+                                break;
+                            }
+                        }
+                        if (!dup) list.add(ri);
+                    }
+                }
+
+                // Ensure major installed social apps are visible even if a device omits them from text/plain
+                String[] knownSocialPkgs = new String[]{
+                        "com.whatsapp", "com.whatsapp.w4b",
+                        "com.facebook.katana", "com.facebook.lite",
+                        "com.facebook.orca", "com.facebook.mlite",
+                        "com.instagram.android",
+                        "com.zhiliaoapp.musically", "com.ss.android.ugc.trill",
+                        "org.telegram.messenger", "com.twitter.android", "com.snapchat.android"
+                };
+                for (String kp : knownSocialPkgs) {
+                    if (!byPkg.containsKey(kp) && firstInstalledPackage(kp) != null) {
+                        byPkg.put(kp, new ArrayList<>());
+                    }
+                }
+
+                boolean hasFacebookMain = byPkg.containsKey("com.facebook.katana") || byPkg.containsKey("com.facebook.lite");
+                String messengerPkg = firstInstalledPackage("com.facebook.orca", "com.facebook.mlite");
+
+                List<JSONObject> appObjects = new ArrayList<>();
+
+                for (Map.Entry<String, List<android.content.pm.ResolveInfo>> entry : byPkg.entrySet()) {
+                    String pkg = entry.getKey();
+                    // If Facebook is installed, group Messenger inside Facebook's "Messages" share area instead of splitting Facebook into separate apps
+                    if (hasFacebookMain && ("com.facebook.orca".equals(pkg) || "com.facebook.mlite".equals(pkg))) {
+                        continue;
+                    }
+
+                    String appLabel = "";
+                    try {
+                        android.content.pm.ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+                        CharSequence cs = pm.getApplicationLabel(ai);
+                        if (cs != null) appLabel = cs.toString().trim();
+                    } catch (Exception ignored) {}
+                    if (appLabel.isEmpty()) continue;
+
+                    String iconDataUrl = getCachedAppIconDataUrl(pm, pkg);
+                    List<JSONObject> targets = new ArrayList<>();
+
+                    if ("com.facebook.katana".equals(pkg) || "com.facebook.lite".equals(pkg)) {
+                        targets.add(buildShareTargetJson("fb-story", "Stories", "Share to your Facebook Story", "stories", 1, pkg, "", "com.facebook.stories.ADD_TO_STORY", "fb-story"));
+                        if (messengerPkg != null) {
+                            targets.add(buildShareTargetJson("fb-msg", "Messages", "Send via Facebook Messenger", "messages", 2, messengerPkg, "", Intent.ACTION_SEND, "fb-msg"));
+                        } else {
+                            targets.add(buildShareTargetJson("fb-msg", "Messages", "Send in Facebook Messages", "messages", 2, pkg, "", Intent.ACTION_SEND, "fb-msg"));
+                        }
+                        targets.add(buildShareTargetJson("fb-feed", "Posts", "Share as a Facebook Post", "posts", 3, pkg, "", Intent.ACTION_SEND, "fb-feed"));
+                    } else if ("com.instagram.android".equals(pkg)) {
+                        targets.add(buildShareTargetJson("ig-story", "Stories", "Share to your Instagram Story", "stories", 1, pkg, "", "com.instagram.share.ADD_TO_STORY", "ig-story"));
+                        targets.add(buildShareTargetJson("ig-dm", "Messages", "Send in Instagram Messages", "messages", 2, pkg, "", Intent.ACTION_SEND, "ig-dm"));
+                        targets.add(buildShareTargetJson("ig-feed", "Posts", "Share as an Instagram Post", "posts", 3, pkg, "", "com.instagram.share.ADD_TO_FEED", "ig-feed"));
+                    } else if ("com.whatsapp".equals(pkg) || "com.whatsapp.w4b".equals(pkg)) {
+                        targets.add(buildShareTargetJson("wa-status", "Stories", "Share to WhatsApp Status", "stories", 1, pkg, "", Intent.ACTION_SEND, "wa-status"));
+                        targets.add(buildShareTargetJson("whatsapp", "Messages", "Send to a WhatsApp Chat", "messages", 2, pkg, "", Intent.ACTION_SEND, "whatsapp"));
+                    } else if ("com.zhiliaoapp.musically".equals(pkg) || "com.ss.android.ugc.trill".equals(pkg)) {
+                        targets.add(buildShareTargetJson("tiktok-msg", "Messages", "Send in TikTok Messages", "messages", 2, pkg, "", Intent.ACTION_SEND, "tiktok-msg"));
+                        targets.add(buildShareTargetJson("tiktok", "Posts", "Share as a TikTok Post", "posts", 3, pkg, "", Intent.ACTION_SEND, "tiktok"));
+                    } else {
+                        List<android.content.pm.ResolveInfo> actList = entry.getValue();
+                        java.util.LinkedHashMap<String, JSONObject> dedupTargets = new java.util.LinkedHashMap<>();
+                        if (actList != null && !actList.isEmpty()) {
+                            for (android.content.pm.ResolveInfo ri : actList) {
+                                String actName = ri.activityInfo.name;
+                                String rawLabel = "";
+                                try {
+                                    CharSequence rl = ri.loadLabel(pm);
+                                    if (rl != null) rawLabel = rl.toString().trim();
+                                } catch (Exception ignored) {}
+                                if (rawLabel.isEmpty()) rawLabel = appLabel;
+
+                                int order = classifyShareTargetOrder(rawLabel, actName);
+                                String cat = classifyShareTargetCategory(order);
+                                String displayTargetLabel = rawLabel;
+                                String sub = "Share via " + appLabel;
+                                if (order == 1) {
+                                    displayTargetLabel = "Stories";
+                                    sub = "Share to " + appLabel + " Stories";
+                                } else if (order == 2) {
+                                    displayTargetLabel = "Messages";
+                                    sub = "Send via " + appLabel + " Messages";
+                                } else if (order == 3) {
+                                    displayTargetLabel = "Posts";
+                                    sub = "Share as a " + appLabel + " Post";
+                                }
+                                String dedupKey = order <= 3 ? cat : ("other:" + displayTargetLabel.toLowerCase(java.util.Locale.US));
+                                if (!dedupTargets.containsKey(dedupKey)) {
+                                    String legacy = "";
+                                    if ("org.telegram.messenger".equals(pkg) || "org.telegram.plus".equals(pkg)) legacy = "telegram";
+                                    else if ("com.twitter.android".equals(pkg)) legacy = "x";
+                                    else if ("com.snapchat.android".equals(pkg)) legacy = "snap";
+                                    dedupTargets.put(dedupKey, buildShareTargetJson(
+                                            pkg + ":" + dedupKey,
+                                            displayTargetLabel,
+                                            sub,
+                                            cat,
+                                            order,
+                                            pkg,
+                                            actName,
+                                            Intent.ACTION_SEND,
+                                            legacy
+                                    ));
+                                }
+                            }
+                        } else {
+                            String legacy = "";
+                            if ("org.telegram.messenger".equals(pkg) || "org.telegram.plus".equals(pkg)) legacy = "telegram";
+                            else if ("com.twitter.android".equals(pkg)) legacy = "x";
+                            else if ("com.snapchat.android".equals(pkg)) legacy = "snap";
+                            else if ("com.facebook.orca".equals(pkg) || "com.facebook.mlite".equals(pkg)) legacy = "fb-msg";
+                            dedupTargets.put("default", buildShareTargetJson(pkg + ":default", appLabel, "Share via " + appLabel, "messages", 2, pkg, "", Intent.ACTION_SEND, legacy));
+                        }
+                        targets.addAll(dedupTargets.values());
+                    }
+
+                    targets.sort((a, b) -> Integer.compare(a.optInt("order", 9), b.optInt("order", 9)));
+
+                    JSONArray targetsArr = new JSONArray();
+                    for (JSONObject t : targets) targetsArr.put(t);
+
+                    JSONObject appObj = new JSONObject();
+                    appObj.put("packageName", pkg);
+                    appObj.put("name", appLabel);
+                    appObj.put("icon", iconDataUrl);
+                    appObj.put("priority", getAppSharePriority(pkg));
+                    appObj.put("targets", targetsArr);
+                    appObjects.add(appObj);
+                }
+
+                appObjects.sort((a, b) -> {
+                    int pa = a.optInt("priority", 999);
+                    int pb = b.optInt("priority", 999);
+                    if (pa != pb) return Integer.compare(pa, pb);
+                    return a.optString("name", "").compareToIgnoreCase(b.optString("name", ""));
+                });
+
+                JSONArray result = new JSONArray();
+                int limit = Math.min(appObjects.size(), 24);
+                for (int i = 0; i < limit; i++) {
+                    result.put(appObjects.get(i));
+                }
+                return result.toString();
+            } catch (Exception e) {
+                Log.w("BanterLoreBridge", "getInstalledShareApps error: " + e.getMessage());
+                return "[]";
+            }
+        }
+
+        @JavascriptInterface
+        public void shareToInstalledApp(String packageName, String activityName, String action, String legacyKey, String text, String url, String mediaDataUrl) {
+            final String cleanLegacy = legacyKey != null ? legacyKey.trim().toLowerCase(java.util.Locale.US) : "";
+            final String cleanPkg = packageName != null ? packageName.trim() : "";
+            final String cleanAct = activityName != null ? activityName.trim() : "";
+            final String cleanAction = (action != null && !action.trim().isEmpty()) ? action.trim() : Intent.ACTION_SEND;
+            final String cleanText = text != null ? text.trim() : "";
+            final String cleanUrl = (url != null && !url.trim().isEmpty()) ? url.trim() : "https://banterlore.app";
+            final String shareMessage = cleanText.isEmpty() ? cleanUrl : (cleanText + "\n" + cleanUrl);
+
+            // For curated social targets with specialized story/DM/feed handlers, use openSocialAppWithMedia
+            if (!cleanLegacy.isEmpty() && cleanAct.isEmpty()) {
+                openSocialAppWithMedia(cleanLegacy, cleanText, cleanUrl, mediaDataUrl);
+                return;
+            }
+
+            new Thread(() -> {
+                final Uri mediaUri = writeShareMediaDataUrlToCache(mediaDataUrl);
+                runOnUiThread(() -> {
+                    try {
+                        copyTextQuietly(shareMessage);
+                        if (!cleanPkg.isEmpty()) {
+                            Intent intent = new Intent(cleanAction);
+                            if (!cleanAct.isEmpty()) {
+                                intent.setComponent(new android.content.ComponentName(cleanPkg, cleanAct));
+                            } else {
+                                intent.setPackage(cleanPkg);
+                            }
+                            if (mediaUri != null) {
+                                intent.setType("image/*");
+                                intent.putExtra(Intent.EXTRA_STREAM, mediaUri);
+                                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            } else {
+                                intent.setType("text/plain");
+                            }
+                            intent.putExtra(Intent.EXTRA_TEXT, shareMessage);
+                            if (tryStartIntent(intent)) return;
+
+                            // Fallback to package-level ACTION_SEND if explicit activity rejected the MIME type
+                            Intent pkgIntent = new Intent(Intent.ACTION_SEND);
+                            pkgIntent.setPackage(cleanPkg);
+                            pkgIntent.setType("text/plain");
+                            pkgIntent.putExtra(Intent.EXTRA_TEXT, shareMessage);
+                            if (tryStartIntent(pkgIntent)) return;
+                        }
+                        if (!cleanLegacy.isEmpty()) {
+                            openSocialAppWithMedia(cleanLegacy, cleanText, cleanUrl, mediaDataUrl);
+                            return;
+                        }
+                        Intent chooser = new Intent(Intent.ACTION_SEND);
+                        chooser.setType("text/plain");
+                        chooser.putExtra(Intent.EXTRA_TEXT, shareMessage);
+                        startActivity(Intent.createChooser(chooser, "Share Banter"));
+                    } catch (Exception e) {
+                        Log.e("BanterLoreBridge", "shareToInstalledApp error: " + e.getMessage());
                     }
                 });
             }).start();
@@ -4059,16 +4492,74 @@ public class MainActivity extends Activity {
             });
         }
 
+        private void dispatchDownloadResultToWeb(final boolean ok, final String filename, final String error, final long bytes) {
+            runOnUiThread(() -> {
+                try {
+                    JSONObject detail = new JSONObject();
+                    detail.put("ok", ok);
+                    detail.put("filename", filename != null ? filename : "");
+                    detail.put("error", error != null ? error : "");
+                    detail.put("bytes", bytes);
+                    detail.put("location", "Downloads/BanterLore");
+                    if (webView != null) {
+                        String js = "(function(){try{window.dispatchEvent(new CustomEvent('banterlore:download-result',{detail:" + detail.toString() + "}));}catch(e){}})();";
+                        webView.evaluateJavascript(js, null);
+                    }
+                } catch (Exception ignored) {}
+            });
+        }
+
+        private String inferDownloadMime(String contentTypeHeader, String cleanName, String urlLower) {
+            if (contentTypeHeader != null) {
+                String ct = contentTypeHeader.split(";")[0].trim().toLowerCase(java.util.Locale.US);
+                if (ct.startsWith("video/") || ct.startsWith("image/") || ct.startsWith("audio/")) {
+                    return ct;
+                }
+            }
+            String check = (cleanName + " " + urlLower).toLowerCase(java.util.Locale.US);
+            if (check.contains(".mp4")) return "video/mp4";
+            if (check.contains(".webm")) return "video/webm";
+            if (check.contains(".mov")) return "video/quicktime";
+            if (check.contains(".mp3")) return "audio/mpeg";
+            if (check.contains(".m4a")) return "audio/mp4";
+            if (check.contains(".wav")) return "audio/wav";
+            if (check.contains(".png")) return "image/png";
+            if (check.contains(".webp")) return "image/webp";
+            if (check.contains(".gif")) return "image/gif";
+            if (check.contains(".jpg") || check.contains(".jpeg")) return "image/jpeg";
+            return "application/octet-stream";
+        }
+
+        private String ensureDownloadExtension(String cleanName, String mime, String urlLower) {
+            String base = cleanName;
+            int dot = base.lastIndexOf('.');
+            String ext = dot > 0 ? base.substring(dot).toLowerCase(java.util.Locale.US) : "";
+            boolean badExt = ext.isEmpty() || ext.equals(".bin") || ext.equals(".m3u8") || ext.length() > 6;
+            if (!badExt) return base;
+            if (dot > 0 && badExt) base = base.substring(0, dot);
+            if ("video/mp4".equals(mime) || urlLower.contains(".mp4")) return base + ".mp4";
+            if ("video/webm".equals(mime) || urlLower.contains(".webm")) return base + ".webm";
+            if ("video/quicktime".equals(mime) || urlLower.contains(".mov")) return base + ".mov";
+            if ("audio/mpeg".equals(mime) || urlLower.contains(".mp3")) return base + ".mp3";
+            if ("audio/mp4".equals(mime) || urlLower.contains(".m4a")) return base + ".m4a";
+            if ("image/png".equals(mime) || urlLower.contains(".png")) return base + ".png";
+            if ("image/webp".equals(mime) || urlLower.contains(".webp")) return base + ".webp";
+            if ("image/gif".equals(mime) || urlLower.contains(".gif")) return base + ".gif";
+            if ("image/jpeg".equals(mime) || urlLower.contains(".jpg") || urlLower.contains(".jpeg")) return base + ".jpg";
+            return base + ".mp4";
+        }
+
         @JavascriptInterface
         public void downloadMedia(String url, String filename) {
             if (url == null || url.trim().isEmpty()) {
                 runOnUiThread(() -> Toast.makeText(MainActivity.this, "Nothing to download", Toast.LENGTH_SHORT).show());
+                dispatchDownloadResultToWeb(false, "", "Nothing to download", 0L);
                 return;
             }
             final String trimmedUrl = url.trim();
             final String baseCleanName = (filename != null && !filename.trim().isEmpty())
-                    ? filename.trim().replaceAll("[^a-zA-Z0-9._-]", "_")
-                    : "banterlore_" + System.currentTimeMillis() + ".jpg";
+                    ? filename.trim().replaceAll("[^a-zA-Z0-9._-]", "_").replace("..", "_")
+                    : "banterlore_" + System.currentTimeMillis() + ".mp4";
 
             if (trimmedUrl.startsWith("data:")) {
                 new Thread(() -> {
@@ -4088,76 +4579,191 @@ public class MainActivity extends Activity {
                         } else {
                             bytes = Uri.decode(body).getBytes(StandardCharsets.UTF_8);
                         }
-                        String finalName = baseCleanName;
-                        if (!finalName.contains(".")) {
-                            if (mime.contains("svg")) finalName += ".svg";
-                            else if (mime.contains("webp")) finalName += ".webp";
-                            else if (mime.contains("gif")) finalName += ".gif";
-                            else if (mime.contains("mp4")) finalName += ".mp4";
-                            else finalName += ".png";
+                        if (bytes == null || bytes.length == 0) {
+                            throw new IOException("Empty file data");
                         }
+                        String finalName = ensureDownloadExtension(baseCleanName, mime, "");
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                             android.content.ContentValues values = new android.content.ContentValues();
                             values.put(MediaStore.Downloads.DISPLAY_NAME, finalName);
                             values.put(MediaStore.Downloads.MIME_TYPE, mime);
                             values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/BanterLore");
+                            values.put(MediaStore.Downloads.IS_PENDING, 1);
                             Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-                            if (uri != null) {
-                                try ( java.io.OutputStream os = getContentResolver().openOutputStream(uri)) {
-                                    if (os != null) os.write(bytes);
-                                }
+                            if (uri == null) throw new IOException("Could not create Downloads file");
+                            try (java.io.OutputStream os = getContentResolver().openOutputStream(uri)) {
+                                if (os == null) throw new IOException("Could not open output stream");
+                                os.write(bytes);
+                                os.flush();
                             }
+                            android.content.ContentValues done = new android.content.ContentValues();
+                            done.put(MediaStore.Downloads.IS_PENDING, 0);
+                            getContentResolver().update(uri, done, null, null);
                         } else {
-                            File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                            File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "BanterLore");
                             if (!dir.exists()) dir.mkdirs();
                             File outFile = new File(dir, finalName);
                             try (FileOutputStream fos = new FileOutputStream(outFile)) {
                                 fos.write(bytes);
+                                fos.flush();
                             }
+                            android.media.MediaScannerConnection.scanFile(MainActivity.this, new String[]{outFile.getAbsolutePath()}, new String[]{mime}, null);
                         }
-                        runOnUiThread(() -> Toast.makeText(MainActivity.this, "Saved to Downloads!", Toast.LENGTH_SHORT).show());
+                        dispatchDownloadResultToWeb(true, finalName, "", bytes.length);
+                        runOnUiThread(() -> Toast.makeText(MainActivity.this, "Saved to your phone's Downloads", Toast.LENGTH_SHORT).show());
                     } catch (Exception e) {
                         Log.w("BanterLoreDownload", "Data URI save error: " + e.getMessage());
-                        runOnUiThread(() -> Toast.makeText(MainActivity.this, "Could not save file to device", Toast.LENGTH_SHORT).show());
+                        dispatchDownloadResultToWeb(false, baseCleanName, e.getMessage() != null ? e.getMessage() : "Could not save file", 0L);
+                        runOnUiThread(() -> Toast.makeText(MainActivity.this, "Download failed", Toast.LENGTH_SHORT).show());
                     }
                 }).start();
                 return;
             }
 
             if (!trimmedUrl.startsWith("http://") && !trimmedUrl.startsWith("https://")) {
+                dispatchDownloadResultToWeb(false, baseCleanName, "Unsupported download link", 0L);
                 runOnUiThread(() -> Toast.makeText(MainActivity.this, "Unsupported download link", Toast.LENGTH_SHORT).show());
                 return;
             }
-            String cleanName = baseCleanName;
-            if (!cleanName.contains(".")) {
-                String lower = trimmedUrl.toLowerCase(java.util.Locale.US);
-                if (lower.contains(".mp4")) cleanName += ".mp4";
-                else if (lower.contains(".webp")) cleanName += ".webp";
-                else if (lower.contains(".gif")) cleanName += ".gif";
-                else if (lower.contains(".png")) cleanName += ".png";
-                else cleanName += ".jpg";
-            }
-            try {
-                DownloadManager dm = (DownloadManager) MainActivity.this.getSystemService(Context.DOWNLOAD_SERVICE);
-                if (dm == null) {
-                    openExternalBrowser(trimmedUrl);
-                    return;
-                }
-                DownloadManager.Request req = new DownloadManager.Request(Uri.parse(trimmedUrl));
-                req.setTitle(cleanName);
-                req.setDescription("Saving BanterLore media");
-                req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+
+            new Thread(() -> {
+                java.net.HttpURLConnection conn = null;
+                Uri insertedMediaUri = null;
+                File legacyOutFile = null;
+                String finalName = baseCleanName;
                 try {
-                    req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "BanterLore/" + cleanName);
-                } catch (Exception destErr) {
-                    req.setDestinationInExternalFilesDir(MainActivity.this, Environment.DIRECTORY_DOWNLOADS, cleanName);
+                    String currentUrl = trimmedUrl;
+                    int redirects = 0;
+                    while (redirects <= 6) {
+                        java.net.URL u = new java.net.URL(currentUrl);
+                        conn = (java.net.HttpURLConnection) u.openConnection();
+                        conn.setInstanceFollowRedirects(false);
+                        conn.setConnectTimeout(20000);
+                        conn.setReadTimeout(60000);
+                        conn.setRequestMethod("GET");
+                        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36");
+                        conn.setRequestProperty("Accept", "*/*");
+                        conn.connect();
+                        int code = conn.getResponseCode();
+                        if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                            String loc = conn.getHeaderField("Location");
+                            conn.disconnect();
+                            if (loc == null || loc.trim().isEmpty()) {
+                                throw new IOException("Empty redirect location");
+                            }
+                            currentUrl = new java.net.URL(u, loc.trim()).toString();
+                            redirects++;
+                            continue;
+                        }
+                        if (code < 200 || code >= 300) {
+                            throw new IOException("Server returned HTTP " + code);
+                        }
+                        break;
+                    }
+                    if (conn == null) throw new IOException("Connection failed");
+
+                    String ctHeader = conn.getContentType();
+                    String ctLower = ctHeader != null ? ctHeader.toLowerCase(java.util.Locale.US) : "";
+                    if (ctLower.contains("text/html") || ctLower.contains("application/json")) {
+                        throw new IOException("Media file unavailable on server");
+                    }
+                    if (ctLower.contains("mpegurl") || currentUrl.toLowerCase(java.util.Locale.US).contains(".m3u8")) {
+                        throw new IOException("Streaming video cannot be saved directly");
+                    }
+
+                    String urlLower = currentUrl.toLowerCase(java.util.Locale.US);
+                    String mime = inferDownloadMime(ctHeader, baseCleanName, urlLower);
+                    finalName = ensureDownloadExtension(baseCleanName, mime, urlLower);
+
+                    long totalBytes = 0L;
+                    byte[] buffer = new byte[16384];
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        android.content.ContentValues values = new android.content.ContentValues();
+                        values.put(MediaStore.Downloads.DISPLAY_NAME, finalName);
+                        values.put(MediaStore.Downloads.MIME_TYPE, mime);
+                        values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/BanterLore");
+                        values.put(MediaStore.Downloads.IS_PENDING, 1);
+                        insertedMediaUri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                        if (insertedMediaUri == null) {
+                            throw new IOException("Could not create file in phone Downloads");
+                        }
+                        try (InputStream is = conn.getInputStream();
+                             java.io.OutputStream os = getContentResolver().openOutputStream(insertedMediaUri)) {
+                            if (os == null) throw new IOException("Could not open Downloads output stream");
+                            int read;
+                            while ((read = is.read(buffer)) != -1) {
+                                if (read > 0) {
+                                    os.write(buffer, 0, read);
+                                    totalBytes += read;
+                                }
+                            }
+                            os.flush();
+                        }
+                        if (totalBytes <= 0L) {
+                            throw new IOException("Downloaded file was empty");
+                        }
+                        android.content.ContentValues done = new android.content.ContentValues();
+                        done.put(MediaStore.Downloads.IS_PENDING, 0);
+                        getContentResolver().update(insertedMediaUri, done, null, null);
+                    } else {
+                        File downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                        File targetDir = new File(downloadsDir, "BanterLore");
+                        if (!targetDir.exists() && !targetDir.mkdirs()) {
+                            targetDir = downloadsDir;
+                        }
+                        if (!targetDir.exists()) targetDir.mkdirs();
+                        legacyOutFile = new File(targetDir, finalName);
+                        if (legacyOutFile.exists()) {
+                            int dot = finalName.lastIndexOf('.');
+                            String stem = dot > 0 ? finalName.substring(0, dot) : finalName;
+                            String ext = dot > 0 ? finalName.substring(dot) : "";
+                            finalName = stem + "_" + System.currentTimeMillis() + ext;
+                            legacyOutFile = new File(targetDir, finalName);
+                        }
+                        try (InputStream is = conn.getInputStream();
+                             FileOutputStream fos = new FileOutputStream(legacyOutFile)) {
+                            int read;
+                            while ((read = is.read(buffer)) != -1) {
+                                if (read > 0) {
+                                    fos.write(buffer, 0, read);
+                                    totalBytes += read;
+                                }
+                            }
+                            fos.flush();
+                        }
+                        if (totalBytes <= 0L) {
+                            throw new IOException("Downloaded file was empty");
+                        }
+                        android.media.MediaScannerConnection.scanFile(
+                                MainActivity.this,
+                                new String[]{legacyOutFile.getAbsolutePath()},
+                                new String[]{mime},
+                                null
+                        );
+                    }
+
+                    dispatchDownloadResultToWeb(true, finalName, "", totalBytes);
+                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "Saved to your phone's Downloads", Toast.LENGTH_LONG).show());
+                } catch (Exception e) {
+                    Log.w("BanterLoreDownload", "Direct download failed: " + e.getMessage());
+                    if (insertedMediaUri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        try { getContentResolver().delete(insertedMediaUri, null, null); } catch (Exception ignored) {}
+                    }
+                    if (legacyOutFile != null && legacyOutFile.exists()) {
+                        try { legacyOutFile.delete(); } catch (Exception ignored) {}
+                    }
+                    String errMsg = (e.getMessage() != null && !e.getMessage().trim().isEmpty())
+                            ? e.getMessage().trim()
+                            : "Could not download file";
+                    dispatchDownloadResultToWeb(false, finalName, errMsg, 0L);
+                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "Download failed: " + errMsg, Toast.LENGTH_LONG).show());
+                } finally {
+                    if (conn != null) {
+                        try { conn.disconnect(); } catch (Exception ignored) {}
+                    }
                 }
-                dm.enqueue(req);
-                runOnUiThread(() -> Toast.makeText(MainActivity.this, "Saved to Downloads!", Toast.LENGTH_SHORT).show());
-            } catch (Exception e) {
-                Log.w("BanterLoreDownload", "DownloadManager failed, opening externally: " + e.getMessage());
-                openExternalBrowser(trimmedUrl);
-            }
+            }).start();
         }
 
         @JavascriptInterface
@@ -4265,8 +4871,8 @@ public class MainActivity extends Activity {
             String assetPath = clean.isEmpty() ? "web/index.html" : "web/" + clean;
 
             Map<String, String> headers = new HashMap<>();
-            headers.put("Access-Control-Allow-Origin", "*");
-            headers.put("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS, HEAD");
+            headers.put("Access-Control-Allow-Origin", "https://appassets.androidplatform.net");
+            headers.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
             headers.put("Access-Control-Allow-Headers", "*");
             headers.put("Cache-Control", "no-store, no-cache, must-revalidate");
 
@@ -4406,15 +5012,34 @@ public class MainActivity extends Activity {
                     return new WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", headers, new ByteArrayInputStream(new byte[0]));
                 }
 
-                java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(targetUrl).openConnection();
-                conn.setInstanceFollowRedirects(true);
-                conn.setConnectTimeout(12000);
-                conn.setReadTimeout(20000);
-                conn.setRequestMethod("GET");
-                conn.setRequestProperty("User-Agent", "BanterLoreAndroid/1.0");
-                int status = conn.getResponseCode();
-                if (status < 200 || status >= 300) {
-                    conn.disconnect();
+                String currentUrl = targetUrl;
+                java.net.HttpURLConnection conn = null;
+                int status = 0;
+                for (int hop = 0; hop < 4; hop++) {
+                    Uri hopUri = Uri.parse(currentUrl);
+                    if (!"https".equalsIgnoreCase(hopUri.getScheme()) || !isAllowedAppleHost(hopUri.getHost())) {
+                        return new WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", headers, new ByteArrayInputStream(new byte[0]));
+                    }
+                    conn = (java.net.HttpURLConnection) new java.net.URL(currentUrl).openConnection();
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(12000);
+                    conn.setReadTimeout(20000);
+                    conn.setRequestMethod("GET");
+                    conn.setRequestProperty("User-Agent", "BanterLoreAndroid/1.0");
+                    status = conn.getResponseCode();
+                    if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                        String loc = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        if (loc == null || loc.trim().isEmpty()) {
+                            return new WebResourceResponse("text/plain", "UTF-8", 502, "Bad Redirect", headers, new ByteArrayInputStream(new byte[0]));
+                        }
+                        currentUrl = new java.net.URL(new java.net.URL(currentUrl), loc.trim()).toString();
+                        continue;
+                    }
+                    break;
+                }
+                if (conn == null || status < 200 || status >= 300) {
+                    if (conn != null) conn.disconnect();
                     return new WebResourceResponse("text/plain", "UTF-8", status > 0 ? status : 502, "Upstream Error", headers, new ByteArrayInputStream(new byte[0]));
                 }
                 String rawMime = conn.getContentType();

@@ -314,6 +314,128 @@ function SvgLock() {
   );
 }
 
+function SvgStoryIcon() {
+  return h(
+    "svg",
+    { width: 20, height: 20, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2.2, strokeLinecap: "round", strokeLinejoin: "round" },
+    h("circle", { cx: 12, cy: 12, r: 9, strokeDasharray: "4 3" }),
+    h("circle", { cx: 12, cy: 12, r: 4.5 })
+  );
+}
+
+function SvgMessageIcon() {
+  return h(
+    "svg",
+    { width: 20, height: 20, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2.2, strokeLinecap: "round", strokeLinejoin: "round" },
+    h("path", { d: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" })
+  );
+}
+
+function SvgPostIcon() {
+  return h(
+    "svg",
+    { width: 20, height: 20, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2.2, strokeLinecap: "round", strokeLinejoin: "round" },
+    h("rect", { x: 3, y: 3, width: 18, height: 18, rx: 3 }),
+    h("path", { d: "M7 8h10" }),
+    h("path", { d: "M7 12h10" }),
+    h("path", { d: "M7 16h6" })
+  );
+}
+
+function SvgChevronRight() {
+  return h(
+    "svg",
+    { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2.3, strokeLinecap: "round", strokeLinejoin: "round" },
+    h("polyline", { points: "9 18 15 12 9 6" })
+  );
+}
+
+function groupFallbackExternalApps(rawApps) {
+  const byKey = new Map();
+  for (const a of Array.isArray(rawApps) ? rawApps : []) {
+    if (a && a.key) byKey.set(a.key, a);
+  }
+  const groups = [];
+  const pushGroup = (id, name, color, glyph, specs) => {
+    const targets = [];
+    for (const sp of specs) {
+      const found = byKey.get(sp.legacyKey);
+      if (found) {
+        targets.push({
+          id: sp.legacyKey,
+          label: sp.label,
+          subtitle: sp.subtitle,
+          category: sp.category,
+          order: sp.order,
+          packageName: "",
+          activityName: "",
+          action: "",
+          legacyKey: sp.legacyKey,
+          fallbackOnClick: found.onClick
+        });
+      }
+    }
+    if (targets.length > 0) {
+      targets.sort((a, b) => a.order - b.order);
+      groups.push({ packageName: id, name, icon: "", color, glyph, targets });
+    }
+  };
+  pushGroup("whatsapp", "WhatsApp", "#25D366", "WA", [
+    { legacyKey: "wa-status", label: "Stories", subtitle: "Share to WhatsApp Status", category: "stories", order: 1 },
+    { legacyKey: "whatsapp", label: "Messages", subtitle: "Send to a WhatsApp Chat", category: "messages", order: 2 }
+  ]);
+  pushGroup("facebook", "Facebook", "#1877F2", "f", [
+    { legacyKey: "fb-story", label: "Stories", subtitle: "Share to your Facebook Story", category: "stories", order: 1 },
+    { legacyKey: "fb-msg", label: "Messages", subtitle: "Send via Facebook Messenger", category: "messages", order: 2 },
+    { legacyKey: "fb-feed", label: "Posts", subtitle: "Share as a Facebook Post", category: "posts", order: 3 }
+  ]);
+  pushGroup("instagram", "Instagram", "#E1306C", "IG", [
+    { legacyKey: "ig-story", label: "Stories", subtitle: "Share to your Instagram Story", category: "stories", order: 1 },
+    { legacyKey: "ig-dm", label: "Messages", subtitle: "Send in Instagram Messages", category: "messages", order: 2 },
+    { legacyKey: "ig-feed", label: "Posts", subtitle: "Share as an Instagram Post", category: "posts", order: 3 }
+  ]);
+  pushGroup("tiktok", "TikTok", "#010101", "TT", [
+    { legacyKey: "tiktok-msg", label: "Messages", subtitle: "Send in TikTok Messages", category: "messages", order: 2 },
+    { legacyKey: "tiktok", label: "Posts", subtitle: "Share as a TikTok Post", category: "posts", order: 3 }
+  ]);
+  pushGroup("telegram", "Telegram", "#26A5E4", "TG", [
+    { legacyKey: "telegram", label: "Messages", subtitle: "Send via Telegram", category: "messages", order: 2 }
+  ]);
+  pushGroup("x", "X", "#0f1419", "X", [
+    { legacyKey: "x", label: "Posts", subtitle: "Share as a Post on X", category: "posts", order: 3 }
+  ]);
+  pushGroup("snapchat", "Snapchat", "#FFFC00", "SC", [
+    { legacyKey: "snap", label: "Stories", subtitle: "Share via Snapchat", category: "stories", order: 1 }
+  ]);
+  return groups;
+}
+
+function restoreBodyInteractionCleanly() {
+  try {
+    const clean = () => {
+      try {
+        const hasOpenDialog = document.querySelector('[role="dialog"][data-state="open"], [data-share-page="true"]');
+        if (!hasOpenDialog) {
+          if (document.body.style.pointerEvents === "none") {
+            document.body.style.pointerEvents = "";
+          }
+          document.body.removeAttribute("data-scroll-locked");
+          const rootEl = document.getElementById("root");
+          if (rootEl) {
+            if (rootEl.getAttribute("aria-hidden") === "true") rootEl.removeAttribute("aria-hidden");
+            if (rootEl.hasAttribute("data-aria-hidden")) rootEl.removeAttribute("data-aria-hidden");
+            if (rootEl.hasAttribute("inert")) rootEl.removeAttribute("inert");
+            if (rootEl.style && rootEl.style.pointerEvents === "none") rootEl.style.pointerEvents = "";
+          }
+        }
+      } catch {}
+    };
+    requestAnimationFrame(clean);
+    window.setTimeout(clean, 120);
+    window.setTimeout(clean, 360);
+  } catch {}
+}
+
 function dedupUsers(list) {
   const seenIds = new Set();
   const seenHandles = new Set();
@@ -379,6 +501,10 @@ export function BanterShareSheet(props) {
   const [cooldownBannerMsg, setCooldownBannerMsg] = React.useState("");
   const [remainingSec, setRemainingSec] = React.useState(0);
 
+  // Real installed external share apps & multi-area destination popup state
+  const [nativeExternalApps, setNativeExternalApps] = React.useState(null);
+  const [selectedShareApp, setSelectedShareApp] = React.useState(null);
+
   const queueRef = React.useRef([]);
   const workerActiveRef = React.useRef(false);
   const banterOwnerNotifiedRef = React.useRef(new Set());
@@ -386,6 +512,81 @@ export function BanterShareSheet(props) {
   const lastPostIdRef = React.useRef(contentId);
   const burnedSetRef = React.useRef(new Set());
   const isAuthenticated = !!(user && user.id);
+
+  // Load real installed external apps (real name + real icon + Stories -> Messages -> Posts targets)
+  React.useEffect(() => {
+    if (!open) {
+      setSelectedShareApp(null);
+      return;
+    }
+    try {
+      if (typeof window !== "undefined" && window.AndroidBridge && typeof window.AndroidBridge.getInstalledShareApps === "function") {
+        const raw = window.AndroidBridge.getInstalledShareApps();
+        const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setNativeExternalApps(parsed);
+          return;
+        }
+      }
+    } catch (err) {
+      console.warn("[BanterShareSheet] getInstalledShareApps error:", err);
+    }
+    setNativeExternalApps(null);
+  }, [open]);
+
+  const displayedExternalApps = React.useMemo(() => {
+    if (Array.isArray(nativeExternalApps) && nativeExternalApps.length > 0) {
+      return nativeExternalApps;
+    }
+    return groupFallbackExternalApps(apps);
+  }, [nativeExternalApps, apps]);
+
+  const legacyHandlerMap = React.useMemo(() => {
+    const m = new Map();
+    for (const a of Array.isArray(apps) ? apps : []) {
+      if (a && a.key && typeof a.onClick === "function") m.set(a.key, a.onClick);
+    }
+    return m;
+  }, [apps]);
+
+  const launchShareTarget = React.useCallback((target) => {
+    if (!target) return;
+    setSelectedShareApp(null);
+    onClose && onClose();
+    restoreBodyInteractionCleanly();
+    const lk = target.legacyKey ? String(target.legacyKey).trim() : "";
+    // For branded 9:16 story/status cards (WhatsApp Status, FB Story, IG Story), prefer the in-app status card flow if provided
+    if ((lk === "wa-status" || lk === "fb-story" || lk === "ig-story") && legacyHandlerMap.has(lk)) {
+      const fn = legacyHandlerMap.get(lk);
+      window.setTimeout(() => {
+        try { fn && fn(); } catch {}
+      }, 45);
+      return;
+    }
+    if (typeof window !== "undefined" && window.AndroidBridge && typeof window.AndroidBridge.shareToInstalledApp === "function") {
+      try {
+        window.AndroidBridge.shareToInstalledApp(
+          target.packageName || "",
+          target.activityName || "",
+          target.action || "android.intent.action.SEND",
+          lk,
+          shareText || "",
+          shareUrl || "",
+          ""
+        );
+        return;
+      } catch (err) {
+        console.warn("[BanterShareSheet] shareToInstalledApp error:", err);
+      }
+    }
+    if (typeof target.fallbackOnClick === "function") {
+      try { target.fallbackOnClick(); return; } catch {}
+    }
+    if (lk && legacyHandlerMap.has(lk)) {
+      try { legacyHandlerMap.get(lk)(); return; } catch {}
+    }
+    nativeShare && nativeShare();
+  }, [onClose, legacyHandlerMap, shareText, shareUrl, nativeShare]);
 
   // Reset per-post shared state only when switching to a different post
   React.useEffect(() => {
@@ -486,6 +687,7 @@ export function BanterShareSheet(props) {
     return () => {
       document.body.classList.remove("banterlore-share-page-open");
       document.body.style.overflow = prevOverflow;
+      restoreBodyInteractionCleanly();
     };
   }, [open, canShowSheet]);
 
@@ -494,12 +696,20 @@ export function BanterShareSheet(props) {
     if (!open || !canShowSheet) return;
     const onHierBack = (ev) => {
       ev.preventDefault();
+      if (selectedShareApp) {
+        setSelectedShareApp(null);
+        return;
+      }
       onClose && onClose();
     };
     const onKeyDown = (ev) => {
       if (ev.key === "Escape") {
         ev.preventDefault();
         ev.stopPropagation();
+        if (selectedShareApp) {
+          setSelectedShareApp(null);
+          return;
+        }
         onClose && onClose();
       }
     };
@@ -511,7 +721,7 @@ export function BanterShareSheet(props) {
       window.removeEventListener("keydown", onKeyDown, true);
       document.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [open, canShowSheet, onClose]);
+  }, [open, canShowSheet, onClose, selectedShareApp]);
 
   // Load Real Friends, Past Friends, Directory Users & Online Presence (authenticated only)
   React.useEffect(() => {
@@ -1222,12 +1432,13 @@ export function BanterShareSheet(props) {
             linkCopied ? "Copied!" : "Copy Link"
           )
         ),
-        // 3. External Social Apps
-        apps.map((app) =>
-          h(
+        // 3. Real External Apps (one tile per real app, real name & real icon; popup shows Stories -> Messages -> Posts)
+        displayedExternalApps.map((app) => {
+          const targets = Array.isArray(app.targets) ? app.targets : [];
+          return h(
             "button",
             {
-              key: app.key,
+              key: app.packageName || app.name,
               type: "button",
               onClick: () => {
                 if (!isAuthenticated && !allowGuestExternal) {
@@ -1235,29 +1446,41 @@ export function BanterShareSheet(props) {
                   onRequireAuth && onRequireAuth();
                   return;
                 }
-                onClose && onClose();
-                app.onClick && app.onClick();
-              },
-              className: "flex flex-col items-center gap-1.5 min-w-[64px] shrink-0 active:scale-95 transition-transform cursor-pointer"
-            },
-            h(
-              "span",
-              {
-                className: "w-12 h-12 rounded-full flex items-center justify-center font-bold text-xs shadow-sm",
-                style: {
-                  backgroundColor: app.color,
-                  color: app.color === "#ffffff" || app.color === "#FFFC00" ? "#000" : "#fff"
+                if (targets.length > 1) {
+                  setSelectedShareApp(app);
+                } else if (targets.length === 1) {
+                  launchShareTarget(targets[0]);
+                } else {
+                  onClose && onClose();
+                  nativeShare && nativeShare();
                 }
               },
-              getAppGlyph(app.key)
-            ),
+              className: "flex flex-col items-center gap-1.5 min-w-[66px] shrink-0 active:scale-95 transition-transform cursor-pointer"
+            },
+            app.icon
+              ? h(
+                  "span",
+                  { className: "w-12 h-12 rounded-2xl overflow-hidden bg-neutral-100 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-sm" },
+                  h("img", { src: app.icon, alt: app.name, className: "w-full h-full object-cover" })
+                )
+              : h(
+                  "span",
+                  {
+                    className: "w-12 h-12 rounded-2xl flex items-center justify-center font-bold text-xs shadow-sm",
+                    style: {
+                      backgroundColor: app.color || "#E11D48",
+                      color: app.color === "#ffffff" || app.color === "#FFFC00" ? "#000" : "#fff"
+                    }
+                  },
+                  app.glyph || (app.name ? app.name.slice(0, 2).toUpperCase() : "•")
+                ),
             h(
               "span",
-              { className: "text-[11px] font-semibold text-neutral-800 dark:text-neutral-200 text-center leading-tight max-w-[68px] truncate" },
-              app.label
+              { className: "text-[11px] font-semibold text-neutral-800 dark:text-neutral-200 text-center leading-tight max-w-[70px] truncate" },
+              app.name
             )
-          )
-        ),
+          );
+        }),
         // 4. System More Apps
         h(
           "button",
@@ -1387,7 +1610,92 @@ export function BanterShareSheet(props) {
                 h("p", { className: "text-sm font-semibold" }, qBare ? "No users found matching \"" + searchQuery.trim() + "\"" : "No users available right now")
               )
           )
-    )
+    ),
+
+    // Multi-area App Share Popup (Stories -> Messages -> Posts)
+    selectedShareApp &&
+      h(
+        "div",
+        {
+          role: "dialog",
+          "aria-modal": "true",
+          "aria-label": "Choose where to share in " + selectedShareApp.name,
+          onClick: (ev) => {
+            if (ev.target === ev.currentTarget) setSelectedShareApp(null);
+          },
+          className: "fixed inset-0 z-[9998] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-4"
+        },
+        h(
+          "div",
+          {
+            className: "w-full max-w-sm rounded-3xl bg-white dark:bg-neutral-950 border-2 border-neutral-900 dark:border-white/80 text-neutral-900 dark:text-white shadow-2xl overflow-hidden"
+          },
+          h(
+            "div",
+            { className: "flex items-center gap-3 px-4 py-3.5 border-b border-neutral-200 dark:border-neutral-800" },
+            selectedShareApp.icon
+              ? h("img", { src: selectedShareApp.icon, alt: selectedShareApp.name, className: "w-10 h-10 rounded-xl object-cover border border-neutral-200 dark:border-neutral-700 shrink-0" })
+              : h(
+                  "span",
+                  {
+                    className: "w-10 h-10 rounded-xl flex items-center justify-center font-bold text-xs shrink-0",
+                    style: {
+                      backgroundColor: selectedShareApp.color || "#E11D48",
+                      color: selectedShareApp.color === "#ffffff" || selectedShareApp.color === "#FFFC00" ? "#000" : "#fff"
+                    }
+                  },
+                  selectedShareApp.glyph || selectedShareApp.name.slice(0, 2).toUpperCase()
+                ),
+            h(
+              "div",
+              { className: "flex-1 min-w-0" },
+              h("div", { className: "text-sm font-extrabold truncate" }, "Share to " + selectedShareApp.name),
+              h("div", { className: "text-[11px] text-neutral-500 dark:text-neutral-400 truncate" }, "Choose where you want to share")
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                onClick: () => setSelectedShareApp(null),
+                "aria-label": "Close",
+                className: "w-9 h-9 rounded-full flex items-center justify-center bg-neutral-100 dark:bg-neutral-900 text-neutral-700 dark:text-neutral-200 active:scale-95 cursor-pointer shrink-0"
+              },
+              h(SvgClose)
+            )
+          ),
+          h(
+            "div",
+            { className: "p-3 flex flex-col gap-2" },
+            [...(selectedShareApp.targets || [])]
+              .sort((a, b) => (Number(a.order) || 9) - (Number(b.order) || 9))
+              .map((target) => {
+                const cat = target.category || "other";
+                const iconEl = cat === "stories" ? h(SvgStoryIcon) : cat === "messages" ? h(SvgMessageIcon) : h(SvgPostIcon);
+                return h(
+                  "button",
+                  {
+                    key: target.id || (target.label + "_" + target.order),
+                    type: "button",
+                    onClick: () => launchShareTarget(target),
+                    className: "w-full flex items-center gap-3.5 px-3.5 py-3 rounded-2xl bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-900 dark:hover:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 active:scale-[0.98] transition-all text-left cursor-pointer"
+                  },
+                  h(
+                    "span",
+                    { className: "w-10 h-10 rounded-full bg-red-600/10 dark:bg-red-500/20 border border-red-600/30 dark:border-red-500/40 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0" },
+                    iconEl
+                  ),
+                  h(
+                    "div",
+                    { className: "flex-1 min-w-0" },
+                    h("div", { className: "text-sm font-bold text-neutral-900 dark:text-white truncate" }, target.label),
+                    target.subtitle && h("div", { className: "text-xs text-neutral-500 dark:text-neutral-400 truncate" }, target.subtitle)
+                  ),
+                  h("span", { className: "text-red-600 dark:text-red-400 shrink-0" }, h(SvgChevronRight))
+                );
+              })
+          )
+        )
+      )
   );
   return typeof document !== "undefined" && document.body
     ? ReactDOM.createPortal(pageNode, document.body)

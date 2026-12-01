@@ -137,8 +137,8 @@ object VideoCompressor {
         val targetHeight = if (shouldDownscale) {
             val scale = TARGET_MAX_SHORT_SIDE.toDouble() / probe.shortSide.toDouble()
             val scaledH = (probe.displayHeight.toDouble() * scale).toInt()
-            // Align to even pixel height for universal H.264 hardware encoder compatibility
-            ((scaledH + 1) and 1.inv()).coerceAtLeast(360)
+            // Align to 16-pixel macroblock boundary to prevent vertical tile/stride artifacts on hardware H.264 encoders
+            (((scaledH + 8) / 16) * 16).coerceAtLeast(368)
         } else {
             0
         }
