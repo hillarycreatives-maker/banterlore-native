@@ -144,6 +144,35 @@ fun HostSetupWizard(
             }
         }
 
+        if (!ui.isStarting && !ui.statusBanner.isNullOrBlank()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(BrandRed.copy(alpha = 0.16f))
+                    .border(1.dp, BrandRed.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("setup_error_banner")
+            ) {
+                Icon(
+                    Icons.Filled.ErrorOutline,
+                    contentDescription = "Error",
+                    tint = BrandRed,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    ui.statusBanner,
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
         when (ui.setupStep) {
             1 -> SetupStep1ModePicker(onSelectMode = onSelectMode)
             2 -> SetupStep2Details(
@@ -198,11 +227,6 @@ private fun SetupStep1ModePicker(
             color = Color.White,
             fontSize = 21.sp,
             fontWeight = FontWeight.Black
-        )
-        Text(
-            "Native HD camera broadcast with ultra-low latency.",
-            color = Color.White.copy(alpha = 0.68f),
-            fontSize = 12.sp
         )
         Spacer(Modifier.height(2.dp))
 

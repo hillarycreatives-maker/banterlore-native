@@ -388,7 +388,8 @@ object SupabaseClient {
     }
 
     @JvmStatic
-    fun refreshAccessTokenBlocking(context: Context?): String? {
+    @JvmOverloads
+    fun refreshAccessTokenBlocking(context: Context?, force: Boolean = false): String? {
         synchronized(refreshLock) {
             if (context != null) {
                 val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -397,15 +398,24 @@ object SupabaseClient {
                 }
                 init(context)
             }
+            val nowMs = System.currentTimeMillis()
+            val freshExisting = currentUserToken?.takeIf { it.isNotBlank() && it != ANON_KEY }
+            if (!force && freshExisting != null) {
+                // Skip unnecessary refresh-token rotation when the current JWT still has >90s left
+                // (prevents single-use refresh_token collisions with WebView's Supabase JS client).
+                val expSec = extractJwtExp(freshExisting)
+                val nowSec = nowMs / 1000L
+                if (expSec != null && expSec - nowSec > 90L) {
+                    return freshExisting
+                }
+            }
             // If another thread just rotated the token within the last 10 seconds, reuse it
             // instead of colliding on the previous refresh_token!
-            val nowMs = System.currentTimeMillis()
-            val freshExisting = currentUserToken?.takeIf { it.isNotBlank() }
             if (freshExisting != null && (nowMs - lastRefreshSuccessAtMs) in 0L..10_000L) {
                 return freshExisting
             }
 
-            val rt = currentRefreshToken?.takeIf { it.isNotBlank() } ?: return null
+            val rt = currentRefreshToken?.takeIf { it.isNotBlank() } ?: return freshExisting
             try {
                 val payload = JSONObject().apply { put("refresh_token", rt) }
                 val request = Request.Builder()
@@ -438,12 +448,12 @@ object SupabaseClient {
             } catch (e: Exception) {
                 Log.w(TAG, "refreshAccessToken error: ${e.message}")
             }
-            return null
+            return freshExisting
         }
     }
 
-    suspend fun refreshAccessToken(context: Context?): String? = withContext(Dispatchers.IO) {
-        refreshAccessTokenBlocking(context)
+    suspend fun refreshAccessToken(context: Context?, force: Boolean = false): String? = withContext(Dispatchers.IO) {
+        refreshAccessTokenBlocking(context, force)
     }
 
     suspend fun isUsernameAvailable(username: String): Boolean = withContext(Dispatchers.IO) {

@@ -68,9 +68,9 @@ class LiveSupabaseService(private val context: Context) {
                 SupabaseClient.init(context)
                 val isPublisher = role.equals("publisher", ignoreCase = true)
                 if (isPublisher) {
-                    try { SupabaseClient.refreshAccessTokenBlocking(context) } catch (_: Exception) {}
+                    try { SupabaseClient.refreshAccessTokenBlocking(context, force = false) } catch (_: Exception) {}
                 }
-                val jwt = SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() }
+                var jwt = SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() && it != SupabaseClient.ANON_KEY }
                 if (isPublisher && jwt.isNullOrBlank()) {
                     return@withContext AgoraTokenResponse(
                         ok = false,
@@ -82,32 +82,42 @@ class LiveSupabaseService(private val context: Context) {
                     put("role", role)
                     put("uid", uid)
                 }
-                val reqBuilder = Request.Builder()
-                    .url("${SupabaseClient.SUPABASE_URL}/functions/v1/agora-token")
-                    .post(payload.toString().toRequestBody(jsonMedia))
-                    .header("apikey", SupabaseClient.ANON_KEY)
-                    .header("Content-Type", "application/json")
-                if (!jwt.isNullOrBlank()) {
-                    reqBuilder.header("Authorization", "Bearer $jwt")
-                } else {
-                    reqBuilder.header("Authorization", "Bearer ${SupabaseClient.ANON_KEY}")
-                }
-                http.newCall(reqBuilder.build()).execute().use { resp ->
-                    val raw = resp.body?.string().orEmpty()
-                    val obj = try { JSONObject(raw) } catch (_: Exception) { null }
-                    if (resp.isSuccessful && obj != null && obj.optString("token").isNotBlank()) {
-                        AgoraTokenResponse(
-                            ok = true,
-                            token = obj.optString("token"),
-                            appId = obj.optString("appId").ifBlank { AgoraChannelMath.AGORA_APP_ID }
-                        )
-                    } else {
+
+                for (attempt in 0..1) {
+                    val authToken = if (!jwt.isNullOrBlank()) jwt else SupabaseClient.ANON_KEY
+                    val req = Request.Builder()
+                        .url("${SupabaseClient.SUPABASE_URL}/functions/v1/agora-token")
+                        .post(payload.toString().toRequestBody(jsonMedia))
+                        .header("apikey", SupabaseClient.ANON_KEY)
+                        .header("Content-Type", "application/json")
+                        .header("Authorization", "Bearer $authToken")
+                        .build()
+                    http.newCall(req).execute().use { resp ->
+                        val raw = resp.body?.string().orEmpty()
+                        val obj = try { JSONObject(raw) } catch (_: Exception) { null }
+                        if (resp.isSuccessful && obj != null && obj.optString("token").isNotBlank()) {
+                            return@withContext AgoraTokenResponse(
+                                ok = true,
+                                token = obj.optString("token"),
+                                appId = obj.optString("appId").ifBlank { AgoraChannelMath.AGORA_APP_ID }
+                            )
+                        }
+                        if (attempt == 0 && isPublisher && resp.code == 401) {
+                            val refreshed = try {
+                                SupabaseClient.refreshAccessTokenBlocking(context, force = true)
+                            } catch (_: Exception) { null }
+                            if (!refreshed.isNullOrBlank() && refreshed != jwt) {
+                                jwt = refreshed
+                                return@use
+                            }
+                        }
                         val errMsg = obj?.optString("error")?.takeIf { it.isNotBlank() }
                             ?: "Token server error (HTTP ${resp.code})"
                         Log.w(TAG, "agora-token failed (${resp.code}): $raw")
-                        AgoraTokenResponse(ok = false, error = errMsg)
+                        return@withContext AgoraTokenResponse(ok = false, error = errMsg)
                     }
                 }
+                AgoraTokenResponse(ok = false, error = "Invalid or expired session. Please sign in again.")
             } catch (e: Exception) {
                 Log.e(TAG, "fetchAgoraToken exception", e)
                 AgoraTokenResponse(ok = false, error = e.message ?: "Network error contacting token server")
@@ -247,24 +257,29 @@ class LiveSupabaseService(private val context: Context) {
         togetherSlots: Int,
         coverUrl: String?
     ): LiveStreamRecord = withContext(Dispatchers.IO) {
-        // Ensure JWT is fresh BEFORE DB inserts so live_streams & streams never fail silently with 401
+        // Ensure JWT is fresh BEFORE DB inserts without rotating a still-valid refresh token
         SupabaseClient.init(context)
-        try { SupabaseClient.refreshAccessTokenBlocking(context) } catch (_: Exception) {}
-        val token = bearerToken()
-        val profileId = resolveProfileIdBlocking(userId)
-        // Prefer profileId first because `streams.user_id` references `profiles.id`
-        val userIdCandidates = listOfNotNull(profileId, userId.takeIf { it.isNotBlank() })
-            .distinct()
+        try { SupabaseClient.refreshAccessTokenBlocking(context, force = false) } catch (_: Exception) {}
+        var token = bearerToken()
+        val jwtSub = SupabaseClient.extractJwtSub(token)
+        val profileId = resolveProfileIdBlocking(userId.ifBlank { jwtSub.orEmpty() })
+        // Try profileId first (if streams.user_id references profiles.id), then auth.uid()
+        val userIdCandidates = listOfNotNull(
+            profileId,
+            userId.takeIf { it.isNotBlank() },
+            jwtSub?.takeIf { it.isNotBlank() }
+        ).distinct()
 
         val id = UUID.randomUUID().toString()
         val keyPrefix = userId.replace(Regex("[^a-zA-Z0-9]"), "").take(8).ifEmpty { "live" }
         val streamKey = "live_${keyPrefix}_${System.currentTimeMillis().toString(36)}"
         val finalTitle = title.trim().ifEmpty { "$displayName's Live" }
-        val agoraUrl = "agora://${AgoraChannelMath.streamIdToChannel(id)}"
 
-        // Insert into `streams` base table (note: `live_streams` is a read-only SQL view backed by `streams`)
+        // Insert into `streams` base table (note: `live_streams` is a read-only SQL view backed by `streams`;
+        // `streams` does NOT have a `playback_url` column — `live_streams` computes it).
         var streamsInserted = false
         var lastInsertError: String? = null
+        var retriedAuthRefresh = false
         for (uidCand in userIdCandidates) {
             if (streamsInserted) break
             try {
@@ -279,23 +294,52 @@ class LiveSupabaseService(private val context: Context) {
                     put("is_live", true)
                     put("viewer_count", 1)
                     put("likes_count", 0)
-                    put("playback_url", agoraUrl)
                     put("room_type", mode.wireValue)
                     if (mode == LiveMode.ROOMS) put("room_status", "searching")
                     if (mode == LiveMode.TOGETHER) put("together_slots", togetherSlots.coerceIn(3, 10))
                 }
                 var (code, body) = postRestTable("streams", sRow, token)
-                if (code !in 200..299 && (body.contains("PGRST204") || body.contains("column") || body.contains("schema"))) {
+                // If session JWT was rejected (401), force-refresh once and retry
+                if (code == 401 && !retriedAuthRefresh) {
+                    retriedAuthRefresh = true
+                    val refreshed = try {
+                        SupabaseClient.refreshAccessTokenBlocking(context, force = true)
+                    } catch (_: Exception) { null }
+                    if (!refreshed.isNullOrBlank() && refreshed != token) {
+                        token = refreshed
+                        val retryAuth = postRestTable("streams", sRow, token)
+                        code = retryAuth.first
+                        body = retryAuth.second
+                    }
+                }
+                // Dynamically strip any unknown column reported by PostgREST (PGRST204 / 42703)
+                var stripAttempts = 0
+                while (code !in 200..299 && stripAttempts < 4 &&
+                    (body.contains("PGRST204") || body.contains("42703") || body.contains("column"))
+                ) {
+                    val missingCol = extractMissingColumnName(body)
+                    if (missingCol != null && sRow.has(missingCol) &&
+                        missingCol !in setOf("id", "user_id", "title", "is_live")
+                    ) {
+                        sRow.remove(missingCol)
+                        stripAttempts++
+                        val retryStrip = postRestTable("streams", sRow, token)
+                        code = retryStrip.first
+                        body = retryStrip.second
+                    } else {
+                        break
+                    }
+                }
+                // Final bare-minimum fallback if schema differs further
+                if (code !in 200..299 &&
+                    (body.contains("PGRST204") || body.contains("42703") || body.contains("column") || body.contains("schema"))
+                ) {
                     val minimalRow = JSONObject().apply {
                         put("id", id)
                         put("user_id", uidCand)
                         put("title", finalTitle)
-                        put("description", "")
                         put("stream_key", streamKey)
                         put("is_live", true)
-                        put("viewer_count", 1)
-                        put("likes_count", 0)
-                        put("playback_url", agoraUrl)
                     }
                     val retry = postRestTable("streams", minimalRow, token)
                     code = retry.first
@@ -315,7 +359,13 @@ class LiveSupabaseService(private val context: Context) {
         }
 
         if (!streamsInserted) {
-            throw IllegalStateException("Supabase rejected the live stream record. ${lastInsertError.orEmpty()}")
+            throw IllegalStateException(
+                if (lastInsertError?.contains("401") == true || lastInsertError?.contains("JWT", ignoreCase = true) == true) {
+                    "Your session expired. Please sign in again to go live."
+                } else {
+                    "Could not create livestream room. ${lastInsertError.orEmpty()}"
+                }
+            )
         }
 
         notifyFollowersWentLiveAsync(
@@ -424,23 +474,46 @@ class LiveSupabaseService(private val context: Context) {
             }
         }
 
+    private fun extractMissingColumnName(errorBody: String): String? {
+        // Matches PostgREST: Could not find the 'playback_url' column of 'streams'
+        val pgrstMatch = Regex("Could not find the '([a-zA-Z0-9_]+)' column").find(errorBody)
+        if (pgrstMatch != null) return pgrstMatch.groupValues.getOrNull(1)
+        // Matches Postgres: column streams.playback_url does not exist OR column "playback_url" of relation "streams" does not exist
+        val pgMatch = Regex("column\\s+\"?(?:[a-zA-Z0-9_]+\\.)?([a-zA-Z0-9_]+)\"?\\s+(?:of relation|does not exist)").find(errorBody)
+        return pgMatch?.groupValues?.getOrNull(1)
+    }
+
     suspend fun endLiveStream(streamId: String) = withContext(Dispatchers.IO) {
         SupabaseClient.init(context)
-        try { SupabaseClient.refreshAccessTokenBlocking(context) } catch (_: Exception) {}
-        val token = bearerToken()
+        try { SupabaseClient.refreshAccessTokenBlocking(context, force = false) } catch (_: Exception) {}
+        var token = bearerToken()
         try {
             val sPatch = JSONObject().put("is_live", false)
-            val req3 = Request.Builder()
-                .url("${SupabaseClient.SUPABASE_URL}/rest/v1/streams?${streamEndRowFilter(streamId)}")
-                .patch(sPatch.toString().toRequestBody(jsonMedia))
-                .header("apikey", SupabaseClient.ANON_KEY)
-                .header("Authorization", "Bearer $token")
-                .header("Prefer", "return=minimal")
-                .build()
-            http.newCall(req3).execute().use { response ->
-                if (!response.isSuccessful) {
-                    Log.w(TAG, "Could not end stream $streamId (HTTP ${response.code})")
+            for (attempt in 0..1) {
+                val req3 = Request.Builder()
+                    .url("${SupabaseClient.SUPABASE_URL}/rest/v1/streams?${streamEndRowFilter(streamId)}")
+                    .patch(sPatch.toString().toRequestBody(jsonMedia))
+                    .header("apikey", SupabaseClient.ANON_KEY)
+                    .header("Authorization", "Bearer $token")
+                    .header("Prefer", "return=minimal")
+                    .build()
+                var retryAfterRefresh = false
+                http.newCall(req3).execute().use { response ->
+                    if (response.isSuccessful) return@withContext
+                    if (attempt == 0 && response.code == 401) {
+                        val refreshed = try {
+                            SupabaseClient.refreshAccessTokenBlocking(context, force = true)
+                        } catch (_: Exception) { null }
+                        if (!refreshed.isNullOrBlank() && refreshed != token) {
+                            token = refreshed
+                            retryAfterRefresh = true
+                        }
+                    }
+                    if (!retryAfterRefresh) {
+                        Log.w(TAG, "Could not end stream $streamId (HTTP ${response.code})")
+                    }
                 }
+                if (!retryAfterRefresh) break
             }
         } catch (e: Exception) {
             Log.w(TAG, "Could not end stream $streamId: ${e.message}")

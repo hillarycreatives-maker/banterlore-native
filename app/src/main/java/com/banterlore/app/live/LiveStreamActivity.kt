@@ -162,6 +162,7 @@ class LiveStreamActivity : ComponentActivity() {
         var showQaSheet by remember { mutableStateOf(false) }
         var showGuestsSheet by remember { mutableStateOf(false) }
         var showGiftSheet by remember { mutableStateOf(false) }
+        var showShareOverlay by remember { mutableStateOf(false) }
 
         fun handleReturnOrLeaveAction() {
             when {
@@ -212,6 +213,7 @@ class LiveStreamActivity : ComponentActivity() {
         // Handle Android hardware Back button safely
         BackHandler {
             when {
+                showShareOverlay -> showShareOverlay = false
                 showOptionsSheet -> showOptionsSheet = false
                 showEditDetails -> showEditDetails = false
                 showCreatePoll -> showCreatePoll = false
@@ -303,6 +305,7 @@ class LiveStreamActivity : ComponentActivity() {
                                     onNextPartner = viewModel::nextRoomsPartner,
                                     onEndOrLeave = { handleReturnOrLeaveAction() },
                                     onOpenMenu = { showOptionsSheet = true },
+                                    onOpenShare = { showShareOverlay = true },
                                     onToggleHalfMode = viewModel::toggleViewerHalfMode,
                                     onRetry = viewModel::retryCameraAndConnection
                                 )
@@ -321,6 +324,7 @@ class LiveStreamActivity : ComponentActivity() {
                                 onNextPartner = viewModel::nextRoomsPartner,
                                 onEndOrLeave = { handleReturnOrLeaveAction() },
                                 onOpenMenu = { showOptionsSheet = true },
+                                onOpenShare = { showShareOverlay = true },
                                 onToggleHalfMode = viewModel::toggleViewerHalfMode,
                                 onRetry = viewModel::retryCameraAndConnection
                             )
@@ -346,6 +350,7 @@ class LiveStreamActivity : ComponentActivity() {
                                 onToggleCamera = { viewModel.agoraController.setCameraMuted(!agora.isCameraMuted) },
                                 onToggleRemoteAudio = { viewModel.agoraController.setRemoteAudioMuted(!agora.isRemoteAudioMuted) },
                                 onOpenGifts = { showGiftSheet = true },
+                                onOpenShare = { showShareOverlay = true },
                                 onRequestSeat = viewModel::requestTogetherSeat,
                                 onVotePoll = viewModel::voteInPoll,
                                 onClosePoll = viewModel::closeLivePoll
@@ -370,6 +375,7 @@ class LiveStreamActivity : ComponentActivity() {
                                     onNextPartner = viewModel::nextRoomsPartner,
                                     onEndOrLeave = { handleReturnOrLeaveAction() },
                                     onOpenMenu = { showOptionsSheet = true },
+                                    onOpenShare = { showShareOverlay = true },
                                     onToggleHalfMode = viewModel::toggleViewerHalfMode,
                                     onRetry = viewModel::retryCameraAndConnection
                                 )
@@ -386,6 +392,7 @@ class LiveStreamActivity : ComponentActivity() {
                                     onToggleCamera = { viewModel.agoraController.setCameraMuted(!agora.isCameraMuted) },
                                     onToggleRemoteAudio = { viewModel.agoraController.setRemoteAudioMuted(!agora.isRemoteAudioMuted) },
                                     onOpenGifts = { showGiftSheet = true },
+                                    onOpenShare = { showShareOverlay = true },
                                     onRequestSeat = viewModel::requestTogetherSeat,
                                     onVotePoll = viewModel::voteInPoll,
                                     onClosePoll = viewModel::closeLivePoll
@@ -410,6 +417,7 @@ class LiveStreamActivity : ComponentActivity() {
                     onOpenCreatePoll = { showCreatePoll = true },
                     onOpenQa = { showQaSheet = true },
                     onOpenGuests = { showGuestsSheet = true },
+                    onOpenShare = { showShareOverlay = true },
                     onRefreshStream = viewModel::retryCameraAndConnection
                 )
             }
@@ -472,6 +480,13 @@ class LiveStreamActivity : ComponentActivity() {
                 GiftPickerSheet(
                     onDismiss = { showGiftSheet = false },
                     onSendGift = viewModel::sendGift
+                )
+            }
+
+            if (showShareOverlay) {
+                LiveShareOverlay(
+                    ui = ui,
+                    onDismiss = { showShareOverlay = false }
                 )
             }
         }

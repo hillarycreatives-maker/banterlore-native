@@ -260,15 +260,6 @@ function SvgCheck() {
   );
 }
 
-function SvgMoreDots() {
-  return h(
-    "svg",
-    { width: 20, height: 20, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2.2, strokeLinecap: "round", strokeLinejoin: "round" },
-    h("circle", { cx: 12, cy: 12, r: 1 }),
-    h("circle", { cx: 19, cy: 12, r: 1 }),
-    h("circle", { cx: 5, cy: 12, r: 1 })
-  );
-}
 
 function SvgSearch() {
   return h(
@@ -1480,30 +1471,7 @@ export function BanterShareSheet(props) {
               app.name
             )
           );
-        }),
-        // 4. System More Apps
-        h(
-          "button",
-          {
-            type: "button",
-            onClick: () => {
-              if (!isAuthenticated && !allowGuestExternal) {
-                onClose && onClose();
-                onRequireAuth && onRequireAuth();
-                return;
-              }
-              onClose && onClose();
-              nativeShare && nativeShare();
-            },
-            className: "flex flex-col items-center gap-1.5 min-w-[64px] shrink-0 active:scale-95 transition-transform cursor-pointer"
-          },
-          h(
-            "span",
-            { className: "w-12 h-12 rounded-full bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 flex items-center justify-center text-neutral-800 dark:text-neutral-200 shadow-sm" },
-            h(SvgMoreDots)
-          ),
-          h("span", { className: "text-[11px] font-semibold text-neutral-800 dark:text-neutral-200 text-center leading-tight" }, "More Apps")
-        )
+        })
       )
     ),
 

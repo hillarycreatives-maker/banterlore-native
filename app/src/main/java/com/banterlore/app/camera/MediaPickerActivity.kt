@@ -241,6 +241,8 @@ internal fun MediaPickerScreen(
     val selectedPhotos = remember { mutableStateListOf<MediaGridItem>() }
     var isStaging by remember { mutableStateOf(false) }
     var stagingError by remember { mutableStateOf<String?>(null) }
+    var showPreviewOverlay by remember { mutableStateOf(false) }
+    var previewPhotoIndex by remember { mutableIntStateOf(0) }
 
     val requiredPermissions = remember(videosOnly) { buildMediaPermissionArray(videosOnly) }
 
@@ -312,11 +314,15 @@ internal fun MediaPickerScreen(
         isLoadingMedia = false
     }
 
-    BackHandler(enabled = showAlbumSheet) {
+    BackHandler(enabled = showPreviewOverlay) {
+        if (!isStaging) showPreviewOverlay = false
+    }
+
+    BackHandler(enabled = showAlbumSheet && !showPreviewOverlay) {
         showAlbumSheet = false
     }
 
-    BackHandler(enabled = !showAlbumSheet) {
+    BackHandler(enabled = !showAlbumSheet && !showPreviewOverlay) {
         onClose()
     }
 
@@ -358,6 +364,52 @@ internal fun MediaPickerScreen(
     }
 
     val selectionCount = if (currentTabIsPhotos) selectedPhotos.size else if (selectedVideo != null) 1 else 0
+
+    val confirmSelection: () -> Unit = {
+        if (!isStaging) {
+            if (currentTabIsPhotos) {
+                val chosen = selectedPhotos.toList()
+                if (chosen.isNotEmpty()) {
+                    scope.launch {
+                        isStaging = true
+                        stagingError = null
+                        val paths = stagePickedUrisToCache(
+                            context,
+                            chosen.map { it.uri },
+                            isVideo = false
+                        )
+                        isStaging = false
+                        if (paths.isNotEmpty()) {
+                            showPreviewOverlay = false
+                            onConfirmUris("photo", paths)
+                        } else {
+                            stagingError = "Unable to import selected photos."
+                        }
+                    }
+                }
+            } else {
+                val chosenVideo = selectedVideo
+                if (chosenVideo != null) {
+                    scope.launch {
+                        isStaging = true
+                        stagingError = null
+                        val paths = stagePickedUrisToCache(
+                            context,
+                            listOf(chosenVideo.uri),
+                            isVideo = true
+                        )
+                        isStaging = false
+                        if (paths.isNotEmpty()) {
+                            showPreviewOverlay = false
+                            onConfirmUris("video", paths)
+                        } else {
+                            stagingError = "Unable to import selected video."
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -633,6 +685,11 @@ internal fun MediaPickerScreen(
                         items(selectedPhotos, key = { it.id }) { pItem ->
                             SelectedMiniThumb(
                                 item = pItem,
+                                onPreview = {
+                                    val idx = selectedPhotos.indexOfFirst { it.id == pItem.id }
+                                    previewPhotoIndex = if (idx >= 0) idx else 0
+                                    showPreviewOverlay = true
+                                },
                                 onRemove = { selectedPhotos.removeAll { it.id == pItem.id } }
                             )
                         }
@@ -642,7 +699,7 @@ internal fun MediaPickerScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -670,48 +727,34 @@ internal fun MediaPickerScreen(
                         )
                     }
 
-                    Spacer(modifier = Modifier.width(12.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    if (selectionCount > 0) {
+                        OutlinedButton(
+                            onClick = {
+                                previewPhotoIndex = 0
+                                showPreviewOverlay = true
+                            },
+                            enabled = !isStaging,
+                            shape = RoundedCornerShape(24.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("media_picker_preview_button")
+                        ) {
+                            Text(
+                                text = "Preview",
+                                color = InkPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
 
                     Button(
-                        onClick = {
-                            if (isStaging) return@Button
-                            if (currentTabIsPhotos) {
-                                val chosen = selectedPhotos.toList()
-                                if (chosen.isEmpty()) return@Button
-                                scope.launch {
-                                    isStaging = true
-                                    stagingError = null
-                                    val paths = stagePickedUrisToCache(
-                                        context,
-                                        chosen.map { it.uri },
-                                        isVideo = false
-                                    )
-                                    isStaging = false
-                                    if (paths.isNotEmpty()) {
-                                        onConfirmUris("photo", paths)
-                                    } else {
-                                        stagingError = "Unable to import selected photos."
-                                    }
-                                }
-                            } else {
-                                val chosenVideo = selectedVideo ?: return@Button
-                                scope.launch {
-                                    isStaging = true
-                                    stagingError = null
-                                    val paths = stagePickedUrisToCache(
-                                        context,
-                                        listOf(chosenVideo.uri),
-                                        isVideo = true
-                                    )
-                                    isStaging = false
-                                    if (paths.isNotEmpty()) {
-                                        onConfirmUris("video", paths)
-                                    } else {
-                                        stagingError = "Unable to import selected video."
-                                    }
-                                }
-                            }
-                        },
+                        onClick = confirmSelection,
                         enabled = selectionCount > 0 && !isStaging,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = BanterRed,
@@ -720,6 +763,7 @@ internal fun MediaPickerScreen(
                             disabledContentColor = InkSecondary
                         ),
                         shape = RoundedCornerShape(24.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
                         modifier = Modifier
                             .height(48.dp)
                             .testTag("media_picker_add_button")
@@ -727,8 +771,7 @@ internal fun MediaPickerScreen(
                         Text(
                             text = if (selectionCount > 0) "Add ($selectionCount)" else "Add",
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp)
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
@@ -776,6 +819,24 @@ internal fun MediaPickerScreen(
                 }
             }
         }
+    }
+
+    if (showPreviewOverlay) {
+        MediaPickerPreviewOverlay(
+            isPhotoMode = currentTabIsPhotos,
+            selectedVideo = selectedVideo,
+            selectedPhotos = selectedPhotos.toList(),
+            initialPhotoIndex = previewPhotoIndex,
+            isStaging = isStaging,
+            onRemovePhoto = { itemToRemove ->
+                selectedPhotos.removeAll { it.id == itemToRemove.id }
+                if (selectedPhotos.isEmpty()) {
+                    showPreviewOverlay = false
+                }
+            },
+            onDismiss = { showPreviewOverlay = false },
+            onConfirmAdd = confirmSelection
+        )
     }
 }
 
@@ -940,6 +1001,7 @@ private fun MediaGridTile(
 @Composable
 private fun SelectedMiniThumb(
     item: MediaGridItem,
+    onPreview: () -> Unit,
     onRemove: () -> Unit
 ) {
     val context = LocalContext.current
@@ -959,6 +1021,7 @@ private fun SelectedMiniThumb(
             .clip(RoundedCornerShape(8.dp))
             .background(LightChipBg)
             .border(1.dp, HairlineBorder, RoundedCornerShape(8.dp))
+            .clickable(onClick = onPreview)
     ) {
         if (bitmap != null) {
             Image(

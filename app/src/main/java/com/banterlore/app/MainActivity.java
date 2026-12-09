@@ -141,6 +141,7 @@ public class MainActivity extends Activity {
     private String pendingOemCameraTarget = "upload";
     private boolean pendingNativeCameraVideosOnly = false;
     private String pendingNativePickerTarget = "upload";
+    private boolean pendingNativePickerAppend = false;
     private String pendingLivePreviewFacing = "user";
     private long lastSyncedNativeRotationMs = 0L;
     private static final int FILE_PICKER_REQUEST = 4101;
@@ -1280,6 +1281,8 @@ public class MainActivity extends Activity {
             overridePendingTransition(0, 0);
             return;
         }
+        pendingNativePickerTarget = "upload";
+        pendingNativePickerAppend = true;
         Intent intent = new Intent(MainActivity.this, MediaPickerActivity.class);
         intent.putExtra("initial_tab", tab);
         intent.putExtra("append_photos", true);
@@ -1291,6 +1294,7 @@ public class MainActivity extends Activity {
     private void launchNativeMediaPickerVideosOnly(String target) {
         String cleanTarget = (target != null && !target.trim().isEmpty()) ? target.trim() : "shop";
         pendingNativePickerTarget = cleanTarget;
+        pendingNativePickerAppend = false;
         Intent intent = new Intent(MainActivity.this, MediaPickerActivity.class);
         intent.putExtra("initial_tab", "video");
         intent.putExtra("append_photos", false);
@@ -1741,7 +1745,25 @@ public class MainActivity extends Activity {
                         Log.e("BanterLorePicker", "Error collecting native picker files", e);
                     }
                 }
+            } else if (resultCode == RESULT_CANCELED) {
+                final boolean wasUploadTarget = isUploadAreaTarget(pendingNativePickerTarget);
+                final boolean wasAppend = pendingNativePickerAppend;
+                pendingNativePickerAppend = false;
+                runOnUiThread(() -> {
+                    if (webView != null) {
+                        webView.evaluateJavascript(
+                                "(function(){try{" +
+                                "window.__banterLoreEnteringNativeStudio=false;" +
+                                (wasUploadTarget && !wasAppend
+                                        ? "window.dispatchEvent(new CustomEvent('banterlore:camera-cancelled'));var p=window.location.pathname||'';if(p.indexOf('/upload')===0&&typeof window.__banterLoreNavigate==='function'){window.__banterLoreNavigate('/',{replace:true});}"
+                                        : "") +
+                                "}catch(e){}})()",
+                                null
+                        );
+                    }
+                });
             }
+            pendingNativePickerAppend = false;
             return;
         }
 
@@ -3690,6 +3712,50 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void updateUploadProgressNotification(String uploadId, String title, String subtitle, int progress, String route) {
+            try {
+                NotificationHelper.showUploadProgressNotification(
+                        MainActivity.this,
+                        uploadId,
+                        title,
+                        subtitle,
+                        progress,
+                        route
+                );
+            } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
+        public void finishUploadProgressNotification(String uploadId, boolean success, String title, String message, String route) {
+            try {
+                if (success) {
+                    NotificationHelper.showUploadCompleteNotification(
+                            MainActivity.this,
+                            uploadId,
+                            title,
+                            message,
+                            route
+                    );
+                } else {
+                    NotificationHelper.showUploadFailedNotification(
+                            MainActivity.this,
+                            uploadId,
+                            title,
+                            message,
+                            route
+                    );
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
+        public void cancelUploadProgressNotification(String uploadId) {
+            try {
+                NotificationHelper.cancelUploadNotification(MainActivity.this, uploadId);
+            } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
         public void prepareNativeVideoForUpload(String callbackId, String captureUrlOrStagedKey) {
             final String cbId = callbackId != null ? callbackId : ("vid_" + System.currentTimeMillis());
             final String inputRef = captureUrlOrStagedKey != null ? captureUrlOrStagedKey : "";
@@ -4492,7 +4558,7 @@ public class MainActivity extends Activity {
             });
         }
 
-        private void dispatchDownloadResultToWeb(final boolean ok, final String filename, final String error, final long bytes) {
+        private void dispatchDownloadResultToWeb(final boolean ok, final String filename, final String error, final long bytes, final String location) {
             runOnUiThread(() -> {
                 try {
                     JSONObject detail = new JSONObject();
@@ -4500,13 +4566,41 @@ public class MainActivity extends Activity {
                     detail.put("filename", filename != null ? filename : "");
                     detail.put("error", error != null ? error : "");
                     detail.put("bytes", bytes);
-                    detail.put("location", "Downloads/BanterLore");
+                    detail.put("location", (location != null && !location.isEmpty()) ? location : "Downloads");
                     if (webView != null) {
                         String js = "(function(){try{window.dispatchEvent(new CustomEvent('banterlore:download-result',{detail:" + detail.toString() + "}));}catch(e){}})();";
                         webView.evaluateJavascript(js, null);
                     }
                 } catch (Exception ignored) {}
             });
+        }
+
+        private void dispatchDownloadResultToWeb(final boolean ok, final String filename, final String error, final long bytes) {
+            dispatchDownloadResultToWeb(ok, filename, error, bytes, "Downloads");
+        }
+
+        private String sanitizeDownloadFilename(String rawName) {
+            String fallback = "banterlore_" + System.currentTimeMillis() + ".mp4";
+            if (rawName == null || rawName.trim().isEmpty()) return fallback;
+            String cleaned = rawName.trim()
+                    .replace("/", "_")
+                    .replace("\\", "_")
+                    .replaceAll("[^a-zA-Z0-9._-]", "_")
+                    .replaceAll("\\.{2,}", "_")
+                    .replaceAll("^[._-]+", "");
+            if (cleaned.isEmpty() || ".".equals(cleaned) || "..".equals(cleaned)) {
+                return fallback;
+            }
+            if (cleaned.length() > 96) {
+                int dot = cleaned.lastIndexOf('.');
+                if (dot > 0 && cleaned.length() - dot <= 8) {
+                    String ext = cleaned.substring(dot);
+                    cleaned = cleaned.substring(0, Math.min(84, dot)) + ext;
+                } else {
+                    cleaned = cleaned.substring(0, 96);
+                }
+            }
+            return cleaned;
         }
 
         private String inferDownloadMime(String contentTypeHeader, String cleanName, String urlLower) {
@@ -4537,6 +4631,7 @@ public class MainActivity extends Activity {
             boolean badExt = ext.isEmpty() || ext.equals(".bin") || ext.equals(".m3u8") || ext.length() > 6;
             if (!badExt) return base;
             if (dot > 0 && badExt) base = base.substring(0, dot);
+            if (base.isEmpty()) base = "banterlore_" + System.currentTimeMillis();
             if ("video/mp4".equals(mime) || urlLower.contains(".mp4")) return base + ".mp4";
             if ("video/webm".equals(mime) || urlLower.contains(".webm")) return base + ".webm";
             if ("video/quicktime".equals(mime) || urlLower.contains(".mov")) return base + ".mov";
@@ -4549,6 +4644,173 @@ public class MainActivity extends Activity {
             return base + ".mp4";
         }
 
+        private final class DownloadTarget {
+            Uri mediaUri;
+            File file;
+            java.io.OutputStream outputStream;
+            String locationLabel;
+            String finalName;
+            boolean usedPendingFlag;
+        }
+
+        private DownloadTarget tryOpenMediaStoreTarget(Uri collection, String finalName, String mime, String relativePath, String locationLabel) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null;
+            Uri inserted = null;
+            try {
+                android.content.ContentValues values = new android.content.ContentValues();
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, finalName);
+                values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+                if (relativePath != null && !relativePath.isEmpty()) {
+                    values.put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath);
+                }
+                values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+                inserted = getContentResolver().insert(collection, values);
+                if (inserted == null) return null;
+                java.io.OutputStream os = getContentResolver().openOutputStream(inserted, "w");
+                if (os == null) {
+                    try { getContentResolver().delete(inserted, null, null); } catch (Exception ignored) {}
+                    return null;
+                }
+                DownloadTarget target = new DownloadTarget();
+                target.mediaUri = inserted;
+                target.outputStream = os;
+                target.locationLabel = locationLabel;
+                target.finalName = finalName;
+                target.usedPendingFlag = true;
+                return target;
+            } catch (Exception e) {
+                Log.w("BanterLoreDownload", "MediaStore attempt failed (" + collection + ", rel=" + relativePath + "): " + e.getMessage());
+                if (inserted != null) {
+                    try { getContentResolver().delete(inserted, null, null); } catch (Exception ignored) {}
+                }
+                return null;
+            }
+        }
+
+        private DownloadTarget tryOpenFileTarget(File dir, String finalName, String locationLabel) {
+            if (dir == null) return null;
+            File outFile = null;
+            try {
+                if (dir.exists()) {
+                    if (!dir.isDirectory()) return null;
+                } else if (!dir.mkdirs() && !dir.isDirectory()) {
+                    return null;
+                }
+                String resolvedName = finalName;
+                outFile = new File(dir, resolvedName);
+                if (outFile.exists()) {
+                    int dot = resolvedName.lastIndexOf('.');
+                    String stem = dot > 0 ? resolvedName.substring(0, dot) : resolvedName;
+                    String ext = dot > 0 ? resolvedName.substring(dot) : "";
+                    resolvedName = stem + "_" + System.currentTimeMillis() + ext;
+                    outFile = new File(dir, resolvedName);
+                }
+                FileOutputStream fos = new FileOutputStream(outFile);
+                DownloadTarget target = new DownloadTarget();
+                target.file = outFile;
+                target.outputStream = fos;
+                target.locationLabel = locationLabel;
+                target.finalName = resolvedName;
+                return target;
+            } catch (Exception e) {
+                Log.w("BanterLoreDownload", "File target attempt failed (" + dir + "): " + e.getMessage());
+                if (outFile != null && outFile.exists()) {
+                    try { outFile.delete(); } catch (Exception ignored) {}
+                }
+                return null;
+            }
+        }
+
+        private DownloadTarget openPublicDownloadTarget(String finalName, String mime) throws IOException {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                // 1. Primary: directly in phone's public Downloads folder (avoids any BanterLore file-vs-folder ENOTDIR collision)
+                DownloadTarget t = tryOpenMediaStoreTarget(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        finalName,
+                        mime,
+                        Environment.DIRECTORY_DOWNLOADS + "/",
+                        "Downloads"
+                );
+                if (t != null) return t;
+
+                // 2. Fallback: Downloads collection without explicit RELATIVE_PATH (handles OEM MediaProvider quirks)
+                t = tryOpenMediaStoreTarget(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        finalName,
+                        mime,
+                        null,
+                        "Downloads"
+                );
+                if (t != null) return t;
+
+                // 3. Fallback: media-type specific public collection (Movies / Pictures / Music)
+                if (mime != null && mime.startsWith("video/")) {
+                    t = tryOpenMediaStoreTarget(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, finalName, mime, Environment.DIRECTORY_MOVIES + "/", "Movies");
+                    if (t != null) return t;
+                    t = tryOpenMediaStoreTarget(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, finalName, mime, null, "Movies");
+                    if (t != null) return t;
+                } else if (mime != null && mime.startsWith("image/")) {
+                    t = tryOpenMediaStoreTarget(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, finalName, mime, Environment.DIRECTORY_PICTURES + "/", "Pictures");
+                    if (t != null) return t;
+                    t = tryOpenMediaStoreTarget(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, finalName, mime, null, "Pictures");
+                    if (t != null) return t;
+                } else if (mime != null && mime.startsWith("audio/")) {
+                    t = tryOpenMediaStoreTarget(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, finalName, mime, Environment.DIRECTORY_MUSIC + "/", "Music");
+                    if (t != null) return t;
+                    t = tryOpenMediaStoreTarget(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, finalName, mime, null, "Music");
+                    if (t != null) return t;
+                }
+
+                // 4. Last-resort fallback on Q+: app's external Downloads directory
+                t = tryOpenFileTarget(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), finalName, "Downloads");
+                if (t != null) return t;
+
+                throw new IOException("Could not create file in phone storage");
+            } else {
+                File downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                DownloadTarget t = tryOpenFileTarget(downloadsDir, finalName, "Downloads");
+                if (t != null) return t;
+                t = tryOpenFileTarget(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), finalName, "Downloads");
+                if (t != null) return t;
+                throw new IOException("Could not create file in phone Downloads");
+            }
+        }
+
+        private void finalizePublicDownloadTarget(DownloadTarget target, String mime) {
+            if (target == null) return;
+            if (target.mediaUri != null && target.usedPendingFlag && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    android.content.ContentValues done = new android.content.ContentValues();
+                    done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                    getContentResolver().update(target.mediaUri, done, null, null);
+                } catch (Exception e) {
+                    Log.w("BanterLoreDownload", "Clear IS_PENDING note: " + e.getMessage());
+                }
+            } else if (target.file != null) {
+                try {
+                    android.media.MediaScannerConnection.scanFile(
+                            MainActivity.this,
+                            new String[]{target.file.getAbsolutePath()},
+                            new String[]{mime},
+                            null
+                    );
+                } catch (Exception ignored) {}
+            }
+        }
+
+        private void abortDownloadTarget(DownloadTarget target) {
+            if (target == null) return;
+            if (target.outputStream != null) {
+                try { target.outputStream.close(); } catch (Exception ignored) {}
+            }
+            if (target.mediaUri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try { getContentResolver().delete(target.mediaUri, null, null); } catch (Exception ignored) {}
+            }
+            if (target.file != null && target.file.exists()) {
+                try { target.file.delete(); } catch (Exception ignored) {}
+            }
+        }
+
         @JavascriptInterface
         public void downloadMedia(String url, String filename) {
             if (url == null || url.trim().isEmpty()) {
@@ -4557,12 +4819,11 @@ public class MainActivity extends Activity {
                 return;
             }
             final String trimmedUrl = url.trim();
-            final String baseCleanName = (filename != null && !filename.trim().isEmpty())
-                    ? filename.trim().replaceAll("[^a-zA-Z0-9._-]", "_").replace("..", "_")
-                    : "banterlore_" + System.currentTimeMillis() + ".mp4";
+            final String baseCleanName = sanitizeDownloadFilename(filename);
 
             if (trimmedUrl.startsWith("data:")) {
                 new Thread(() -> {
+                    DownloadTarget target = null;
                     try {
                         int commaIdx = trimmedUrl.indexOf(',');
                         if (commaIdx < 0) throw new IllegalArgumentException("Invalid data URI");
@@ -4583,35 +4844,18 @@ public class MainActivity extends Activity {
                             throw new IOException("Empty file data");
                         }
                         String finalName = ensureDownloadExtension(baseCleanName, mime, "");
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            android.content.ContentValues values = new android.content.ContentValues();
-                            values.put(MediaStore.Downloads.DISPLAY_NAME, finalName);
-                            values.put(MediaStore.Downloads.MIME_TYPE, mime);
-                            values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/BanterLore");
-                            values.put(MediaStore.Downloads.IS_PENDING, 1);
-                            Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-                            if (uri == null) throw new IOException("Could not create Downloads file");
-                            try (java.io.OutputStream os = getContentResolver().openOutputStream(uri)) {
-                                if (os == null) throw new IOException("Could not open output stream");
-                                os.write(bytes);
-                                os.flush();
-                            }
-                            android.content.ContentValues done = new android.content.ContentValues();
-                            done.put(MediaStore.Downloads.IS_PENDING, 0);
-                            getContentResolver().update(uri, done, null, null);
-                        } else {
-                            File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "BanterLore");
-                            if (!dir.exists()) dir.mkdirs();
-                            File outFile = new File(dir, finalName);
-                            try (FileOutputStream fos = new FileOutputStream(outFile)) {
-                                fos.write(bytes);
-                                fos.flush();
-                            }
-                            android.media.MediaScannerConnection.scanFile(MainActivity.this, new String[]{outFile.getAbsolutePath()}, new String[]{mime}, null);
+                        target = openPublicDownloadTarget(finalName, mime);
+                        try (java.io.OutputStream os = target.outputStream) {
+                            os.write(bytes);
+                            os.flush();
                         }
-                        dispatchDownloadResultToWeb(true, finalName, "", bytes.length);
-                        runOnUiThread(() -> Toast.makeText(MainActivity.this, "Saved to your phone's Downloads", Toast.LENGTH_SHORT).show());
+                        target.outputStream = null;
+                        finalizePublicDownloadTarget(target, mime);
+                        final String savedLoc = target.locationLabel;
+                        dispatchDownloadResultToWeb(true, target.finalName, "", bytes.length, savedLoc);
+                        runOnUiThread(() -> Toast.makeText(MainActivity.this, "Saved to your phone's " + savedLoc, Toast.LENGTH_SHORT).show());
                     } catch (Exception e) {
+                        abortDownloadTarget(target);
                         Log.w("BanterLoreDownload", "Data URI save error: " + e.getMessage());
                         dispatchDownloadResultToWeb(false, baseCleanName, e.getMessage() != null ? e.getMessage() : "Could not save file", 0L);
                         runOnUiThread(() -> Toast.makeText(MainActivity.this, "Download failed", Toast.LENGTH_SHORT).show());
@@ -4628,8 +4872,7 @@ public class MainActivity extends Activity {
 
             new Thread(() -> {
                 java.net.HttpURLConnection conn = null;
-                Uri insertedMediaUri = null;
-                File legacyOutFile = null;
+                DownloadTarget target = null;
                 String finalName = baseCleanName;
                 try {
                     String currentUrl = trimmedUrl;
@@ -4675,84 +4918,34 @@ public class MainActivity extends Activity {
                     String mime = inferDownloadMime(ctHeader, baseCleanName, urlLower);
                     finalName = ensureDownloadExtension(baseCleanName, mime, urlLower);
 
+                    target = openPublicDownloadTarget(finalName, mime);
+                    finalName = target.finalName;
+
                     long totalBytes = 0L;
                     byte[] buffer = new byte[16384];
-
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        android.content.ContentValues values = new android.content.ContentValues();
-                        values.put(MediaStore.Downloads.DISPLAY_NAME, finalName);
-                        values.put(MediaStore.Downloads.MIME_TYPE, mime);
-                        values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/BanterLore");
-                        values.put(MediaStore.Downloads.IS_PENDING, 1);
-                        insertedMediaUri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-                        if (insertedMediaUri == null) {
-                            throw new IOException("Could not create file in phone Downloads");
-                        }
-                        try (InputStream is = conn.getInputStream();
-                             java.io.OutputStream os = getContentResolver().openOutputStream(insertedMediaUri)) {
-                            if (os == null) throw new IOException("Could not open Downloads output stream");
-                            int read;
-                            while ((read = is.read(buffer)) != -1) {
-                                if (read > 0) {
-                                    os.write(buffer, 0, read);
-                                    totalBytes += read;
-                                }
+                    try (InputStream is = conn.getInputStream();
+                         java.io.OutputStream os = target.outputStream) {
+                        int read;
+                        while ((read = is.read(buffer)) != -1) {
+                            if (read > 0) {
+                                os.write(buffer, 0, read);
+                                totalBytes += read;
                             }
-                            os.flush();
                         }
-                        if (totalBytes <= 0L) {
-                            throw new IOException("Downloaded file was empty");
-                        }
-                        android.content.ContentValues done = new android.content.ContentValues();
-                        done.put(MediaStore.Downloads.IS_PENDING, 0);
-                        getContentResolver().update(insertedMediaUri, done, null, null);
-                    } else {
-                        File downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-                        File targetDir = new File(downloadsDir, "BanterLore");
-                        if (!targetDir.exists() && !targetDir.mkdirs()) {
-                            targetDir = downloadsDir;
-                        }
-                        if (!targetDir.exists()) targetDir.mkdirs();
-                        legacyOutFile = new File(targetDir, finalName);
-                        if (legacyOutFile.exists()) {
-                            int dot = finalName.lastIndexOf('.');
-                            String stem = dot > 0 ? finalName.substring(0, dot) : finalName;
-                            String ext = dot > 0 ? finalName.substring(dot) : "";
-                            finalName = stem + "_" + System.currentTimeMillis() + ext;
-                            legacyOutFile = new File(targetDir, finalName);
-                        }
-                        try (InputStream is = conn.getInputStream();
-                             FileOutputStream fos = new FileOutputStream(legacyOutFile)) {
-                            int read;
-                            while ((read = is.read(buffer)) != -1) {
-                                if (read > 0) {
-                                    fos.write(buffer, 0, read);
-                                    totalBytes += read;
-                                }
-                            }
-                            fos.flush();
-                        }
-                        if (totalBytes <= 0L) {
-                            throw new IOException("Downloaded file was empty");
-                        }
-                        android.media.MediaScannerConnection.scanFile(
-                                MainActivity.this,
-                                new String[]{legacyOutFile.getAbsolutePath()},
-                                new String[]{mime},
-                                null
-                        );
+                        os.flush();
+                    }
+                    target.outputStream = null;
+                    if (totalBytes <= 0L) {
+                        throw new IOException("Downloaded file was empty");
                     }
 
-                    dispatchDownloadResultToWeb(true, finalName, "", totalBytes);
-                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "Saved to your phone's Downloads", Toast.LENGTH_LONG).show());
+                    finalizePublicDownloadTarget(target, mime);
+                    final String savedLoc = target.locationLabel;
+                    dispatchDownloadResultToWeb(true, finalName, "", totalBytes, savedLoc);
+                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "Saved to your phone's " + savedLoc, Toast.LENGTH_LONG).show());
                 } catch (Exception e) {
                     Log.w("BanterLoreDownload", "Direct download failed: " + e.getMessage());
-                    if (insertedMediaUri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        try { getContentResolver().delete(insertedMediaUri, null, null); } catch (Exception ignored) {}
-                    }
-                    if (legacyOutFile != null && legacyOutFile.exists()) {
-                        try { legacyOutFile.delete(); } catch (Exception ignored) {}
-                    }
+                    abortDownloadTarget(target);
                     String errMsg = (e.getMessage() != null && !e.getMessage().trim().isEmpty())
                             ? e.getMessage().trim()
                             : "Could not download file";

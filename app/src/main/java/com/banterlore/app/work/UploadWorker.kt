@@ -445,6 +445,14 @@ class UploadWorker(
         val ts = System.currentTimeMillis()
 
         if (audioUrl.isNullOrBlank()) {
+            NotificationHelper.showUploadProgressNotification(
+                applicationContext,
+                uploadId,
+                "Uploading song...",
+                "$title • 10% uploaded",
+                10,
+                "/artist-profile"
+            )
             val (audExt, audMime) = inferAudioExtAndMime(audioFile.name)
             val res = SupabaseClient.uploadFileToBucketDetailed(
                 context = applicationContext,
@@ -452,7 +460,11 @@ class UploadWorker(
                 path = "songs/$userId/$ts.$audExt",
                 file = audioFile,
                 mimeType = audMime,
-                authTokenOverride = authToken
+                authTokenOverride = authToken,
+                onProgress = { pct ->
+                    val scaled = 10 + (pct * 0.65).toInt()
+                    broadcastProgress(uploadId, "artist", "song", title, scaled.coerceIn(10, 75), "uploading")
+                }
             )
             if (res.publicUrl.isNullOrBlank()) {
                 return if (!res.isPermanentError && runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else {
@@ -514,6 +526,7 @@ class UploadWorker(
         }
 
         clearCachedUploadState(uploadId)
+        NotificationHelper.cancelUploadNotification(applicationContext, uploadId)
         NotificationHelper.showNotification(
             applicationContext,
             "Track published!",
@@ -549,10 +562,15 @@ class UploadWorker(
         val rawVideoFile = File(videoPath)
         val audioFile = File(audioPath)
         if (videoUrl == null && rawVideoFile.exists() && rawVideoFile.length() > 0L) {
+            broadcastProgress(uploadId, "artist", "video", title, 5, "uploading")
             val compressed = VideoCompressor.compressForUpload(
                 context = applicationContext,
                 inputFile = rawVideoFile,
-                uploadId = uploadId
+                uploadId = uploadId,
+                onProgress = { pct ->
+                    val scaled = 5 + (pct * 0.25).toInt()
+                    broadcastProgress(uploadId, "artist", "video", title, scaled.coerceIn(5, 30), "uploading")
+                }
             )
             val vidExt = compressed.extension
             val vidMime = compressed.mimeType
@@ -568,7 +586,11 @@ class UploadWorker(
                 path = "songs/videos/$userId/$ts.$vidExt",
                 file = fileToUpload,
                 mimeType = vidMime,
-                authTokenOverride = authToken
+                authTokenOverride = authToken,
+                onProgress = { pct ->
+                    val scaled = 30 + (pct * 0.55).toInt()
+                    broadcastProgress(uploadId, "artist", "video", title, scaled.coerceIn(30, 85), "uploading")
+                }
             )
             if (!vidRes.publicUrl.isNullOrBlank()) {
                 MainActivity.cacheUploadedMediaFile(applicationContext, vidRes.publicUrl, fileToUpload)
@@ -659,6 +681,7 @@ class UploadWorker(
         }
 
         clearCachedUploadState(uploadId)
+        NotificationHelper.cancelUploadNotification(applicationContext, uploadId)
         NotificationHelper.showNotification(
             applicationContext,
             "Music video published!",
@@ -754,6 +777,7 @@ class UploadWorker(
         }
 
         clearCachedUploadState(uploadId)
+        NotificationHelper.cancelUploadNotification(applicationContext, uploadId)
         NotificationHelper.showNotification(
             applicationContext,
             "Product uploaded!",
@@ -814,6 +838,59 @@ class UploadWorker(
             }
             applicationContext.sendBroadcast(intent)
         } catch (_: Exception) {}
+
+        try {
+            val destRoute = if (channel == "artist") "/artist-profile" else "/profile"
+            when (status) {
+                "completed" -> {
+                    lastNotifProgress.remove(uploadId)
+                    NotificationHelper.cancelUploadNotification(applicationContext, uploadId)
+                }
+                "error" -> {
+                    lastNotifProgress.remove(uploadId)
+                    NotificationHelper.showUploadFailedNotification(
+                        applicationContext,
+                        uploadId,
+                        "Upload paused",
+                        error ?: "Tap to check your upload in BanterLore.",
+                        destRoute
+                    )
+                }
+                else -> {
+                    val now = System.currentTimeMillis()
+                    val clamped = progress.coerceIn(0, 99)
+                    val prev = lastNotifProgress[uploadId]
+                    val shouldUpdate = prev == null ||
+                        clamped <= 5 ||
+                        clamped >= 94 ||
+                        kotlin.math.abs(clamped - prev.second) >= 3 ||
+                        (now - prev.first) >= 350L
+                    if (shouldUpdate) {
+                        lastNotifProgress[uploadId] = Pair(now, clamped)
+                        val label = when {
+                            mediaType.equals("video", ignoreCase = true) -> "Uploading video..."
+                            mediaType.equals("photo", ignoreCase = true) || mediaType.equals("image", ignoreCase = true) -> "Uploading photos..."
+                            mediaType.equals("song", ignoreCase = true) || mediaType.equals("audio", ignoreCase = true) -> "Uploading song..."
+                            mediaType.equals("product", ignoreCase = true) -> "Uploading product..."
+                            else -> "Uploading post..."
+                        }
+                        val sub = if (status == "processing") {
+                            if (title.isNotBlank()) "Finishing \"$title\" • $clamped%" else "Finishing upload • $clamped%"
+                        } else {
+                            if (title.isNotBlank()) "$title • $clamped% uploaded" else "$clamped% uploaded"
+                        }
+                        NotificationHelper.showUploadProgressNotification(
+                            applicationContext,
+                            uploadId,
+                            label,
+                            sub,
+                            clamped,
+                            destRoute
+                        )
+                    }
+                }
+            }
+        } catch (_: Exception) {}
     }
 
     private fun recordCompletedUpload(uploadId: String, postJsonStr: String) {
@@ -840,18 +917,18 @@ class UploadWorker(
     }
 
     private fun notifyFailure(uploadId: String, message: String) {
-        NotificationHelper.showNotification(
+        lastNotifProgress.remove(uploadId)
+        NotificationHelper.showUploadFailedNotification(
             applicationContext,
+            uploadId,
             "Upload issue",
             message,
-            Math.abs(uploadId.hashCode()),
-            "/",
-            "center",
-            null
+            "/profile"
         )
     }
 
     companion object {
+        private val lastNotifProgress = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Int>>()
         private const val TAG = "UploadWorker"
         private const val MAX_RETRY_ATTEMPTS = 2
 

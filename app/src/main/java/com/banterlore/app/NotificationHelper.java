@@ -44,6 +44,7 @@ public class NotificationHelper {
     public static final String CHANNEL_CENTER = "banterlore_center_channel";
     public static final String CHANNEL_INSPIRATION = "banterlore_inspiration_channel";
     public static final String CHANNEL_LIVE = "banterlore_live_channel_v1";
+    public static final String CHANNEL_UPLOADS = "banterlore_uploads_progress_v1";
 
     // Legacy fallback channel ID
     private static final String CHANNEL_LEGACY = "banterlore_main_channel";
@@ -185,6 +186,19 @@ public class NotificationHelper {
             liveChannel.setLightColor(BRAND_COLOR_PRIMARY);
             liveChannel.setShowBadge(true);
             manager.createNotificationChannel(liveChannel);
+
+            // 9. Silent Background Upload Progress (Live progress bar in phone notification shade)
+            NotificationChannel uploadsChannel = new NotificationChannel(
+                    CHANNEL_UPLOADS,
+                    "Upload Progress",
+                    NotificationManager.IMPORTANCE_LOW
+            );
+            uploadsChannel.setDescription("Silent live progress indicator while your posts, songs, or products upload");
+            uploadsChannel.enableVibration(false);
+            uploadsChannel.setSound(null, null);
+            uploadsChannel.enableLights(false);
+            uploadsChannel.setShowBadge(false);
+            manager.createNotificationChannel(uploadsChannel);
 
             // Also maintain legacy channel for backward compatibility
             NotificationChannel legacyChannel = new NotificationChannel(
@@ -584,6 +598,160 @@ public class NotificationHelper {
     // Overload for backward compatibility
     public static void createNotificationChannel(Context context) {
         createNotificationChannels(context);
+    }
+
+    public static int getUploadNotificationId(String uploadId) {
+        String key = !TextUtils.isEmpty(uploadId) ? uploadId.trim() : "default_upload";
+        return 700000 + Math.abs(key.hashCode() % 100000);
+    }
+
+    private static boolean hasPostNotificationsPermission(Context context) {
+        return Build.VERSION.SDK_INT < 33 ||
+                androidx.core.content.ContextCompat.checkSelfPermission(
+                        context,
+                        android.Manifest.permission.POST_NOTIFICATIONS
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    private static PendingIntent createUploadPendingIntent(Context context, int notificationId, String route) {
+        String effectiveRoute = !TextUtils.isEmpty(route) ? route.trim() : "/profile";
+        if (!effectiveRoute.startsWith("/")) {
+            effectiveRoute = "/" + effectiveRoute;
+        }
+        Intent intent = new Intent(context, MainActivity.class);
+        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        intent.putExtra("notification_route", effectiveRoute);
+        intent.setAction(Intent.ACTION_VIEW);
+        intent.setData(Uri.parse("banterlore://open?route=" + Uri.encode(effectiveRoute) + "&uid=" + notificationId));
+        return PendingIntent.getActivity(
+                context,
+                notificationId,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+    }
+
+    @SuppressLint("MissingPermission")
+    public static void showUploadProgressNotification(
+            Context context,
+            String uploadId,
+            String title,
+            String subtitle,
+            int progress,
+            String route
+    ) {
+        if (context == null || !hasPostNotificationsPermission(context)) return;
+        try {
+            createNotificationChannels(context);
+            int notifId = getUploadNotificationId(uploadId);
+            int clamped = Math.max(0, Math.min(100, progress));
+            boolean indeterminate = clamped <= 0;
+            String safeTitle = !TextUtils.isEmpty(title) ? title.trim() : "Uploading to BanterLore";
+            String safeSub = !TextUtils.isEmpty(subtitle)
+                    ? subtitle.trim()
+                    : (indeterminate ? "Preparing upload..." : (clamped + "% uploaded"));
+
+            NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_UPLOADS)
+                    .setSmallIcon(R.drawable.ic_stat_banterlore)
+                    .setColor(BRAND_COLOR_PRIMARY)
+                    .setContentTitle(safeTitle)
+                    .setContentText(safeSub)
+                    .setSubText(indeterminate ? "Uploading" : (clamped + "%"))
+                    .setProgress(100, clamped, indeterminate)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setSilent(true)
+                    .setAutoCancel(false)
+                    .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+                    .setPriority(NotificationCompat.PRIORITY_LOW)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setContentIntent(createUploadPendingIntent(context, notifId, route));
+
+            NotificationManagerCompat.from(context).notify(notifId, builder.build());
+        } catch (Throwable t) {
+            Log.w(TAG, "showUploadProgressNotification failed", t);
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    public static void showUploadCompleteNotification(
+            Context context,
+            String uploadId,
+            String title,
+            String message,
+            String route
+    ) {
+        if (context == null) return;
+        cancelUploadNotification(context, uploadId);
+        if (!hasPostNotificationsPermission(context)) return;
+        try {
+            createNotificationChannels(context);
+            int notifId = getUploadNotificationId(uploadId);
+            String safeTitle = !TextUtils.isEmpty(title) ? title.trim() : "Upload complete!";
+            String safeMsg = !TextUtils.isEmpty(message) ? message.trim() : "Your content is now live on BanterLore.";
+            NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_CENTER)
+                    .setSmallIcon(R.drawable.ic_stat_banterlore)
+                    .setLargeIcon(getBrandedLargeIcon(context))
+                    .setColor(BRAND_COLOR_PRIMARY)
+                    .setContentTitle(safeTitle)
+                    .setContentText(safeMsg)
+                    .setProgress(0, 0, false)
+                    .setOngoing(false)
+                    .setAutoCancel(true)
+                    .setOnlyAlertOnce(true)
+                    .setCategory(NotificationCompat.CATEGORY_STATUS)
+                    .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setContentIntent(createUploadPendingIntent(context, notifId, route));
+
+            NotificationManagerCompat.from(context).notify(notifId, builder.build());
+        } catch (Throwable t) {
+            Log.w(TAG, "showUploadCompleteNotification failed", t);
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    public static void showUploadFailedNotification(
+            Context context,
+            String uploadId,
+            String title,
+            String message,
+            String route
+    ) {
+        if (context == null) return;
+        cancelUploadNotification(context, uploadId);
+        if (!hasPostNotificationsPermission(context)) return;
+        try {
+            createNotificationChannels(context);
+            int notifId = getUploadNotificationId(uploadId);
+            String safeTitle = !TextUtils.isEmpty(title) ? title.trim() : "Upload paused";
+            String safeMsg = !TextUtils.isEmpty(message) ? message.trim() : "Tap to check your upload in BanterLore.";
+            NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_CENTER)
+                    .setSmallIcon(R.drawable.ic_stat_banterlore)
+                    .setLargeIcon(getBrandedLargeIcon(context))
+                    .setColor(BRAND_COLOR_PRIMARY)
+                    .setContentTitle(safeTitle)
+                    .setContentText(safeMsg)
+                    .setProgress(0, 0, false)
+                    .setOngoing(false)
+                    .setAutoCancel(true)
+                    .setOnlyAlertOnce(true)
+                    .setCategory(NotificationCompat.CATEGORY_ERROR)
+                    .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setContentIntent(createUploadPendingIntent(context, notifId, route));
+
+            NotificationManagerCompat.from(context).notify(notifId, builder.build());
+        } catch (Throwable t) {
+            Log.w(TAG, "showUploadFailedNotification failed", t);
+        }
+    }
+
+    public static void cancelUploadNotification(Context context, String uploadId) {
+        if (context == null) return;
+        try {
+            NotificationManagerCompat.from(context).cancel(getUploadNotificationId(uploadId));
+        } catch (Throwable ignored) {}
     }
 
     @SuppressLint("MissingPermission")

@@ -50,6 +50,7 @@ fun LiveTopHud(
     onNextPartner: () -> Unit,
     onEndOrLeave: () -> Unit,
     onOpenMenu: () -> Unit,
+    onOpenShare: () -> Unit,
     onToggleHalfMode: () -> Unit,
     onRetry: () -> Unit
 ) {
@@ -216,6 +217,16 @@ fun LiveTopHud(
                     )
                 }
                 IconButton(
+                    onClick = onOpenShare,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.58f))
+                        .testTag("live_top_share_button")
+                ) {
+                    Icon(Icons.Filled.Share, contentDescription = "Share livestream", tint = Color.White, modifier = Modifier.size(18.dp))
+                }
+                IconButton(
                     onClick = onOpenMenu,
                     modifier = Modifier
                         .size(36.dp)
@@ -328,6 +339,7 @@ fun LiveBottomChatAndControls(
     onToggleCamera: () -> Unit,
     onToggleRemoteAudio: () -> Unit,
     onOpenGifts: () -> Unit,
+    onOpenShare: () -> Unit,
     onRequestSeat: () -> Unit,
     onVotePoll: (Int) -> Unit,
     onClosePoll: () -> Unit
@@ -494,6 +506,7 @@ fun LiveBottomChatAndControls(
                     QuickControlPill(Icons.Filled.PersonAdd, "Join Seat", false, onRequestSeat)
                 }
             }
+            QuickControlPill(Icons.Filled.Share, "Share", false, onOpenShare)
         }
 
         // Comment Input + Heart Button
@@ -586,6 +599,7 @@ fun LiveOptionsSheet(
     onOpenCreatePoll: () -> Unit,
     onOpenQa: () -> Unit,
     onOpenGuests: () -> Unit,
+    onOpenShare: () -> Unit,
     onRefreshStream: () -> Unit
 ) {
     ModalBottomSheet(
@@ -607,6 +621,9 @@ fun LiveOptionsSheet(
                 color = Color.White
             )
             Spacer(Modifier.height(4.dp))
+            SheetRowItem(Icons.Filled.Share, "Share Livestream") {
+                onDismiss(); onOpenShare()
+            }
             if (ui.role == LiveRole.HOST) {
                 SheetRowItem(Icons.Filled.Cameraswitch, "Flip Camera (${if (agora.isFrontCamera) "Front" else "Back"})") {
                     onDismiss(); onFlipCamera()

@@ -323,11 +323,11 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun selectMode(mode: LiveMode) {
-        _uiState.update { it.copy(mode = mode, setupStep = 2) }
+        _uiState.update { it.copy(mode = mode, setupStep = 2, statusBanner = null) }
     }
 
     fun setSetupStep(step: Int) {
-        _uiState.update { it.copy(setupStep = step.coerceIn(1, 3)) }
+        _uiState.update { it.copy(setupStep = step.coerceIn(1, 3), statusBanner = null) }
     }
 
     fun updateTitle(value: String) {
@@ -521,7 +521,8 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                 isLiveActive = false,
                 activeStream = null,
                 roomsSearching = false,
-                statusBanner = error
+                statusBanner = error,
+                toastMessage = error
             )
         }
     }
