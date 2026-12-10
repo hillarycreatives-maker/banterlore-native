@@ -47,8 +47,18 @@ object SupabaseClient {
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(180, TimeUnit.SECONDS)
-        .callTimeout(300, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(120, TimeUnit.SECONDS)
+        .build()
+
+    // Dedicated client for R2 media PUT uploads: no artificial 5-minute total call cap so
+    // longer videos on mobile data can finish cleanly on attempt 1, while writeTimeout still
+    // catches genuine network stalls if zero bytes flow for 120 seconds.
+    private val uploadHttpClient = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(120, TimeUnit.SECONDS)
+        .callTimeout(0, TimeUnit.SECONDS)
         .build()
 
     @JvmStatic
@@ -642,7 +652,7 @@ object SupabaseClient {
                                 .addHeader("Cache-Control", cacheControl)
                                 .put(putBody)
                                 .build()
-                            httpClient.newCall(putRequest).execute().use { putResp ->
+                            uploadHttpClient.newCall(putRequest).execute().use { putResp ->
                                 if (putResp.isSuccessful) {
                                     onProgress?.invoke(100)
                                     val finalUrl = normalizeR2PublicUrl(rawPublicUrl, cleanBucket, cleanPath)

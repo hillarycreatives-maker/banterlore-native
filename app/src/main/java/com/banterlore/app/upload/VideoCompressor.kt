@@ -48,9 +48,11 @@ object VideoCompressor {
     private const val TAG = "VideoCompressor"
 
     private const val TARGET_MAX_SHORT_SIDE = 720
-    private const val TARGET_BITRATE_720P = 2_200_000   // 2.2 Mbps (~0.275 MB/sec — smooth on mobile networks)
-    private const val TARGET_BITRATE_SD = 1_400_000     // 1.4 Mbps for <= 540p clips
-    private const val PASS_THROUGH_MAX_BITRATE = 3_000_000L // Pass through crisp 720p camera clips cleanly
+    private const val TARGET_BITRATE_720P = 2_200_000    // 2.2 Mbps for crisp short clips (< 90s)
+    private const val TARGET_BITRATE_MEDIUM = 1_750_000  // 1.75 Mbps for medium clips (1.5–3 min)
+    private const val TARGET_BITRATE_LONG = 1_400_000    // 1.4 Mbps for long videos (3+ min — balanced clarity & fast upload)
+    private const val TARGET_BITRATE_SD = 1_400_000      // 1.4 Mbps for <= 540p clips
+    private const val PASS_THROUGH_MAX_BITRATE = 3_000_000L // Pass through crisp short 720p camera clips cleanly
     private const val PASS_THROUGH_TINY_BYTES = 1_500_000L // <= 1.5 MB already H.264 SDR MP4
     private const val I_FRAME_INTERVAL_SEC = 1.0f
 
@@ -100,10 +102,23 @@ object VideoCompressor {
         val isAlreadyH264 = probe.videoMime.equals(MimeTypes.VIDEO_H264, ignoreCase = true)
         val mustTranscodeForCompat = !probe.isMp4Container || !isAlreadyH264 || probe.isHdr
 
+        // Balanced adaptive bitrate: crisp 2.2 Mbps for short clips, stepping down cleanly for long videos
+        val targetBitrate = when {
+            probe.shortSide in 1..599 -> TARGET_BITRATE_SD
+            probe.durationMs >= 180_000L -> TARGET_BITRATE_LONG
+            probe.durationMs >= 90_000L -> TARGET_BITRATE_MEDIUM
+            else -> TARGET_BITRATE_720P
+        }
+        val passThroughMaxBitrate = if (probe.durationMs in 1L..89_999L) {
+            PASS_THROUGH_MAX_BITRATE
+        } else {
+            (targetBitrate * 1.30).toLong()
+        }
+
         // Skip re-encoding if clip is already compact, H.264 SDR MP4, and <= 720p
         val alreadyOptimal = !mustTranscodeForCompat &&
             probe.shortSide in 1..TARGET_MAX_SHORT_SIDE &&
-            (probe.effectiveBitrate in 1..PASS_THROUGH_MAX_BITRATE || originalBytes <= PASS_THROUGH_TINY_BYTES)
+            (probe.effectiveBitrate in 1..passThroughMaxBitrate || originalBytes <= PASS_THROUGH_TINY_BYTES)
 
         if (alreadyOptimal) {
             Log.d(
@@ -128,11 +143,6 @@ object VideoCompressor {
         val outFile = File(context.cacheDir, "compressed_${safeId}_${System.currentTimeMillis()}.mp4")
         if (outFile.exists()) outFile.delete()
 
-        val targetBitrate = if (probe.shortSide <= 0 || probe.shortSide >= 600) {
-            TARGET_BITRATE_720P
-        } else {
-            TARGET_BITRATE_SD
-        }
         val shouldDownscale = probe.shortSide > TARGET_MAX_SHORT_SIDE && probe.displayHeight > 0
         val targetHeight = if (shouldDownscale) {
             val scale = TARGET_MAX_SHORT_SIDE.toDouble() / probe.shortSide.toDouble()
@@ -143,11 +153,11 @@ object VideoCompressor {
             0
         }
 
-        // Dynamic timeout: at least 90s, up to 6 minutes for long gallery videos
+        // Dynamic timeout: at least 90s, up to 8 minutes for long gallery videos
         val timeoutMs = if (probe.durationMs > 0L) {
-            maxOf(90_000L, probe.durationMs * 3L).coerceAtMost(6 * 60_000L)
+            maxOf(90_000L, probe.durationMs * 3L).coerceAtMost(8 * 60_000L)
         } else {
-            180_000L
+            240_000L
         }
 
         Log.d(

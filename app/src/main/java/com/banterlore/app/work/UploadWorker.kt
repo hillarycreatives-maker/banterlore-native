@@ -11,6 +11,12 @@ import com.banterlore.app.upload.MediaPreparationHelper
 import com.banterlore.app.upload.Mp4FastStart
 import com.banterlore.app.upload.SupabaseClient
 import com.banterlore.app.upload.VideoCompressor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -169,7 +175,7 @@ class UploadWorker(
                     uploadId = uploadId,
                     onProgress = { pct ->
                         val scaled = 5 + ((pct * 27) / 100)
-                        broadcastProgress(uploadId, "profile", mediaType, caption, scaled.coerceIn(5, 32), "uploading")
+                        broadcastProgress(uploadId, "profile", mediaType, caption, scaled.coerceIn(5, 32), "uploading", stage = "optimizing")
                     }
                 )
                 val vidExt = compressed.extension
@@ -190,7 +196,7 @@ class UploadWorker(
                     authTokenOverride = authToken,
                     onProgress = { pct ->
                         val scaled = 32 + ((pct * 54) / 100)
-                        broadcastProgress(uploadId, "profile", mediaType, caption, scaled.coerceIn(32, 86), "uploading")
+                        broadcastProgress(uploadId, "profile", mediaType, caption, scaled.coerceIn(32, 86), "uploading", stage = "uploading")
                     }
                 )
                 if (!upRes.publicUrl.isNullOrBlank()) {
@@ -219,54 +225,87 @@ class UploadWorker(
                 saveCachedUploadState(uploadId, uploadedUrls, publicThumbUrl)
             } else {
                 val totalFiles = mediaPaths.size.coerceAtLeast(1)
-                for ((idx, path) in mediaPaths.withIndex()) {
-                    if (idx < uploadedUrls.size) continue
-                    val mediaFile = File(path)
-                    var fileToUpload = mediaFile
-                    var compressedTempFile: File? = null
-                    if (!mediaFile.name.endsWith(".webp", ignoreCase = true) && !mediaFile.name.endsWith(".gif", ignoreCase = true)) {
-                        compressedTempFile = MediaPreparationHelper.prepareImageFileForUpload(applicationContext, mediaFile, 1440)
-                        if (compressedTempFile != null) {
-                            fileToUpload = compressedTempFile
-                        }
-                    }
-                    val basePct = 5 + ((idx * 80) / totalFiles)
-                    val spanPct = (80 / totalFiles).coerceAtLeast(5)
-                    val isGif = fileToUpload.name.endsWith(".gif", ignoreCase = true)
-                    val ext = if (isGif) "gif" else "webp"
-                    val mime = if (isGif) "image/gif" else "image/webp"
-                    val remotePath = "user-posts/$userId/${ts}_$idx.$ext"
-                    val upRes = SupabaseClient.uploadFileToBucketDetailed(
-                        context = applicationContext,
-                        bucket = "media-uploads",
-                        path = remotePath,
-                        file = fileToUpload,
-                        mimeType = mime,
-                        authTokenOverride = authToken,
-                        onProgress = { pct ->
-                            val scaled = (basePct + ((pct * spanPct) / 100)).coerceIn(5, 86)
-                            broadcastProgress(uploadId, "profile", mediaType, caption, scaled, "uploading")
-                        }
-                    )
-                    if (!upRes.publicUrl.isNullOrBlank()) {
-                        MainActivity.cacheUploadedMediaFile(applicationContext, upRes.publicUrl, fileToUpload)
-                    }
-                    compressedTempFile?.delete()
-                    if (upRes.publicUrl.isNullOrBlank()) {
-                        saveCachedUploadState(uploadId, uploadedUrls, publicThumbUrl)
-                        return if (!upRes.isPermanentError && runAttemptCount < MAX_RETRY_ATTEMPTS) {
-                            Result.retry()
-                        } else {
-                            val msg = upRes.errorMessage ?: "Could not upload media file to storage."
-                            broadcastProgress(uploadId, "profile", mediaType, caption, 0, "error", msg)
-                            notifyFailure(uploadId, msg)
-                            clearCachedUploadState(uploadId)
-                            Result.failure()
-                        }
-                    }
-                    uploadedUrls.add(upRes.publicUrl)
-                    saveCachedUploadState(uploadId, uploadedUrls, publicThumbUrl)
+                val resultUrls = arrayOfNulls<String>(totalFiles)
+                for (i in 0 until minOf(uploadedUrls.size, totalFiles)) {
+                    resultUrls[i] = uploadedUrls[i]
                 }
+                val photoProgress = IntArray(totalFiles) { idx -> if (resultUrls[idx] != null) 100 else 0 }
+                val progressLock = Any()
+                val semaphore = Semaphore(4)
+
+                fun reportMultiPhotoProgress() {
+                    val avg = synchronized(progressLock) { photoProgress.sum() / totalFiles }
+                    val scaled = (5 + ((avg * 81) / 100)).coerceIn(5, 86)
+                    broadcastProgress(uploadId, "profile", mediaType, caption, scaled, "uploading")
+                }
+
+                val firstError: SupabaseClient.UploadResult? = coroutineScope {
+                    val outcomes = mediaPaths.mapIndexed { idx, path ->
+                        async(Dispatchers.IO) {
+                            if (resultUrls[idx] != null) return@async null
+                            semaphore.withPermit {
+                                val mediaFile = File(path)
+                                var fileToUpload = mediaFile
+                                var compressedTempFile: File? = null
+                                if (!mediaFile.name.endsWith(".webp", ignoreCase = true) && !mediaFile.name.endsWith(".gif", ignoreCase = true)) {
+                                    compressedTempFile = MediaPreparationHelper.prepareImageFileForUpload(applicationContext, mediaFile, 1280)
+                                    if (compressedTempFile != null) {
+                                        fileToUpload = compressedTempFile
+                                    }
+                                }
+                                val isGif = fileToUpload.name.endsWith(".gif", ignoreCase = true)
+                                val ext = if (isGif) "gif" else "webp"
+                                val mime = if (isGif) "image/gif" else "image/webp"
+                                val remotePath = "user-posts/$userId/${ts}_$idx.$ext"
+                                val upRes = SupabaseClient.uploadFileToBucketDetailed(
+                                    context = applicationContext,
+                                    bucket = "media-uploads",
+                                    path = remotePath,
+                                    file = fileToUpload,
+                                    mimeType = mime,
+                                    authTokenOverride = authToken,
+                                    onProgress = { pct ->
+                                        synchronized(progressLock) { photoProgress[idx] = pct.coerceIn(0, 100) }
+                                        reportMultiPhotoProgress()
+                                    }
+                                )
+                                if (!upRes.publicUrl.isNullOrBlank()) {
+                                    MainActivity.cacheUploadedMediaFile(applicationContext, upRes.publicUrl, fileToUpload)
+                                    synchronized(progressLock) {
+                                        resultUrls[idx] = upRes.publicUrl
+                                        photoProgress[idx] = 100
+                                    }
+                                    reportMultiPhotoProgress()
+                                }
+                                compressedTempFile?.delete()
+                                if (upRes.publicUrl.isNullOrBlank()) upRes else null
+                            }
+                        }
+                    }.awaitAll()
+                    outcomes.firstOrNull { it != null }
+                }
+
+                // Preserve contiguous uploaded prefix so retries skip already-uploaded photos cleanly
+                uploadedUrls.clear()
+                for (u in resultUrls) {
+                    if (!u.isNullOrBlank()) uploadedUrls.add(u) else break
+                }
+                if (firstError != null || resultUrls.any { it.isNullOrBlank() }) {
+                    saveCachedUploadState(uploadId, uploadedUrls, publicThumbUrl)
+                    val isPerm = firstError?.isPermanentError == true
+                    return if (!isPerm && runAttemptCount < MAX_RETRY_ATTEMPTS) {
+                        Result.retry()
+                    } else {
+                        val msg = firstError?.errorMessage ?: "Could not upload media file to storage."
+                        broadcastProgress(uploadId, "profile", mediaType, caption, 0, "error", msg)
+                        notifyFailure(uploadId, msg)
+                        clearCachedUploadState(uploadId)
+                        Result.failure()
+                    }
+                }
+                uploadedUrls.clear()
+                resultUrls.filterNotNull().forEach { uploadedUrls.add(it) }
+                saveCachedUploadState(uploadId, uploadedUrls, publicThumbUrl)
             }
         }
 
@@ -482,7 +521,7 @@ class UploadWorker(
             val coverFile = File(coverPath)
             if (coverFile.exists() && coverFile.length() > 0L) {
                 val preparedCover = if (!coverFile.name.endsWith(".webp", ignoreCase = true) && !coverFile.name.endsWith(".gif", ignoreCase = true)) {
-                    MediaPreparationHelper.prepareImageFileForUpload(applicationContext, coverFile, 1440)
+                    MediaPreparationHelper.prepareImageFileForUpload(applicationContext, coverFile, 1280)
                 } else null
                 val fileToUpload = preparedCover ?: coverFile
                 val covRes = SupabaseClient.uploadFileToBucketDetailed(
@@ -562,14 +601,14 @@ class UploadWorker(
         val rawVideoFile = File(videoPath)
         val audioFile = File(audioPath)
         if (videoUrl == null && rawVideoFile.exists() && rawVideoFile.length() > 0L) {
-            broadcastProgress(uploadId, "artist", "video", title, 5, "uploading")
+            broadcastProgress(uploadId, "artist", "video", title, 5, "uploading", stage = "optimizing")
             val compressed = VideoCompressor.compressForUpload(
                 context = applicationContext,
                 inputFile = rawVideoFile,
                 uploadId = uploadId,
                 onProgress = { pct ->
                     val scaled = 5 + (pct * 0.25).toInt()
-                    broadcastProgress(uploadId, "artist", "video", title, scaled.coerceIn(5, 30), "uploading")
+                    broadcastProgress(uploadId, "artist", "video", title, scaled.coerceIn(5, 30), "uploading", stage = "optimizing")
                 }
             )
             val vidExt = compressed.extension
@@ -636,7 +675,7 @@ class UploadWorker(
             val coverFile = File(coverPath)
             if (coverFile.exists() && coverFile.length() > 0L) {
                 val preparedCover = if (!coverFile.name.endsWith(".webp", ignoreCase = true) && !coverFile.name.endsWith(".gif", ignoreCase = true)) {
-                    MediaPreparationHelper.prepareImageFileForUpload(applicationContext, coverFile, 1440)
+                    MediaPreparationHelper.prepareImageFileForUpload(applicationContext, coverFile, 1280)
                 } else null
                 val fileToUpload = preparedCover ?: coverFile
                 val covRes = SupabaseClient.uploadFileToBucketDetailed(
@@ -703,71 +742,137 @@ class UploadWorker(
         }
         val title = inputData.getString(KEY_TITLE) ?: "Product"
         val mediaPaths = inputData.getStringArray(KEY_MEDIA_PATHS) ?: emptyArray()
+        val validEntries = mediaPaths.mapNotNull { path ->
+            val f = File(path)
+            if (f.exists() && f.length() > 0L) path to f else null
+        }
         val (cachedUrls, _) = loadCachedUploadState(uploadId)
         val uploadedUrls = cachedUrls.toMutableList()
         val ts = System.currentTimeMillis()
 
-        for ((idx, path) in mediaPaths.withIndex()) {
-            if (idx < uploadedUrls.size) continue
-            val f = File(path)
-            if (!f.exists() || f.length() == 0L) continue
-            val isVid = path.endsWith(".mp4", ignoreCase = true) || path.endsWith(".webm", ignoreCase = true) || path.endsWith(".mov", ignoreCase = true)
-            var fileToUpload = f
-            var preparedTempFile: File? = null
-            var fastStartTempFile: File? = null
-            val (ext, mime) = if (isVid) {
-                val compressed = VideoCompressor.compressForUpload(
-                    context = applicationContext,
-                    inputFile = f,
-                    uploadId = "${uploadId}_$idx"
-                )
-                if (compressed.isTempFile) {
-                    preparedTempFile = compressed.file
-                }
-                fileToUpload = compressed.file
-                if (compressed.extension == "mp4") {
-                    val fastTmp = File(applicationContext.cacheDir, "prod_fast_${uploadId}_${ts}_$idx.mp4")
-                    if (Mp4FastStart.optimize(compressed.file, fastTmp) && fastTmp.exists() && fastTmp.length() > 0L) {
-                        fastStartTempFile = fastTmp
-                        fileToUpload = fastTmp
-                    } else if (fastTmp.exists()) {
-                        fastTmp.delete()
-                    }
-                }
-                compressed.extension to compressed.mimeType
-            } else if (f.name.endsWith(".gif", ignoreCase = true)) {
-                "gif" to "image/gif"
-            } else {
-                if (!f.name.endsWith(".webp", ignoreCase = true)) {
-                    preparedTempFile = MediaPreparationHelper.prepareImageFileForUpload(applicationContext, f, 1440)
-                    if (preparedTempFile != null) {
-                        fileToUpload = preparedTempFile
-                    }
-                }
-                "webp" to "image/webp"
+        if (validEntries.isNotEmpty() && uploadedUrls.size < validEntries.size) {
+            val totalFiles = validEntries.size
+            val resultUrls = arrayOfNulls<String>(totalFiles)
+            for (i in 0 until minOf(uploadedUrls.size, totalFiles)) {
+                resultUrls[i] = uploadedUrls[i]
             }
-            val res = SupabaseClient.uploadFileToBucketDetailed(
-                context = applicationContext,
-                bucket = "media-uploads",
-                path = "shop/$userId/${ts}_$idx.$ext",
-                file = fileToUpload,
-                mimeType = mime,
-                authTokenOverride = latestAuthToken(authToken)
-            )
-            if (!res.publicUrl.isNullOrBlank()) {
-                MainActivity.cacheUploadedMediaFile(applicationContext, res.publicUrl, fileToUpload)
+            val itemProgress = IntArray(totalFiles) { idx -> if (resultUrls[idx] != null) 100 else 0 }
+            val progressLock = Any()
+            val uploadSemaphore = Semaphore(4)
+            val videoCompressSemaphore = Semaphore(1)
+
+            fun reportProductProgress(stage: String? = null) {
+                val avg = synchronized(progressLock) { itemProgress.sum() / totalFiles }
+                val scaled = (5 + ((avg * 90) / 100)).coerceIn(5, 95)
+                broadcastProgress(uploadId, "shop", "product", title, scaled, "uploading", stage = stage)
             }
-            fastStartTempFile?.delete()
-            preparedTempFile?.delete()
-            if (res.publicUrl.isNullOrBlank()) {
+
+            reportProductProgress()
+
+            val firstError: SupabaseClient.UploadResult? = coroutineScope {
+                val outcomes = validEntries.mapIndexed { idx, (path, f) ->
+                    async(Dispatchers.IO) {
+                        if (resultUrls[idx] != null) return@async null
+                        uploadSemaphore.withPermit {
+                            val isVid = path.endsWith(".mp4", ignoreCase = true) ||
+                                path.endsWith(".webm", ignoreCase = true) ||
+                                path.endsWith(".mov", ignoreCase = true)
+                            var fileToUpload = f
+                            var preparedTempFile: File? = null
+                            var fastStartTempFile: File? = null
+                            val (ext, mime) = if (isVid) {
+                                val compressed = videoCompressSemaphore.withPermit {
+                                    reportProductProgress(stage = "optimizing")
+                                    VideoCompressor.compressForUpload(
+                                        context = applicationContext,
+                                        inputFile = f,
+                                        uploadId = "${uploadId}_$idx",
+                                        onProgress = { pct ->
+                                            synchronized(progressLock) {
+                                                itemProgress[idx] = (pct * 0.35).toInt().coerceIn(0, 35)
+                                            }
+                                            reportProductProgress(stage = "optimizing")
+                                        }
+                                    )
+                                }
+                                if (compressed.isTempFile) {
+                                    preparedTempFile = compressed.file
+                                }
+                                fileToUpload = compressed.file
+                                if (compressed.extension == "mp4") {
+                                    val fastTmp = File(applicationContext.cacheDir, "prod_fast_${uploadId}_${ts}_$idx.mp4")
+                                    if (Mp4FastStart.optimize(compressed.file, fastTmp) && fastTmp.exists() && fastTmp.length() > 0L) {
+                                        fastStartTempFile = fastTmp
+                                        fileToUpload = fastTmp
+                                    } else if (fastTmp.exists()) {
+                                        fastTmp.delete()
+                                    }
+                                }
+                                compressed.extension to compressed.mimeType
+                            } else if (f.name.endsWith(".gif", ignoreCase = true)) {
+                                "gif" to "image/gif"
+                            } else {
+                                if (!f.name.endsWith(".webp", ignoreCase = true)) {
+                                    preparedTempFile = MediaPreparationHelper.prepareImageFileForUpload(applicationContext, f, 1280)
+                                    if (preparedTempFile != null) {
+                                        fileToUpload = preparedTempFile
+                                    }
+                                }
+                                "webp" to "image/webp"
+                            }
+                            val res = SupabaseClient.uploadFileToBucketDetailed(
+                                context = applicationContext,
+                                bucket = "media-uploads",
+                                path = "shop/$userId/${ts}_$idx.$ext",
+                                file = fileToUpload,
+                                mimeType = mime,
+                                authTokenOverride = latestAuthToken(authToken),
+                                onProgress = { pct ->
+                                    val mapped = if (isVid) {
+                                        35 + (pct * 0.65).toInt()
+                                    } else {
+                                        pct
+                                    }
+                                    synchronized(progressLock) { itemProgress[idx] = mapped.coerceIn(0, 100) }
+                                    reportProductProgress(stage = "uploading")
+                                }
+                            )
+                            if (!res.publicUrl.isNullOrBlank()) {
+                                MainActivity.cacheUploadedMediaFile(applicationContext, res.publicUrl, fileToUpload)
+                                synchronized(progressLock) {
+                                    resultUrls[idx] = res.publicUrl
+                                    itemProgress[idx] = 100
+                                }
+                                reportProductProgress(stage = "uploading")
+                            }
+                            fastStartTempFile?.delete()
+                            preparedTempFile?.delete()
+                            if (res.publicUrl.isNullOrBlank()) res else null
+                        }
+                    }
+                }.awaitAll()
+                outcomes.firstOrNull { it != null }
+            }
+
+            uploadedUrls.clear()
+            for (u in resultUrls) {
+                if (!u.isNullOrBlank()) uploadedUrls.add(u) else break
+            }
+            if (firstError != null || resultUrls.any { it.isNullOrBlank() }) {
                 saveCachedUploadState(uploadId, uploadedUrls, null)
-                return if (!res.isPermanentError && runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else {
-                    notifyFailure(uploadId, res.errorMessage ?: "Product media upload failed.")
+                val isPerm = firstError?.isPermanentError == true
+                return if (!isPerm && runAttemptCount < MAX_RETRY_ATTEMPTS) {
+                    Result.retry()
+                } else {
+                    val msg = firstError?.errorMessage ?: "Product media upload failed."
+                    broadcastProgress(uploadId, "shop", "product", title, 0, "error", msg)
+                    notifyFailure(uploadId, msg)
                     clearCachedUploadState(uploadId)
                     Result.failure()
                 }
             }
-            uploadedUrls.add(res.publicUrl)
+            uploadedUrls.clear()
+            resultUrls.filterNotNull().forEach { uploadedUrls.add(it) }
             saveCachedUploadState(uploadId, uploadedUrls, null)
         }
 
@@ -776,6 +881,7 @@ class UploadWorker(
             return Result.failure()
         }
 
+        broadcastProgress(uploadId, "shop", "product", title, 100, "completed")
         clearCachedUploadState(uploadId)
         NotificationHelper.cancelUploadNotification(applicationContext, uploadId)
         NotificationHelper.showNotification(
@@ -823,7 +929,8 @@ class UploadWorker(
         title: String,
         progress: Int,
         status: String,
-        error: String? = null
+        error: String? = null,
+        stage: String? = null
     ) {
         try {
             val intent = Intent(ACTION_UPLOAD_PROGRESS).apply {
@@ -835,6 +942,7 @@ class UploadWorker(
                 putExtra("progress", progress)
                 putExtra("status", status)
                 if (error != null) putExtra("error", error)
+                if (stage != null) putExtra("stage", stage)
             }
             applicationContext.sendBroadcast(intent)
         } catch (_: Exception) {}
@@ -867,17 +975,19 @@ class UploadWorker(
                         (now - prev.first) >= 350L
                     if (shouldUpdate) {
                         lastNotifProgress[uploadId] = Pair(now, clamped)
+                        val isOptimizing = stage == "optimizing"
                         val label = when {
+                            isOptimizing && (mediaType.equals("video", ignoreCase = true) || mediaType.equals("product", ignoreCase = true)) -> "Optimizing video..."
                             mediaType.equals("video", ignoreCase = true) -> "Uploading video..."
                             mediaType.equals("photo", ignoreCase = true) || mediaType.equals("image", ignoreCase = true) -> "Uploading photos..."
                             mediaType.equals("song", ignoreCase = true) || mediaType.equals("audio", ignoreCase = true) -> "Uploading song..."
                             mediaType.equals("product", ignoreCase = true) -> "Uploading product..."
                             else -> "Uploading post..."
                         }
-                        val sub = if (status == "processing") {
-                            if (title.isNotBlank()) "Finishing \"$title\" • $clamped%" else "Finishing upload • $clamped%"
-                        } else {
-                            if (title.isNotBlank()) "$title • $clamped% uploaded" else "$clamped% uploaded"
+                        val sub = when {
+                            status == "processing" -> if (title.isNotBlank()) "Finishing \"$title\" • $clamped%" else "Finishing upload • $clamped%"
+                            isOptimizing -> if (title.isNotBlank()) "Optimizing \"$title\" • $clamped%" else "Optimizing video • $clamped%"
+                            else -> if (title.isNotBlank()) "$title • $clamped% uploaded" else "$clamped% uploaded"
                         }
                         NotificationHelper.showUploadProgressNotification(
                             applicationContext,

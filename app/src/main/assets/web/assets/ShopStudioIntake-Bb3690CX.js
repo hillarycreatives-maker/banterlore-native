@@ -113,11 +113,17 @@ const le=()=>{
         window.__banterLorePendingTargetedMedia=null;
       }
       try{
-        const capUrl=res.urls[0],
-          resp=await fetch(capUrl),
-          blob=await resp.blob(),
-          vf=new File([blob],`shop-video-${Date.now()}.mp4`,{type:blob.type||"video/mp4"});
+        const capUrl=res.urls[0];
+        let _mt="video/mp4";
+        try{
+          const hr=await fetch(capUrl,{method:"HEAD"});
+          const ct=hr.headers.get("content-type");
+          if(ct&&ct.startsWith("video/"))_mt=ct.split(";")[0];
+        }catch{}
+        const _ext=_mt.includes("webm")?"webm":_mt.includes("quicktime")?"mov":"mp4",
+          vf=new File([],`shop-video-${Date.now()}.${_ext}`,{type:_mt});
         vf.__nativeCaptureUrl=capUrl;
+        vf.__nativeLazyFile=!0;
         _revUrl(previewUrlRef.current);
         previewUrlRef.current=capUrl;
         w(vf);
@@ -165,14 +171,15 @@ const le=()=>{
       window.__blVidProgCallbacks=window.__blVidProgCallbacks||{};
       window.__banterLoreOnVideoPrepareProgress=(id,pct)=>{const fn=window.__blVidProgCallbacks&&window.__blVidProgCallbacks[id];fn&&fn(pct)};
       window.__banterLoreOnVideoPrepared=(id,res)=>{const fn=window.__blVidCallbacks&&window.__blVidCallbacks[id];if(fn){delete window.__blVidCallbacks[id];window.__blVidProgCallbacks&&delete window.__blVidProgCallbacks[id];fn(res)}};
-      const timer=setTimeout(()=>{delete window.__blVidCallbacks[cbId];window.__blVidProgCallbacks&&delete window.__blVidProgCallbacks[cbId];resolve({file:rawFile,thumbBlob:null,localCaptureUrl:(rawFile&&rawFile.__nativeCaptureUrl)||""})},18e4);
+      const timer=setTimeout(()=>{delete window.__blVidCallbacks[cbId];window.__blVidProgCallbacks&&delete window.__blVidProgCallbacks[cbId];resolve({file:rawFile,thumbBlob:null,localCaptureUrl:(rawFile&&rawFile.__nativeCaptureUrl)||""})},48e4);
       window.__blVidProgCallbacks[cbId]=pct=>{try{onPct&&onPct(pct)}catch{}};
       window.__blVidCallbacks[cbId]=async res=>{
         clearTimeout(timer);
         if(res&&res.ok&&res.url){
           try{
-            const vr=await fetch(res.url),vb=await vr.blob(),ext=res.ext||"mp4",mt=res.mimeType||"video/mp4",vf=new File([vb],`shop-${Date.now()}.${ext}`,{type:mt});
+            const ext=res.ext||"mp4",mt=res.mimeType||"video/mp4",vf=new File([],`shop-${Date.now()}.${ext}`,{type:mt});
             vf.__nativeCaptureUrl=res.url;
+            vf.__nativeLazyFile=!0;
             let tb=null;
             if(res.thumbUrl){try{const tr=await fetch(res.thumbUrl);tb=await tr.blob()}catch{}}
             resolve({file:vf,thumbBlob:tb,localCaptureUrl:res.url});
@@ -240,18 +247,18 @@ const le=()=>{
         const sc=Math.min(28,Math.max(5,Math.round(5+pct*.23)));
         setUpPct(sc);
         setUpStage(`Optimizing ${Math.round(pct)}%...`);
-        BuMgr.updateExternalUpload(shId,{progress:sc,status:"uploading"});
+        BuMgr.updateExternalUpload(shId,{progress:sc,status:"uploading",stage:"optimizing"});
       });
       const upFile=prep.file||p;
       let _tb=prep.thumbBlob||null;
       if(!_tb){
         try{
-          const{blob:vBl}=await vidThumb(upFile,.1,720);
+          const{blob:vBl}=await vidThumb(upFile.__nativeLazyFile?p:upFile,.1,720);
           _tb=await imgComp(vBl,"cover",{maxWidth:1280,quality:.85});
         }catch{}
       }
       setUpStage("Uploading video...");
-      BuMgr.updateExternalUpload(shId,{progress:30,status:"uploading"});
+      BuMgr.updateExternalUpload(shId,{progress:30,status:"uploading",stage:"uploading"});
       const _fn=upFile.name||"",
         ext=upFile.type.includes("webm")||/\.webm$/i.test(_fn)?"webm":upFile.type.includes("quicktime")||/\.mov$/i.test(_fn)?"mov":"mp4",
         _ct=upFile.type||(ext==="mov"?"video/quicktime":ext==="webm"?"video/webm":"video/mp4"),
@@ -264,7 +271,7 @@ const le=()=>{
             const sc=Math.min(88,Math.max(30,Math.round(30+pct*.58)));
             setUpPct(sc);
             setUpStage(`Uploading ${Math.round(pct)}%...`);
-            BuMgr.updateExternalUpload(shId,{progress:sc,status:"uploading"});
+            BuMgr.updateExternalUpload(shId,{progress:sc,status:"uploading",stage:"uploading"});
           }
         });
       if(h)throw h;
@@ -283,7 +290,6 @@ const le=()=>{
             {data:tUp}=await L.from("media-uploads").upload(tPath,_tb,{cacheControl:"public, max-age=31536000, immutable",upsert:!1,contentType:"image/webp"});
           if(tUp&&tUp.publicUrl){
             _thumbUrl=tUp.publicUrl;
-            try{window.AndroidBridge&&window.AndroidBridge.preCacheImages&&window.AndroidBridge.preCacheImages(JSON.stringify([_thumbUrl]))}catch{}
           }
         }catch{}
       }

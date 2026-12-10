@@ -158,4 +158,112 @@ object NativeMediaPipelineHelper {
             }
         }
     }
+
+    @JvmStatic
+    fun uploadFileForWebAsync(
+        context: Context,
+        callbackId: String,
+        bucket: String,
+        path: String,
+        captureUrlOrStagedKey: String,
+        contentType: String,
+        accessToken: String?,
+        onProgress: (Int) -> Unit,
+        onComplete: (String) -> Unit
+    ) {
+        val appCtx = context.applicationContext
+        val cbId = callbackId.ifBlank { "r2_${System.currentTimeMillis()}" }
+        CoroutineScope(Dispatchers.IO).launch {
+            var stagedSourceToDelete: File? = null
+            try {
+                val capturesDir = File(appCtx.cacheDir, "native_captures").apply { mkdirs() }
+                val rawInput = captureUrlOrStagedKey.trim()
+                val srcFile: File? = when {
+                    rawInput.startsWith("staged:") -> {
+                        val key = rawInput.removePrefix("staged:").trim()
+                        val staged = WorkUploadScheduler.getStagedUploadFile(appCtx, key)
+                        stagedSourceToDelete = staged
+                        staged
+                    }
+                    rawInput.contains(CAPTURE_PREFIX) -> {
+                        val idx = rawInput.indexOf(CAPTURE_PREFIX)
+                        var fname = Uri.decode(rawInput.substring(idx + CAPTURE_PREFIX.length))
+                        val q = fname.indexOf('?')
+                        if (q >= 0) fname = fname.substring(0, q)
+                        fname = fname.trimStart('/')
+                        val candidate = File(capturesDir, fname).canonicalFile
+                        if (candidate.canonicalPath.startsWith(capturesDir.canonicalPath + File.separator) && candidate.isFile) {
+                            candidate
+                        } else {
+                            null
+                        }
+                    }
+                    rawInput.isNotEmpty() -> {
+                        val candidate = File(capturesDir, rawInput.trimStart('/')).canonicalFile
+                        if (candidate.canonicalPath.startsWith(capturesDir.canonicalPath + File.separator) && candidate.isFile) {
+                            candidate
+                        } else {
+                            null
+                        }
+                    }
+                    else -> null
+                }
+
+                if (srcFile == null || !srcFile.exists() || srcFile.length() <= 0L) {
+                    onComplete(
+                        JSONObject().apply {
+                            put("ok", false)
+                            put("code", 400)
+                            put("permanent", true)
+                            put("error", "Selected media file could not be found on device.")
+                        }.toString()
+                    )
+                    return@launch
+                }
+
+                val safeMime = contentType.trim().ifBlank { "application/octet-stream" }
+                val result = SupabaseClient.uploadFileToBucketDetailed(
+                    context = appCtx,
+                    bucket = bucket,
+                    path = path,
+                    file = srcFile,
+                    mimeType = safeMime,
+                    authTokenOverride = accessToken?.takeIf { it.isNotBlank() },
+                    onProgress = onProgress
+                )
+
+                if (!result.publicUrl.isNullOrBlank()) {
+                    onComplete(
+                        JSONObject().apply {
+                            put("ok", true)
+                            put("publicUrl", result.publicUrl)
+                        }.toString()
+                    )
+                } else {
+                    Log.e(TAG, "uploadFileForWebAsync ($cbId) failed code=${result.httpCode}: ${result.errorMessage}")
+                    onComplete(
+                        JSONObject().apply {
+                            put("ok", false)
+                            put("code", result.httpCode)
+                            put("permanent", result.isPermanentError)
+                            put("error", result.errorMessage ?: "Media upload failed. Please try again.")
+                        }.toString()
+                    )
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "uploadFileForWebAsync ($cbId) exception", e)
+                onComplete(
+                    JSONObject().apply {
+                        put("ok", false)
+                        put("code", 0)
+                        put("permanent", false)
+                        put("error", e.message ?: "Media upload failed. Please try again.")
+                    }.toString()
+                )
+            } finally {
+                try { stagedSourceToDelete?.delete() } catch (_: Exception) {}
+            }
+        }
+    }
 }
+

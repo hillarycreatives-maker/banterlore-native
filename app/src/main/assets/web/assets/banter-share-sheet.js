@@ -405,7 +405,7 @@ function restoreBodyInteractionCleanly() {
   try {
     const clean = () => {
       try {
-        const hasOpenDialog = document.querySelector('[role="dialog"][data-state="open"], [data-share-page="true"]');
+        const hasOpenDialog = document.querySelector('[role="dialog"][data-state="open"], [data-share-page="true"], [data-profile-more-page="true"], [data-report-page="true"], [data-song-upload-page="true"], [data-mv-upload-page="true"]');
         if (!hasOpenDialog) {
           if (document.body.style.pointerEvents === "none") {
             document.body.style.pointerEvents = "";
@@ -677,16 +677,20 @@ export function BanterShareSheet(props) {
     document.body.style.overflow = "hidden";
     return () => {
       document.body.classList.remove("banterlore-share-page-open");
-      document.body.style.overflow = prevOverflow;
+      if (!document.querySelector('[data-profile-more-page="true"], [data-report-page="true"], [data-song-upload-page="true"], [data-mv-upload-page="true"]')) {
+        document.body.style.overflow = prevOverflow;
+      }
       restoreBodyInteractionCleanly();
     };
   }, [open, canShowSheet]);
 
-  // Android hardware back & Escape key close handler
+  // Android hardware back & Escape key close handler (capture phase so Share closes before underlying full pages like Profile Info)
   React.useEffect(() => {
     if (!open || !canShowSheet) return;
     const onHierBack = (ev) => {
       ev.preventDefault();
+      if (typeof ev.stopImmediatePropagation === "function") ev.stopImmediatePropagation();
+      if (typeof ev.stopPropagation === "function") ev.stopPropagation();
       if (selectedShareApp) {
         setSelectedShareApp(null);
         return;
@@ -696,6 +700,7 @@ export function BanterShareSheet(props) {
     const onKeyDown = (ev) => {
       if (ev.key === "Escape") {
         ev.preventDefault();
+        if (typeof ev.stopImmediatePropagation === "function") ev.stopImmediatePropagation();
         ev.stopPropagation();
         if (selectedShareApp) {
           setSelectedShareApp(null);
@@ -704,11 +709,11 @@ export function BanterShareSheet(props) {
         onClose && onClose();
       }
     };
-    window.addEventListener("banterlore-hierarchical-back", onHierBack);
+    window.addEventListener("banterlore-hierarchical-back", onHierBack, true);
     window.addEventListener("keydown", onKeyDown, true);
     document.addEventListener("keydown", onKeyDown, true);
     return () => {
-      window.removeEventListener("banterlore-hierarchical-back", onHierBack);
+      window.removeEventListener("banterlore-hierarchical-back", onHierBack, true);
       window.removeEventListener("keydown", onKeyDown, true);
       document.removeEventListener("keydown", onKeyDown, true);
     };
@@ -1261,14 +1266,28 @@ export function BanterShareSheet(props) {
       "aria-modal": "true",
       "aria-label": "Share Banter",
       "data-share-page": "true",
-      className: "fixed inset-0 z-[9995] w-screen h-[100dvh] bg-white dark:bg-neutral-950 text-neutral-900 dark:text-white flex flex-col overflow-hidden"
+      "data-no-swipe": "true",
+      className: "fixed inset-0 w-screen bg-background text-foreground flex flex-col overflow-hidden",
+      style: {
+        position: "fixed",
+        top: 0,
+        right: 0,
+        bottom: 0,
+        left: 0,
+        width: "100vw",
+        height: "100dvh",
+        zIndex: 99950,
+        backgroundColor: "hsl(var(--background))",
+        color: "hsl(var(--foreground))",
+        isolation: "isolate"
+      }
     },
     // Top Header Bar
     h(
       "div",
       {
-        className: "flex items-center gap-3 px-3.5 py-3 border-b border-neutral-200 dark:border-neutral-800 bg-white/95 dark:bg-neutral-950/95 backdrop-blur-md shrink-0",
-        style: { paddingTop: "calc(env(safe-area-inset-top, 0px) + 0.65rem)" }
+        className: "flex items-center gap-3 px-3.5 py-3 border-b border-border bg-background shrink-0",
+        style: { paddingTop: "calc(env(safe-area-inset-top, 0px) + 0.65rem)", backgroundColor: "hsl(var(--background))" }
       },
       h(
         "button",
@@ -1353,7 +1372,7 @@ export function BanterShareSheet(props) {
     // Top Section: Horizontal Left <-> Right Scroller with Download + Other Apps
     h(
       "div",
-      { className: "border-b border-neutral-200 dark:border-neutral-800 py-3 shrink-0 bg-white dark:bg-neutral-950" },
+      { className: "border-b border-border py-3 shrink-0 bg-background", style: { backgroundColor: "hsl(var(--background))" } },
       h(
         "div",
         {
@@ -1478,7 +1497,7 @@ export function BanterShareSheet(props) {
     // Search Bar for everybody on BanterLore
     h(
       "div",
-      { className: "px-4 py-2.5 border-b border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 shrink-0" },
+      { className: "px-4 py-2.5 border-b border-border bg-background shrink-0", style: { backgroundColor: "hsl(var(--background))" } },
       h(
         "div",
         { className: "relative flex items-center" },
@@ -1591,7 +1610,8 @@ export function BanterShareSheet(props) {
           onClick: (ev) => {
             if (ev.target === ev.currentTarget) setSelectedShareApp(null);
           },
-          className: "fixed inset-0 z-[9998] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-4"
+          className: "fixed inset-0 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-4",
+          style: { position: "fixed", top: 0, right: 0, bottom: 0, left: 0, zIndex: 99980 }
         },
         h(
           "div",

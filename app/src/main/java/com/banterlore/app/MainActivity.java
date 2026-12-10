@@ -2484,12 +2484,23 @@ public class MainActivity extends Activity {
             String method = request.getMethod() != null ? request.getMethod().toUpperCase(java.util.Locale.US) : "GET";
             boolean isReadMethod = "GET".equals(method) || "HEAD".equals(method) || "OPTIONS".equals(method);
 
+            String host = url != null ? url.getHost() : "";
+            boolean isLocalAppHost = "appassets.androidplatform.net".equalsIgnoreCase(host);
+            boolean isSyntheticEndpoint = path != null && (
+                    path.contains("platform_economy_settings")
+                    || path.contains("exchange_rates")
+                    || path.contains("exchange-rates")
+            );
+
             if ("OPTIONS".equals(method)) {
-                Map<String, String> headers = new HashMap<>();
-                headers.put("Access-Control-Allow-Origin", "https://appassets.androidplatform.net");
-                headers.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
-                headers.put("Access-Control-Allow-Headers", "*");
-                return new WebResourceResponse("text/plain", "UTF-8", 200, "OK", headers, new ByteArrayInputStream(new byte[0]));
+                if (isLocalAppHost || isSyntheticEndpoint) {
+                    Map<String, String> headers = new HashMap<>();
+                    headers.put("Access-Control-Allow-Origin", "https://appassets.androidplatform.net");
+                    headers.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+                    headers.put("Access-Control-Allow-Headers", "*");
+                    return new WebResourceResponse("text/plain", "UTF-8", 200, "OK", headers, new ByteArrayInputStream(new byte[0]));
+                }
+                return null;
             }
 
             // Supply read-only default platform economy parameters and exchange rates for missing backend tables
@@ -3779,6 +3790,52 @@ public class MainActivity extends Activity {
                             if (webView == null) return;
                             webView.evaluateJavascript(
                                     "(function(){try{var r=JSON.parse(" + quotedJson + ");if(typeof window.__banterLoreOnVideoPrepared==='function'){window.__banterLoreOnVideoPrepared(" + JSONObject.quote(cbId) + ",r);}}catch(e){}})()",
+                                    null
+                            );
+                        });
+                        return kotlin.Unit.INSTANCE;
+                    }
+            );
+        }
+
+        @JavascriptInterface
+        public void uploadNativeFileToR2(
+                String callbackId,
+                String bucket,
+                String path,
+                String captureUrlOrStagedKey,
+                String contentType,
+                String accessToken
+        ) {
+            final String cbId = callbackId != null ? callbackId : ("r2_" + System.currentTimeMillis());
+            final String safeBucket = bucket != null ? bucket : "media-uploads";
+            final String safePath = path != null ? path : "";
+            final String inputRef = captureUrlOrStagedKey != null ? captureUrlOrStagedKey : "";
+            final String safeMime = contentType != null ? contentType : "application/octet-stream";
+            com.banterlore.app.upload.NativeMediaPipelineHelper.uploadFileForWebAsync(
+                    MainActivity.this,
+                    cbId,
+                    safeBucket,
+                    safePath,
+                    inputRef,
+                    safeMime,
+                    accessToken,
+                    pct -> {
+                        runOnUiThread(() -> {
+                            if (webView == null) return;
+                            webView.evaluateJavascript(
+                                    "(function(){try{if(typeof window.__banterLoreOnNativeR2Progress==='function'){window.__banterLoreOnNativeR2Progress(" + JSONObject.quote(cbId) + "," + pct + ");}}catch(e){}})()",
+                                    null
+                            );
+                        });
+                        return kotlin.Unit.INSTANCE;
+                    },
+                    resultJson -> {
+                        final String quotedJson = JSONObject.quote(resultJson != null ? resultJson : "{}");
+                        runOnUiThread(() -> {
+                            if (webView == null) return;
+                            webView.evaluateJavascript(
+                                    "(function(){try{var r=JSON.parse(" + quotedJson + ");if(typeof window.__banterLoreOnNativeR2Done==='function'){window.__banterLoreOnNativeR2Done(" + JSONObject.quote(cbId) + ",r);}}catch(e){}})()",
                                     null
                             );
                         });

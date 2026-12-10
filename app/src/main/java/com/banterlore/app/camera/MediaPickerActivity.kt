@@ -110,7 +110,12 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 private val WhiteSurface = Color(0xFFFFFFFF)
@@ -1449,73 +1454,81 @@ private suspend fun stagePickedUrisToCache(
     uris: List<Uri>,
     isVideo: Boolean
 ): List<String> = withContext(Dispatchers.IO) {
-    val staged = mutableListOf<String>()
     val capturesDir = File(context.cacheDir, "native_captures")
     if (!capturesDir.exists()) capturesDir.mkdirs()
 
     val ts = System.currentTimeMillis()
-    uris.forEachIndexed { idx, uri ->
-        try {
-            val mime = context.contentResolver.getType(uri)
-            val guessedExt = mime?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
-            val ext = when {
-                !guessedExt.isNullOrBlank() -> ".$guessedExt"
-                isVideo -> ".mp4"
-                else -> ".jpg"
-            }
-            val dest = File(capturesDir, "bl_pick_${ts}_$idx$ext")
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(dest).use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        output.write(buffer, 0, read)
-                    }
-                    output.flush()
-                }
-            }
-            if (dest.exists() && dest.length() > 0L) {
-                var finalStaged = dest
-                // Ensure gallery-picked MP4 videos get FastStart moov-at-front optimization
-                // so they stream and start instantaneously like HLS / camera recordings.
-                if (isVideo && ext.equals(".mp4", ignoreCase = true)) {
-                    val fastTmp = File(capturesDir, "${dest.name}.faststart.tmp")
+    val semaphore = Semaphore(if (isVideo) 2 else 4)
+    coroutineScope {
+        uris.mapIndexed { idx, uri ->
+            async(Dispatchers.IO) {
+                semaphore.withPermit {
                     try {
-                        if (Mp4FastStart.optimize(dest, fastTmp) && fastTmp.exists() && fastTmp.length() > 0L) {
-                            if (!fastTmp.renameTo(dest)) {
-                                fastTmp.copyTo(dest, overwrite = true)
-                                fastTmp.delete()
+                        val mime = context.contentResolver.getType(uri)
+                        val guessedExt = mime?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+                        val ext = when {
+                            !guessedExt.isNullOrBlank() -> ".$guessedExt"
+                            isVideo -> ".mp4"
+                            else -> ".jpg"
+                        }
+                        val dest = File(capturesDir, "bl_pick_${ts}_$idx$ext")
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            FileOutputStream(dest).use { output ->
+                                val buffer = ByteArray(64 * 1024)
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read <= 0) break
+                                    output.write(buffer, 0, read)
+                                }
+                                output.flush()
                             }
-                        } else {
-                            fastTmp.delete()
                         }
-                    } catch (_: Exception) {
-                        try { fastTmp.delete() } catch (_: Exception) {}
+                        if (dest.exists() && dest.length() > 0L) {
+                            var finalStaged = dest
+                            // Ensure gallery-picked MP4 videos get FastStart moov-at-front optimization
+                            // so they stream and start instantaneously like HLS / camera recordings.
+                            if (isVideo && ext.equals(".mp4", ignoreCase = true)) {
+                                val fastTmp = File(capturesDir, "${dest.name}.faststart.tmp")
+                                try {
+                                    if (Mp4FastStart.optimize(dest, fastTmp) && fastTmp.exists() && fastTmp.length() > 0L) {
+                                        if (!fastTmp.renameTo(dest)) {
+                                            fastTmp.copyTo(dest, overwrite = true)
+                                            fastTmp.delete()
+                                        }
+                                    } else {
+                                        fastTmp.delete()
+                                    }
+                                } catch (_: Exception) {
+                                    try { fastTmp.delete() } catch (_: Exception) {}
+                                }
+                            } else if (!isVideo && !ext.equals(".gif", ignoreCase = true) && (!ext.equals(".webp", ignoreCase = true) || dest.length() > 250_000L)) {
+                                // Downscale & compress camera-roll photos to genuine 1280px WebP in parallel
+                                // right at pick time so previewing, uploading, and feed rendering are instant.
+                                try {
+                                    val optWebp = com.banterlore.app.upload.MediaPreparationHelper.prepareImageFileForUpload(context, dest, 1280)
+                                    if (optWebp != null && optWebp.exists() && optWebp.length() > 0L && (optWebp.length() < dest.length() || !ext.equals(".webp", ignoreCase = true))) {
+                                        val webpDest = File(capturesDir, "bl_pick_${ts}_$idx.webp")
+                                        optWebp.copyTo(webpDest, overwrite = true)
+                                        optWebp.delete()
+                                        dest.delete()
+                                        finalStaged = webpDest
+                                    } else {
+                                        optWebp?.delete()
+                                    }
+                                } catch (_: Exception) {}
+                            }
+                            finalStaged.canonicalPath
+                        } else {
+                            null
+                        }
+                    } catch (e: Exception) {
+                        Log.w("BanterLorePicker", "Failed staging URI $uri: ${e.message}")
+                        null
                     }
-                } else if (!isVideo && !ext.equals(".gif", ignoreCase = true) && dest.length() > 400_000L) {
-                    // Downscale & compress oversized 4-15 MB camera-roll photos to crisp 1440px WebP
-                    // right at pick time so previewing, uploading, and feed rendering are instant.
-                    try {
-                        val optWebp = com.banterlore.app.upload.MediaPreparationHelper.prepareImageFileForUpload(context, dest, 1440)
-                        if (optWebp != null && optWebp.exists() && optWebp.length() > 0L && optWebp.length() < dest.length()) {
-                            val webpDest = File(capturesDir, "bl_pick_${ts}_$idx.webp")
-                            optWebp.copyTo(webpDest, overwrite = true)
-                            optWebp.delete()
-                            dest.delete()
-                            finalStaged = webpDest
-                        } else {
-                            optWebp?.delete()
-                        }
-                    } catch (_: Exception) {}
                 }
-                staged.add(finalStaged.canonicalPath)
             }
-        } catch (e: Exception) {
-            Log.w("BanterLorePicker", "Failed staging URI $uri: ${e.message}")
-        }
+        }.awaitAll().filterNotNull()
     }
-    staged
 }
 
 private fun formatPickerDuration(durationMs: Long): String {

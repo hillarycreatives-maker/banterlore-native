@@ -13,7 +13,7 @@ import java.io.FileOutputStream
 
 object MediaPreparationHelper {
 
-    fun prepareImageForUpload(context: Context, uri: Uri, targetWidth: Int = 1440): File? {
+    fun prepareImageForUpload(context: Context, uri: Uri, targetWidth: Int = 1280): File? {
         return try {
             val orientation = try {
                 context.contentResolver.openInputStream(uri)?.use { exifStream ->
@@ -43,7 +43,7 @@ object MediaPreparationHelper {
         }
     }
 
-    fun prepareImageFileForUpload(context: Context, sourceFile: File, targetWidth: Int = 1440): File? {
+    fun prepareImageFileForUpload(context: Context, sourceFile: File, targetWidth: Int = 1280): File? {
         if (!sourceFile.exists() || sourceFile.length() == 0L) return null
         return try {
             val orientation = try {
@@ -124,10 +124,16 @@ object MediaPreparationHelper {
 
         val outputFile = File(
             context.cacheDir,
-            "prep_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.jpg"
+            "prep_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.webp"
         )
         FileOutputStream(outputFile).use { outputStream ->
-            processed.compress(Bitmap.CompressFormat.JPEG, 82, outputStream)
+            val fmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Bitmap.CompressFormat.WEBP_LOSSY
+            } else {
+                @Suppress("DEPRECATION")
+                Bitmap.CompressFormat.WEBP
+            }
+            processed.compress(fmt, 80, outputStream)
             outputStream.flush()
         }
 
