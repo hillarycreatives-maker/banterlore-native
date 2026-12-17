@@ -22,7 +22,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -100,6 +99,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -259,48 +259,10 @@ internal fun MediaPickerScreen(
         reloadNonce++
     }
 
-    val systemVideoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                isStaging = true
-                stagingError = null
-                val paths = stagePickedUrisToCache(context, listOf(uri), isVideo = true)
-                isStaging = false
-                if (paths.isNotEmpty()) {
-                    onConfirmUris("video", paths)
-                } else {
-                    stagingError = "Could not load selected video."
-                }
-            }
-        }
-    }
-
-    val systemPhotoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 20)
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            scope.launch {
-                isStaging = true
-                stagingError = null
-                val paths = stagePickedUrisToCache(context, uris, isVideo = false)
-                isStaging = false
-                if (paths.isNotEmpty()) {
-                    onConfirmUris("photo", paths)
-                } else {
-                    stagingError = "Could not load selected photos."
-                }
-            }
-        }
-    }
-
-    var photoPermRequestedOnce by remember { mutableStateOf(false) }
-
     LaunchedEffect(Unit) {
         hasFullAccess = hasFullMediaPermission(context, videosOnly)
         hasPartialAccess = hasVisualMediaAccess(context, videosOnly)
-        if (!hasFullAccess && !permissionRequestedOnce) {
+        if (!hasFullAccess && !hasPartialAccess && !permissionRequestedOnce) {
             permissionRequestedOnce = true
             permissionLauncher.launch(requiredPermissions)
         }
@@ -358,11 +320,7 @@ internal fun MediaPickerScreen(
             }
         }
         if (pagerState.currentPage == 1 && !videosOnly) {
-            val hasImgPerm = hasPhotoPermission(context)
-            if (!hasImgPerm && !photoPermRequestedOnce) {
-                photoPermRequestedOnce = true
-                permissionLauncher.launch(requiredPermissions)
-            } else if (hasImgPerm && photos.isEmpty() && !isLoadingMedia) {
+            if ((hasFullAccess || hasPartialAccess) && photos.isEmpty() && !isLoadingMedia) {
                 reloadNonce++
             }
         }
@@ -476,11 +434,11 @@ internal fun MediaPickerScreen(
                     shape = CircleShape,
                     color = LightChipBg,
                     modifier = Modifier
-                        .height(36.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("media_picker_manage_access")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -547,18 +505,7 @@ internal fun MediaPickerScreen(
                 PermissionDeniedEmptyState(
                     isPhotoTab = currentTabIsPhotos,
                     videosOnly = videosOnly,
-                    onRequestPermission = { permissionLauncher.launch(requiredPermissions) },
-                    onUseSystemPicker = {
-                        if (currentTabIsPhotos) {
-                            systemPhotoPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        } else {
-                            systemVideoPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                            )
-                        }
-                    }
+                    onRequestPermission = { permissionLauncher.launch(requiredPermissions) }
                 )
             } else {
                 HorizontalPager(
@@ -576,22 +523,11 @@ internal fun MediaPickerScreen(
                             CircularProgressIndicator(color = BanterRed, strokeWidth = 3.dp)
                         }
                     } else if (list.isEmpty()) {
-                        val missingTabPermission = if (isPhotoPage) !hasPhotoPermission(context) else !hasVideoPermission(context)
+                        val isLimitedOnly = Build.VERSION.SDK_INT >= 34 && hasPartialAccess && !hasFullAccess
                         EmptyMediaTabView(
                             isPhotoTab = isPhotoPage,
-                            needsPermission = missingTabPermission || (Build.VERSION.SDK_INT >= 34 && !hasFullAccess),
-                            onRequestPermission = { permissionLauncher.launch(requiredPermissions) },
-                            onUseSystemPicker = {
-                                if (isPhotoPage) {
-                                    systemPhotoPicker.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                } else {
-                                    systemVideoPicker.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                                    )
-                                }
-                            }
+                            isLimitedOnly = isLimitedOnly,
+                            onRequestPermission = { permissionLauncher.launch(requiredPermissions) }
                         )
                     } else {
                         LazyVerticalGrid(
@@ -1136,13 +1072,13 @@ private fun AlbumSheetRow(
 private fun PermissionDeniedEmptyState(
     isPhotoTab: Boolean,
     videosOnly: Boolean = false,
-    onRequestPermission: () -> Unit,
-    onUseSystemPicker: () -> Unit
+    onRequestPermission: () -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(32.dp),
+            .padding(32.dp)
+            .testTag("media_picker_permission_denied_state"),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -1155,14 +1091,14 @@ private fun PermissionDeniedEmptyState(
         ) {
             Icon(
                 imageVector = if (isPhotoTab) Icons.Default.PhotoLibrary else Icons.Default.VideoLibrary,
-                contentDescription = null,
+                contentDescription = "Media permission denied",
                 tint = BanterRed,
                 modifier = Modifier.size(30.dp)
             )
         }
         Spacer(modifier = Modifier.height(16.dp))
         Text(
-            text = "Allow Gallery Access",
+            text = "Permission Denied",
             color = InkPrimary,
             fontSize = 18.sp,
             fontWeight = FontWeight.Bold
@@ -1170,13 +1106,14 @@ private fun PermissionDeniedEmptyState(
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = if (videosOnly) {
-                "Grant access to browse your Videos inside BanterLore, or pick directly using the system picker."
+                "Media access permission was denied. Allow full or limited access to view your videos here."
             } else {
-                "Grant access to browse your Videos and Photos inside BanterLore, or pick directly using the system picker."
+                "Media access permission was denied. Allow full or limited access to view your photos and videos here."
             },
             color = InkSecondary,
             fontSize = 13.sp,
-            lineHeight = 18.sp
+            lineHeight = 18.sp,
+            textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(20.dp))
         Button(
@@ -1186,22 +1123,9 @@ private fun PermissionDeniedEmptyState(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
+                .testTag("media_picker_allow_access_btn")
         ) {
             Text("Allow Access", fontWeight = FontWeight.Bold)
-        }
-        Spacer(modifier = Modifier.height(10.dp))
-        OutlinedButton(
-            onClick = onUseSystemPicker,
-            shape = RoundedCornerShape(24.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-        ) {
-            Text(
-                text = if (isPhotoTab) "Browse Photos via System Picker" else "Browse Videos via System Picker",
-                color = InkPrimary,
-                fontWeight = FontWeight.SemiBold
-            )
         }
     }
 }
@@ -1209,9 +1133,8 @@ private fun PermissionDeniedEmptyState(
 @Composable
 private fun EmptyMediaTabView(
     isPhotoTab: Boolean,
-    needsPermission: Boolean = false,
-    onRequestPermission: () -> Unit = {},
-    onUseSystemPicker: () -> Unit
+    isLimitedOnly: Boolean = false,
+    onRequestPermission: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -1229,44 +1152,31 @@ private fun EmptyMediaTabView(
         Spacer(modifier = Modifier.height(12.dp))
         Text(
             text = when {
-                isPhotoTab && needsPermission -> "Allow photo access to view your gallery"
-                !isPhotoTab && needsPermission -> "Allow video access to view your gallery"
+                isLimitedOnly && isPhotoTab -> "No selected photos in limited access"
+                isLimitedOnly && !isPhotoTab -> "No selected videos in limited access"
                 isPhotoTab -> "No photos found in this album"
                 else -> "No videos found in this album"
             },
             color = InkPrimary,
             fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center
         )
-        Spacer(modifier = Modifier.height(14.dp))
-        if (needsPermission) {
+        if (isLimitedOnly) {
+            Spacer(modifier = Modifier.height(14.dp))
             Button(
                 onClick = onRequestPermission,
                 colors = ButtonDefaults.buttonColors(containerColor = BanterRed, contentColor = Color.White),
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(24.dp),
                 modifier = Modifier
-                    .height(44.dp)
-                    .testTag(if (isPhotoTab) "allow_photos_permission_btn" else "allow_videos_permission_btn")
+                    .height(48.dp)
+                    .testTag(if (isPhotoTab) "allow_more_photos_btn" else "allow_more_videos_btn")
             ) {
                 Text(
-                    text = if (isPhotoTab) "Allow Photos Access" else "Allow Videos Access",
+                    text = if (isPhotoTab) "Allow More Photos" else "Allow More Videos",
                     fontWeight = FontWeight.Bold
                 )
             }
-            Spacer(modifier = Modifier.height(10.dp))
-        }
-        OutlinedButton(
-            onClick = onUseSystemPicker,
-            shape = RoundedCornerShape(22.dp),
-            modifier = Modifier
-                .height(44.dp)
-                .testTag(if (isPhotoTab) "browse_photos_picker_btn" else "browse_videos_picker_btn")
-        ) {
-            Text(
-                text = if (isPhotoTab) "Select Photos from Device" else "Browse System Picker",
-                color = InkPrimary,
-                fontWeight = FontWeight.Medium
-            )
         }
     }
 }

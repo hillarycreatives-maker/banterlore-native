@@ -265,21 +265,25 @@ class AgoraLiveEngine(
             config.mAppId = cleanAppId
             config.mEventHandler = primaryHandler
             config.mChannelProfile = Constants.CHANNEL_PROFILE_LIVE_BROADCASTING
-            config.mAudioScenario = Constants.AUDIO_SCENARIO_GAME_STREAMING
+            config.mAudioScenario = Constants.AUDIO_SCENARIO_CHATROOM
             val engine = RtcEngine.create(config) as RtcEngineEx
             engine.enableVideo()
             engine.enableAudio()
+            engine.setAudioProfile(Constants.AUDIO_PROFILE_DEFAULT)
             engine.setChannelProfile(Constants.CHANNEL_PROFILE_LIVE_BROADCASTING)
             engine.setDefaultAudioRoutetoSpeakerphone(true)
             engine.setEnableSpeakerphone(true)
+            engine.enableDualStreamMode(true)
+            engine.setLocalPublishFallbackOption(Constants.STREAM_FALLBACK_OPTION_AUDIO_ONLY)
+            engine.setRemoteSubscribeFallbackOption(Constants.STREAM_FALLBACK_OPTION_AUDIO_ONLY)
             engine.setVideoEncoderConfiguration(
                 VideoEncoderConfiguration(
-                    VideoEncoderConfiguration.VD_1280x720,
-                    VideoEncoderConfiguration.FRAME_RATE.FRAME_RATE_FPS_30,
+                    VideoEncoderConfiguration.VD_840x480,
+                    VideoEncoderConfiguration.FRAME_RATE.FRAME_RATE_FPS_24,
                     VideoEncoderConfiguration.STANDARD_BITRATE,
                     VideoEncoderConfiguration.ORIENTATION_MODE.ORIENTATION_MODE_FIXED_PORTRAIT
                 ).apply {
-                    degradationPrefer = VideoEncoderConfiguration.DEGRADATION_PREFERENCE.MAINTAIN_FRAMERATE
+                    degradationPrefer = VideoEncoderConfiguration.DEGRADATION_PREFERENCE.MAINTAIN_BALANCED
                     mirrorMode = VideoEncoderConfiguration.MIRROR_MODE_TYPE.MIRROR_MODE_AUTO
                 }
             )
@@ -454,6 +458,37 @@ class AgoraLiveEngine(
         mainHandler.post {
             val engine = rtcEngine ?: return@post
             leaveSecondaryChannelInternal(engine)
+        }
+    }
+
+    fun leavePrimaryChannelOnly() {
+        mainHandler.post {
+            try {
+                val engine = rtcEngine
+                if (engine != null) {
+                    try { engine.stopPreview() } catch (_: Exception) {}
+                    try { engine.leaveChannel() } catch (_: Exception) {}
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "leavePrimaryChannelOnly notice: ${e.message}")
+            }
+            primaryChannelName = ""
+            primaryLocalUid = 0
+            expectedHostUid = 0
+            isBroadcasterRole = false
+            isRemoteAudioMuted = false
+            activePrimaryRemoteUids.clear()
+            desiredRects.remove("remote_host")
+            desiredRects.remove("local")
+            hiddenSlots.remove("remote_host")
+            hiddenSlots.remove("local")
+            removeSlotInternal("remote_host")
+            removeSlotInternal("local")
+            if (slots.isEmpty()) {
+                try {
+                    stageContainer.visibility = View.GONE
+                } catch (_: Exception) {}
+            }
         }
     }
 

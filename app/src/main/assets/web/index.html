@@ -94,6 +94,14 @@
       html.banterlore-native-live-cam [data-radix-portal] * {
         visibility: visible !important;
       }
+      html.banterlore-native-feed-live,
+      html.banterlore-native-feed-live body,
+      html.banterlore-native-feed-live #root,
+      html.banterlore-native-feed-live .banterlore-feed-live-hole {
+        background: transparent !important;
+        background-color: transparent !important;
+        background-image: none !important;
+      }
     </style>
     <script>
       window.__banterLoreSetLiveTransparent = function(active) {
@@ -125,6 +133,27 @@
           if (meta) {
             var curTheme = (html && html.classList.contains("dark")) ? "dark" : "light";
             meta.setAttribute("content", on ? "normal" : curTheme);
+          }
+        } catch (e) {}
+      };
+      window.__banterLoreSetFeedLiveTransparent = function(active, cardEl) {
+        try {
+          var on = !!active;
+          var html = document.documentElement;
+          var prevHoles = document.querySelectorAll(".banterlore-feed-live-hole");
+          for (var i = 0; i < prevHoles.length; i++) {
+            prevHoles[i].classList.remove("banterlore-feed-live-hole");
+          }
+          if (!html) return;
+          if (on && cardEl) {
+            html.classList.add("banterlore-native-feed-live");
+            var cur = cardEl;
+            while (cur && cur !== document.body && cur !== html) {
+              if (cur.classList) cur.classList.add("banterlore-feed-live-hole");
+              cur = cur.parentElement;
+            }
+          } else {
+            html.classList.remove("banterlore-native-feed-live");
           }
         } catch (e) {}
       };
@@ -954,9 +983,17 @@
     /* Preserve native live camera full transparency */
     html.banterlore-native-live-cam,
     html.banterlore-native-live-cam body,
-    html.banterlore-native-live-cam #root {
+    html.banterlore-native-live-cam #root,
+    html.banterlore-native-feed-live,
+    html.dark.banterlore-native-feed-live,
+    html.banterlore-native-feed-live body,
+    html.dark.banterlore-native-feed-live body,
+    html.banterlore-native-feed-live #root,
+    html.dark.banterlore-native-feed-live #root,
+    html.banterlore-native-feed-live .banterlore-feed-live-hole {
       background: transparent !important;
       background-color: transparent !important;
+      background-image: none !important;
     }
   </style>
 </head>

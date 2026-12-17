@@ -332,20 +332,36 @@ class UploadWorker(
                 else -> null
             }
             if (resolvedThumbFile != null && resolvedThumbFile.exists() && resolvedThumbFile.length() > 0L) {
+                var preparedCustomThumb: File? = null
+                val uploadThumbFile = if (!resolvedThumbFile.name.endsWith(".webp", ignoreCase = true)) {
+                    preparedCustomThumb = MediaPreparationHelper.prepareImageFileForUpload(applicationContext, resolvedThumbFile, 1280)
+                    preparedCustomThumb ?: resolvedThumbFile
+                } else resolvedThumbFile
+                val thumbExt = when {
+                    uploadThumbFile.name.endsWith(".webp", ignoreCase = true) -> "webp"
+                    uploadThumbFile.name.endsWith(".png", ignoreCase = true) -> "png"
+                    else -> "jpg"
+                }
+                val thumbMime = when (thumbExt) {
+                    "webp" -> "image/webp"
+                    "png" -> "image/png"
+                    else -> "image/jpeg"
+                }
                 val ts = System.currentTimeMillis()
                 val thumbRes = SupabaseClient.uploadFileToBucketDetailed(
                     context = applicationContext,
                     bucket = "media-uploads",
-                    path = "user-posts/thumbnails/$userId/$ts.webp",
-                    file = resolvedThumbFile,
-                    mimeType = "image/webp",
+                    path = "user-posts/thumbnails/$userId/$ts.$thumbExt",
+                    file = uploadThumbFile,
+                    mimeType = thumbMime,
                     authTokenOverride = authToken
                 )
                 if (!thumbRes.publicUrl.isNullOrBlank()) {
                     publicThumbUrl = thumbRes.publicUrl
-                    MainActivity.cacheUploadedMediaFile(applicationContext, thumbRes.publicUrl, resolvedThumbFile)
+                    MainActivity.cacheUploadedMediaFile(applicationContext, thumbRes.publicUrl, uploadThumbFile)
                     saveCachedUploadState(uploadId, uploadedUrls, publicThumbUrl)
                 }
+                try { preparedCustomThumb?.delete() } catch (_: Exception) {}
             }
             try { generatedThumbTemp?.delete() } catch (_: Exception) {}
         }
@@ -447,6 +463,8 @@ class UploadWorker(
 
         val postId = inserted.optString("id", "")
         broadcastProgress(uploadId, "profile", mediaType, caption, 100, "completed")
+        NotificationHelper.cancelUploadNotification(applicationContext, uploadId)
+        NotificationHelper.cancelAllUploadNotifications(applicationContext)
         recordCompletedUpload(uploadId, inserted.toString())
 
         val route = if (postId.isNotEmpty()) "/post/$postId" else "/user/$userId"
@@ -953,6 +971,7 @@ class UploadWorker(
                 "completed" -> {
                     lastNotifProgress.remove(uploadId)
                     NotificationHelper.cancelUploadNotification(applicationContext, uploadId)
+                    NotificationHelper.cancelAllUploadNotifications(applicationContext)
                 }
                 "error" -> {
                     lastNotifProgress.remove(uploadId)

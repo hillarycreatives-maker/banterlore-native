@@ -72,6 +72,8 @@ import com.banterlore.app.onboarding.OnboardingActivity;
 import com.banterlore.app.upload.SupabaseClient;
 import com.banterlore.app.work.UploadWorker;
 import com.banterlore.app.work.WorkUploadScheduler;
+import com.banterlore.app.ai.AppCheckInitKt;
+import com.banterlore.app.ai.BanterLoreAiEngine;
 import com.banterlore.app.utils.ContactsHelper;
 import com.banterlore.app.utils.FontScaleHelper;
 import com.banterlore.app.utils.HapticsHelper;
@@ -160,6 +162,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Configure Firebase App Check with launch intent before any UI or Firebase calls.
+        AppCheckInitKt.configureAppCheck(this, getIntent());
         if (savedInstanceState != null) {
             String savedUri = savedInstanceState.getString("pending_capture_uri");
             if (savedUri != null && !savedUri.isEmpty()) {
@@ -553,6 +557,47 @@ public class MainActivity extends Activity {
                 new IntentFilter(DirectReplyReceiver.ACTION_DIRECT_REPLY_SENT),
                 ContextCompat.RECEIVER_NOT_EXPORTED
         );
+    }
+
+    private void sweepOrphanedUploadNotifications() {
+        try {
+            // Always clean up any progress notifications older than 10 minutes
+            NotificationHelper.cancelStaleUploadNotifications(getApplicationContext(), 10L * 60L * 1000L);
+            new Thread(() -> {
+                boolean hasRunningNativeUpload = false;
+                try {
+                    java.util.List<androidx.work.WorkInfo> infos = androidx.work.WorkManager.getInstance(getApplicationContext())
+                            .getWorkInfosByTag("banterlore_upload")
+                            .get();
+                    if (infos != null) {
+                        for (androidx.work.WorkInfo wi : infos) {
+                            if (wi != null && (wi.getState() == androidx.work.WorkInfo.State.RUNNING
+                                    || wi.getState() == androidx.work.WorkInfo.State.ENQUEUED)) {
+                                hasRunningNativeUpload = true;
+                                break;
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
+                if (hasRunningNativeUpload) return;
+                runOnUiThread(() -> {
+                    if (webView == null) {
+                        NotificationHelper.cancelAllUploadNotifications(getApplicationContext());
+                        return;
+                    }
+                    try {
+                        webView.evaluateJavascript(
+                                "(function(){try{return !!(window.__banterLoreIsUploadActive&&window.__banterLoreIsUploadActive());}catch(e){return false;}})()",
+                                val -> {
+                                    if (!"true".equalsIgnoreCase(val != null ? val.replace("\"", "").trim() : "")) {
+                                        NotificationHelper.cancelAllUploadNotifications(getApplicationContext());
+                                    }
+                                }
+                        );
+                    } catch (Throwable ignored) {}
+                });
+            }).start();
+        } catch (Throwable ignored) {}
     }
 
     private void deliverCompletedWorkUploads() {
@@ -1605,7 +1650,14 @@ public class MainActivity extends Activity {
                         "}catch(e){}})()";
                 webView.evaluateJavascript(js, null);
                 if (openTopUp) {
-                    executeRouteNavigation("/menu");
+                    webView.postDelayed(() -> {
+                        if (webView != null) {
+                            webView.evaluateJavascript(
+                                    "(function(){try{window.dispatchEvent(new CustomEvent('banterlore:open-buy-coins',{detail:{source:'native_live'}}));}catch(e){}})()",
+                                    null
+                            );
+                        }
+                    }, 220);
                 }
             });
             return;
@@ -2150,6 +2202,8 @@ public class MainActivity extends Activity {
             deliverPendingAuthCallback();
             syncOnboardedNameWithWebClient(webView);
             deliverCompletedWorkUploads();
+            sweepOrphanedUploadNotifications();
+            BanterLoreMessagingService.syncStoredTokenAsync(MainActivity.this);
         }
         if (mainRoot != null) {
             ViewCompat.requestApplyInsets(mainRoot);
@@ -2307,6 +2361,35 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void trimWebViewMemory(boolean critical) {
+        if (webView == null) return;
+        try {
+            webView.evaluateJavascript(
+                    "(function(){try{if(typeof window.__banterLoreTrimMemory==='function'){window.__banterLoreTrimMemory();}}catch(e){}})()",
+                    null
+            );
+            if (critical) {
+                // RAM-only cache clear (false keeps persistent disk cache & user sessions intact)
+                webView.clearCache(false);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_RUNNING_LOW || level == TRIM_MEMORY_UI_HIDDEN) {
+            boolean critical = level >= TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_MODERATE;
+            trimWebViewMemory(critical);
+        }
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        trimWebViewMemory(true);
+    }
+
     @Override
     protected void onDestroy() {
         splashHandler.removeCallbacksAndMessages(null);
@@ -2346,6 +2429,11 @@ public class MainActivity extends Activity {
             try {
                 webView.stopLoading();
                 webView.onPause();
+                if (webViewContainer != null) {
+                    webViewContainer.removeView(webView);
+                }
+                webView.removeAllViews();
+                webView.destroy();
             } catch (Exception ignored) {}
             webView = null;
         }
@@ -2462,11 +2550,15 @@ public class MainActivity extends Activity {
                     return true;
                 }
                 // External browser links (e.g., https://banterlore.app/menu or Play Store links)
-                // should open in the user's browser or target app cleanly.
+                // should open in the user's browser or target app cleanly,
+                // while Paystack checkout flows stay smoothly inside the in-app WebView.
+                String lowerHost = host != null ? host.toLowerCase(java.util.Locale.US) : "";
+                boolean isPaystackHost = lowerHost.endsWith("paystack.com") || lowerHost.endsWith("paystack.co");
                 if (request.isForMainFrame()
                         && ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
                         && host != null
-                        && !"appassets.androidplatform.net".equalsIgnoreCase(host)) {
+                        && !"appassets.androidplatform.net".equalsIgnoreCase(host)
+                        && !isPaystackHost) {
                     try {
                         Intent intent = new Intent(Intent.ACTION_VIEW, uri);
                         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -2840,13 +2932,23 @@ public class MainActivity extends Activity {
         public void openWebCoinTopUp() {
             runOnUiThread(() -> {
                 try {
-                    Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://banterlore.app/menu"));
-                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    startActivity(intent);
+                    if (webView != null) {
+                        webView.evaluateJavascript(
+                                "(function(){try{window.dispatchEvent(new CustomEvent('banterlore:open-buy-coins',{detail:{source:'bridge'}}));}catch(e){}})()",
+                                null
+                        );
+                    }
                 } catch (Exception e) {
-                    Log.e("BanterLoreBridge", "Error opening web coin top-up: " + e.getMessage());
+                    Log.e("BanterLoreBridge", "Error opening in-app coin checkout: " + e.getMessage());
                 }
             });
+        }
+
+        @JavascriptInterface
+        public void clearAllUploadNotifications() {
+            try {
+                NotificationHelper.cancelAllUploadNotifications(getApplicationContext());
+            } catch (Exception ignored) {}
         }
 
         @JavascriptInterface
@@ -3896,6 +3998,20 @@ public class MainActivity extends Activity {
             if (agoraLiveEngine != null) {
                 agoraLiveEngine.leaveSecondaryChannel();
             }
+        }
+
+        @JavascriptInterface
+        public void agoraLeavePrimaryChannel() {
+            runOnUiThread(() -> {
+                if (agoraLiveEngine != null) {
+                    agoraLiveEngine.leavePrimaryChannelOnly();
+                }
+                if (webView != null) {
+                    int bgColor = "dark".equalsIgnoreCase(currentSystemTheme) ? Color.parseColor("#0A0A0A") : Color.WHITE;
+                    webView.setBackgroundColor(bgColor);
+                    webView.invalidate();
+                }
+            });
         }
 
         @JavascriptInterface
@@ -5116,6 +5232,67 @@ public class MainActivity extends Activity {
                     Toast.makeText(MainActivity.this, "Could not open livestream viewer.", Toast.LENGTH_SHORT).show();
                 }
             });
+        }
+
+        private void dispatchAiResultToWeb(String requestId, boolean ok, String payloadJson) {
+            runOnUiThread(() -> {
+                if (webView == null) return;
+                try {
+                    String safeId = JSONObject.quote(requestId == null ? "" : requestId);
+                    String safePayload = JSONObject.quote(payloadJson == null ? "{}" : payloadJson);
+                    String js = "(function(){try{if(window.__banterLoreOnNativeAiResult){window.__banterLoreOnNativeAiResult("
+                            + safeId + "," + (ok ? "true" : "false") + "," + safePayload + ");}}catch(e){}})();";
+                    webView.evaluateJavascript(js, null);
+                } catch (Throwable ignored) {}
+            });
+        }
+
+        @JavascriptInterface
+        public boolean isNativeAiAvailable() {
+            return true;
+        }
+
+        @JavascriptInterface
+        public void aiModerateContent(String requestId, String mediaUrl, String base64Frame, String caption, String contentType) {
+            BanterLoreAiEngine.moderateContentAsync(
+                    requestId == null ? "" : requestId,
+                    mediaUrl,
+                    base64Frame,
+                    caption,
+                    contentType,
+                    (rid, ok, payload) -> {
+                        dispatchAiResultToWeb(rid, ok, payload);
+                        return kotlin.Unit.INSTANCE;
+                    }
+            );
+        }
+
+        @JavascriptInterface
+        public void aiAnalyzeAdminTool(String requestId, String toolName, String summaryJson, String adminQuestion) {
+            BanterLoreAiEngine.analyzeAdminToolAsync(
+                    requestId == null ? "" : requestId,
+                    toolName == null ? "Admin Center" : toolName,
+                    summaryJson == null ? "{}" : summaryJson,
+                    adminQuestion,
+                    (rid, ok, payload) -> {
+                        dispatchAiResultToWeb(rid, ok, payload);
+                        return kotlin.Unit.INSTANCE;
+                    }
+            );
+        }
+
+        @JavascriptInterface
+        public void aiAdminChat(String requestId, String historyJson, String userMessage, String liveContextJson) {
+            BanterLoreAiEngine.adminChatAsync(
+                    requestId == null ? "" : requestId,
+                    historyJson,
+                    userMessage == null ? "" : userMessage,
+                    liveContextJson,
+                    (rid, ok, payload) -> {
+                        dispatchAiResultToWeb(rid, ok, payload);
+                        return kotlin.Unit.INSTANCE;
+                    }
+            );
         }
     }
 

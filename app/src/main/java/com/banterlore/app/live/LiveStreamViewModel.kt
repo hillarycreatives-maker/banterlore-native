@@ -261,6 +261,31 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    private fun handleStreamEndedByHost(streamId: String) {
+        val cur = _uiState.value
+        if (cur.role != LiveRole.VIEWER) return
+        if (cur.activeStream?.id != streamId) return
+        if (cur.streamEndedByHostNotice) return
+        viewerWatchdogJob?.cancel()
+        primaryConnectionSeq.incrementAndGet()
+        roomsConnectionSeq.incrementAndGet()
+        agoraController.leavePrimaryChannel()
+        agoraController.leaveSecondaryChannel()
+        realtimeSession?.close()
+        realtimeSession = null
+        _uiState.update {
+            it.copy(
+                streamEndedByHostNotice = true,
+                viewerHalfMode = true,
+                viewerHalfCommentsOpen = false,
+                statusBanner = null,
+                toastMessage = null,
+                insufficientCoinsRequired = null
+            )
+        }
+        loadRecommendedStreams(streamId)
+    }
+
     private fun startViewerLivenessWatchdog(streamId: String, sessionEpoch: Long) {
         viewerWatchdogJob?.cancel()
         viewerWatchdogJob = viewModelScope.launch {
@@ -268,23 +293,51 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
             val aliveNow = supabase.isStreamStillLive(streamId)
             if (!sessionGuard.isCurrent(sessionEpoch) || _uiState.value.activeStream?.id != streamId) return@launch
             if (!aliveNow && agoraState.value.remotePrimaryUids.isEmpty()) {
-                _uiState.update { it.copy(streamEndedByHostNotice = true, statusBanner = null) }
+                handleStreamEndedByHost(streamId)
                 return@launch
             }
-            // Wait up to 11s for host video to arrive; if still empty, re-verify DB
-            delay(11_000L)
-            if (!sessionGuard.isCurrent(sessionEpoch) || _uiState.value.activeStream?.id != streamId) return@launch
-            if (agoraState.value.remotePrimaryUids.isEmpty()) {
-                val stillLive = supabase.isStreamStillLive(streamId)
-                if (!stillLive) {
-                    _uiState.update { it.copy(streamEndedByHostNotice = true, statusBanner = null) }
-                    return@launch
-                }
-                // Wait 8 more seconds; if host still isn't publishing any media, treat as ended/offline
-                delay(8_000L)
+
+            var hostWasSeen = agoraState.value.remotePrimaryUids.isNotEmpty()
+            var emptyTicks = 0
+            var elapsedMs = 0L
+
+            // Continuous liveness monitor: reacts within ~1.5s when host drops offline,
+            // plus periodic DB verification every 6s so viewers are never stuck spinning on "Loading..."
+            while (sessionGuard.isCurrent(sessionEpoch) &&
+                _uiState.value.activeStream?.id == streamId &&
+                !_uiState.value.streamEndedByHostNotice
+            ) {
+                delay(1500L)
+                elapsedMs += 1500L
                 if (!sessionGuard.isCurrent(sessionEpoch) || _uiState.value.activeStream?.id != streamId) return@launch
-                if (agoraState.value.remotePrimaryUids.isEmpty()) {
-                    _uiState.update { it.copy(streamEndedByHostNotice = true, statusBanner = null) }
+
+                val hasRemote = agoraState.value.remotePrimaryUids.isNotEmpty()
+                if (hasRemote) {
+                    hostWasSeen = true
+                    emptyTicks = 0
+                } else {
+                    emptyTicks += 1
+                }
+
+                // If host was live and disappeared, check DB immediately; otherwise check every 6s
+                val shouldCheckDb = (hostWasSeen && !hasRemote) || (elapsedMs % 6000L == 0L)
+                if (shouldCheckDb) {
+                    val stillLive = supabase.isStreamStillLive(streamId)
+                    if (!sessionGuard.isCurrent(sessionEpoch) || _uiState.value.activeStream?.id != streamId) return@launch
+                    if (!stillLive) {
+                        handleStreamEndedByHost(streamId)
+                        return@launch
+                    }
+                }
+
+                // If no media has ever arrived for 18s (12 ticks) or host stayed gone for 9s (6 ticks), treat as ended
+                if ((!hostWasSeen && emptyTicks >= 12) || (hostWasSeen && emptyTicks >= 6)) {
+                    val stillLive = supabase.isStreamStillLive(streamId)
+                    if (!sessionGuard.isCurrent(sessionEpoch) || _uiState.value.activeStream?.id != streamId) return@launch
+                    if (!stillLive || emptyTicks >= 14) {
+                        handleStreamEndedByHost(streamId)
+                        return@launch
+                    }
                 }
             }
         }
@@ -1078,7 +1131,7 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
             }
             "stream_ended" -> {
                 if (st.role == LiveRole.VIEWER && payload.optString("streamId") == myStreamId) {
-                    _uiState.update { it.copy(streamEndedByHostNotice = true) }
+                    handleStreamEndedByHost(myStreamId)
                 }
             }
         }

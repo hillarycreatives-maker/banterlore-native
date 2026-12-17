@@ -200,24 +200,28 @@ class NativeAgoraController(
                         config.mAppId = cleanAppId
                         config.mEventHandler = primaryHandler
                         config.mChannelProfile = Constants.CHANNEL_PROFILE_LIVE_BROADCASTING
-                        config.mAudioScenario = Constants.AUDIO_SCENARIO_DEFAULT
+                        config.mAudioScenario = Constants.AUDIO_SCENARIO_CHATROOM
 
                         val created = RtcEngine.create(config)
                             ?: throw IllegalStateException("Agora RtcEngine.create returned null")
                         val newEngine = created as RtcEngineEx
                         newEngine.enableVideo()
                         newEngine.enableAudio()
+                        newEngine.setAudioProfile(Constants.AUDIO_PROFILE_DEFAULT)
                         newEngine.setChannelProfile(Constants.CHANNEL_PROFILE_LIVE_BROADCASTING)
                         newEngine.setDefaultAudioRoutetoSpeakerphone(true)
                         newEngine.setEnableSpeakerphone(true)
+                        newEngine.enableDualStreamMode(true)
+                        newEngine.setLocalPublishFallbackOption(Constants.STREAM_FALLBACK_OPTION_AUDIO_ONLY)
+                        newEngine.setRemoteSubscribeFallbackOption(Constants.STREAM_FALLBACK_OPTION_AUDIO_ONLY)
                         newEngine.setVideoEncoderConfiguration(
                             VideoEncoderConfiguration(
-                                VideoEncoderConfiguration.VD_1280x720,
-                                VideoEncoderConfiguration.FRAME_RATE.FRAME_RATE_FPS_30,
+                                VideoEncoderConfiguration.VD_840x480,
+                                VideoEncoderConfiguration.FRAME_RATE.FRAME_RATE_FPS_24,
                                 VideoEncoderConfiguration.STANDARD_BITRATE,
                                 VideoEncoderConfiguration.ORIENTATION_MODE.ORIENTATION_MODE_FIXED_PORTRAIT
                             ).apply {
-                                degradationPrefer = VideoEncoderConfiguration.DEGRADATION_PREFERENCE.MAINTAIN_FRAMERATE
+                                degradationPrefer = VideoEncoderConfiguration.DEGRADATION_PREFERENCE.MAINTAIN_BALANCED
                                 mirrorMode = VideoEncoderConfiguration.MIRROR_MODE_TYPE.MIRROR_MODE_AUTO
                             }
                         )
@@ -363,7 +367,7 @@ class NativeAgoraController(
                     } else {
                         Constants.CLIENT_ROLE_AUDIENCE
                     }
-                    audienceLatencyLevel = Constants.AUDIENCE_LATENCY_LEVEL_ULTRA_LOW_LATENCY
+                    audienceLatencyLevel = Constants.AUDIENCE_LATENCY_LEVEL_LOW_LATENCY
                     publishCameraTrack = isBroadcaster && !cur.isCameraMuted
                     publishMicrophoneTrack = isBroadcaster && !cur.isMicMuted
                     autoSubscribeAudio = true
@@ -420,7 +424,7 @@ class NativeAgoraController(
                 val options = ChannelMediaOptions().apply {
                     channelProfile = Constants.CHANNEL_PROFILE_LIVE_BROADCASTING
                     clientRoleType = Constants.CLIENT_ROLE_AUDIENCE
-                    audienceLatencyLevel = Constants.AUDIENCE_LATENCY_LEVEL_ULTRA_LOW_LATENCY
+                    audienceLatencyLevel = Constants.AUDIENCE_LATENCY_LEVEL_LOW_LATENCY
                     publishCameraTrack = false
                     publishMicrophoneTrack = false
                     autoSubscribeAudio = true
@@ -435,6 +439,24 @@ class NativeAgoraController(
                 }
             } catch (t: Throwable) {
                 Log.e(TAG, "joinSecondaryChannel error", t)
+            }
+        }
+    }
+
+    fun leavePrimaryChannel() {
+        primaryRequestSeq.incrementAndGet()
+        mainHandler.post {
+            try {
+                rtcEngine?.leaveChannel()
+            } catch (_: Exception) {}
+            _state.update {
+                it.copy(
+                    channelJoined = false,
+                    channelName = "",
+                    remotePrimaryUids = emptySet(),
+                    connectionStateText = "Ended",
+                    errorMessage = null
+                )
             }
         }
     }
@@ -484,7 +506,7 @@ class NativeAgoraController(
                     } else {
                         Constants.CLIENT_ROLE_AUDIENCE
                     }
-                    audienceLatencyLevel = Constants.AUDIENCE_LATENCY_LEVEL_ULTRA_LOW_LATENCY
+                    audienceLatencyLevel = Constants.AUDIENCE_LATENCY_LEVEL_LOW_LATENCY
                     publishCameraTrack = isBroadcaster && enableCamera
                     publishMicrophoneTrack = isBroadcaster && enableMic
                     autoSubscribeAudio = true

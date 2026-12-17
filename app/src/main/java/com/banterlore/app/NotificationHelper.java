@@ -665,6 +665,104 @@ public class NotificationHelper {
         );
     }
 
+    private static final String KEY_ACTIVE_UPLOAD_IDS = "active_upload_notif_ids_json";
+
+    private static synchronized void trackActiveUploadNotif(Context context, int notifId) {
+        if (context == null) return;
+        try {
+            android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
+            org.json.JSONObject map = new org.json.JSONObject(prefs.getString(KEY_ACTIVE_UPLOAD_IDS, "{}"));
+            map.put(String.valueOf(notifId), System.currentTimeMillis());
+            prefs.edit().putString(KEY_ACTIVE_UPLOAD_IDS, map.toString()).apply();
+        } catch (Throwable ignored) {}
+    }
+
+    private static synchronized void untrackActiveUploadNotif(Context context, int notifId) {
+        if (context == null) return;
+        try {
+            android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
+            org.json.JSONObject map = new org.json.JSONObject(prefs.getString(KEY_ACTIVE_UPLOAD_IDS, "{}"));
+            map.remove(String.valueOf(notifId));
+            prefs.edit().putString(KEY_ACTIVE_UPLOAD_IDS, map.toString()).apply();
+        } catch (Throwable ignored) {}
+    }
+
+    public static synchronized void cancelAllUploadNotifications(Context context) {
+        if (context == null) return;
+        try {
+            NotificationManagerCompat nm = NotificationManagerCompat.from(context);
+            android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
+            org.json.JSONObject map = new org.json.JSONObject(prefs.getString(KEY_ACTIVE_UPLOAD_IDS, "{}"));
+            java.util.Iterator<String> keys = map.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                try {
+                    nm.cancel(Integer.parseInt(k));
+                } catch (Throwable ignored) {}
+            }
+            prefs.edit().putString(KEY_ACTIVE_UPLOAD_IDS, "{}").apply();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                NotificationManager sysNm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (sysNm != null) {
+                    android.service.notification.StatusBarNotification[] active = sysNm.getActiveNotifications();
+                    if (active != null) {
+                        for (android.service.notification.StatusBarNotification sbn : active) {
+                            if (sbn == null || sbn.getNotification() == null) continue;
+                            String ch = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                                    ? sbn.getNotification().getChannelId()
+                                    : null;
+                            if (CHANNEL_UPLOADS.equals(ch)
+                                    || (sbn.getId() >= 710000 && sbn.getId() < 760000)) {
+                                sysNm.cancel(sbn.getTag(), sbn.getId());
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public static synchronized void cancelStaleUploadNotifications(Context context, long maxAgeMs) {
+        if (context == null) return;
+        try {
+            long now = System.currentTimeMillis();
+            NotificationManagerCompat nm = NotificationManagerCompat.from(context);
+            android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
+            org.json.JSONObject map = new org.json.JSONObject(prefs.getString(KEY_ACTIVE_UPLOAD_IDS, "{}"));
+            org.json.JSONObject next = new org.json.JSONObject();
+            java.util.Iterator<String> keys = map.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                long ts = map.optLong(k, 0L);
+                if (ts <= 0L || (now - ts) >= maxAgeMs) {
+                    try { nm.cancel(Integer.parseInt(k)); } catch (Throwable ignored) {}
+                } else {
+                    next.put(k, ts);
+                }
+            }
+            prefs.edit().putString(KEY_ACTIVE_UPLOAD_IDS, next.toString()).apply();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                NotificationManager sysNm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (sysNm != null) {
+                    android.service.notification.StatusBarNotification[] active = sysNm.getActiveNotifications();
+                    if (active != null) {
+                        for (android.service.notification.StatusBarNotification sbn : active) {
+                            if (sbn == null || sbn.getNotification() == null) continue;
+                            String ch = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                                    ? sbn.getNotification().getChannelId()
+                                    : null;
+                            boolean isUploadNotif = CHANNEL_UPLOADS.equals(ch)
+                                    || (sbn.getId() >= 710000 && sbn.getId() < 760000);
+                            if (isUploadNotif && (now - sbn.getPostTime()) >= maxAgeMs) {
+                                sysNm.cancel(sbn.getTag(), sbn.getId());
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
     @SuppressLint("MissingPermission")
     public static void showUploadProgressNotification(
             Context context,
@@ -679,6 +777,10 @@ public class NotificationHelper {
             createNotificationChannels(context);
             int notifId = getUploadNotificationId(uploadId);
             int clamped = Math.max(0, Math.min(100, progress));
+            if (clamped >= 100) {
+                cancelUploadNotification(context, uploadId);
+                return;
+            }
             boolean indeterminate = clamped <= 0;
             String safeTitle = !TextUtils.isEmpty(title) ? title.trim() : "Uploading to BanterLore";
             String safeSub = !TextUtils.isEmpty(subtitle)
@@ -696,11 +798,13 @@ public class NotificationHelper {
                     .setOnlyAlertOnce(true)
                     .setSilent(true)
                     .setAutoCancel(false)
+                    .setTimeoutAfter(8L * 60L * 1000L)
                     .setCategory(NotificationCompat.CATEGORY_PROGRESS)
                     .setPriority(NotificationCompat.PRIORITY_LOW)
                     .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                     .setContentIntent(createUploadPendingIntent(context, notifId, route));
 
+            trackActiveUploadNotif(context, notifId);
             NotificationManagerCompat.from(context).notify(notifId, builder.build());
         } catch (Throwable t) {
             Log.w(TAG, "showUploadProgressNotification failed", t);
@@ -717,10 +821,12 @@ public class NotificationHelper {
     ) {
         if (context == null) return;
         cancelUploadNotification(context, uploadId);
+        // Also sweep any orphaned progress-bar notifications left over from web/native handoff
+        cancelAllUploadNotifications(context);
         if (!hasPostNotificationsPermission(context)) return;
         try {
             createNotificationChannels(context);
-            int notifId = getUploadNotificationId(uploadId);
+            int notifId = getUploadNotificationId(uploadId) + 50000;
             String safeTitle = !TextUtils.isEmpty(title) ? title.trim() : "Upload complete!";
             String safeMsg = !TextUtils.isEmpty(message) ? message.trim() : "Your content is now live on BanterLore.";
             NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_CENTER)
@@ -754,10 +860,11 @@ public class NotificationHelper {
     ) {
         if (context == null) return;
         cancelUploadNotification(context, uploadId);
+        cancelAllUploadNotifications(context);
         if (!hasPostNotificationsPermission(context)) return;
         try {
             createNotificationChannels(context);
-            int notifId = getUploadNotificationId(uploadId);
+            int notifId = getUploadNotificationId(uploadId) + 50000;
             String safeTitle = !TextUtils.isEmpty(title) ? title.trim() : "Upload paused";
             String safeMsg = !TextUtils.isEmpty(message) ? message.trim() : "Tap to check your upload in BanterLore.";
             NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_CENTER)
@@ -784,7 +891,9 @@ public class NotificationHelper {
     public static void cancelUploadNotification(Context context, String uploadId) {
         if (context == null) return;
         try {
-            NotificationManagerCompat.from(context).cancel(getUploadNotificationId(uploadId));
+            int nid = getUploadNotificationId(uploadId);
+            untrackActiveUploadNotif(context, nid);
+            NotificationManagerCompat.from(context).cancel(nid);
         } catch (Throwable ignored) {}
     }
 

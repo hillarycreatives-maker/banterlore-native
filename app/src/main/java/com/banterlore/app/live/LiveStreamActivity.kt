@@ -166,6 +166,9 @@ class LiveStreamActivity : ComponentActivity() {
 
         fun handleReturnOrLeaveAction() {
             when {
+                ui.role == LiveRole.VIEWER && ui.streamEndedByHostNotice -> {
+                    finishWithStreamResult(ui.activeStream?.id)
+                }
                 ui.role == LiveRole.HOST && ui.isLiveActive -> showEndConfirm = true
                 ui.role == LiveRole.HOST && !ui.isLiveActive && ui.setupStep > 1 -> viewModel.setSetupStep(ui.setupStep - 1)
                 ui.role == LiveRole.HOST -> {
@@ -213,6 +216,7 @@ class LiveStreamActivity : ComponentActivity() {
         // Handle Android hardware Back button safely
         BackHandler {
             when {
+                ui.role == LiveRole.VIEWER && ui.streamEndedByHostNotice -> finishWithStreamResult(ui.activeStream?.id)
                 showShareOverlay -> showShareOverlay = false
                 showOptionsSheet -> showOptionsSheet = false
                 showEditDetails -> showEditDetails = false
@@ -291,9 +295,25 @@ class LiveStreamActivity : ComponentActivity() {
                 }
                 else -> {
                     // ACTIVE LIVESTREAM SCREEN (Host or Viewer)
-                    if (ui.role == LiveRole.VIEWER && ui.mode != LiveMode.TOGETHER && ui.viewerHalfMode) {
+                    if (ui.role == LiveRole.VIEWER && ui.streamEndedByHostNotice) {
+                        // Livestream ended by host: automatically enter Half-Screen, hide all live buttons,
+                        // display clean ended notice above and suggested live cubes below. Back exits immediately.
                         Column(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-                            Box(modifier = Modifier.fillMaxWidth().weight(0.38f)) {
+                            ViewerStreamEndedStage(
+                                ui = ui,
+                                modifier = Modifier.weight(0.36f)
+                            )
+                            ViewerHalfModeRecommendations(
+                                recommended = ui.recommendedStreams,
+                                onSelectStream = viewModel::switchViewerStream,
+                                isStreamEnded = true,
+                                onBackToFeeds = { finishWithStreamResult(ui.activeStream?.id) },
+                                modifier = Modifier.weight(0.64f)
+                            )
+                        }
+                    } else if (ui.role == LiveRole.VIEWER && ui.mode != LiveMode.TOGETHER && ui.viewerHalfMode) {
+                        Column(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+                            Box(modifier = Modifier.fillMaxWidth().weight(0.36f)) {
                                 ActiveLiveStage(
                                     ui = ui,
                                     agora = agora,
@@ -342,13 +362,13 @@ class LiveStreamActivity : ComponentActivity() {
                                     },
                                     onOpenShare = { showShareOverlay = true },
                                     onCloseComments = { viewModel.setViewerHalfCommentsOpen(false) },
-                                    modifier = Modifier.weight(0.62f)
+                                    modifier = Modifier.weight(0.64f)
                                 )
                             } else {
                                 ViewerHalfModeRecommendations(
                                     recommended = ui.recommendedStreams,
                                     onSelectStream = viewModel::switchViewerStream,
-                                    modifier = Modifier.weight(0.62f)
+                                    modifier = Modifier.weight(0.64f)
                                 )
                             }
                         }
@@ -456,7 +476,7 @@ class LiveStreamActivity : ComponentActivity() {
             }
 
             // Native Material 3 Modals & BottomSheets (rendered in their own Window above SurfaceView!)
-            if (showOptionsSheet) {
+            if (showOptionsSheet && !ui.streamEndedByHostNotice) {
                 LiveOptionsSheet(
                     ui = ui,
                     agora = agora,
@@ -465,6 +485,8 @@ class LiveStreamActivity : ComponentActivity() {
                     onToggleMic = { viewModel.agoraController.setMicMuted(!agora.isMicMuted) },
                     onToggleCamera = { viewModel.agoraController.setCameraMuted(!agora.isCameraMuted) },
                     onToggleTorch = { viewModel.agoraController.setTorchEnabled(!agora.isTorchOn) },
+                    onToggleHalfMode = viewModel::toggleViewerHalfMode,
+                    onToggleRemoteAudio = { viewModel.agoraController.setRemoteAudioMuted(!agora.isRemoteAudioMuted) },
                     onOpenEditDetails = { showEditDetails = true },
                     onOpenCreatePoll = { showCreatePoll = true },
                     onOpenQa = { showQaSheet = true },

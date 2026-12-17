@@ -28,14 +28,14 @@ import java.util.concurrent.ConcurrentHashMap
 @OptIn(UnstableApi::class)
 object BanterLoreMediaCache {
     private const val TAG = "BanterLoreMediaCache"
-    private const val MAX_CACHE_BYTES = 120 * 1024 * 1024L // 120 MB persistent LRU disk budget
-    const val DEFAULT_PRECACHE_BYTES = 1536 * 1024L        // 1.5 MB per video (~5s ready immediately)
+    private const val MAX_CACHE_BYTES = 250 * 1024 * 1024L // 250 MB persistent LRU disk budget
+    const val DEFAULT_PRECACHE_BYTES = 2560 * 1024L        // 2.5 MB per video (~7-10s ready immediately)
 
     @Volatile
     private var simpleCacheInstance: SimpleCache? = null
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val preCacheSemaphore = Semaphore(1) // Keep network bandwidth free for the active video
+    private val preCacheSemaphore = Semaphore(2) // 2 fast parallel prefetch lanes (Next #1 & #2)
     private val activePreCacheJobs = ConcurrentHashMap<String, Job>()
     private val preCachedUrls = Collections.synchronizedSet(mutableSetOf<String>())
 
@@ -102,20 +102,35 @@ object BanterLoreMediaCache {
     ) {
         if (urls.isEmpty()) return
         val appContext = context.applicationContext
-        val wanted = urls.map { it.trim() }.filter { it.startsWith("http") }.toSet()
-        if (wanted.isEmpty()) return
+        val orderedWanted = LinkedHashSet<String>()
+        for (raw in urls) {
+            val u = raw.trim()
+            if (u.startsWith("http")) orderedWanted.add(u)
+        }
+        if (orderedWanted.isEmpty()) return
 
         val iter = activePreCacheJobs.entries.iterator()
         while (iter.hasNext()) {
             val entry = iter.next()
-            if (!wanted.contains(entry.key)) {
+            if (!orderedWanted.contains(entry.key)) {
                 try { entry.value.cancel() } catch (_: Exception) {}
                 iter.remove()
             }
         }
 
-        for (url in wanted) {
-            if (preCachedUrls.contains(url)) continue
+        for (url in orderedWanted) {
+            if (preCachedUrls.contains(url)) {
+                // Ensure L1 RAM video-head cache is warm even for previously disk-cached clips
+                if (!url.contains(".m3u8", ignoreCase = true) && !BanterLoreWebMediaProxy.hasRamVideoHead(url)) {
+                    scope.launch {
+                        try {
+                            val cache = getSimpleCache(appContext)
+                            BanterLoreWebMediaProxy.warmRamVideoHeadFromCache(cache, url)
+                        } catch (_: Exception) {}
+                    }
+                }
+                continue
+            }
             if (activePreCacheJobs.containsKey(url)) continue
 
             val job = scope.launch {
@@ -128,14 +143,23 @@ object BanterLoreMediaCache {
                             return@withPermit
                         }
 
-                        // Skip if already in cache
+                        // Skip network download if already in disk cache, but still promote first 512 KB into L1 RAM
                         if (cache.isCached(url, 0, bytesToPrecache.coerceAtMost(512 * 1024L))) {
+                            BanterLoreWebMediaProxy.warmRamVideoHeadFromCache(cache, url)
                             preCachedUrls.add(url)
                             return@withPermit
                         }
 
                         Log.d(TAG, "Starting background pre-cache ($bytesToPrecache bytes) for: $url")
-                        cacheByteRange(cache, url, bytesToPrecache)
+                        // Phase 1: fast 512 KB head first so L1 RAM hit is ready in ~150ms even before tail finishes!
+                        val headBytes = bytesToPrecache.coerceAtMost(512 * 1024L)
+                        cacheByteRange(cache, url, headBytes)
+                        BanterLoreWebMediaProxy.warmRamVideoHeadFromCache(cache, url)
+
+                        // Phase 2: continue caching the remaining head window up to 2.5 MB on disk
+                        if (bytesToPrecache > headBytes) {
+                            cacheByteRange(cache, url, bytesToPrecache)
+                        }
                         preCachedUrls.add(url)
                         Log.d(TAG, "Pre-cache completed successfully: $url")
                     }

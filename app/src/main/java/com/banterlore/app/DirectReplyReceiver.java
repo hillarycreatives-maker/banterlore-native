@@ -326,9 +326,16 @@ public class DirectReplyReceiver extends BroadcastReceiver {
                 ? route
                 : ("/post/" + postId + (!TextUtils.isEmpty(commentId) ? ("?comment=" + Uri.encode(commentId) + "&openComments=1") : "?openComments=1"));
 
+        List<String> senderCandidates = !TextUtils.isEmpty(currentUid) && !TextUtils.isEmpty(token)
+                ? resolveUserIdCandidates(httpClient, token, currentUid)
+                : new ArrayList<>();
+        boolean matchesTargetAccount = TextUtils.isEmpty(targetUserId)
+                || (!TextUtils.isEmpty(currentUid) && targetUserId.equals(currentUid))
+                || senderCandidates.contains(targetUserId);
+
         boolean isLoggedIntoTargetAccount = !TextUtils.isEmpty(currentUid)
                 && !TextUtils.isEmpty(token)
-                && (TextUtils.isEmpty(targetUserId) || targetUserId.equals(currentUid));
+                && matchesTargetAccount;
 
         if (!isLoggedIntoTargetAccount) {
             updateReplyNotification(
@@ -346,7 +353,9 @@ public class DirectReplyReceiver extends BroadcastReceiver {
             return;
         }
 
-        List<String> senderCandidates = resolveUserIdCandidates(httpClient, token, currentUid);
+        if (senderCandidates.isEmpty()) {
+            senderCandidates = resolveUserIdCandidates(httpClient, token, currentUid);
+        }
         InsertAttemptResult insertRes = tryInsertCommentReply(httpClient, token, senderCandidates, postId, commentId, replyText);
         if (!insertRes.success && insertRes.authFailed) {
             String refreshed = refreshTokenSync(appContext, httpClient);

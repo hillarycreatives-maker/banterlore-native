@@ -1345,67 +1345,50 @@ fun ViewerHalfModeStreamDetailsBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF111116))
+            .background(Color(0xFF141418))
             .border(width = 0.5.dp, color = BorderSubtle)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
+        // Row 1 (matches sleek test-stream format): Avatar + Name + Follow | Comments + 3-dots
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            HostAvatarCircle(ui.hostAvatarUrl, ui.hostDisplayName, 38.dp)
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    ui.hostDisplayName,
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Black,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (ui.hostUsername.isNotBlank()) {
-                    Text(
-                        "@${ui.hostUsername}",
-                        color = TextSecondary,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
+            HostAvatarCircle(ui.hostAvatarUrl, ui.hostDisplayName, 32.dp)
+            Text(
+                ui.hostDisplayName,
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Black,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
 
             if (ui.activeStream?.userId?.isNotBlank() == true && ui.activeStream.userId != ui.myUserId) {
                 Surface(
-                    color = if (ui.isFollowingHost) SurfaceElevated else BrandRed,
+                    color = if (ui.isFollowingHost) Color.White.copy(alpha = 0.14f) else BrandRed,
                     shape = RoundedCornerShape(999.dp),
                     modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .border(
-                            1.dp,
-                            if (ui.isFollowingHost) BorderSubtle else BrandRed,
-                            RoundedCornerShape(999.dp)
-                        )
                         .clickable(enabled = !ui.followLoading, onClick = onToggleFollow)
                         .testTag("half_mode_follow_button")
                 ) {
                     Text(
-                        if (ui.isFollowingHost) "Following" else "+ Follow",
+                        if (ui.isFollowingHost) "Following" else "Follow",
                         color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
             }
 
-            // Prominent Comments toggle button (opens/closes current livestream comment section)
             Surface(
-                color = if (ui.viewerHalfCommentsOpen) BrandRed else SurfaceElevated,
+                color = if (ui.viewerHalfCommentsOpen) BrandRed else Color.White.copy(alpha = 0.12f),
                 shape = RoundedCornerShape(999.dp),
                 modifier = Modifier
-                    .minimumInteractiveComponentSize()
                     .border(
                         1.dp,
                         if (ui.viewerHalfCommentsOpen) BrandRed else Color.White.copy(alpha = 0.2f),
@@ -1416,33 +1399,21 @@ fun ViewerHalfModeStreamDetailsBar(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
                     Icon(
                         Icons.Filled.ChatBubbleOutline,
                         contentDescription = "Comments",
                         tint = Color.White,
-                        modifier = Modifier.size(14.dp)
+                        modifier = Modifier.size(13.dp)
                     )
                     Text(
-                        if (ui.viewerHalfCommentsOpen) "Close" else "Comments",
+                        if (ui.viewerHalfCommentsOpen) "Close Chat" else "Comments",
                         color = Color.White,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     )
-                    if (ui.chatMessages.isNotEmpty() && !ui.viewerHalfCommentsOpen) {
-                        Text(
-                            "${ui.chatMessages.size}",
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Black,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(BrandRed)
-                                .padding(horizontal = 5.dp, vertical = 1.dp)
-                        )
-                    }
                 }
             }
 
@@ -1454,23 +1425,23 @@ fun ViewerHalfModeStreamDetailsBar(
                     Icons.Filled.MoreVert,
                     contentDescription = "Stream options",
                     tint = Color.White,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
 
-        // Row 2: Stream title + stats pill + quick Like, Gift, and Fullscreen expand
+        // Row 2: Slim title + compact stats + quick Like/Gift/Fullscreen
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 if (ui.title.isNotBlank()) {
                     Text(
                         ui.title,
-                        color = TextSoft,
-                        fontSize = 12.sp,
+                        color = Color.White.copy(alpha = 0.9f),
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1481,40 +1452,97 @@ fun ViewerHalfModeStreamDetailsBar(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Icon(Icons.Filled.Visibility, contentDescription = "Viewers", tint = TextSecondary, modifier = Modifier.size(13.dp))
+                        Icon(Icons.Filled.Visibility, contentDescription = "Viewers", tint = TextSecondary, modifier = Modifier.size(12.dp))
                         Text("${ui.viewerCount}", color = TextSoft, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Icon(Icons.Filled.Favorite, contentDescription = "Likes", tint = BrandRed, modifier = Modifier.size(13.dp))
+                        Icon(Icons.Filled.Favorite, contentDescription = "Likes", tint = BrandRed, modifier = Modifier.size(12.dp))
                         Text("${ui.likesCount}", color = TextSoft, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Icon(Icons.Filled.MonetizationOn, contentDescription = "Coins", tint = Color(0xFFFBBF24), modifier = Modifier.size(13.dp))
+                        Icon(Icons.Filled.MonetizationOn, contentDescription = "Coins", tint = Color(0xFFFBBF24), modifier = Modifier.size(12.dp))
                         Text("${ui.coinsReceived}", color = TextSoft, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(0.dp)) {
                 IconButton(
                     onClick = onSendLike,
                     modifier = Modifier.testTag("half_mode_like_button")
                 ) {
-                    Icon(Icons.Filled.Favorite, contentDescription = "Like livestream", tint = BrandRed, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Filled.Favorite, contentDescription = "Like livestream", tint = BrandRed, modifier = Modifier.size(18.dp))
                 }
                 IconButton(
                     onClick = onOpenGifts,
                     modifier = Modifier.testTag("half_mode_gift_button")
                 ) {
-                    Icon(Icons.Filled.CardGiftcard, contentDescription = "Send gift", tint = Color(0xFFFBBF24), modifier = Modifier.size(20.dp))
+                    Icon(Icons.Filled.CardGiftcard, contentDescription = "Send gift", tint = Color(0xFFFBBF24), modifier = Modifier.size(18.dp))
                 }
                 IconButton(
                     onClick = onExpandFullscreen,
                     modifier = Modifier.testTag("half_mode_expand_button")
                 ) {
-                    Icon(Icons.Filled.Fullscreen, contentDescription = "Expand fullscreen", tint = Color.White, modifier = Modifier.size(21.dp))
+                    Icon(Icons.Filled.Fullscreen, contentDescription = "Expand fullscreen", tint = Color.White, modifier = Modifier.size(19.dp))
                 }
             }
+        }
+    }
+}
+
+/**
+ * Clean top half-screen stage shown immediately when a host ends the livestream:
+ * zero loading spinner, zero live buttons/HUD clutter, clear ended message.
+ */
+@Composable
+fun ViewerStreamEndedStage(
+    ui: LiveUiState,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xFF14141A), Color(0xFF0A0A0E))
+                )
+            )
+            .statusBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 12.dp)
+            .testTag("viewer_stream_ended_stage")
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            HostAvatarCircle(ui.hostAvatarUrl, ui.hostDisplayName, 54.dp)
+            Text(
+                text = ui.hostDisplayName,
+                color = Color.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Black,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Surface(
+                color = Color.White.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(999.dp)
+            ) {
+                Text(
+                    text = "Livestream has ended",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
+                )
+            }
+            Text(
+                text = "Choose another livestream below or press Back to exit",
+                color = TextSecondary,
+                fontSize = 11.sp,
+                textAlign = TextAlign.Center
+            )
         }
     }
 }
@@ -1716,7 +1744,9 @@ fun ViewerHalfModeCommentsPanel(
 fun ViewerHalfModeRecommendations(
     recommended: List<LiveStreamRecord>,
     onSelectStream: (LiveStreamRecord) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isStreamEnded: Boolean = false,
+    onBackToFeeds: (() -> Unit)? = null
 ) {
     Column(
         modifier = modifier
@@ -1747,11 +1777,29 @@ fun ViewerHalfModeRecommendations(
 
         if (recommended.isEmpty()) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                Text(
-                    "No other active livestreams right now.",
-                    color = Color.White.copy(alpha = 0.6f),
-                    fontSize = 13.sp
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 20.dp)
+                ) {
+                    Text(
+                        "No other active livestreams right now.",
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center
+                    )
+                    if (isStreamEnded && onBackToFeeds != null) {
+                        Button(
+                            onClick = onBackToFeeds,
+                            colors = ButtonDefaults.buttonColors(containerColor = BrandRed, contentColor = Color.White),
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.testTag("ended_back_to_feeds_button")
+                        ) {
+                            Text("Back to Feeds", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
             }
         } else {
             LazyVerticalGrid(

@@ -120,6 +120,7 @@ fun LiveTopHud(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
+                        .weight(1f, fill = false)
                         .clip(RoundedCornerShape(999.dp))
                         .background(Color.Black.copy(alpha = 0.56f))
                         .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(999.dp))
@@ -153,16 +154,15 @@ fun LiveTopHud(
                     Text(
                         ui.hostDisplayName,
                         color = Color.White,
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 105.dp)
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            // Right: Rooms Next, Half-Mode (viewer only), End/Close, 3-dots
+            // Right: Rooms Next (host Rooms only), End/Leave pill, 3-dots menu (Share & Half-Mode live inside 3-dots!)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -184,23 +184,6 @@ fun LiveTopHud(
                         )
                     }
                 }
-                if (ui.role == LiveRole.VIEWER && ui.mode != LiveMode.TOGETHER) {
-                    IconButton(
-                        onClick = onToggleHalfMode,
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.58f))
-                            .testTag("viewer_half_mode_button")
-                    ) {
-                        Icon(
-                            if (ui.viewerHalfMode) Icons.Filled.Fullscreen else Icons.Filled.ViewAgenda,
-                            contentDescription = if (ui.viewerHalfMode) "Fullscreen" else "Half mode recommendations",
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
                 Surface(
                     color = if (ui.role == LiveRole.HOST) BrandRed else Color.Black.copy(alpha = 0.65f),
                     shape = RoundedCornerShape(999.dp),
@@ -217,24 +200,13 @@ fun LiveTopHud(
                     )
                 }
                 IconButton(
-                    onClick = onOpenShare,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.58f))
-                        .testTag("live_top_share_button")
-                ) {
-                    Icon(Icons.Filled.Share, contentDescription = "Share livestream", tint = Color.White, modifier = Modifier.size(18.dp))
-                }
-                IconButton(
                     onClick = onOpenMenu,
                     modifier = Modifier
-                        .size(36.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.58f))
                         .testTag("live_more_menu_button")
                 ) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = "More options", tint = Color.White, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Filled.MoreVert, contentDescription = "More options", tint = Color.White, modifier = Modifier.size(19.dp))
                 }
             }
         }
@@ -506,7 +478,6 @@ fun LiveBottomChatAndControls(
                     QuickControlPill(Icons.Filled.PersonAdd, "Join Seat", false, onRequestSeat)
                 }
             }
-            QuickControlPill(Icons.Filled.Share, "Share", false, onOpenShare)
         }
 
         // Comment Input + Heart Button
@@ -595,6 +566,8 @@ fun LiveOptionsSheet(
     onToggleMic: () -> Unit,
     onToggleCamera: () -> Unit,
     onToggleTorch: () -> Unit,
+    onToggleHalfMode: () -> Unit = {},
+    onToggleRemoteAudio: () -> Unit = {},
     onOpenEditDetails: () -> Unit,
     onOpenCreatePoll: () -> Unit,
     onOpenQa: () -> Unit,
@@ -654,6 +627,20 @@ fun LiveOptionsSheet(
                     }
                 }
             } else {
+                if (ui.mode != LiveMode.TOGETHER) {
+                    SheetRowItem(
+                        if (ui.viewerHalfMode) Icons.Filled.Fullscreen else Icons.Filled.ViewAgenda,
+                        if (ui.viewerHalfMode) "Expand to Fullscreen" else "Switch to Half-Screen Mode"
+                    ) {
+                        onDismiss(); onToggleHalfMode()
+                    }
+                }
+                SheetRowItem(
+                    if (agora.isRemoteAudioMuted) Icons.Filled.VolumeUp else Icons.Filled.VolumeOff,
+                    if (agora.isRemoteAudioMuted) "Unmute Stream Sound" else "Mute Stream Sound"
+                ) {
+                    onDismiss(); onToggleRemoteAudio()
+                }
                 SheetRowItem(Icons.Filled.QuestionAnswer, "Ask a Question (${ui.questions.size})") {
                     onDismiss(); onOpenQa()
                 }

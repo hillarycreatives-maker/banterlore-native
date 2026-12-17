@@ -148,8 +148,8 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
                         .header("Prefer", "resolution=merge-duplicates,return=minimal")
                         .build();
                 try (Response resp = http.newCall(req).execute()) {
-                    if (resp.code() == 401) {
-                        String refreshed = SupabaseClient.refreshAccessTokenBlocking(context);
+                    if (resp.code() == 401 || resp.code() == 403) {
+                        String refreshed = SupabaseClient.refreshAccessTokenBlocking(context, true);
                         if (!TextUtils.isEmpty(refreshed)) {
                             jwt = refreshed;
                             Request retry = req.newBuilder().header("Authorization", "Bearer " + jwt).build();
@@ -181,8 +181,8 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
                         .header("Prefer", "resolution=merge-duplicates,return=minimal")
                         .build();
                 try (Response resp2 = http.newCall(req2).execute()) {
-                    if (resp2.code() == 401) {
-                        String refreshed = SupabaseClient.refreshAccessTokenBlocking(context);
+                    if (resp2.code() == 401 || resp2.code() == 403) {
+                        String refreshed = SupabaseClient.refreshAccessTokenBlocking(context, true);
                         if (!TextUtils.isEmpty(refreshed)) {
                             jwt = refreshed;
                             Request retry2 = req2.newBuilder().header("Authorization", "Bearer " + jwt).build();

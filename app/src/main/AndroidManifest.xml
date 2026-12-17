@@ -203,6 +203,7 @@
             android:exported="false">
             <intent-filter>
                 <action android:name="com.banterlore.app.ACTION_DIRECT_REPLY" />
+                <action android:name="com.banterlore.app.ACTION_COMMENT_REPLY" />
             </intent-filter>
         </receiver>
 

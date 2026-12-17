@@ -58,11 +58,19 @@ object BanterLoreWebMediaProxy {
     private const val MAX_IMG_DISK_BYTES = 60L * 1024L * 1024L // 60 MB persistent image cache
     private const val MAX_IMG_RAM_ITEM_BYTES = 2 * 1024 * 1024  // Keep up to 2 MB images in RAM L1
     private const val MAX_IMG_DISK_ITEM_BYTES = 8 * 1024 * 1024 // Cap single cached image at 8 MB
-    private const val MAX_RAM_BYTES = 20 * 1024 * 1024          // 20 MB RAM L1 cache
-    private const val MAX_LOCAL_VIDEO_CHUNK_BYTES = 1536L * 1024L // Serve up to 1.5 MB per local 206 slice
+    private const val MAX_RAM_BYTES = 20 * 1024 * 1024          // 20 MB RAM L1 image cache
+    private const val MAX_VIDEO_HEAD_RAM_BYTES = 6 * 1024 * 1024 // 6 MB RAM L1 video-head cache (~12 videos x 512 KB)
+    private const val VIDEO_HEAD_SLICE_BYTES = 512 * 1024       // First 512 KB (moov + Frame 1..60) served in <0.1ms
+    private const val MAX_LOCAL_VIDEO_CHUNK_BYTES = 3072L * 1024L // Serve up to 3 MB per local 206 slice
 
     private data class CachedImage(
         val bytes: ByteArray,
+        val mime: String
+    )
+
+    private data class CachedVideoHead(
+        val bytes: ByteArray,
+        val totalLen: Long,
         val mime: String
     )
 
@@ -70,9 +78,13 @@ object BanterLoreWebMediaProxy {
         override fun sizeOf(key: String, value: CachedImage): Int = value.bytes.size
     }
 
+    private val ramVideoHeadCache = object : LruCache<String, CachedVideoHead>(MAX_VIDEO_HEAD_RAM_BYTES) {
+        override fun sizeOf(key: String, value: CachedVideoHead): Int = value.bytes.size
+    }
+
     private val inFlightPreCache = ConcurrentHashMap.newKeySet<String>()
     private val preCacheScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val imagePreCacheSemaphore = Semaphore(2)
+    private val imagePreCacheSemaphore = Semaphore(3)
 
     @Volatile
     private var lastDiskPruneMs = 0L
@@ -203,8 +215,62 @@ object BanterLoreWebMediaProxy {
     }
 
     @JvmStatic
+    fun hasRamVideoHead(url: String): Boolean = ramVideoHeadCache.get(url) != null
+
+    /**
+     * Promotes the first 512 KB of a disk-cached video into lock-free L1 RAM so WebView's
+     * initial Range: bytes=0-... request returns in < 0.1 ms with zero disk or lock latency.
+     */
+    fun warmRamVideoHeadFromCache(cache: androidx.media3.datasource.cache.SimpleCache, url: String) {
+        if (ramVideoHeadCache.get(url) != null) return
+        var ds: CacheDataSource? = null
+        try {
+            val totalLen = ContentMetadata.getContentLength(cache.getContentMetadata(url))
+            if (totalLen <= 0L) return
+            val targetLen = totalLen.coerceAtMost(VIDEO_HEAD_SLICE_BYTES.toLong())
+            val cached = cache.getCachedLength(url, 0L, targetLen)
+            if (cached < targetLen.coerceAtMost(64 * 1024L)) return
+            val readLen = cached.coerceAtMost(VIDEO_HEAD_SLICE_BYTES.toLong()).toInt()
+            if (readLen <= 0) return
+
+            ds = CacheDataSource.Factory()
+                .setCache(cache)
+                .setUpstreamDataSourceFactory(null)
+                .setCacheWriteDataSinkFactory(null)
+                .setFlags(CacheDataSource.FLAG_BLOCK_ON_CACHE.inv() and CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                .createDataSource()
+
+            val spec = DataSpec.Builder()
+                .setUri(Uri.parse(url))
+                .setKey(url)
+                .setPosition(0L)
+                .setLength(readLen.toLong())
+                .build()
+            val opened = ds.open(spec)
+            if (opened <= 0L) return
+
+            val buf = ByteArray(readLen)
+            var offset = 0
+            while (offset < readLen) {
+                val n = ds.read(buf, offset, readLen - offset)
+                if (n == C.RESULT_END_OF_INPUT || n <= 0) break
+                offset += n
+            }
+            if (offset > 0) {
+                val finalBytes = if (offset == buf.size) buf else buf.copyOf(offset)
+                val lowerPath = (try { Uri.parse(url).path } catch (_: Exception) { null } ?: "").lowercase(Locale.US)
+                ramVideoHeadCache.put(url, CachedVideoHead(finalBytes, totalLen, inferMediaMime(lowerPath)))
+            }
+        } catch (_: Exception) {
+        } finally {
+            try { ds?.close() } catch (_: Exception) {}
+        }
+    }
+
+    @JvmStatic
     fun clearImageCache(context: Context) {
         ramImageCache.evictAll()
+        ramVideoHeadCache.evictAll()
         preCacheScope.launch {
             try {
                 getImgCacheDir(context.applicationContext).deleteRecursively()
@@ -371,6 +437,68 @@ object BanterLoreWebMediaProxy {
         lowerPath: String,
         request: WebResourceRequest
     ): WebResourceResponse? {
+        var rangeHeader: String? = null
+        request.requestHeaders?.let { reqHeaders ->
+            for ((k, v) in reqHeaders) {
+                if (k != null && k.equals("range", ignoreCase = true)) {
+                    rangeHeader = v
+                    break
+                }
+            }
+        }
+
+        // 0. L1 RAM Video-Head HIT (< 0.05 ms, lock-free — works even while SimpleCache downloads tail!)
+        ramVideoHeadCache.get(url)?.let { ramHit ->
+            val knownTotal = ramHit.totalLen
+            var rStart = 0L
+            var rEnd = -1L
+            var isRange = false
+            if (!rangeHeader.isNullOrBlank() && rangeHeader!!.startsWith("bytes=", ignoreCase = true)) {
+                val spec = rangeHeader!!.substring(6).trim().substringBefore(',').trim()
+                val dash = spec.indexOf('-')
+                if (dash >= 0) {
+                    val startStr = spec.substring(0, dash).trim()
+                    val endStr = spec.substring(dash + 1).trim()
+                    if (startStr.isEmpty() && endStr.isNotEmpty()) {
+                        val suffix = endStr.toLongOrNull()
+                        if (suffix != null) {
+                            rStart = (knownTotal - suffix).coerceAtLeast(0L)
+                            rEnd = knownTotal - 1L
+                            isRange = true
+                        }
+                    } else {
+                        rStart = (startStr.toLongOrNull() ?: 0L).coerceAtLeast(0L)
+                        rEnd = if (endStr.isEmpty()) -1L else (endStr.toLongOrNull() ?: -1L)
+                        isRange = true
+                    }
+                }
+            }
+            if (rStart in 0L until ramHit.bytes.size.toLong()) {
+                val availEnd = ramHit.bytes.size.toLong() - 1L
+                val desiredEnd = if (rEnd in rStart until knownTotal) rEnd.coerceAtMost(availEnd) else availEnd
+                val sliceLen = (desiredEnd - rStart + 1L).toInt()
+                if (sliceLen > 0 && (isRange || sliceLen.toLong() == knownTotal)) {
+                    val headers = HashMap<String, String>(10)
+                    headers["Content-Type"] = ramHit.mime
+                    headers["Accept-Ranges"] = "bytes"
+                    headers["Cache-Control"] = "public, max-age=31536000, immutable"
+                    headers["Access-Control-Allow-Origin"] = "*"
+                    headers["Access-Control-Allow-Methods"] = "GET, HEAD, OPTIONS"
+                    headers["Access-Control-Allow-Headers"] = "*"
+                    headers["Access-Control-Expose-Headers"] = "Content-Length, Content-Range, Accept-Ranges"
+                    val stream = ByteArrayInputStream(ramHit.bytes, rStart.toInt(), sliceLen)
+                    return if (isRange) {
+                        headers["Content-Range"] = "bytes $rStart-$desiredEnd/$knownTotal"
+                        headers["Content-Length"] = sliceLen.toString()
+                        WebResourceResponse(ramHit.mime, null, 206, "Partial Content", headers, stream)
+                    } else {
+                        headers["Content-Length"] = sliceLen.toString()
+                        WebResourceResponse(ramHit.mime, null, 200, "OK", headers, stream)
+                    }
+                }
+            }
+        }
+
         if (!BanterLoreMediaCache.isReady()) {
             BanterLoreMediaCache.warmUpAsync(context)
             return null
@@ -385,16 +513,6 @@ object BanterLoreWebMediaProxy {
             val knownTotalLen = ContentMetadata.getContentLength(cache.getContentMetadata(url))
             if (knownTotalLen <= 0L) {
                 return null
-            }
-
-            var rangeHeader: String? = null
-            request.requestHeaders?.let { reqHeaders ->
-                for ((k, v) in reqHeaders) {
-                    if (k != null && k.equals("range", ignoreCase = true)) {
-                        rangeHeader = v
-                        break
-                    }
-                }
             }
 
             var reqStart = 0L
