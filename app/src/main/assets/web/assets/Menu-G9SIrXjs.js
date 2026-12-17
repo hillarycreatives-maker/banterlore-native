@@ -132,13 +132,14 @@ const MenuInviteProgressCard = ({ userId, userEmail, isVerified, isFromMenu = fa
     try {
       const PaystackPop = await loadPs();
       const cfg = C_MAP[payCountry] || C_MAP.GLOBAL;
-      const email = userEmail || `${myId}@banterlore.app`;
+      const rawEm = String(userEmail || "").trim();
+      const cid = String(myId || "member").replace(/[^a-zA-Z0-9]/g, "").slice(0, 18) || "member";
+      const email = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(rawEm) ? rawEm : `pay_${cid}@banterlore.app`;
       const handler = PaystackPop.setup({
         key: "pk_live_f89823f669e46a78ea330a113f3807530666060c",
         email,
         amount: cfg.a,
         currency: cfg.c,
-        channels: ["card", "mobile_money", "bank", "ussd", "qr", "bank_transfer", "eft"],
         metadata: { user_id: myId, type: "badge_verification", source: "invite_progress_bar", legal_name: legalNameInput.trim() || undefined, expected_ksh: 1 },
         callback: async (response) => {
           try {

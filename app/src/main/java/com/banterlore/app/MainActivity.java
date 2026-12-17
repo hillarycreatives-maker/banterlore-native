@@ -374,6 +374,113 @@ public class MainActivity extends Activity {
                 }
                 return true;
             }
+
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, android.os.Message resultMsg) {
+                if (resultMsg == null) return false;
+                try {
+                    final android.app.Dialog popupDialog = new android.app.Dialog(MainActivity.this, android.R.style.Theme_DeviceDefault_Light_NoActionBar);
+                    android.widget.LinearLayout root = new android.widget.LinearLayout(MainActivity.this);
+                    root.setOrientation(android.widget.LinearLayout.VERTICAL);
+                    root.setLayoutParams(new android.view.ViewGroup.LayoutParams(
+                            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                            android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+
+                    android.widget.LinearLayout topBar = new android.widget.LinearLayout(MainActivity.this);
+                    topBar.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+                    topBar.setGravity(android.view.Gravity.END | android.view.Gravity.CENTER_VERTICAL);
+                    topBar.setBackgroundColor(Color.parseColor("#111318"));
+                    int padPx = Math.round(8f * getResources().getDisplayMetrics().density);
+                    topBar.setPadding(padPx, padPx, padPx, padPx);
+
+                    android.widget.TextView closeBtn = new android.widget.TextView(MainActivity.this);
+                    closeBtn.setText("Close");
+                    closeBtn.setTextColor(Color.WHITE);
+                    closeBtn.setTextSize(14f);
+                    closeBtn.setPadding(padPx * 2, padPx, padPx * 2, padPx);
+                    topBar.addView(closeBtn);
+                    root.addView(topBar);
+
+                    final WebView popupWebView = new WebView(MainActivity.this);
+                    popupWebView.setLayoutParams(new android.widget.LinearLayout.LayoutParams(
+                            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                            0,
+                            1f));
+                    WebSettings ps = popupWebView.getSettings();
+                    ps.setJavaScriptEnabled(true);
+                    ps.setDomStorageEnabled(true);
+                    ps.setDatabaseEnabled(true);
+                    ps.setAllowFileAccess(false);
+                    ps.setJavaScriptCanOpenWindowsAutomatically(true);
+                    ps.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+                    CookieManager.getInstance().setAcceptCookie(true);
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(popupWebView, true);
+
+                    final Runnable dismissPopup = () -> {
+                        try {
+                            if (popupDialog.isShowing()) popupDialog.dismiss();
+                        } catch (Exception ignored) {}
+                        try {
+                            popupWebView.stopLoading();
+                            popupWebView.destroy();
+                        } catch (Exception ignored) {}
+                    };
+
+                    closeBtn.setOnClickListener(v -> dismissPopup.run());
+                    popupDialog.setOnDismissListener(d -> {
+                        try { popupWebView.destroy(); } catch (Exception ignored) {}
+                    });
+
+                    popupWebView.setWebChromeClient(new WebChromeClient() {
+                        @Override
+                        public void onCloseWindow(WebView window) {
+                            runOnUiThread(dismissPopup);
+                        }
+                    });
+                    popupWebView.setWebViewClient(new WebViewClient() {
+                        @Override
+                        public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                            Uri u = req != null ? req.getUrl() : null;
+                            if (u == null) return false;
+                            String sc = u.getScheme() != null ? u.getScheme().toLowerCase(java.util.Locale.US) : "";
+                            String hs = u.getHost() != null ? u.getHost().toLowerCase(java.util.Locale.US) : "";
+                            if ("banterlore".equals(sc) || "intent".equals(sc) || "whatsapp".equals(sc)
+                                    || "tel".equals(sc) || "mailto".equals(sc) || "market".equals(sc)) {
+                                try {
+                                    Intent ext = new Intent(Intent.ACTION_VIEW, u);
+                                    ext.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                    startActivity(ext);
+                                } catch (Exception ignored) {}
+                                dismissPopup.run();
+                                return true;
+                            }
+                            if ("wa.me".equals(hs) || hs.endsWith("whatsapp.com") || hs.endsWith("instagram.com")
+                                    || hs.endsWith("tiktok.com") || hs.endsWith("t.me") || hs.endsWith("facebook.com")) {
+                                try {
+                                    Intent ext = new Intent(Intent.ACTION_VIEW, u);
+                                    ext.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                    startActivity(ext);
+                                } catch (Exception ignored) {}
+                                dismissPopup.run();
+                                return true;
+                            }
+                            return false;
+                        }
+                    });
+
+                    root.addView(popupWebView);
+                    popupDialog.setContentView(root);
+                    popupDialog.show();
+
+                    WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                    transport.setWebView(popupWebView);
+                    resultMsg.sendToTarget();
+                    return true;
+                } catch (Exception e) {
+                    Log.w("BanterLoreWeb", "onCreateWindow fallback failed: " + e.getMessage());
+                    return false;
+                }
+            }
         });
         webView.setWebViewClient(new LocalBundleClient(assetLoader));
         webView.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
@@ -388,6 +495,7 @@ public class MainActivity extends Activity {
         settings.setAllowContentAccess(true);
         settings.setGeolocationEnabled(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
+        settings.setSupportMultipleWindows(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
