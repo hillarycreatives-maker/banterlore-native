@@ -60,7 +60,12 @@ public class DirectReplyReceiver extends BroadcastReceiver {
     public static final String EXTRA_TARGET_USER_ID = "extra_target_user_id";
     public static final String EXTRA_ROUTE = "extra_route";
     public static final String EXTRA_REPLY_TEXT = "extra_reply_text";
+    public static final String EXTRA_REPLY_MODE = "extra_reply_mode";
+    public static final String EXTRA_POST_ID = "extra_post_id";
+    public static final String EXTRA_COMMENT_ID = "extra_comment_id";
+    public static final String EXTRA_ACTOR_ID = "extra_actor_id";
     public static final String ACTION_DIRECT_REPLY_SENT = "com.banterlore.app.DIRECT_REPLY_SENT";
+    public static final String ACTION_COMMENT_REPLY = "com.banterlore.app.ACTION_COMMENT_REPLY";
 
     private static final ExecutorService REPLY_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
@@ -93,12 +98,33 @@ public class DirectReplyReceiver extends BroadcastReceiver {
         final String replyText = rawReply != null ? rawReply.toString().trim() : "";
         if (TextUtils.isEmpty(replyText)) return;
 
-        final String partnerId = intent.getStringExtra(EXTRA_PARTNER_ID);
-        final String partnerName = intent.getStringExtra(EXTRA_PARTNER_NAME);
         final int notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, 0);
         final String targetUserId = intent.getStringExtra(EXTRA_TARGET_USER_ID);
         final String route = intent.getStringExtra(EXTRA_ROUTE);
+        final String partnerName = intent.getStringExtra(EXTRA_PARTNER_NAME);
 
+        boolean isCommentReply = ACTION_COMMENT_REPLY.equals(intent.getAction())
+                || "comment".equals(intent.getStringExtra(EXTRA_REPLY_MODE));
+        if (isCommentReply) {
+            final String postId = intent.getStringExtra(EXTRA_POST_ID);
+            final String commentId = intent.getStringExtra(EXTRA_COMMENT_ID);
+            final String actorId = intent.getStringExtra(EXTRA_ACTOR_ID);
+            if (TextUtils.isEmpty(postId)) return;
+            final Context appContext = context.getApplicationContext();
+            final PendingResult pendingResult = goAsync();
+            REPLY_EXECUTOR.execute(() -> {
+                try {
+                    handleCommentReply(appContext, notificationId, postId, commentId, actorId, partnerName, targetUserId, route, replyText);
+                } catch (Exception e) {
+                    Log.e(TAG, "Comment inline reply error", e);
+                } finally {
+                    pendingResult.finish();
+                }
+            });
+            return;
+        }
+
+        final String partnerId = intent.getStringExtra(EXTRA_PARTNER_ID);
         if (TextUtils.isEmpty(partnerId)) return;
 
         final Context appContext = context.getApplicationContext();
@@ -195,6 +221,7 @@ public class DirectReplyReceiver extends BroadcastReceiver {
 
                 // 2. Confirm immediately in the notification shade & foreground WebView so the
                 // RemoteInput spinner stops right away without waiting on secondary push calls.
+                NotificationHelper.markDmPartnerRepliedNow(appContext, partnerId);
                 NotificationHelper.markNotificationAsRead(appContext, "push_" + notificationId);
                 updateReplyNotification(
                         appContext,
@@ -267,6 +294,271 @@ public class DirectReplyReceiver extends BroadcastReceiver {
                 pendingResult.finish();
             }
         });
+    }
+
+    private static void handleCommentReply(
+            Context appContext,
+            int notificationId,
+            String postId,
+            String commentId,
+            String actorId,
+            String notifTitle,
+            String targetUserId,
+            String route,
+            String replyText
+    ) {
+        SupabaseClient.init(appContext);
+        String currentUid = NotificationHelper.getCurrentAccountId(appContext);
+        if (TextUtils.isEmpty(currentUid)) {
+            currentUid = SupabaseClient.getCurrentUserId();
+        }
+
+        OkHttpClient httpClient = new OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .writeTimeout(20, TimeUnit.SECONDS)
+                .build();
+
+        String token = SupabaseClient.getCurrentUserToken();
+        token = refreshTokenIfExpired(appContext, httpClient, token);
+
+        String fallbackRoute = !TextUtils.isEmpty(route)
+                ? route
+                : ("/post/" + postId + (!TextUtils.isEmpty(commentId) ? ("?comment=" + Uri.encode(commentId) + "&openComments=1") : "?openComments=1"));
+
+        boolean isLoggedIntoTargetAccount = !TextUtils.isEmpty(currentUid)
+                && !TextUtils.isEmpty(token)
+                && (TextUtils.isEmpty(targetUserId) || targetUserId.equals(currentUid));
+
+        if (!isLoggedIntoTargetAccount) {
+            updateReplyNotification(
+                    appContext,
+                    notificationId,
+                    notifTitle != null ? notifTitle : "BanterLore",
+                    "Tap to log into this account and post your reply.",
+                    "BanterLore • Login Required",
+                    fallbackRoute,
+                    targetUserId,
+                    null,
+                    false,
+                    NotificationHelper.CHANNEL_SOCIAL
+            );
+            return;
+        }
+
+        List<String> senderCandidates = resolveUserIdCandidates(httpClient, token, currentUid);
+        InsertAttemptResult insertRes = tryInsertCommentReply(httpClient, token, senderCandidates, postId, commentId, replyText);
+        if (!insertRes.success && insertRes.authFailed) {
+            String refreshed = refreshTokenSync(appContext, httpClient);
+            if (!TextUtils.isEmpty(refreshed)) {
+                token = refreshed;
+                senderCandidates = resolveUserIdCandidates(httpClient, token, currentUid);
+                insertRes = tryInsertCommentReply(httpClient, token, senderCandidates, postId, commentId, replyText);
+            }
+        }
+
+        if (!insertRes.success) {
+            updateReplyNotification(
+                    appContext,
+                    notificationId,
+                    notifTitle != null ? notifTitle : "Comment",
+                    "Could not post reply. Tap to open comments.",
+                    "BanterLore • Comments",
+                    fallbackRoute,
+                    currentUid,
+                    null,
+                    false,
+                    NotificationHelper.CHANNEL_SOCIAL
+            );
+            return;
+        }
+
+        String focusCmtId = !TextUtils.isEmpty(insertRes.messageId) ? insertRes.messageId : commentId;
+        String successRoute = "/post/" + postId
+                + (!TextUtils.isEmpty(focusCmtId) ? ("?comment=" + Uri.encode(focusCmtId) + "&openComments=1") : "?openComments=1");
+
+        NotificationHelper.markNotificationAsRead(appContext, "push_" + notificationId);
+        updateReplyNotification(
+                appContext,
+                notificationId,
+                notifTitle != null ? notifTitle : "Reply posted",
+                "Reply posted: " + replyText,
+                "BanterLore • Reply posted",
+                successRoute,
+                currentUid,
+                replyText,
+                true,
+                NotificationHelper.CHANNEL_SOCIAL
+        );
+
+        // Notify the commenter (or post author if actorId was absent) via send-notification
+        try {
+            String recipientId = !TextUtils.isEmpty(actorId) ? actorId.trim() : null;
+            if (TextUtils.isEmpty(recipientId) && !TextUtils.isEmpty(commentId)) {
+                recipientId = fetchRowOwnerId(httpClient, token, "comments", commentId);
+            }
+            if (TextUtils.isEmpty(recipientId)) {
+                recipientId = fetchRowOwnerId(httpClient, token, "user_posts", postId);
+            }
+            if (!TextUtils.isEmpty(recipientId) && !senderCandidates.contains(recipientId)) {
+                List<String> recipientCandidates = resolveUserIdCandidates(httpClient, token, recipientId);
+                String canonicalRecipientUid = !recipientCandidates.isEmpty() ? recipientCandidates.get(0) : recipientId;
+                if (!senderCandidates.contains(canonicalRecipientUid)) {
+                    String senderName = SupabaseClient.getCurrentUserName();
+                    if (TextUtils.isEmpty(senderName)) senderName = SupabaseClient.getCurrentUserHandle();
+                    if (TextUtils.isEmpty(senderName)) senderName = fetchOwnDisplayName(httpClient, token, currentUid);
+                    if (TextUtils.isEmpty(senderName)) senderName = "Someone";
+
+                    String preview = replyText.length() > 140 ? replyText.substring(0, 140) + "..." : replyText;
+                    String actionUrl = "/post/" + postId
+                            + "?actor=" + Uri.encode(currentUid)
+                            + (!TextUtils.isEmpty(focusCmtId) ? ("&comment=" + Uri.encode(focusCmtId)) : "")
+                            + "&openComments=1";
+
+                    JSONObject pushPayload = new JSONObject();
+                    pushPayload.put("title", senderName + " replied to your comment");
+                    pushPayload.put("message", "\"" + preview + "\"");
+                    pushPayload.put("targetType", "specific");
+                    JSONArray targets = new JSONArray();
+                    targets.put(canonicalRecipientUid);
+                    pushPayload.put("targetUserIds", targets);
+                    pushPayload.put("eventType", "comment_reply");
+                    if (!TextUtils.isEmpty(focusCmtId)) {
+                        pushPayload.put("eventId", focusCmtId);
+                    }
+                    pushPayload.put("actionUrl", actionUrl);
+                    pushPayload.put("dispatchFcm", true);
+
+                    Request fnReq = new Request.Builder()
+                            .url(SupabaseClient.SUPABASE_URL + "/functions/v1/send-notification")
+                            .addHeader("apikey", SupabaseClient.ANON_KEY)
+                            .addHeader("Authorization", "Bearer " + token)
+                            .addHeader("Content-Type", "application/json")
+                            .post(RequestBody.create(pushPayload.toString(), JSON_MEDIA_TYPE))
+                            .build();
+                    try (Response fnResp = httpClient.newCall(fnReq).execute()) {
+                        if (!fnResp.isSuccessful()) {
+                            String errBody = fnResp.body() != null ? fnResp.body().string() : "";
+                            Log.w(TAG, "comment reply send-notification returned " + fnResp.code() + ": " + errBody);
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Push dispatch for comment reply notice: " + e.getMessage());
+        }
+    }
+
+    private static InsertAttemptResult tryInsertCommentReply(
+            OkHttpClient httpClient,
+            String token,
+            List<String> senderCandidates,
+            String postId,
+            String parentCommentId,
+            String replyText
+    ) {
+        boolean sawAuthFailure = false;
+        String[] postColumns = new String[]{"media_id", "post_id"};
+        boolean[] includeParentOptions = !TextUtils.isEmpty(parentCommentId)
+                ? new boolean[]{true, false}
+                : new boolean[]{false};
+
+        for (boolean includeParent : includeParentOptions) {
+            for (String col : postColumns) {
+                for (String uId : senderCandidates) {
+                    try {
+                        JSONObject row = new JSONObject();
+                        row.put(col, postId);
+                        row.put("user_id", uId);
+                        row.put("content", replyText);
+                        if (includeParent) {
+                            row.put("parent_id", parentCommentId);
+                        }
+
+                        Request insertReq = new Request.Builder()
+                                .url(SupabaseClient.SUPABASE_URL + "/rest/v1/comments")
+                                .addHeader("apikey", SupabaseClient.ANON_KEY)
+                                .addHeader("Authorization", "Bearer " + token)
+                                .addHeader("Content-Type", "application/json")
+                                .addHeader("Prefer", "return=representation")
+                                .post(RequestBody.create(row.toString(), JSON_MEDIA_TYPE))
+                                .build();
+
+                        int code;
+                        String respStr;
+                        try (Response resp = httpClient.newCall(insertReq).execute()) {
+                            code = resp.code();
+                            respStr = resp.body() != null ? resp.body().string() : "";
+                            if (resp.isSuccessful()) {
+                                String insertedId = extractInsertedId(respStr);
+                                return new InsertAttemptResult(true, false, insertedId, uId, postId);
+                            }
+                        }
+
+                        String lower = respStr.toLowerCase();
+                        Log.w(TAG, "Comment insert failed (col=" + col + ", parent=" + includeParent
+                                + ", code=" + code + "): " + respStr);
+
+                        if (code == 401 || lower.contains("jwt") || lower.contains("expired")) {
+                            sawAuthFailure = true;
+                            return new InsertAttemptResult(false, true, null, uId, postId);
+                        }
+
+                        if (lower.contains("row-level security") || respStr.contains("42501") || respStr.contains("PGRST116")) {
+                            Request minReq = new Request.Builder()
+                                    .url(SupabaseClient.SUPABASE_URL + "/rest/v1/comments")
+                                    .addHeader("apikey", SupabaseClient.ANON_KEY)
+                                    .addHeader("Authorization", "Bearer " + token)
+                                    .addHeader("Content-Type", "application/json")
+                                    .addHeader("Prefer", "return=minimal")
+                                    .post(RequestBody.create(row.toString(), JSON_MEDIA_TYPE))
+                                    .build();
+                            try (Response minResp = httpClient.newCall(minReq).execute()) {
+                                if (minResp.isSuccessful()) {
+                                    return new InsertAttemptResult(true, false, null, uId, postId);
+                                }
+                                if (minResp.code() == 401) {
+                                    sawAuthFailure = true;
+                                }
+                            }
+                        }
+
+                        // If column doesn't exist, move to next column name immediately
+                        if (respStr.contains("PGRST204") || lower.contains("could not find the '" + col + "'")) {
+                            break;
+                        }
+                    } catch (Exception e) {
+                        Log.w(TAG, "Comment insert exception: " + e.getMessage());
+                    }
+                }
+            }
+        }
+        return new InsertAttemptResult(false, sawAuthFailure, null, null, null);
+    }
+
+    private static String fetchRowOwnerId(OkHttpClient client, String token, String table, String rowId) {
+        if (TextUtils.isEmpty(rowId)) return null;
+        try {
+            String url = SupabaseClient.SUPABASE_URL + "/rest/v1/" + table
+                    + "?id=eq." + Uri.encode(rowId) + "&select=user_id&limit=1";
+            Request req = new Request.Builder()
+                    .url(url)
+                    .addHeader("apikey", SupabaseClient.ANON_KEY)
+                    .addHeader("Authorization", "Bearer " + token)
+                    .get()
+                    .build();
+            try (Response resp = client.newCall(req).execute()) {
+                String body = resp.body() != null ? resp.body().string() : "";
+                if (resp.isSuccessful() && body.trim().startsWith("[")) {
+                    JSONArray arr = new JSONArray(body);
+                    if (arr.length() > 0) {
+                        String u = arr.getJSONObject(0).optString("user_id", "").trim();
+                        if (!TextUtils.isEmpty(u)) return u;
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return null;
     }
 
     private static InsertAttemptResult tryInsertDirectMessage(
@@ -536,12 +828,42 @@ public class DirectReplyReceiver extends BroadcastReceiver {
             String repliedText,
             boolean autoDismiss
     ) {
+        updateReplyNotification(
+                context,
+                notificationId,
+                title,
+                contentText,
+                subText,
+                route,
+                targetUserId,
+                repliedText,
+                autoDismiss,
+                NotificationHelper.CHANNEL_MESSAGES
+        );
+    }
+
+    @SuppressLint("MissingPermission")
+    private static void updateReplyNotification(
+            Context context,
+            int notificationId,
+            String title,
+            String contentText,
+            String subText,
+            String route,
+            String targetUserId,
+            String repliedText,
+            boolean autoDismiss,
+            String channelId
+    ) {
         if (notificationId == 0) return;
         if (Build.VERSION.SDK_INT >= 33 &&
                 ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS)
                         != PackageManager.PERMISSION_GRANTED) {
             return;
         }
+
+        String effectiveChannel = !TextUtils.isEmpty(channelId) ? channelId : NotificationHelper.CHANNEL_MESSAGES;
+        boolean isDmChannel = NotificationHelper.CHANNEL_MESSAGES.equals(effectiveChannel);
 
         Intent openIntent = new Intent(context, MainActivity.class);
         openIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -559,8 +881,8 @@ public class DirectReplyReceiver extends BroadcastReceiver {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, NotificationHelper.CHANNEL_MESSAGES)
-                .setSmallIcon(R.drawable.ic_stat_banter_message)
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, effectiveChannel)
+                .setSmallIcon(isDmChannel ? R.drawable.ic_stat_banter_message : R.drawable.ic_stat_banterlore)
                 .setColor(NotificationHelper.BRAND_COLOR_PRIMARY)
                 .setContentTitle(title)
                 .setContentText(contentText)
@@ -571,13 +893,20 @@ public class DirectReplyReceiver extends BroadcastReceiver {
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT);
 
         if (!TextUtils.isEmpty(repliedText)) {
-            try {
-                Person me = new Person.Builder().setName("You").setKey("me").build();
-                NotificationCompat.MessagingStyle style = new NotificationCompat.MessagingStyle(me)
-                        .setConversationTitle(title)
-                        .addMessage(repliedText, System.currentTimeMillis(), me);
-                builder.setStyle(style);
-            } catch (Throwable ignored) {}
+            if (isDmChannel) {
+                try {
+                    Person me = new Person.Builder().setName("You").setKey("me").build();
+                    NotificationCompat.MessagingStyle style = new NotificationCompat.MessagingStyle(me)
+                            .setConversationTitle(title)
+                            .addMessage(repliedText, System.currentTimeMillis(), me);
+                    builder.setStyle(style);
+                } catch (Throwable ignored) {}
+            } else {
+                builder.setStyle(new NotificationCompat.BigTextStyle()
+                        .setBigContentTitle(title)
+                        .bigText(contentText)
+                        .setSummaryText(subText));
+            }
             builder.setRemoteInputHistory(new CharSequence[]{repliedText});
         }
 

@@ -54,6 +54,51 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
         TOKEN_SYNC_EXECUTOR.execute(() -> syncTokenToSupabase(appCtx, cleanToken));
     }
 
+    public static void syncStoredTokenAsync(Context context) {
+        if (context == null) return;
+        final Context appCtx = context.getApplicationContext();
+        String stored = getStoredToken(appCtx);
+        if (!TextUtils.isEmpty(stored)) {
+            final String clean = stored.trim();
+            TOKEN_SYNC_EXECUTOR.execute(() -> syncTokenToSupabase(appCtx, clean));
+            return;
+        }
+        try {
+            com.google.firebase.messaging.FirebaseMessaging.getInstance().getToken()
+                    .addOnSuccessListener(token -> {
+                        if (token != null && !token.trim().isEmpty()) {
+                            final String clean = token.trim();
+                            appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                                    .edit()
+                                    .putString(TOKEN_KEY, clean)
+                                    .apply();
+                            TOKEN_SYNC_EXECUTOR.execute(() -> syncTokenToSupabase(appCtx, clean));
+                        }
+                    })
+                    .addOnFailureListener(err -> Log.w(TAG, "syncStoredTokenAsync getToken notice: " + err.getMessage()));
+        } catch (Throwable err) {
+            Log.w(TAG, "syncStoredTokenAsync skipped: " + err.getMessage());
+        }
+    }
+
+    private static boolean isJwtExpiringSoon(String jwt) {
+        if (TextUtils.isEmpty(jwt)) return true;
+        try {
+            String[] parts = jwt.split("\\.");
+            if (parts.length == 3) {
+                byte[] decoded = android.util.Base64.decode(
+                        parts[1],
+                        android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP | android.util.Base64.NO_PADDING
+                );
+                JSONObject claims = new JSONObject(new String(decoded, "UTF-8"));
+                long expSec = claims.optLong("exp", 0L);
+                long nowSec = System.currentTimeMillis() / 1000L;
+                return expSec > 0 && expSec <= nowSec + 90L;
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
     private static void syncTokenToSupabase(Context context, String fcmToken) {
         if (TextUtils.isEmpty(fcmToken)) return;
         try {
@@ -65,8 +110,11 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
             if (TextUtils.isEmpty(uid)) return;
 
             String jwt = SupabaseClient.getCurrentUserToken();
-            if (TextUtils.isEmpty(jwt)) {
-                jwt = SupabaseClient.refreshAccessTokenBlocking(context);
+            if (TextUtils.isEmpty(jwt) || isJwtExpiringSoon(jwt)) {
+                String refreshed = SupabaseClient.refreshAccessTokenBlocking(context);
+                if (!TextUtils.isEmpty(refreshed)) {
+                    jwt = refreshed;
+                }
             }
             if (TextUtils.isEmpty(jwt)) return;
 
@@ -109,6 +157,8 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
                                 Log.d(TAG, "Background user_fcm_tokens retry HTTP " + retryResp.code());
                             }
                         }
+                    } else {
+                        Log.d(TAG, "Background user_fcm_tokens sync HTTP " + resp.code());
                     }
                 }
             } catch (Exception e) {
@@ -131,7 +181,18 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
                         .header("Prefer", "resolution=merge-duplicates,return=minimal")
                         .build();
                 try (Response resp2 = http.newCall(req2).execute()) {
-                    Log.d(TAG, "Background fcm_tokens sync HTTP " + resp2.code());
+                    if (resp2.code() == 401) {
+                        String refreshed = SupabaseClient.refreshAccessTokenBlocking(context);
+                        if (!TextUtils.isEmpty(refreshed)) {
+                            jwt = refreshed;
+                            Request retry2 = req2.newBuilder().header("Authorization", "Bearer " + jwt).build();
+                            try (Response retryResp2 = http.newCall(retry2).execute()) {
+                                Log.d(TAG, "Background fcm_tokens retry HTTP " + retryResp2.code());
+                            }
+                        }
+                    } else {
+                        Log.d(TAG, "Background fcm_tokens sync HTTP " + resp2.code());
+                    }
                 }
             } catch (Exception e) {
                 Log.w(TAG, "Background fcm_tokens sync notice: " + e.getMessage());
@@ -183,6 +244,9 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
             route = data.get("link");
         }
 
+        String commentId = data.get("comment_id");
+        String actorId = data.get("actor_id");
+
         // If route is still empty, construct from IDs
         if (TextUtils.isEmpty(route)) {
             String postId = data.get("post_id");
@@ -208,12 +272,37 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
 
         // 4. Resolve Type & Media Avatar
         String type = data.get("type");
+        if (TextUtils.isEmpty(type)) {
+            type = data.get("event_type");
+        }
         String imageUrl = data.get("image_url");
         if (TextUtils.isEmpty(imageUrl)) {
             imageUrl = data.get("avatar_url");
         }
         if (TextUtils.isEmpty(imageUrl) && message.getNotification() != null && message.getNotification().getImageUrl() != null) {
             imageUrl = message.getNotification().getImageUrl().toString();
+        }
+
+        // Ensure comment/reply routes carry comment=<id>&actor=<id>&openComments=1 so tapping opens & highlights the exact comment
+        if (!TextUtils.isEmpty(route) && (route.startsWith("/post/") || route.startsWith("/song/"))) {
+            String tLower = (type != null ? type : "").toLowerCase(Locale.ROOT);
+            String tbLower = (title + " " + body).toLowerCase(Locale.ROOT);
+            boolean isCommentNotif = tLower.contains("comment")
+                    || tbLower.contains("comment")
+                    || tbLower.contains("replied to")
+                    || !TextUtils.isEmpty(commentId)
+                    || route.contains("comment=");
+            if (isCommentNotif) {
+                if (!TextUtils.isEmpty(commentId) && !route.contains("comment=")) {
+                    route += (route.contains("?") ? "&" : "?") + "comment=" + android.net.Uri.encode(commentId.trim());
+                }
+                if (!TextUtils.isEmpty(actorId) && !route.contains("actor=")) {
+                    route += (route.contains("?") ? "&" : "?") + "actor=" + android.net.Uri.encode(actorId.trim());
+                }
+                if (!route.contains("openComments=")) {
+                    route += (route.contains("?") ? "&" : "?") + "openComments=1";
+                }
+            }
         }
 
         // 5. Resolve Target Account Info (for logged-out & multi-account switching)

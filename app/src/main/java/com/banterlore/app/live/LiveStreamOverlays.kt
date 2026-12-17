@@ -924,9 +924,18 @@ fun TogetherGuestsSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GiftPickerSheet(
+    walletBalance: Double,
+    walletLoaded: Boolean,
+    sendingGift: Boolean,
     onDismiss: () -> Unit,
-    onSendGift: (LiveGiftItem) -> Unit
+    onSendGift: (LiveGiftItem) -> Unit,
+    onTopUpCoins: () -> Unit
 ) {
+    val balDisplay = if (walletBalance == walletBalance.toLong().toDouble()) {
+        "${walletBalance.toLong()}"
+    } else {
+        String.format(java.util.Locale.US, "%.2f", walletBalance)
+    }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = SurfaceDark, contentColor = Color.White) {
         Column(
             modifier = Modifier
@@ -935,7 +944,63 @@ fun GiftPickerSheet(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("Send a BanterLore Gift", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text("Send a BanterLore Gift", fontSize = 16.sp, fontWeight = FontWeight.Black)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Icon(
+                            Icons.Filled.MonetizationOn,
+                            contentDescription = "Your coins",
+                            tint = Color(0xFFFBBF24),
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            if (walletLoaded) "Balance: $balDisplay coins" else "Checking balance...",
+                            color = if (walletLoaded && walletBalance <= 0.0) Color(0xFFF87171) else Color(0xFFFDE68A),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Button(
+                    onClick = {
+                        onDismiss()
+                        onTopUpCoins()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BrandRed, contentColor = Color.White),
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("gift_sheet_topup_button")
+                ) {
+                    Text("Top Up", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            if (walletLoaded && walletBalance < 1.0) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(BrandRed.copy(alpha = 0.16f))
+                        .border(1.dp, BrandRed.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Icon(Icons.Filled.Info, contentDescription = null, tint = Color(0xFFFCA5A5), modifier = Modifier.size(16.dp))
+                    Text(
+                        "You have 0 coins. Top up coins to send gifts to creators.",
+                        color = Color.White,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 104.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -943,24 +1008,86 @@ fun GiftPickerSheet(
                 modifier = Modifier.height(290.dp)
             ) {
                 items(BanterLiveGifts.catalog, key = { it.id }) { gift ->
+                    val canAfford = !walletLoaded || walletBalance >= gift.coins.toDouble()
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .clip(RoundedCornerShape(14.dp))
-                            .background(SurfaceElevated)
-                            .border(1.dp, BorderSubtle, RoundedCornerShape(14.dp))
-                            .clickable { onSendGift(gift); onDismiss() }
+                            .background(if (canAfford) SurfaceElevated else Color(0xFF121216))
+                            .border(
+                                1.dp,
+                                if (canAfford) Color.White.copy(alpha = 0.16f) else BorderSubtle,
+                                RoundedCornerShape(14.dp)
+                            )
+                            .clickable(enabled = !sendingGift) {
+                                onSendGift(gift)
+                                onDismiss()
+                            }
                             .padding(10.dp)
+                            .testTag("gift_item_${gift.id}")
                     ) {
                         Text(gift.emoji, fontSize = 26.sp)
                         Spacer(Modifier.height(4.dp))
-                        Text(gift.name, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${gift.coins} coins", color = TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            gift.name,
+                            color = if (canAfford) Color.White else TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "${gift.coins} coins",
+                            color = if (canAfford) Color(0xFFFBBF24) else Color(0xFFF87171),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+fun InsufficientCoinsDialog(
+    currentBalance: Double,
+    requiredCoins: Int,
+    onDismiss: () -> Unit,
+    onTopUp: () -> Unit
+) {
+    val balText = if (currentBalance == currentBalance.toLong().toDouble()) {
+        "${currentBalance.toLong()}"
+    } else {
+        String.format(java.util.Locale.US, "%.2f", currentBalance)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceDark,
+        titleContentColor = Color.White,
+        textContentColor = Color.White.copy(alpha = 0.85f),
+        title = { Text("Insufficient Coins", fontWeight = FontWeight.Black) },
+        text = {
+            Text(
+                "You currently have $balText coins, but this gift requires $requiredCoins coins. Top up your wallet to send gifts."
+            )
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) { Text("Close", color = Color.White) }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onDismiss()
+                    onTopUp()
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = BrandRed, contentColor = Color.White),
+                modifier = Modifier.testTag("insufficient_coins_topup_button")
+            ) {
+                Text("Top Up Coins", fontWeight = FontWeight.Bold)
+            }
+        }
+    )
 }
 
 @Composable

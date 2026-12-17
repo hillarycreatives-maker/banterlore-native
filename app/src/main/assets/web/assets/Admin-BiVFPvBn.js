@@ -1292,7 +1292,7 @@ const BL_AdminLiveMonitor=()=>{
 
   const renderCard=(item,isUp)=>{
     const pr=profiles[item.hostId];
-    const hostName=(pr&&(pr.display_name||pr.username))||"Creator";
+    const hostName=(pr&&(pr.display_name||pr.username))||"Loading...";
     return n.createElement("div",{key:item.id,className:"rounded-xl bg-card border "+(isUp?"border-border":"border-emerald-500/50")+" p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"},
       n.createElement("div",{className:"flex items-center gap-3 min-w-0"},
         item.thumb?n.createElement("img",{src:item.thumb,alt:item.title,className:"w-14 h-14 rounded-xl object-cover border border-border shrink-0"}):n.createElement("div",{className:"w-14 h-14 rounded-xl bg-muted flex items-center justify-center text-xs font-bold shrink-0"},isUp?"SOON":"LIVE"),

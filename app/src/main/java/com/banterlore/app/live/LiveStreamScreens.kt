@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -21,9 +22,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -859,9 +862,19 @@ fun ActiveLiveStage(
     agora: AgoraStatusState,
     agoraController: NativeAgoraController,
     onRequestSeat: () -> Unit,
+    onDoubleTapLike: (() -> Unit)? = null,
+    onSingleTapStage: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    Box(modifier = modifier.background(Color.Black)) {
+    val gestureMod = if (onDoubleTapLike != null || onSingleTapStage != null) {
+        modifier.pointerInput(onDoubleTapLike, onSingleTapStage) {
+            detectTapGestures(
+                onDoubleTap = { onDoubleTapLike?.invoke() },
+                onTap = { onSingleTapStage?.invoke() }
+            )
+        }
+    } else modifier
+    Box(modifier = gestureMod.background(Color.Black)) {
         when (ui.mode) {
             LiveMode.SOLO -> SoloAgoraStage(ui, agora, agoraController)
             LiveMode.ROOMS -> RoomsAgoraStage(ui, agora, agoraController)
@@ -976,7 +989,7 @@ private fun RoomsAgoraStage(
                     Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().background(Color(0xAA0A0A0D))) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
-                            Text("Connecting to ${partner.displayName}...", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Text("Loading...", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1290,16 +1303,414 @@ private fun ViewerWaitingOverlay(
                 Text("Tap Leave or switch to another live stream.", color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp)
             } else {
                 CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
-                Text("Connecting to $hostName's live video...", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text("Loading...", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+private val StreamCubePalettes: List<List<Color>> = listOf(
+    listOf(Color(0xFF312E81), Color(0xFF9D174D), Color(0xFF18181B)), // Indigo -> Crimson
+    listOf(Color(0xFF065F46), Color(0xFF0E7490), Color(0xFF0F172A)), // Emerald -> Cyan
+    listOf(Color(0xFF581C87), Color(0xFFBE185D), Color(0xFF1E1B4B)), // Royal Purple -> Pink
+    listOf(Color(0xFFB45309), Color(0xFFDC2626), Color(0xFF1C1917)), // Sunset Amber -> Red
+    listOf(Color(0xFF1D4ED8), Color(0xFF0891B2), Color(0xFF0C1428)), // Ocean Blue -> Teal
+    listOf(Color(0xFF9F1239), Color(0xFFEA580C), Color(0xFF1F1215)), // Ruby -> Coral
+    listOf(Color(0xFF4C1D95), Color(0xFFD97706), Color(0xFF181424)), // Deep Violet -> Gold
+    listOf(Color(0xFF15803D), Color(0xFF0D9488), Color(0xFF0B1F19))  // Forest -> Mint
+)
+
+private fun paletteForStream(streamId: String): List<Color> {
+    var h = 0
+    for (ch in streamId) h = (h * 31) + ch.code
+    val idx = ((h % StreamCubePalettes.size) + StreamCubePalettes.size) % StreamCubePalettes.size
+    return StreamCubePalettes[idx]
+}
+
+/**
+ * Half-Mode Stream Details Bar placed directly beneath the half-screen video player:
+ * Host avatar, name, Follow button, prominent Comments toggle button, Options button,
+ * stream title, live stats strip, and quick Like/Gift triggers.
+ */
+@Composable
+fun ViewerHalfModeStreamDetailsBar(
+    ui: LiveUiState,
+    onToggleFollow: () -> Unit,
+    onToggleComments: () -> Unit,
+    onOpenGifts: () -> Unit,
+    onSendLike: () -> Unit,
+    onOpenOptions: () -> Unit,
+    onExpandFullscreen: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF111116))
+            .border(width = 0.5.dp, color = BorderSubtle)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            HostAvatarCircle(ui.hostAvatarUrl, ui.hostDisplayName, 38.dp)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    ui.hostDisplayName,
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (ui.hostUsername.isNotBlank()) {
+                    Text(
+                        "@${ui.hostUsername}",
+                        color = TextSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (ui.activeStream?.userId?.isNotBlank() == true && ui.activeStream.userId != ui.myUserId) {
+                Surface(
+                    color = if (ui.isFollowingHost) SurfaceElevated else BrandRed,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .border(
+                            1.dp,
+                            if (ui.isFollowingHost) BorderSubtle else BrandRed,
+                            RoundedCornerShape(999.dp)
+                        )
+                        .clickable(enabled = !ui.followLoading, onClick = onToggleFollow)
+                        .testTag("half_mode_follow_button")
+                ) {
+                    Text(
+                        if (ui.isFollowingHost) "Following" else "+ Follow",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                    )
+                }
+            }
+
+            // Prominent Comments toggle button (opens/closes current livestream comment section)
+            Surface(
+                color = if (ui.viewerHalfCommentsOpen) BrandRed else SurfaceElevated,
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .border(
+                        1.dp,
+                        if (ui.viewerHalfCommentsOpen) BrandRed else Color.White.copy(alpha = 0.2f),
+                        RoundedCornerShape(999.dp)
+                    )
+                    .clickable(onClick = onToggleComments)
+                    .testTag("half_mode_comments_button")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                ) {
+                    Icon(
+                        Icons.Filled.ChatBubbleOutline,
+                        contentDescription = "Comments",
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        if (ui.viewerHalfCommentsOpen) "Close" else "Comments",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (ui.chatMessages.isNotEmpty() && !ui.viewerHalfCommentsOpen) {
+                        Text(
+                            "${ui.chatMessages.size}",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Black,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(BrandRed)
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+            }
+
+            IconButton(
+                onClick = onOpenOptions,
+                modifier = Modifier.testTag("half_mode_options_button")
+            ) {
+                Icon(
+                    Icons.Filled.MoreVert,
+                    contentDescription = "Stream options",
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+
+        // Row 2: Stream title + stats pill + quick Like, Gift, and Fullscreen expand
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (ui.title.isNotBlank()) {
+                    Text(
+                        ui.title,
+                        color = TextSoft,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Icon(Icons.Filled.Visibility, contentDescription = "Viewers", tint = TextSecondary, modifier = Modifier.size(13.dp))
+                        Text("${ui.viewerCount}", color = TextSoft, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Icon(Icons.Filled.Favorite, contentDescription = "Likes", tint = BrandRed, modifier = Modifier.size(13.dp))
+                        Text("${ui.likesCount}", color = TextSoft, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Icon(Icons.Filled.MonetizationOn, contentDescription = "Coins", tint = Color(0xFFFBBF24), modifier = Modifier.size(13.dp))
+                        Text("${ui.coinsReceived}", color = TextSoft, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                IconButton(
+                    onClick = onSendLike,
+                    modifier = Modifier.testTag("half_mode_like_button")
+                ) {
+                    Icon(Icons.Filled.Favorite, contentDescription = "Like livestream", tint = BrandRed, modifier = Modifier.size(20.dp))
+                }
+                IconButton(
+                    onClick = onOpenGifts,
+                    modifier = Modifier.testTag("half_mode_gift_button")
+                ) {
+                    Icon(Icons.Filled.CardGiftcard, contentDescription = "Send gift", tint = Color(0xFFFBBF24), modifier = Modifier.size(20.dp))
+                }
+                IconButton(
+                    onClick = onExpandFullscreen,
+                    modifier = Modifier.testTag("half_mode_expand_button")
+                ) {
+                    Icon(Icons.Filled.Fullscreen, contentDescription = "Expand fullscreen", tint = Color.White, modifier = Modifier.size(21.dp))
+                }
             }
         }
     }
 }
 
 /**
- * Viewer-ONLY Half-Mode recommendations panel (Hosts NEVER see this).
- * Respects the user's cover photo rule: shows optional thumbnailUrl if set,
- * otherwise displays host profile avatar over a blurred background.
+ * Half-Mode Comments Panel: displays the current livestream's full comments/chat,
+ * welcome banner, comment composer, Like button, Gift button, and Share button.
+ */
+@Composable
+fun ViewerHalfModeCommentsPanel(
+    ui: LiveUiState,
+    onSendChat: (String) -> Unit,
+    onSendLike: () -> Unit,
+    onOpenGifts: () -> Unit,
+    onOpenShare: () -> Unit,
+    onCloseComments: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var draft by remember { mutableStateOf("") }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(BgInk)
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Filled.ChatBubble, contentDescription = null, tint = BrandRed, modifier = Modifier.size(15.dp))
+                Text(
+                    "Live Comments (${ui.chatMessages.size})",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Black
+                )
+            }
+            TextButton(
+                onClick = onCloseComments,
+                modifier = Modifier.testTag("half_mode_back_to_cubes_button")
+            ) {
+                Text("More Streams", color = Color(0xFFF43F5E), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            item(key = "half_welcome") {
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(CardDark)
+                        .border(1.dp, BorderSubtle, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(BrandRed)
+                    ) {
+                        Text("B", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                    }
+                    Column {
+                        Text("BanterLore Live", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            ui.welcomeMessage.ifBlank { "Welcome! Say hello and join the conversation." },
+                            color = TextSoft,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+            if (ui.chatMessages.isEmpty()) {
+                item(key = "half_empty") {
+                    Text(
+                        "Be the first to drop a comment in this livestream!",
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp)
+                    )
+                }
+            }
+            items(ui.chatMessages, key = { it.id }) { msg ->
+                val isGift = !msg.giftName.isNullOrBlank()
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isGift) BrandRed.copy(alpha = 0.2f) else CardDark)
+                        .border(
+                            1.dp,
+                            if (isGift) BrandRed.copy(alpha = 0.5f) else BorderSubtle,
+                            RoundedCornerShape(12.dp)
+                        )
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                ) {
+                    Text("${msg.displayName}:", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (isGift) "${msg.text} ${msg.giftEmoji.orEmpty()}" else msg.text,
+                        color = TextSoft,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it.take(140) },
+                placeholder = { Text("Comment on this live...", color = Color.Gray, fontSize = 13.sp) },
+                singleLine = true,
+                shape = RoundedCornerShape(999.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = Color.White,
+                    unfocusedContainerColor = Color.White,
+                    focusedTextColor = Color.Black,
+                    unfocusedTextColor = Color.Black,
+                    focusedBorderColor = Color.White,
+                    unfocusedBorderColor = Color.White
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("half_mode_chat_input")
+            )
+            if (draft.isNotBlank()) {
+                IconButton(
+                    onClick = {
+                        onSendChat(draft)
+                        draft = ""
+                    },
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.White)
+                        .testTag("half_mode_chat_send_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send comment", tint = Color.Black)
+                }
+            } else {
+                IconButton(
+                    onClick = onOpenGifts,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(SurfaceElevated)
+                        .testTag("half_mode_chat_gift_button")
+                ) {
+                    Icon(Icons.Filled.CardGiftcard, contentDescription = "Send gift", tint = Color(0xFFFBBF24))
+                }
+                IconButton(
+                    onClick = onOpenShare,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(SurfaceElevated)
+                        .testTag("half_mode_chat_share_button")
+                ) {
+                    Icon(Icons.Filled.Share, contentDescription = "Share stream", tint = Color.White)
+                }
+            }
+            IconButton(
+                onClick = onSendLike,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(BrandRed)
+                    .testTag("half_mode_chat_heart_button")
+            ) {
+                Icon(Icons.Filled.Favorite, contentDescription = "Like stream", tint = Color.White)
+            }
+        }
+    }
+}
+
+/**
+ * Viewer-ONLY Half-Mode recommendations panel packed as a 2-column Square Cube Grid
+ * where EACH livestream cube has its own unique vibrant color palette.
  */
 @Composable
 fun ViewerHalfModeRecommendations(
@@ -1312,100 +1723,176 @@ fun ViewerHalfModeRecommendations(
             .fillMaxWidth()
             .background(BgInk)
             .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp)
         ) {
-            Text("More Live Right Now", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            Text("${recommended.size} live", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(BrandRed)
+                )
+                Text("More Live Right Now", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black)
+            }
+            Text("${recommended.size} live", color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
         }
 
         if (recommended.isEmpty()) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                Text("No other real livestreams right now.", color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp)
+                Text(
+                    "No other active livestreams right now.",
+                    color = Color.White.copy(alpha = 0.6f),
+                    fontSize = 13.sp
+                )
             }
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("half_mode_square_cubes_grid")
+            ) {
                 items(recommended, key = { it.id }) { stream ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    val palette = remember(stream.id) { paletteForStream(stream.id) }
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .aspectRatio(1f)
                             .clip(RoundedCornerShape(16.dp))
-                            .background(CardDark)
-                            .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(16.dp))
+                            .background(Brush.linearGradient(palette))
+                            .border(1.2.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
                             .clickable { onSelectStream(stream) }
-                            .padding(10.dp)
+                            .testTag("live_cube_${stream.id}")
                     ) {
-                        // Thumbnail box: optional cover photo OR avatar over blurred background
+                        // Subtle blurred backdrop or cover tint keeping the unique cube color rich & visible
+                        val cover = stream.thumbnailUrl ?: stream.hostAvatarUrl
+                        if (!cover.isNullOrBlank()) {
+                            AsyncImage(
+                                model = cover,
+                                contentDescription = stream.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .alpha(0.32f)
+                            )
+                        }
                         Box(
-                            contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(width = 76.dp, height = 92.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF1F1F29))
-                        ) {
-                            if (!stream.thumbnailUrl.isNullOrBlank()) {
-                                AsyncImage(
-                                    model = stream.thumbnailUrl,
-                                    contentDescription = stream.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            palette[0].copy(alpha = 0.45f),
+                                            palette[1].copy(alpha = 0.35f),
+                                            Color.Black.copy(alpha = 0.82f)
+                                        )
+                                    )
                                 )
-                            } else {
-                                if (!stream.hostAvatarUrl.isNullOrBlank()) {
-                                    AsyncImage(
-                                        model = stream.hostAvatarUrl,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .blur(12.dp)
-                                            .alpha(0.55f)
+                        )
+
+                        // Top-left viewer count
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(8.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color.Black.copy(alpha = 0.56f))
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(BrandRed)
+                            )
+                            Text("${stream.viewerCount}", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+
+                        // Top-right LIVE / mode badge
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp)
+                        ) {
+                            if (stream.roomType != LiveMode.SOLO) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(
+                                            if (stream.roomType == LiveMode.ROOMS) Color(0xFFF59E0B) else Color(0xFF8B5CF6)
+                                        )
+                                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        if (stream.roomType == LiveMode.ROOMS) "ROOMS" else "TOGETHER",
+                                        color = if (stream.roomType == LiveMode.ROOMS) Color.Black else Color.White,
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Black
                                     )
                                 }
-                                HostAvatarCircle(stream.hostAvatarUrl, stream.hostDisplayName, 40.dp)
                             }
                             Box(
                                 modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(4.dp)
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(BrandRed)
-                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
                             ) {
                                 Text("LIVE", color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Black)
                             }
                         }
 
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        // Center glowing host avatar
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(bottom = 16.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.linearGradient(listOf(BrandRed, Color(0xFFF59E0B)))
+                                )
+                                .padding(2.5.dp)
+                        ) {
+                            HostAvatarCircle(stream.hostAvatarUrl, stream.hostDisplayName, 54.dp)
+                        }
+
+                        // Bottom creator name & title
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 8.dp)
+                        ) {
                             Text(
-                                stream.title.ifBlank { "${stream.hostDisplayName}'s Live" },
+                                stream.hostDisplayName,
                                 color = Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Black,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(stream.hostDisplayName, color = TextSecondary, fontSize = 12.sp)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    stream.roomType.label,
-                                    color = TextSoft,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(SurfaceElevated)
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                                Text("${stream.viewerCount} watching", color = TextSecondary, fontSize = 11.sp)
-                            }
+                            Text(
+                                stream.title.ifBlank { "${stream.hostDisplayName}'s Live" },
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -1417,6 +1904,8 @@ fun ViewerHalfModeRecommendations(
 @Composable
 fun FloatingHeartsLayer(
     hearts: List<FloatingHeart>,
+    likeComboCount: Int = 0,
+    likeComboVisible: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -1428,7 +1917,7 @@ fun FloatingHeartsLayer(
                 LaunchedEffect(heart.id) {
                     progress.animateTo(1f, animationSpec = tween(durationMillis = 1650))
                 }
-                val yOffset = hDp * (0.78f - progress.value * 0.42f)
+                val yOffset = hDp * (0.78f - progress.value * 0.44f)
                 val xOffset = wDp * heart.xFraction
                 Icon(
                     Icons.Filled.Favorite,
@@ -1436,8 +1925,26 @@ fun FloatingHeartsLayer(
                     tint = Color(heart.colorArgb),
                     modifier = Modifier
                         .offset(x = xOffset, y = yOffset)
-                        .size(26.dp)
+                        .size(28.dp)
                         .alpha(1f - progress.value)
+                )
+            }
+        }
+        if (likeComboVisible && likeComboCount > 0) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 16.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Brush.horizontalGradient(listOf(BrandRed, Color(0xFFF97316))))
+                    .border(1.5.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    "+$likeComboCount ❤️",
+                    color = Color.White,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Black
                 )
             }
         }

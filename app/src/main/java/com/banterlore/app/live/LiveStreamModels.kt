@@ -113,8 +113,27 @@ data class LiveStreamRecord(
     val partnerStreamId: String? = null,
     val partnerUserId: String? = null,
     val partnerDisplayName: String? = null,
-    val partnerAvatarUrl: String? = null
+    val partnerAvatarUrl: String? = null,
+    val createdAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L
 )
+
+object LiveLikeMath {
+    val heartColorsArgb: List<Long> = listOf(
+        0xFFFF2D55L, 0xFFFF3B30L, 0xFFFF9500L, 0xFFFFD60AL, 0xFF30D158L,
+        0xFF00E5FFL, 0xFF5E5CE6L, 0xFFBF5AF2L, 0xFFFF7EB6L, 0xFF00F5D4L
+    )
+
+    /**
+     * BanterLore signature time-minute last-digit liking logic matching web `aS()`:
+     * minute % 10 -> 0 maps to 10; 1..5 -> +1..+5; 6..10 -> +1..+5.
+     */
+    fun likesForCurrentMinute(minute: Int = java.util.Calendar.getInstance().get(java.util.Calendar.MINUTE)): Int {
+        val lastDigit = ((minute % 10) + 10) % 10
+        val r = if (lastDigit == 0) 10 else lastDigit
+        return if (r <= 5) r else r - 5
+    }
+}
 
 data class AgoraStatusState(
     val engineReady: Boolean = false,
@@ -131,7 +150,7 @@ data class AgoraStatusState(
     val remotePrimaryUids: Set<Int> = emptySet(),
     val secondaryJoined: Boolean = false,
     val secondaryRemoteUid: Int = 0,
-    val connectionStateText: String = "Connecting...",
+    val connectionStateText: String = "Loading...",
     val errorMessage: String? = null
 )
 

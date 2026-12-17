@@ -33,8 +33,8 @@ data class LiveUiState(
     val giftGoals: List<LiveGiftGoal> = emptyList(),
     val selectedGiftCategory: String = "All",
     val activeStream: LiveStreamRecord? = null,
-    val hostDisplayName: String = "Creator",
-    val hostUsername: String = "creator",
+    val hostDisplayName: String = "Loading...",
+    val hostUsername: String = "",
     val hostAvatarUrl: String? = null,
     val myUserId: String = "",
     val elapsedSeconds: Int = 0,
@@ -54,7 +54,16 @@ data class LiveUiState(
     val pendingTogetherSeatInvite: Boolean = false,
     val joiningTogetherSeat: Boolean = false,
     val viewerHalfMode: Boolean = false,
+    val viewerHalfCommentsOpen: Boolean = false,
     val recommendedStreams: List<LiveStreamRecord> = emptyList(),
+    val walletBalance: Double = 0.0,
+    val walletLoaded: Boolean = false,
+    val sendingGift: Boolean = false,
+    val insufficientCoinsRequired: Int? = null,
+    val isFollowingHost: Boolean = false,
+    val followLoading: Boolean = false,
+    val likeComboCount: Int = 0,
+    val likeComboVisible: Boolean = false,
     val permissionsGranted: Boolean = false,
     val statusBanner: String? = null,
     val toastMessage: String? = null
@@ -95,6 +104,9 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
     private var timerJob: Job? = null
     private var roomsPollJob: Job? = null
     private var globalHeartbeatJob: Job? = null
+    private var viewerWatchdogJob: Job? = null
+    private var likeComboHideJob: Job? = null
+    private var lastLikePersistMs: Long = 0L
     private val heartSeq = AtomicLong(1L)
     private val sessionGuard = LiveSessionGuard()
     private val roomsConnectionSeq = AtomicLong(0L)
@@ -115,8 +127,8 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                 mode = mode,
                 setupStep = startStep,
                 myUserId = uid,
-                hostDisplayName = SupabaseClient.currentUserName?.takeIf { n -> n.isNotBlank() } ?: "Creator",
-                hostUsername = SupabaseClient.currentUserHandle?.takeIf { h -> h.isNotBlank() } ?: "creator"
+                hostDisplayName = SupabaseClient.currentUserName?.takeIf { n -> n.isNotBlank() && !n.equals("creator", ignoreCase = true) } ?: "Loading...",
+                hostUsername = SupabaseClient.currentUserHandle?.takeIf { h -> h.isNotBlank() && !h.equals("creator", ignoreCase = true) } ?: ""
             )
         }
 
@@ -124,9 +136,14 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
             viewModelScope.launch {
                 val (dn, un, av) = supabase.fetchUserProfile(uid)
                 _uiState.update {
-                    it.copy(hostDisplayName = dn, hostUsername = un, hostAvatarUrl = av)
+                    it.copy(
+                        hostDisplayName = dn.ifBlank { un.ifBlank { it.hostDisplayName } },
+                        hostUsername = un.ifBlank { it.hostUsername },
+                        hostAvatarUrl = av ?: it.hostAvatarUrl
+                    )
                 }
             }
+            refreshWalletBalance()
         }
 
         if (!preferredPartnerJson.isNullOrBlank()) {
@@ -139,7 +156,9 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                             roomsPartner = RoomsPartner(
                                 streamId = pStream,
                                 userId = o.optString("user_id"),
-                                displayName = o.optString("display_name", "Creator"),
+                                displayName = o.optString("display_name").takeIf { n -> n.isNotBlank() && !n.equals("creator", ignoreCase = true) }
+                                    ?: o.optString("username").takeIf { n -> n.isNotBlank() && !n.equals("creator", ignoreCase = true) }
+                                    ?: "Loading...",
                                 username = o.optString("username"),
                                 avatarUrl = o.optString("avatar_url").takeIf { a -> a.isNotBlank() && a != "null" },
                                 title = o.optString("title")
@@ -191,6 +210,84 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
         val sessionEpoch = sessionGuard.begin()
         connectViewerToStream(parsed, myUid, myName, myHandle, sessionEpoch)
         loadRecommendedStreams(parsed.id)
+        refreshWalletBalance()
+        loadFollowState(myUid, parsed.userId)
+        startViewerLivenessWatchdog(parsed.id, sessionEpoch)
+    }
+
+    fun refreshWalletBalance() {
+        val uid = _uiState.value.myUserId.ifBlank { SupabaseClient.currentUserId.orEmpty() }
+        if (uid.isBlank() || uid.startsWith("viewer_")) {
+            _uiState.update { it.copy(walletBalance = 0.0, walletLoaded = true) }
+            return
+        }
+        viewModelScope.launch {
+            val bal = supabase.fetchWalletBalance(uid)
+            _uiState.update { it.copy(walletBalance = bal, walletLoaded = true) }
+        }
+    }
+
+    private fun loadFollowState(myUid: String, hostUid: String) {
+        if (myUid.isBlank() || hostUid.isBlank() || myUid == hostUid || myUid.startsWith("viewer_")) {
+            _uiState.update { it.copy(isFollowingHost = false) }
+            return
+        }
+        viewModelScope.launch {
+            val following = supabase.checkIsFollowing(myUid, hostUid)
+            _uiState.update { it.copy(isFollowingHost = following) }
+        }
+    }
+
+    fun toggleFollowHost() {
+        val st = _uiState.value
+        val hostUid = st.activeStream?.userId.orEmpty()
+        if (st.followLoading || hostUid.isBlank()) return
+        if (st.myUserId.isBlank() || st.myUserId.startsWith("viewer_")) {
+            _uiState.update { it.copy(toastMessage = "Please sign in to follow creators.") }
+            return
+        }
+        if (st.myUserId == hostUid) return
+        val prev = st.isFollowingHost
+        _uiState.update { it.copy(followLoading = true, isFollowingHost = !prev) }
+        viewModelScope.launch {
+            val updated = supabase.toggleFollow(st.myUserId, hostUid, prev)
+            _uiState.update {
+                it.copy(
+                    followLoading = false,
+                    isFollowingHost = updated,
+                    toastMessage = if (updated && !prev) "Following ${st.hostDisplayName}" else if (!updated && prev) "Unfollowed ${st.hostDisplayName}" else null
+                )
+            }
+        }
+    }
+
+    private fun startViewerLivenessWatchdog(streamId: String, sessionEpoch: Long) {
+        viewerWatchdogJob?.cancel()
+        viewerWatchdogJob = viewModelScope.launch {
+            // Immediate DB check so tapping an already-ended ghost card never spins forever
+            val aliveNow = supabase.isStreamStillLive(streamId)
+            if (!sessionGuard.isCurrent(sessionEpoch) || _uiState.value.activeStream?.id != streamId) return@launch
+            if (!aliveNow && agoraState.value.remotePrimaryUids.isEmpty()) {
+                _uiState.update { it.copy(streamEndedByHostNotice = true, statusBanner = null) }
+                return@launch
+            }
+            // Wait up to 11s for host video to arrive; if still empty, re-verify DB
+            delay(11_000L)
+            if (!sessionGuard.isCurrent(sessionEpoch) || _uiState.value.activeStream?.id != streamId) return@launch
+            if (agoraState.value.remotePrimaryUids.isEmpty()) {
+                val stillLive = supabase.isStreamStillLive(streamId)
+                if (!stillLive) {
+                    _uiState.update { it.copy(streamEndedByHostNotice = true, statusBanner = null) }
+                    return@launch
+                }
+                // Wait 8 more seconds; if host still isn't publishing any media, treat as ended/offline
+                delay(8_000L)
+                if (!sessionGuard.isCurrent(sessionEpoch) || _uiState.value.activeStream?.id != streamId) return@launch
+                if (agoraState.value.remotePrimaryUids.isEmpty()) {
+                    _uiState.update { it.copy(streamEndedByHostNotice = true, statusBanner = null) }
+                }
+            }
+        }
     }
 
     private fun connectViewerToStream(
@@ -211,7 +308,7 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
         val agoraUid = AgoraChannelMath.userIdToAgoraUid(myUid)
 
         viewModelScope.launch {
-            _uiState.update { it.copy(statusBanner = "Connecting to ${stream.hostDisplayName}'s live...") }
+            _uiState.update { it.copy(statusBanner = "Loading...") }
             val tk = supabase.fetchAgoraToken(channel, "subscriber", agoraUid)
             if (!sessionGuard.isCurrent(sessionEpoch) ||
                 primaryConnectionSeq.get() != connectionAttempt ||
@@ -274,6 +371,7 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                 activeStream = nextStream,
                 mode = nextStream.roomType,
                 viewerHalfMode = false,
+                viewerHalfCommentsOpen = false,
                 title = nextStream.title,
                 welcomeMessage = nextStream.welcomeMessage.orEmpty(),
                 togetherSlots = nextStream.togetherSlots,
@@ -291,6 +389,9 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                 pendingTogetherSeatInvite = false,
                 joiningTogetherSeat = false,
                 streamEndedByHostNotice = false,
+                isFollowingHost = false,
+                likeComboCount = 0,
+                likeComboVisible = false,
                 roomsPartner = if (!nextStream.partnerStreamId.isNullOrBlank()) {
                     RoomsPartner(
                         streamId = nextStream.partnerStreamId,
@@ -303,6 +404,8 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
         }
         connectViewerToStream(nextStream, st.myUserId, myName, myHandle, sessionEpoch)
         loadRecommendedStreams(nextStream.id)
+        loadFollowState(st.myUserId, nextStream.userId)
+        startViewerLivenessWatchdog(nextStream.id, sessionEpoch)
     }
 
     private fun loadRecommendedStreams(excludeId: String) {
@@ -675,12 +778,19 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
         globalHeartbeatJob?.cancel()
         globalHeartbeatJob = viewModelScope.launch {
             delay(1500L)
+            var tick = 0
             while (sessionGuard.isCurrent(sessionEpoch) &&
                 _uiState.value.isLiveActive &&
                 _uiState.value.role == LiveRole.HOST &&
                 _uiState.value.activeStream?.id == record.id
             ) {
                 announceLiveOnGlobalTopic(record, isInitial = false)
+                // Keep DB `updated_at`, `viewer_count`, and `likes_count` fresh so live feed never treats active hosts as stale
+                if (tick % 2 == 0) {
+                    val cur = _uiState.value
+                    supabase.touchStreamHeartbeat(record.id, cur.viewerCount, cur.likesCount)
+                }
+                tick++
                 delay(8000L)
             }
         }
@@ -746,7 +856,7 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
             "like" -> {
                 val added = maxOf(1, payload.optInt("added", 1))
                 _uiState.update { it.copy(likesCount = it.likesCount + added) }
-                spawnFloatingHeart()
+                spawnFloatingHeartBurst(minOf(added, 4))
             }
             "gift" -> {
                 val sender = payload.optString("display_name", "Supporter")
@@ -912,7 +1022,9 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                     val partner = RoomsPartner(
                         streamId = payload.optString("fromStreamId"),
                         userId = payload.optString("fromUserId"),
-                        displayName = payload.optString("fromDisplayName", "Creator"),
+                        displayName = payload.optString("fromDisplayName").takeIf { it.isNotBlank() && !it.equals("creator", ignoreCase = true) }
+                            ?: payload.optString("fromUsername").takeIf { it.isNotBlank() && !it.equals("creator", ignoreCase = true) }
+                            ?: "Loading...",
                         username = payload.optString("fromUsername"),
                         avatarUrl = payload.optString("fromAvatarUrl").takeIf { it.isNotBlank() && it != "null" },
                         title = payload.optString("fromTitle")
@@ -944,7 +1056,9 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                     val partner = RoomsPartner(
                         streamId = payload.optString("fromStreamId"),
                         userId = payload.optString("fromUserId"),
-                        displayName = payload.optString("fromDisplayName", "Creator"),
+                        displayName = payload.optString("fromDisplayName").takeIf { it.isNotBlank() && !it.equals("creator", ignoreCase = true) }
+                            ?: payload.optString("fromUsername").takeIf { it.isNotBlank() && !it.equals("creator", ignoreCase = true) }
+                            ?: "Loading...",
                         username = payload.optString("fromUsername"),
                         avatarUrl = payload.optString("fromAvatarUrl").takeIf { it.isNotBlank() && it != "null" },
                         title = payload.optString("fromTitle")
@@ -1162,46 +1276,125 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun sendLike() {
-        _uiState.update { it.copy(likesCount = it.likesCount + 1) }
-        spawnFloatingHeart()
+        val added = LiveLikeMath.likesForCurrentMinute()
+        val streamId = _uiState.value.activeStream?.id.orEmpty()
+        var nextTotal = 0
+        _uiState.update { cur ->
+            nextTotal = cur.likesCount + added
+            cur.copy(
+                likesCount = nextTotal,
+                likeComboCount = if (cur.likeComboVisible) cur.likeComboCount + added else added,
+                likeComboVisible = true
+            )
+        }
+        likeComboHideJob?.cancel()
+        likeComboHideJob = viewModelScope.launch {
+            delay(1600L)
+            _uiState.update { it.copy(likeComboVisible = false, likeComboCount = 0) }
+        }
+        spawnFloatingHeartBurst(minOf(added, 5))
         realtimeSession?.sendBroadcast(
             event = "like",
             payload = JSONObject().apply {
-                put("added", 1)
-                put("count", _uiState.value.likesCount)
+                put("added", added)
+                put("count", nextTotal)
             }
         )
+        val now = System.currentTimeMillis()
+        if (streamId.isNotBlank() && now - lastLikePersistMs > 1200L) {
+            lastLikePersistMs = now
+            viewModelScope.launch {
+                supabase.persistLikesCount(streamId, nextTotal)
+            }
+        }
+    }
+
+    fun dismissInsufficientCoins() {
+        _uiState.update { it.copy(insufficientCoinsRequired = null) }
     }
 
     fun sendGift(gift: LiveGiftItem) {
         val st = _uiState.value
-        val senderName = if (st.role == LiveRole.HOST) st.hostDisplayName
-        else SupabaseClient.currentUserName?.takeIf { it.isNotBlank() } ?: "Supporter"
-        _uiState.update { it.copy(coinsReceived = it.coinsReceived + gift.coins) }
-        appendChat(
-            LiveChatMessage(
-                id = UUID.randomUUID().toString(),
-                userId = st.myUserId,
-                displayName = senderName,
-                text = "sent ${gift.name}",
-                giftEmoji = gift.emoji,
-                giftName = gift.name,
-                giftCoins = gift.coins
+        if (st.sendingGift) return
+        if (st.myUserId.isBlank() || st.myUserId.startsWith("viewer_")) {
+            _uiState.update { it.copy(toastMessage = "Sign in to send gifts.") }
+            return
+        }
+        val hostUid = st.activeStream?.userId.orEmpty()
+        if (hostUid.isNotBlank() && hostUid == st.myUserId) {
+            _uiState.update { it.copy(toastMessage = "You can't send gifts to yourself.") }
+            return
+        }
+        // Fast local pre-check if wallet already loaded (authoritative DB check still runs below)
+        if (st.walletLoaded && st.walletBalance < gift.coins.toDouble()) {
+            _uiState.update { it.copy(insufficientCoinsRequired = gift.coins) }
+            return
+        }
+
+        _uiState.update { it.copy(sendingGift = true) }
+        viewModelScope.launch {
+            val res = supabase.deductCoinsAndCreditHost(
+                senderId = st.myUserId,
+                hostId = hostUid,
+                giftCost = gift.coins,
+                giftId = gift.id,
+                streamId = st.activeStream?.id
             )
-        )
-        realtimeSession?.sendBroadcast(
-            event = "gift",
-            payload = JSONObject().apply {
-                put("user_id", st.myUserId)
-                put("display_name", senderName)
-                put("gift", JSONObject().apply {
-                    put("id", gift.id)
-                    put("name", gift.name)
-                    put("icon", gift.emoji)
-                    put("cost_coins", gift.coins)
-                })
+            if (!res.ok) {
+                _uiState.update {
+                    it.copy(
+                        sendingGift = false,
+                        walletBalance = res.newBalance,
+                        walletLoaded = true,
+                        insufficientCoinsRequired = if (res.insufficient) gift.coins else null,
+                        toastMessage = if (res.insufficient) null else (res.error ?: "Could not send gift.")
+                    )
+                }
+                return@launch
             }
-        )
+
+            val senderName = if (st.role == LiveRole.HOST) st.hostDisplayName
+            else SupabaseClient.currentUserName?.takeIf { it.isNotBlank() } ?: "Supporter"
+            _uiState.update { cur ->
+                val updatedGoals = cur.giftGoals.map { goal ->
+                    if (goal.gift.name.equals(gift.name, ignoreCase = true)) {
+                        goal.copy(current = goal.current + 1)
+                    } else goal
+                }
+                cur.copy(
+                    sendingGift = false,
+                    walletBalance = res.newBalance,
+                    walletLoaded = true,
+                    coinsReceived = cur.coinsReceived + gift.coins,
+                    giftGoals = updatedGoals,
+                    toastMessage = "${gift.emoji} Sent ${gift.name}!"
+                )
+            }
+            appendChat(
+                LiveChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    userId = st.myUserId,
+                    displayName = senderName,
+                    text = "sent ${gift.name}",
+                    giftEmoji = gift.emoji,
+                    giftName = gift.name,
+                    giftCoins = gift.coins
+                )
+            )
+            realtimeSession?.sendBroadcast(
+                event = "gift",
+                payload = JSONObject().apply {
+                    put("user_id", st.myUserId)
+                    put("display_name", senderName)
+                    put("gift", JSONObject().apply {
+                        put("id", gift.id)
+                        put("name", gift.name)
+                        put("icon", gift.emoji)
+                        put("cost_coins", gift.coins)
+                    })
+                }
+            )
+        }
     }
 
     fun createLivePoll(question: String, options: List<String>) {
@@ -1279,7 +1472,12 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
         if (st.role != LiveRole.VIEWER) return
         val safeEnabled = if (st.mode == LiveMode.TOGETHER) false else enabled
         if (st.viewerHalfMode == safeEnabled) return
-        _uiState.update { it.copy(viewerHalfMode = safeEnabled) }
+        _uiState.update {
+            it.copy(
+                viewerHalfMode = safeEnabled,
+                viewerHalfCommentsOpen = if (!safeEnabled) false else it.viewerHalfCommentsOpen
+            )
+        }
         val curId = _uiState.value.activeStream?.id.orEmpty()
         if (safeEnabled) loadRecommendedStreams(curId)
     }
@@ -1288,6 +1486,14 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
         val st = _uiState.value
         if (st.role != LiveRole.VIEWER || st.mode == LiveMode.TOGETHER) return
         setViewerHalfMode(!st.viewerHalfMode)
+    }
+
+    fun toggleViewerHalfComments() {
+        _uiState.update { it.copy(viewerHalfCommentsOpen = !it.viewerHalfCommentsOpen) }
+    }
+
+    fun setViewerHalfCommentsOpen(open: Boolean) {
+        _uiState.update { it.copy(viewerHalfCommentsOpen = open) }
     }
 
     fun retryCameraAndConnection() {
@@ -1332,6 +1538,8 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
         timerJob?.cancel()
         roomsPollJob?.cancel()
         globalHeartbeatJob?.cancel()
+        viewerWatchdogJob?.cancel()
+        likeComboHideJob?.cancel()
         val streamId = st.activeStream?.id
         val session = realtimeSession
         if (st.role == LiveRole.VIEWER && !st.myUserId.isBlank()) {
@@ -1357,9 +1565,8 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                 event = "stream_ended",
                 payload = JSONObject().put("streamId", streamId)
             )
-            viewModelScope.launch {
-                supabase.endLiveStream(streamId)
-            }
+            // Process-scoped non-cancellable DB cleanup so finishing/closing the Activity ALWAYS removes the stream!
+            supabase.endLiveStreamFireAndForget(streamId, st.myUserId)
         }
         session?.close()
         realtimeSession = null
@@ -1383,15 +1590,29 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    private fun spawnFloatingHeartBurst(count: Int) {
+        val burst = count.coerceIn(1, 5)
+        for (i in 0 until burst) {
+            if (i == 0) {
+                spawnFloatingHeart()
+            } else {
+                viewModelScope.launch {
+                    delay(i * 95L)
+                    spawnFloatingHeart()
+                }
+            }
+        }
+    }
+
     private fun spawnFloatingHeart() {
-        val colors = listOf(0xFFE11D48L, 0xFFF43F5EL, 0xFFFFFFFFL)
+        val colors = LiveLikeMath.heartColorsArgb
         val id = heartSeq.getAndIncrement()
         val heart = FloatingHeart(
             id = id,
-            xFraction = 0.72f + ((id % 7) * 0.03f),
+            xFraction = 0.62f + ((id % 11) * 0.028f),
             colorArgb = colors[(id % colors.size).toInt()]
         )
-        _uiState.update { it.copy(floatingHearts = (it.floatingHearts + heart).takeLast(14)) }
+        _uiState.update { it.copy(floatingHearts = (it.floatingHearts + heart).takeLast(24)) }
         viewModelScope.launch {
             delay(1800L)
             _uiState.update { cur -> cur.copy(floatingHearts = cur.floatingHearts.filterNot { it.id == id }) }
@@ -1411,8 +1632,11 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                 title = o.optString("title").ifBlank { "Live Broadcast" },
                 streamKey = o.optString("stream_key", id),
                 roomType = LiveMode.fromWire(o.optString("room_type")),
-                hostDisplayName = prof?.optString("display_name")?.takeIf { it.isNotBlank() }
-                    ?: o.optString("host_display_name").ifBlank { "Creator" },
+                hostDisplayName = prof?.optString("display_name")?.takeIf { it.isNotBlank() && !it.equals("creator", ignoreCase = true) && !it.equals("live creator", ignoreCase = true) }
+                    ?: prof?.optString("username")?.takeIf { it.isNotBlank() && !it.equals("creator", ignoreCase = true) }
+                    ?: o.optString("host_display_name").takeIf { it.isNotBlank() && !it.equals("creator", ignoreCase = true) }
+                    ?: o.optString("title").replace(Regex("'?s\\s+(live|room|stream)$", RegexOption.IGNORE_CASE), "").trim().takeIf { it.isNotBlank() && !it.equals("Live Broadcast", ignoreCase = true) && !it.equals("Live Stream", ignoreCase = true) }
+                    ?: "Loading...",
                 hostUsername = prof?.optString("username").orEmpty(),
                 hostAvatarUrl = prof?.optString("avatar_url")?.takeIf { it.isNotBlank() && it != "null" },
                 thumbnailUrl = o.optString("thumbnail_url").takeIf { it.isNotBlank() && it != "null" },
@@ -1432,9 +1656,16 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     override fun onCleared() {
+        val st = _uiState.value
+        val activeId = st.activeStream?.id
+        if (st.role == LiveRole.HOST && st.isLiveActive && !activeId.isNullOrBlank()) {
+            supabase.endLiveStreamFireAndForget(activeId, st.myUserId)
+        }
         timerJob?.cancel()
         roomsPollJob?.cancel()
         globalHeartbeatJob?.cancel()
+        viewerWatchdogJob?.cancel()
+        likeComboHideJob?.cancel()
         realtimeSession?.close()
         agoraController.release()
         super.onCleared()

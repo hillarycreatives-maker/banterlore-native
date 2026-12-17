@@ -235,9 +235,9 @@ fun FeedOverlay(
                     .padding(vertical = 2.dp)
             ) {
                 val displayNameToShow = when {
-                    post.displayName.isNotBlank() && !post.displayName.equals("user", ignoreCase = true) -> post.displayName
-                    post.username.isNotBlank() && !post.username.equals("user", ignoreCase = true) -> post.username
-                    else -> "BanterLore Creator"
+                    post.displayName.isNotBlank() && !post.displayName.equals("user", ignoreCase = true) && !post.displayName.equals("creator", ignoreCase = true) -> post.displayName
+                    post.username.isNotBlank() && !post.username.equals("user", ignoreCase = true) && !post.username.equals("creator", ignoreCase = true) -> post.username
+                    else -> "Loading..."
                 }
                 Text(
                     text = displayNameToShow,
@@ -804,12 +804,12 @@ fun FeedOverlay(
                         if (!isCreator) {
                             OverlaySheetActionTile(
                                 icon = Icons.Default.Block,
-                                label = "Block Creator",
+                                label = "Block User",
                                 tint = Color(0xFFFF5252),
                                 onClick = {
                                     coroutineScope.launch {
                                         val ok = repository.blockUser(post.userId)
-                                        Toast.makeText(context, if (ok) "Creator blocked." else "Could not block creator.", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, if (ok) "User blocked." else "Could not block user.", Toast.LENGTH_SHORT).show()
                                     }
                                     isMoreMenuOpen = false
                                 }

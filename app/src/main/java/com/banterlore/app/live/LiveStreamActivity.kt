@@ -220,8 +220,10 @@ class LiveStreamActivity : ComponentActivity() {
                 showQaSheet -> showQaSheet = false
                 showGuestsSheet -> showGuestsSheet = false
                 showGiftSheet -> showGiftSheet = false
+                ui.insufficientCoinsRequired != null -> viewModel.dismissInsufficientCoins()
                 showEndConfirm -> showEndConfirm = false
                 showViewerLeaveConfirm -> showViewerLeaveConfirm = false
+                ui.viewerHalfMode && ui.viewerHalfCommentsOpen -> viewModel.setViewerHalfCommentsOpen(false)
                 ui.streamEndedSummary -> finishWithStreamResult(ui.activeStream?.id)
                 else -> handleReturnOrLeaveAction()
             }
@@ -291,13 +293,20 @@ class LiveStreamActivity : ComponentActivity() {
                     // ACTIVE LIVESTREAM SCREEN (Host or Viewer)
                     if (ui.role == LiveRole.VIEWER && ui.mode != LiveMode.TOGETHER && ui.viewerHalfMode) {
                         Column(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-                            Box(modifier = Modifier.fillMaxWidth().weight(0.44f)) {
+                            Box(modifier = Modifier.fillMaxWidth().weight(0.38f)) {
                                 ActiveLiveStage(
                                     ui = ui,
                                     agora = agora,
                                     agoraController = viewModel.agoraController,
                                     onRequestSeat = viewModel::requestTogetherSeat,
+                                    onDoubleTapLike = viewModel::sendLike,
+                                    onSingleTapStage = { viewModel.setViewerHalfMode(false) },
                                     modifier = Modifier.fillMaxSize()
+                                )
+                                FloatingHeartsLayer(
+                                    hearts = ui.floatingHearts,
+                                    likeComboCount = ui.likeComboCount,
+                                    likeComboVisible = ui.likeComboVisible
                                 )
                                 LiveTopHud(
                                     ui = ui,
@@ -310,11 +319,38 @@ class LiveStreamActivity : ComponentActivity() {
                                     onRetry = viewModel::retryCameraAndConnection
                                 )
                             }
-                            ViewerHalfModeRecommendations(
-                                recommended = ui.recommendedStreams,
-                                onSelectStream = viewModel::switchViewerStream,
-                                modifier = Modifier.weight(0.56f)
+                            ViewerHalfModeStreamDetailsBar(
+                                ui = ui,
+                                onToggleFollow = viewModel::toggleFollowHost,
+                                onToggleComments = viewModel::toggleViewerHalfComments,
+                                onOpenGifts = {
+                                    viewModel.refreshWalletBalance()
+                                    showGiftSheet = true
+                                },
+                                onSendLike = viewModel::sendLike,
+                                onOpenOptions = { showOptionsSheet = true },
+                                onExpandFullscreen = { viewModel.setViewerHalfMode(false) }
                             )
+                            if (ui.viewerHalfCommentsOpen) {
+                                ViewerHalfModeCommentsPanel(
+                                    ui = ui,
+                                    onSendChat = viewModel::sendChatMessage,
+                                    onSendLike = viewModel::sendLike,
+                                    onOpenGifts = {
+                                        viewModel.refreshWalletBalance()
+                                        showGiftSheet = true
+                                    },
+                                    onOpenShare = { showShareOverlay = true },
+                                    onCloseComments = { viewModel.setViewerHalfCommentsOpen(false) },
+                                    modifier = Modifier.weight(0.62f)
+                                )
+                            } else {
+                                ViewerHalfModeRecommendations(
+                                    recommended = ui.recommendedStreams,
+                                    onSelectStream = viewModel::switchViewerStream,
+                                    modifier = Modifier.weight(0.62f)
+                                )
+                            }
                         }
                     } else if (ui.mode == LiveMode.TOGETHER) {
                         Column(modifier = Modifier.fillMaxSize().background(Color(0xFF09090D))) {
@@ -335,9 +371,14 @@ class LiveStreamActivity : ComponentActivity() {
                                     agora = agora,
                                     agoraController = viewModel.agoraController,
                                     onRequestSeat = viewModel::requestTogetherSeat,
+                                    onDoubleTapLike = viewModel::sendLike,
                                     modifier = Modifier.fillMaxSize()
                                 )
-                                FloatingHeartsLayer(hearts = ui.floatingHearts)
+                                FloatingHeartsLayer(
+                                    hearts = ui.floatingHearts,
+                                    likeComboCount = ui.likeComboCount,
+                                    likeComboVisible = ui.likeComboVisible
+                                )
                             }
 
                             LiveBottomChatAndControls(
@@ -349,7 +390,10 @@ class LiveStreamActivity : ComponentActivity() {
                                 onToggleMic = { viewModel.agoraController.setMicMuted(!agora.isMicMuted) },
                                 onToggleCamera = { viewModel.agoraController.setCameraMuted(!agora.isCameraMuted) },
                                 onToggleRemoteAudio = { viewModel.agoraController.setRemoteAudioMuted(!agora.isRemoteAudioMuted) },
-                                onOpenGifts = { showGiftSheet = true },
+                                onOpenGifts = {
+                                    viewModel.refreshWalletBalance()
+                                    showGiftSheet = true
+                                },
                                 onOpenShare = { showShareOverlay = true },
                                 onRequestSeat = viewModel::requestTogetherSeat,
                                 onVotePoll = viewModel::voteInPoll,
@@ -363,10 +407,15 @@ class LiveStreamActivity : ComponentActivity() {
                                 agora = agora,
                                 agoraController = viewModel.agoraController,
                                 onRequestSeat = viewModel::requestTogetherSeat,
+                                onDoubleTapLike = viewModel::sendLike,
                                 modifier = Modifier.fillMaxSize()
                             )
 
-                            FloatingHeartsLayer(hearts = ui.floatingHearts)
+                            FloatingHeartsLayer(
+                                hearts = ui.floatingHearts,
+                                likeComboCount = ui.likeComboCount,
+                                likeComboVisible = ui.likeComboVisible
+                            )
 
                             Box(modifier = Modifier.align(Alignment.TopCenter)) {
                                 LiveTopHud(
@@ -391,7 +440,10 @@ class LiveStreamActivity : ComponentActivity() {
                                     onToggleMic = { viewModel.agoraController.setMicMuted(!agora.isMicMuted) },
                                     onToggleCamera = { viewModel.agoraController.setCameraMuted(!agora.isCameraMuted) },
                                     onToggleRemoteAudio = { viewModel.agoraController.setRemoteAudioMuted(!agora.isRemoteAudioMuted) },
-                                    onOpenGifts = { showGiftSheet = true },
+                                    onOpenGifts = {
+                                        viewModel.refreshWalletBalance()
+                                        showGiftSheet = true
+                                    },
                                     onOpenShare = { showShareOverlay = true },
                                     onRequestSeat = viewModel::requestTogetherSeat,
                                     onVotePoll = viewModel::voteInPoll,
@@ -478,8 +530,27 @@ class LiveStreamActivity : ComponentActivity() {
 
             if (showGiftSheet) {
                 GiftPickerSheet(
+                    walletBalance = ui.walletBalance,
+                    walletLoaded = ui.walletLoaded,
+                    sendingGift = ui.sendingGift,
                     onDismiss = { showGiftSheet = false },
-                    onSendGift = viewModel::sendGift
+                    onSendGift = viewModel::sendGift,
+                    onTopUpCoins = {
+                        viewModel.endBroadcast(showSummary = false)
+                        finishWithStreamResult(null, openTopUp = true)
+                    }
+                )
+            }
+
+            ui.insufficientCoinsRequired?.let { needed ->
+                InsufficientCoinsDialog(
+                    currentBalance = ui.walletBalance,
+                    requiredCoins = needed,
+                    onDismiss = viewModel::dismissInsufficientCoins,
+                    onTopUp = {
+                        viewModel.endBroadcast(showSummary = false)
+                        finishWithStreamResult(null, openTopUp = true)
+                    }
                 )
             }
 
@@ -505,10 +576,13 @@ class LiveStreamActivity : ComponentActivity() {
         } catch (_: Exception) {}
     }
 
-    private fun finishWithStreamResult(endedStreamId: String?) {
+    private fun finishWithStreamResult(endedStreamId: String?, openTopUp: Boolean = false) {
         val result = Intent().apply {
             if (!endedStreamId.isNullOrBlank()) {
                 putExtra(RESULT_ENDED_STREAM_ID, endedStreamId)
+            }
+            if (openTopUp) {
+                putExtra(RESULT_OPEN_TOPUP, true)
             }
         }
         setResult(Activity.RESULT_OK, result)
@@ -535,5 +609,6 @@ class LiveStreamActivity : ComponentActivity() {
         const val ROLE_HOST = "host"
         const val ROLE_VIEWER = "viewer"
         const val RESULT_ENDED_STREAM_ID = "ended_stream_id"
+        const val RESULT_OPEN_TOPUP = "open_coin_topup"
     }
 }

@@ -440,7 +440,6 @@ public class MainActivity extends Activity {
         SupabaseClient.init(this);
         com.banterlore.app.cache.BanterLoreMediaCache.warmUpAsync(this);
         lastSyncedNativeRotationMs = SupabaseClient.getLastNativeTokenRotationMs(this);
-        try { webView.clearCache(true); } catch (Exception ignored) {}
         webView.loadUrl("https://appassets.androidplatform.net/");
         handleAuthIntent(getIntent());
         deliverNotificationRoute(getIntent());
@@ -463,6 +462,7 @@ public class MainActivity extends Activity {
                                     .edit()
                                     .putString("fcm_token", token.trim())
                                     .apply();
+                            BanterLoreMessagingService.syncStoredTokenAsync(MainActivity.this);
                             runOnUiThread(() -> {
                                 if (webView != null) {
                                     String safeToken = JSONObject.quote(token.trim());
@@ -1587,6 +1587,7 @@ public class MainActivity extends Activity {
         if (requestCode == NATIVE_LIVE_ACTIVITY_REQUEST) {
             isWatchingLiveStream = false;
             final String endedId = (data != null) ? data.getStringExtra(LiveStreamActivity.RESULT_ENDED_STREAM_ID) : null;
+            final boolean openTopUp = data != null && data.getBooleanExtra(LiveStreamActivity.RESULT_OPEN_TOPUP, false);
             runOnUiThread(() -> {
                 if (webView == null) return;
                 try {
@@ -1603,6 +1604,9 @@ public class MainActivity extends Activity {
                         "setTimeout(function(){try{window.dispatchEvent(new Event('banterlore-live-closed'));window.dispatchEvent(new Event('banterlore-resume-all'));}catch(e){}},180);" +
                         "}catch(e){}})()";
                 webView.evaluateJavascript(js, null);
+                if (openTopUp) {
+                    executeRouteNavigation("/menu");
+                }
             });
             return;
         }
@@ -4111,6 +4115,7 @@ public class MainActivity extends Activity {
             }
             SupabaseClient.persistSession(MainActivity.this, userId, accessToken, displayName, username);
             NotificationHelper.setCurrentAccountInfo(MainActivity.this, userId, email, username);
+            BanterLoreMessagingService.syncStoredTokenAsync(MainActivity.this);
         }
 
         @JavascriptInterface
@@ -4120,6 +4125,7 @@ public class MainActivity extends Activity {
             }
             SupabaseClient.persistSession(MainActivity.this, userId, accessToken, displayName, username, refreshToken);
             NotificationHelper.setCurrentAccountInfo(MainActivity.this, userId, email, username);
+            BanterLoreMessagingService.syncStoredTokenAsync(MainActivity.this);
         }
 
         @JavascriptInterface
@@ -4240,6 +4246,7 @@ public class MainActivity extends Activity {
         public void clearMediaCache() {
             com.banterlore.app.cache.BanterLoreMediaCache.INSTANCE.clearCache(MainActivity.this);
             com.banterlore.app.cache.BanterLoreWebMediaProxy.clearImageCache(MainActivity.this);
+            com.banterlore.app.work.CacheCleanupWorker.clearAllAppMediaCaches(MainActivity.this);
         }
 
         @JavascriptInterface
@@ -4507,6 +4514,9 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void setCurrentAccountInfo(String userId, String email, String handle) {
             NotificationHelper.setCurrentAccountInfo(MainActivity.this, userId, email, handle);
+            if (userId != null && !userId.trim().isEmpty()) {
+                BanterLoreMessagingService.syncStoredTokenAsync(MainActivity.this);
+            }
         }
 
         @JavascriptInterface
@@ -4521,6 +4531,13 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void markActiveChatPartner(String partnerId) {
             NotificationHelper.setActiveChatPartner(MainActivity.this, partnerId);
+        }
+
+        @JavascriptInterface
+        public void clearDmNotifications(String partnerId) {
+            if (partnerId == null || partnerId.trim().isEmpty()) return;
+            NotificationHelper.markDmPartnerRepliedNow(MainActivity.this, partnerId);
+            NotificationHelper.clearDmNotificationHistory(MainActivity.this, partnerId);
         }
 
         @JavascriptInterface

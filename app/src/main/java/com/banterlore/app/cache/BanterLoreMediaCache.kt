@@ -28,14 +28,14 @@ import java.util.concurrent.ConcurrentHashMap
 @OptIn(UnstableApi::class)
 object BanterLoreMediaCache {
     private const val TAG = "BanterLoreMediaCache"
-    private const val MAX_CACHE_BYTES = 320 * 1024 * 1024L // 320 MB persistent LRU disk budget
-    const val DEFAULT_PRECACHE_BYTES = 3 * 1024 * 1024L    // 3 MB per video (~10s of 720p ready immediately)
+    private const val MAX_CACHE_BYTES = 120 * 1024 * 1024L // 120 MB persistent LRU disk budget
+    const val DEFAULT_PRECACHE_BYTES = 1536 * 1024L        // 1.5 MB per video (~5s ready immediately)
 
     @Volatile
     private var simpleCacheInstance: SimpleCache? = null
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val preCacheSemaphore = Semaphore(2) // Keep network bandwidth free for the active video
+    private val preCacheSemaphore = Semaphore(1) // Keep network bandwidth free for the active video
     private val activePreCacheJobs = ConcurrentHashMap<String, Job>()
     private val preCachedUrls = Collections.synchronizedSet(mutableSetOf<String>())
 
@@ -91,8 +91,9 @@ object BanterLoreMediaCache {
     }
 
     /**
-     * Pre-caches the first [bytesToPrecache] (default: 3 MB) of upcoming video/audio URLs in background.
-     * Directly wired into BanterLoreWebMediaProxy so WebView <video> starts at 0ms from disk.
+     * Pre-caches the first [bytesToPrecache] (default: 1.5 MB) of upcoming video/audio URLs in background.
+     * Cancels any stale in-flight prefetch jobs that are no longer in the current window so the active
+     * video always gets full bandwidth.
      */
     fun preCacheMedia(
         context: Context,
@@ -101,10 +102,19 @@ object BanterLoreMediaCache {
     ) {
         if (urls.isEmpty()) return
         val appContext = context.applicationContext
+        val wanted = urls.map { it.trim() }.filter { it.startsWith("http") }.toSet()
+        if (wanted.isEmpty()) return
 
-        for (rawUrl in urls) {
-            val url = rawUrl.trim()
-            if (url.isEmpty() || !url.startsWith("http")) continue
+        val iter = activePreCacheJobs.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            if (!wanted.contains(entry.key)) {
+                try { entry.value.cancel() } catch (_: Exception) {}
+                iter.remove()
+            }
+        }
+
+        for (url in wanted) {
             if (preCachedUrls.contains(url)) continue
             if (activePreCacheJobs.containsKey(url)) continue
 
@@ -186,11 +196,11 @@ object BanterLoreMediaCache {
                 preCacheHlsHeadSegments(cache, variantUrl)
                 return
             }
-            // Cache first 2 media segments (.ts / .m4s) for instant HLS start
-            for (seg in lines.take(2)) {
+            // Cache first media segment (.ts / .m4s) for instant HLS start without bandwidth contention
+            for (seg in lines.take(1)) {
                 val segUrl = URL(base, seg).toString()
                 if (!cache.isCached(segUrl, 0, 64 * 1024L)) {
-                    cacheByteRange(cache, segUrl, 2 * 1024 * 1024L)
+                    cacheByteRange(cache, segUrl, 1536 * 1024L)
                 }
             }
         } catch (e: Exception) {

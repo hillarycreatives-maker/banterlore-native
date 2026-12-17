@@ -78,8 +78,8 @@ class NativeAgoraController(
         override fun onConnectionStateChanged(state: Int, reason: Int) {
             val label = when (state) {
                 Constants.CONNECTION_STATE_CONNECTED -> "Live"
-                Constants.CONNECTION_STATE_CONNECTING -> "Connecting..."
-                Constants.CONNECTION_STATE_RECONNECTING -> "Reconnecting..."
+                Constants.CONNECTION_STATE_CONNECTING -> "Loading..."
+                Constants.CONNECTION_STATE_RECONNECTING -> "Loading..."
                 Constants.CONNECTION_STATE_FAILED -> "Connection failed ($reason)"
                 else -> "Offline"
             }
@@ -352,7 +352,7 @@ class NativeAgoraController(
                         channelName = cleanChannel,
                         localUid = uid,
                         isBroadcaster = isBroadcaster,
-                        connectionStateText = "Connecting...",
+                        connectionStateText = "Loading...",
                         errorMessage = null
                     )
                 }

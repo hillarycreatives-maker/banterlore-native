@@ -107,7 +107,9 @@ fun LiveShareOverlay(
     } else {
         "https://banterlore.app/live"
     }
-    val hostName = ui.hostDisplayName.ifBlank { "BanterLore Creator" }
+    val hostName = ui.hostDisplayName.takeIf { it.isNotBlank() && !it.equals("Loading...", ignoreCase = true) && !it.equals("Creator", ignoreCase = true) }
+        ?: ui.hostUsername.takeIf { it.isNotBlank() && !it.equals("creator", ignoreCase = true) }
+        ?: "BanterLore"
     val streamTitle = ui.title.ifBlank { "$hostName is LIVE" }
     val shareText = "Watch $hostName live on BanterLore: $streamTitle"
     val fullShareMessage = "$shareText\n$shareUrl"

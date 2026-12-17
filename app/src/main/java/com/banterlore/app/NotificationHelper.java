@@ -324,6 +324,37 @@ public class NotificationHelper {
     }
 
     private static final String KEY_DM_HISTORY_PREFIX = "dm_push_history_";
+    private static final String KEY_DM_REPLIED_AT_PREFIX = "dm_replied_at_";
+
+    public static synchronized void markDmPartnerRepliedNow(Context context, String partnerId) {
+        if (context == null || TextUtils.isEmpty(partnerId)) return;
+        try {
+            String p = partnerId.trim();
+            String acct = getCurrentAccountId(context);
+            long now = System.currentTimeMillis();
+            android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
+            android.content.SharedPreferences.Editor ed = prefs.edit();
+            if (!TextUtils.isEmpty(acct)) {
+                ed.putLong(KEY_DM_REPLIED_AT_PREFIX + acct + "_" + p, now);
+            }
+            ed.putLong(KEY_DM_REPLIED_AT_PREFIX + "_" + p, now);
+            ed.apply();
+        } catch (Exception ignored) {}
+    }
+
+    public static synchronized long getDmPartnerRepliedAt(Context context, String partnerId) {
+        if (context == null || TextUtils.isEmpty(partnerId)) return 0L;
+        try {
+            String p = partnerId.trim();
+            String acct = getCurrentAccountId(context);
+            android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
+            long a = !TextUtils.isEmpty(acct) ? prefs.getLong(KEY_DM_REPLIED_AT_PREFIX + acct + "_" + p, 0L) : 0L;
+            long g = prefs.getLong(KEY_DM_REPLIED_AT_PREFIX + "_" + p, 0L);
+            return Math.max(a, g);
+        } catch (Exception ignored) {
+            return 0L;
+        }
+    }
 
     private static String extractDmPartnerId(String route) {
         if (TextUtils.isEmpty(route) || !route.startsWith("/messages/")) return "";
@@ -350,13 +381,15 @@ public class NotificationHelper {
             String raw = prefs.getString(key, "[]");
             org.json.JSONArray existing = new org.json.JSONArray(raw);
             long now = System.currentTimeMillis();
+            long repliedAt = getDmPartnerRepliedAt(context, partnerId);
             boolean isDup = false;
             for (int i = 0; i < existing.length(); i++) {
                 org.json.JSONObject item = existing.optJSONObject(i);
                 if (item == null) continue;
                 long ts = item.optLong("ts", 0L);
-                // Keep only messages from the last 12 hours
+                // Keep only messages from the last 12 hours and strictly after the user last replied/read
                 if (now - ts > 12L * 3600L * 1000L) continue;
+                if (repliedAt > 0L && ts <= repliedAt) continue;
                 if (messageText.equals(item.optString("text", "")) && Math.abs(now - ts) < 6000L) {
                     isDup = true;
                 }
@@ -385,6 +418,7 @@ public class NotificationHelper {
         if (context == null || TextUtils.isEmpty(partnerId)) return;
         try {
             String p = partnerId.trim();
+            markDmPartnerRepliedNow(context, p);
             String acct = getCurrentAccountId(context);
             android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
             android.content.SharedPreferences.Editor ed = prefs.edit();
@@ -563,7 +597,7 @@ public class NotificationHelper {
             org.json.JSONArray arr = new org.json.JSONArray(raw);
             org.json.JSONArray updated = new org.json.JSONArray();
             updated.put(dedupKey);
-            for (int i = 0; i < arr.length() && updated.length() < 150; i++) {
+            for (int i = 0; i < arr.length() && updated.length() < 500; i++) {
                 String val = arr.optString(i);
                 if (!dedupKey.equals(val)) {
                     updated.put(val);
@@ -1089,6 +1123,90 @@ public class NotificationHelper {
 
                 builder.addAction(replyAction);
             }
+        } else if (!isOfficialBanterLore && !TextUtils.isEmpty(effectiveRoute)
+                && (effectiveRoute.startsWith("/post/") || effectiveRoute.startsWith("/song/"))) {
+            // Attach inline RemoteInput "Reply" action on comment & comment-reply push notifications
+            try {
+                String lowerMeta = ((rawType != null ? rawType : "") + " " + title + " " + message).toLowerCase(java.util.Locale.ROOT);
+                boolean isCommentLike = lowerMeta.contains("comment_like") || lowerMeta.contains("liked your comment");
+                boolean isCommentNotification = !isCommentLike && (
+                        lowerMeta.contains("comment")
+                                || lowerMeta.contains("replied")
+                                || effectiveRoute.contains("comment=")
+                                || effectiveRoute.contains("openComments=1")
+                );
+                if (isCommentNotification) {
+                    Uri parsedRoute = Uri.parse("https://banterlore.app" + effectiveRoute);
+                    String path = parsedRoute.getPath();
+                    String postId = "";
+                    if (!TextUtils.isEmpty(path)) {
+                        if (path.startsWith("/post/")) {
+                            postId = path.substring("/post/".length()).split("/")[0].trim();
+                        } else if (path.startsWith("/song/")) {
+                            postId = path.substring("/song/".length()).split("/")[0].trim();
+                        }
+                    }
+                    String commentId = parsedRoute.getQueryParameter("comment");
+                    String actorId = parsedRoute.getQueryParameter("actor");
+
+                    com.banterlore.app.upload.SupabaseClient.init(context);
+                    String currentUid = getCurrentAccountId(context);
+                    if (TextUtils.isEmpty(currentUid)) {
+                        currentUid = com.banterlore.app.upload.SupabaseClient.getCurrentUserId();
+                    }
+                    String currentToken = com.banterlore.app.upload.SupabaseClient.getCurrentUserToken();
+                    String currentRefreshToken = com.banterlore.app.upload.SupabaseClient.getCurrentRefreshToken();
+                    boolean hasAuth = !TextUtils.isEmpty(currentToken) || !TextUtils.isEmpty(currentRefreshToken);
+                    boolean isTargetAccountLoggedIn = !TextUtils.isEmpty(currentUid)
+                            && hasAuth
+                            && (TextUtils.isEmpty(targetUserId) || targetUserId.equals(currentUid));
+
+                    if (isTargetAccountLoggedIn && !TextUtils.isEmpty(postId)) {
+                        androidx.core.app.RemoteInput cmtRemoteInput = new androidx.core.app.RemoteInput.Builder(DirectReplyReceiver.KEY_TEXT_REPLY)
+                                .setLabel("Reply to comment...")
+                                .build();
+
+                        Intent cmtReplyIntent = new Intent(context, DirectReplyReceiver.class);
+                        cmtReplyIntent.setAction(DirectReplyReceiver.ACTION_COMMENT_REPLY);
+                        cmtReplyIntent.putExtra(DirectReplyReceiver.EXTRA_REPLY_MODE, "comment");
+                        cmtReplyIntent.putExtra(DirectReplyReceiver.EXTRA_POST_ID, postId);
+                        if (!TextUtils.isEmpty(commentId)) {
+                            cmtReplyIntent.putExtra(DirectReplyReceiver.EXTRA_COMMENT_ID, commentId.trim());
+                        }
+                        if (!TextUtils.isEmpty(actorId)) {
+                            cmtReplyIntent.putExtra(DirectReplyReceiver.EXTRA_ACTOR_ID, actorId.trim());
+                        }
+                        cmtReplyIntent.putExtra(DirectReplyReceiver.EXTRA_PARTNER_NAME, title);
+                        cmtReplyIntent.putExtra(DirectReplyReceiver.EXTRA_NOTIFICATION_ID, notificationId);
+                        cmtReplyIntent.putExtra(DirectReplyReceiver.EXTRA_TARGET_USER_ID, !TextUtils.isEmpty(targetUserId) ? targetUserId : currentUid);
+                        cmtReplyIntent.putExtra(DirectReplyReceiver.EXTRA_ROUTE, effectiveRoute);
+
+                        int cmtReplyFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            cmtReplyFlags |= PendingIntent.FLAG_MUTABLE;
+                        }
+                        PendingIntent cmtReplyPendingIntent = PendingIntent.getBroadcast(
+                                context,
+                                Math.abs(("cmt_reply_" + notificationId + "_" + postId + "_" + (commentId != null ? commentId : "")).hashCode()),
+                                cmtReplyIntent,
+                                cmtReplyFlags
+                        );
+
+                        NotificationCompat.Action cmtReplyAction = new NotificationCompat.Action.Builder(
+                                R.drawable.ic_stat_banter_message,
+                                "Reply",
+                                cmtReplyPendingIntent
+                        )
+                                .addRemoteInput(cmtRemoteInput)
+                                .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+                                .setAllowGeneratedReplies(true)
+                                .setShowsUserInterface(false)
+                                .build();
+
+                        builder.addAction(cmtReplyAction);
+                    }
+                }
+            } catch (Throwable ignored) {}
         }
 
         if (Build.VERSION.SDK_INT < 33 ||

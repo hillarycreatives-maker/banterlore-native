@@ -55,11 +55,11 @@ object BanterLoreWebMediaProxy {
 
     private const val TAG = "BanterLoreMediaProxy"
     private const val IMG_CACHE_DIR = "banterlore_img_cache"
-    private const val MAX_IMG_DISK_BYTES = 140L * 1024L * 1024L // 140 MB persistent image cache
+    private const val MAX_IMG_DISK_BYTES = 60L * 1024L * 1024L // 60 MB persistent image cache
     private const val MAX_IMG_RAM_ITEM_BYTES = 2 * 1024 * 1024  // Keep up to 2 MB images in RAM L1
-    private const val MAX_IMG_DISK_ITEM_BYTES = 12 * 1024 * 1024 // Cap single cached image at 12 MB
-    private const val MAX_RAM_BYTES = 24 * 1024 * 1024          // 24 MB RAM L1 cache
-    private const val MAX_LOCAL_VIDEO_CHUNK_BYTES = 2L * 1024L * 1024L // Serve up to 2 MB per local 206 slice
+    private const val MAX_IMG_DISK_ITEM_BYTES = 8 * 1024 * 1024 // Cap single cached image at 8 MB
+    private const val MAX_RAM_BYTES = 20 * 1024 * 1024          // 20 MB RAM L1 cache
+    private const val MAX_LOCAL_VIDEO_CHUNK_BYTES = 1536L * 1024L // Serve up to 1.5 MB per local 206 slice
 
     private data class CachedImage(
         val bytes: ByteArray,
@@ -72,7 +72,7 @@ object BanterLoreWebMediaProxy {
 
     private val inFlightPreCache = ConcurrentHashMap.newKeySet<String>()
     private val preCacheScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val imagePreCacheSemaphore = Semaphore(3)
+    private val imagePreCacheSemaphore = Semaphore(2)
 
     @Volatile
     private var lastDiskPruneMs = 0L
@@ -209,6 +209,14 @@ object BanterLoreWebMediaProxy {
             try {
                 getImgCacheDir(context.applicationContext).deleteRecursively()
             } catch (_: Exception) {}
+        }
+    }
+
+    @JvmStatic
+    fun pruneNow(context: Context) {
+        val dir = getImgCacheDir(context.applicationContext)
+        preCacheScope.launch {
+            pruneImageDiskCacheInternal(dir)
         }
     }
 
@@ -545,21 +553,25 @@ object BanterLoreWebMediaProxy {
         if (now - lastDiskPruneMs < 90_000L) return
         lastDiskPruneMs = now
         preCacheScope.launch {
-            try {
-                val files = dir.listFiles()?.filter { it.isFile } ?: return@launch
-                var total = files.sumOf { it.length() }
-                if (total <= MAX_IMG_DISK_BYTES) return@launch
-                val target = (MAX_IMG_DISK_BYTES * 0.80).toLong()
-                val sorted = files.sortedBy { it.lastModified() }
-                for (f in sorted) {
-                    if (total <= target) break
-                    val len = f.length()
-                    if (f.delete()) {
-                        total -= len
-                    }
-                }
-            } catch (_: Exception) {}
+            pruneImageDiskCacheInternal(dir)
         }
+    }
+
+    private fun pruneImageDiskCacheInternal(dir: File) {
+        try {
+            val files = dir.listFiles()?.filter { it.isFile } ?: return
+            var total = files.sumOf { it.length() }
+            if (total <= MAX_IMG_DISK_BYTES) return
+            val target = (MAX_IMG_DISK_BYTES * 0.80).toLong()
+            val sorted = files.sortedBy { it.lastModified() }
+            for (f in sorted) {
+                if (total <= target) break
+                val len = f.length()
+                if (f.delete()) {
+                    total -= len
+                }
+            }
+        } catch (_: Exception) {}
     }
 
     private fun inferImageMime(lowerPath: String, bytes: ByteArray): String {

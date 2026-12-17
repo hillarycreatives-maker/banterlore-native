@@ -88,7 +88,7 @@ void main(){
     const bk=sp.get("bg");
     if(bk){const found=qt.find(x=>x.key===bk);found&&y(found)}
   },[sp]);
-  const authorName=(typeof window<"u"&&typeof window.__banterLoreCleanName==="function")?window.__banterLoreCleanName(p==null?void 0:p.display_name,(p==null?void 0:p.username)||(o==null?void 0:o.email),"Creator"):rr(p,o,"Creator");
+  const authorName=(typeof window<"u"&&typeof window.__banterLoreCleanName==="function")?window.__banterLoreCleanName(p==null?void 0:p.display_name,(p==null?void 0:p.username)||(o==null?void 0:o.email),"Loading..."):rr(p,o,"Loading...");
   const avatarUrl=(p==null?void 0:p.avatar_url)||((o==null?void 0:o.user_metadata)==null?void 0:o.user_metadata.avatar_url)||null;
   const cleanQaOpts=qaOptions.map(x=>x.trim()).filter(Boolean).slice(0,4);
   const canPublish=composerMode==="qa"

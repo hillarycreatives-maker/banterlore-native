@@ -4,7 +4,10 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import com.banterlore.app.upload.SupabaseClient
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -33,6 +36,13 @@ data class AgoraTokenResponse(
     val error: String? = null
 )
 
+data class GiftDeductionResult(
+    val ok: Boolean,
+    val newBalance: Double = 0.0,
+    val insufficient: Boolean = false,
+    val error: String? = null
+)
+
 /**
  * Native Kotlin client for BanterLore's Supabase Livestream backend:
  *  - Calls deployed `agora-token` Edge Function (never stores Agora Primary Certificate on device!)
@@ -55,6 +65,27 @@ class LiveSupabaseService(private val context: Context) {
         val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
         sdf.timeZone = TimeZone.getTimeZone("UTC")
         return sdf.format(Date())
+    }
+
+    private fun parseIsoToMs(raw: String?): Long {
+        if (raw.isNullOrBlank() || raw == "null") return 0L
+        val clean = raw.trim()
+        val formats = arrayOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXX",
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+            "yyyy-MM-dd'T'HH:mm:ssXXX",
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'"
+        )
+        for (pattern in formats) {
+            try {
+                val sdf = SimpleDateFormat(pattern, Locale.US)
+                sdf.timeZone = TimeZone.getTimeZone("UTC")
+                val parsed = sdf.parse(clean)
+                if (parsed != null) return parsed.time
+            } catch (_: Exception) {}
+        }
+        return 0L
     }
 
     private fun bearerToken(): String {
@@ -124,8 +155,35 @@ class LiveSupabaseService(private val context: Context) {
             }
         }
 
+    private fun isPlaceholderName(raw: String?): Boolean {
+        val s = raw?.trim()?.lowercase().orEmpty()
+        return s.isEmpty() || s == "null" || s == "creator" || s == "live creator" ||
+            s == "banterlore creator" || s == "user" || s == "unknown" || s == "anonymous"
+    }
+
+    private fun resolveDisplayName(rawDn: String?, rawUn: String?, title: String? = null): String {
+        val dn = rawDn?.trim().orEmpty()
+        if (!isPlaceholderName(dn)) return dn
+        val un = rawUn?.trim().orEmpty().removePrefix("@")
+        if (!isPlaceholderName(un)) return un
+        val fromTitle = title?.trim()
+            ?.replace(Regex("'?s\\s+(live|room|stream)$", RegexOption.IGNORE_CASE), "")
+            ?.trim()
+            .orEmpty()
+        if (fromTitle.isNotEmpty() && !isPlaceholderName(fromTitle) &&
+            !fromTitle.equals("Live Broadcast", ignoreCase = true) &&
+            !fromTitle.equals("Live Stream", ignoreCase = true)
+        ) {
+            return fromTitle
+        }
+        return "Loading..."
+    }
+
     suspend fun fetchUserProfile(userId: String): Triple<String, String, String?> =
         withContext(Dispatchers.IO) {
+            val isSelf = userId.isNotBlank() && userId == SupabaseClient.currentUserId
+            val selfName = if (isSelf) SupabaseClient.currentUserName?.takeIf { !isPlaceholderName(it) } else null
+            val selfHandle = if (isSelf) SupabaseClient.currentUserHandle?.takeIf { !isPlaceholderName(it) } else null
             try {
                 val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/profiles" +
                     "?select=id,user_id,display_name,username,avatar_url&or=(user_id.eq.$userId,id.eq.$userId)&limit=1"
@@ -139,10 +197,10 @@ class LiveSupabaseService(private val context: Context) {
                     val arr = JSONArray(resp.body?.string().orEmpty().ifBlank { "[]" })
                     if (arr.length() > 0) {
                         val p = arr.getJSONObject(0)
-                        val dn = p.optString("display_name").ifBlank {
-                            p.optString("username").ifBlank { SupabaseClient.currentUserName ?: "Creator" }
-                        }
-                        val un = p.optString("username").ifBlank { SupabaseClient.currentUserHandle ?: "creator" }
+                        val rawDn = p.optString("display_name").takeIf { !isPlaceholderName(it) }
+                        val rawUn = p.optString("username").takeIf { !isPlaceholderName(it) }
+                        val dn = rawDn ?: rawUn ?: selfName ?: ""
+                        val un = rawUn ?: selfHandle ?: ""
                         val av = p.optString("avatar_url").takeIf { it.isNotBlank() && it != "null" }
                         return@withContext Triple(dn, un, av)
                     }
@@ -166,20 +224,16 @@ class LiveSupabaseService(private val context: Context) {
                         else -> null
                     }
                     if (obj != null) {
-                        val dn = obj.optString("display_name").ifBlank {
-                            obj.optString("username").ifBlank { SupabaseClient.currentUserName ?: "Creator" }
-                        }
-                        val un = obj.optString("username").ifBlank { SupabaseClient.currentUserHandle ?: "creator" }
+                        val rawDn = obj.optString("display_name").takeIf { !isPlaceholderName(it) }
+                        val rawUn = obj.optString("username").takeIf { !isPlaceholderName(it) }
+                        val dn = rawDn ?: rawUn ?: selfName ?: ""
+                        val un = rawUn ?: selfHandle ?: ""
                         val av = obj.optString("avatar_url").takeIf { it.isNotBlank() && it != "null" }
                         return@withContext Triple(dn, un, av)
                     }
                 }
             } catch (_: Exception) {}
-            Triple(
-                SupabaseClient.currentUserName?.takeIf { it.isNotBlank() } ?: "Creator",
-                SupabaseClient.currentUserHandle?.takeIf { it.isNotBlank() } ?: "creator",
-                null
-            )
+            Triple(selfName ?: "", selfHandle ?: "", null)
         }
 
     private fun resolveProfileIdBlocking(userId: String): String? {
@@ -274,6 +328,28 @@ class LiveSupabaseService(private val context: Context) {
         val keyPrefix = userId.replace(Regex("[^a-zA-Z0-9]"), "").take(8).ifEmpty { "live" }
         val streamKey = "live_${keyPrefix}_${System.currentTimeMillis().toString(36)}"
         val finalTitle = title.trim().ifEmpty { "$displayName's Live" }
+
+        // Close any leftover is_live=true rows for this creator so duplicate cards can never accumulate
+        if (userIdCandidates.isNotEmpty()) {
+            try {
+                val cleanupPatch = JSONObject().put("is_live", false).put("viewer_count", 0)
+                val cleanupFilter = if (userIdCandidates.size > 1) {
+                    "user_id=in.(${userIdCandidates.joinToString(",")})&is_live=eq.true"
+                } else {
+                    "user_id=eq.${userIdCandidates.first()}&is_live=eq.true"
+                }
+                val cleanupReq = Request.Builder()
+                    .url("${SupabaseClient.SUPABASE_URL}/rest/v1/streams?$cleanupFilter")
+                    .patch(cleanupPatch.toString().toRequestBody(jsonMedia))
+                    .header("apikey", SupabaseClient.ANON_KEY)
+                    .header("Authorization", "Bearer $token")
+                    .header("Prefer", "return=minimal")
+                    .build()
+                http.newCall(cleanupReq).execute().close()
+            } catch (e: Exception) {
+                Log.w(TAG, "Pre-create stale stream cleanup notice: ${e.message}")
+            }
+        }
 
         // Insert into `streams` base table (note: `live_streams` is a read-only SQL view backed by `streams`;
         // `streams` does NOT have a `playback_url` column — `live_streams` computes it).
@@ -483,12 +559,18 @@ class LiveSupabaseService(private val context: Context) {
         return pgMatch?.groupValues?.getOrNull(1)
     }
 
-    suspend fun endLiveStream(streamId: String) = withContext(Dispatchers.IO) {
+    fun endLiveStreamFireAndForget(streamId: String, hostUserId: String? = null) {
+        cleanupScope.launch {
+            endLiveStream(streamId, hostUserId)
+        }
+    }
+
+    suspend fun endLiveStream(streamId: String, hostUserId: String? = null) = withContext(Dispatchers.IO) {
         SupabaseClient.init(context)
         try { SupabaseClient.refreshAccessTokenBlocking(context, force = false) } catch (_: Exception) {}
         var token = bearerToken()
+        val sPatch = JSONObject().put("is_live", false).put("viewer_count", 0)
         try {
-            val sPatch = JSONObject().put("is_live", false)
             for (attempt in 0..1) {
                 val req3 = Request.Builder()
                     .url("${SupabaseClient.SUPABASE_URL}/rest/v1/streams?${streamEndRowFilter(streamId)}")
@@ -498,9 +580,11 @@ class LiveSupabaseService(private val context: Context) {
                     .header("Prefer", "return=minimal")
                     .build()
                 var retryAfterRefresh = false
+                var succeeded = false
                 http.newCall(req3).execute().use { response ->
-                    if (response.isSuccessful) return@withContext
-                    if (attempt == 0 && response.code == 401) {
+                    if (response.isSuccessful) {
+                        succeeded = true
+                    } else if (attempt == 0 && response.code == 401) {
                         val refreshed = try {
                             SupabaseClient.refreshAccessTokenBlocking(context, force = true)
                         } catch (_: Exception) { null }
@@ -508,26 +592,422 @@ class LiveSupabaseService(private val context: Context) {
                             token = refreshed
                             retryAfterRefresh = true
                         }
-                    }
-                    if (!retryAfterRefresh) {
+                    } else {
                         Log.w(TAG, "Could not end stream $streamId (HTTP ${response.code})")
                     }
                 }
-                if (!retryAfterRefresh) break
+                if (succeeded || !retryAfterRefresh) break
             }
         } catch (e: Exception) {
             Log.w(TAG, "Could not end stream $streamId: ${e.message}")
         }
+
+        // Also close any other lingering is_live=true rows for this host so no ghost block survives
+        val cleanHost = hostUserId?.trim().orEmpty()
+        if (cleanHost.isNotEmpty()) {
+            try {
+                val jwtSub = SupabaseClient.extractJwtSub(token)
+                val profileId = resolveProfileIdBlocking(cleanHost)
+                val hostIds = listOfNotNull(cleanHost, profileId, jwtSub?.takeIf { it.isNotBlank() }).distinct()
+                val filter = if (hostIds.size > 1) {
+                    "user_id=in.(${hostIds.joinToString(",")})&is_live=eq.true"
+                } else {
+                    "user_id=eq.${hostIds.first()}&is_live=eq.true"
+                }
+                val sweepReq = Request.Builder()
+                    .url("${SupabaseClient.SUPABASE_URL}/rest/v1/streams?$filter")
+                    .patch(sPatch.toString().toRequestBody(jsonMedia))
+                    .header("apikey", SupabaseClient.ANON_KEY)
+                    .header("Authorization", "Bearer $token")
+                    .header("Prefer", "return=minimal")
+                    .build()
+                http.newCall(sweepReq).execute().close()
+                // Also unpublish any live user_posts rows for this host
+                val upFilter = if (hostIds.size > 1) {
+                    "user_id=in.(${hostIds.joinToString(",")})&post_type=eq.live&is_published=eq.true"
+                } else {
+                    "user_id=eq.${hostIds.first()}&post_type=eq.live&is_published=eq.true"
+                }
+                val upReq = Request.Builder()
+                    .url("${SupabaseClient.SUPABASE_URL}/rest/v1/user_posts?$upFilter")
+                    .patch(JSONObject().put("is_published", false).toString().toRequestBody(jsonMedia))
+                    .header("apikey", SupabaseClient.ANON_KEY)
+                    .header("Authorization", "Bearer $token")
+                    .header("Prefer", "return=minimal")
+                    .build()
+                http.newCall(upReq).execute().close()
+            } catch (_: Exception) {}
+        }
+
+        // Best-effort update on live_streams if writable
+        try {
+            val lsPatch = JSONObject().put("status", "ended").put("ended_at", isoNow())
+            val lsReq = Request.Builder()
+                .url("${SupabaseClient.SUPABASE_URL}/rest/v1/live_streams?id=eq.$streamId")
+                .patch(lsPatch.toString().toRequestBody(jsonMedia))
+                .header("apikey", SupabaseClient.ANON_KEY)
+                .header("Authorization", "Bearer $token")
+                .header("Prefer", "return=minimal")
+                .build()
+            http.newCall(lsReq).execute().close()
+        } catch (_: Exception) {}
     }
+
+    suspend fun touchStreamHeartbeat(streamId: String, viewerCount: Int, likesCount: Int) =
+        withContext(Dispatchers.IO) {
+            if (streamId.isBlank()) return@withContext
+            val token = bearerToken()
+            val patch = JSONObject().apply {
+                put("viewer_count", maxOf(1, viewerCount))
+                put("likes_count", maxOf(0, likesCount))
+                put("updated_at", isoNow())
+            }
+            try {
+                val req = Request.Builder()
+                    .url("${SupabaseClient.SUPABASE_URL}/rest/v1/streams?id=eq.$streamId")
+                    .patch(patch.toString().toRequestBody(jsonMedia))
+                    .header("apikey", SupabaseClient.ANON_KEY)
+                    .header("Authorization", "Bearer $token")
+                    .header("Prefer", "return=minimal")
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val body = resp.body?.string().orEmpty()
+                        val missing = extractMissingColumnName(body)
+                        if (missing != null && patch.has(missing)) {
+                            patch.remove(missing)
+                            if (patch.length() > 0) {
+                                val retry = Request.Builder()
+                                    .url("${SupabaseClient.SUPABASE_URL}/rest/v1/streams?id=eq.$streamId")
+                                    .patch(patch.toString().toRequestBody(jsonMedia))
+                                    .header("apikey", SupabaseClient.ANON_KEY)
+                                    .header("Authorization", "Bearer $token")
+                                    .header("Prefer", "return=minimal")
+                                    .build()
+                                http.newCall(retry).execute().close()
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+
+    suspend fun persistLikesCount(streamId: String, likesCount: Int) = withContext(Dispatchers.IO) {
+        if (streamId.isBlank()) return@withContext
+        try {
+            val req = Request.Builder()
+                .url("${SupabaseClient.SUPABASE_URL}/rest/v1/streams?id=eq.$streamId")
+                .patch(JSONObject().put("likes_count", maxOf(0, likesCount)).toString().toRequestBody(jsonMedia))
+                .header("apikey", SupabaseClient.ANON_KEY)
+                .header("Authorization", "Bearer ${bearerToken()}")
+                .header("Prefer", "return=minimal")
+                .build()
+            http.newCall(req).execute().close()
+        } catch (_: Exception) {}
+    }
+
+    suspend fun isStreamStillLive(streamId: String): Boolean = withContext(Dispatchers.IO) {
+        if (streamId.isBlank()) return@withContext false
+        try {
+            val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/streams" +
+                "?select=id,is_live,updated_at,created_at&id=eq.$streamId&limit=1"
+            val req = Request.Builder()
+                .url(url)
+                .header("apikey", SupabaseClient.ANON_KEY)
+                .header("Authorization", "Bearer ${bearerToken()}")
+                .get()
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext true
+                val arr = JSONArray(resp.body?.string().orEmpty().ifBlank { "[]" })
+                if (arr.length() == 0) return@withContext false
+                val row = arr.getJSONObject(0)
+                if (!row.optBoolean("is_live", false)) return@withContext false
+                val now = System.currentTimeMillis()
+                val updatedMs = parseIsoToMs(row.optString("updated_at"))
+                val createdMs = parseIsoToMs(row.optString("created_at"))
+                if (updatedMs > 0L && now - updatedMs > STALE_HEARTBEAT_MS) return@withContext false
+                if (updatedMs == 0L && createdMs > 0L && now - createdMs > STALE_FALLBACK_MS) return@withContext false
+                true
+            }
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    suspend fun fetchWalletBalance(userId: String): Double = withContext(Dispatchers.IO) {
+        val cleanUid = userId.trim()
+        if (cleanUid.isEmpty() || cleanUid.startsWith("viewer_")) return@withContext 0.0
+        SupabaseClient.init(context)
+        try { SupabaseClient.refreshAccessTokenBlocking(context, force = false) } catch (_: Exception) {}
+        val token = bearerToken()
+        try {
+            val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/wallets?select=balance&user_id=eq.$cleanUid&limit=1"
+            val req = Request.Builder()
+                .url(url)
+                .header("apikey", SupabaseClient.ANON_KEY)
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext 0.0
+                val arr = JSONArray(resp.body?.string().orEmpty().ifBlank { "[]" })
+                if (arr.length() == 0) return@withContext 0.0
+                val bal = arr.getJSONObject(0).optDouble("balance", 0.0)
+                if (bal.isNaN() || bal < 0.0) 0.0 else bal
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchWalletBalance notice: ${e.message}")
+            0.0
+        }
+    }
+
+    /**
+     * Strictly verifies the sender has enough coins in Supabase `wallets` and atomically deducts
+     * them using a conditional `balance=gte.<cost>` filter + `Prefer: return=representation`.
+     * NEVER allows sending a gift when balance is 0 or less than the gift price.
+     */
+    suspend fun deductCoinsAndCreditHost(
+        senderId: String,
+        hostId: String?,
+        giftCost: Int,
+        giftId: String,
+        streamId: String?
+    ): GiftDeductionResult = withContext(Dispatchers.IO) {
+        val cleanSender = senderId.trim()
+        if (cleanSender.isEmpty() || cleanSender.startsWith("viewer_")) {
+            return@withContext GiftDeductionResult(ok = false, error = "Sign in to send gifts.")
+        }
+        if (giftCost <= 0) {
+            return@withContext GiftDeductionResult(ok = false, error = "Invalid gift price.")
+        }
+        SupabaseClient.init(context)
+        try { SupabaseClient.refreshAccessTokenBlocking(context, force = false) } catch (_: Exception) {}
+        var token = bearerToken()
+        if (token == SupabaseClient.ANON_KEY) {
+            return@withContext GiftDeductionResult(ok = false, error = "Please sign in to send gifts.")
+        }
+
+        // 1. Read authoritative live wallet balance from Supabase
+        val currentBalance = fetchWalletBalance(cleanSender)
+        if (currentBalance < giftCost.toDouble()) {
+            return@withContext GiftDeductionResult(
+                ok = false,
+                newBalance = currentBalance,
+                insufficient = true,
+                error = "Insufficient coins"
+            )
+        }
+
+        // 2. Atomic conditional deduction: ONLY updates if wallets.balance >= giftCost
+        val nextBalance = Math.round((currentBalance - giftCost) * 100.0) / 100.0
+        var deductedBalance: Double? = null
+        try {
+            val deductPatch = JSONObject().put("balance", maxOf(0.0, nextBalance))
+            for (attempt in 0..1) {
+                val deductReq = Request.Builder()
+                    .url("${SupabaseClient.SUPABASE_URL}/rest/v1/wallets?user_id=eq.$cleanSender&balance=gte.$giftCost&select=balance")
+                    .patch(deductPatch.toString().toRequestBody(jsonMedia))
+                    .header("apikey", SupabaseClient.ANON_KEY)
+                    .header("Authorization", "Bearer $token")
+                    .header("Prefer", "return=representation")
+                    .build()
+                var retry401 = false
+                http.newCall(deductReq).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) {
+                        val arr = try { JSONArray(raw.ifBlank { "[]" }) } catch (_: Exception) { JSONArray() }
+                        if (arr.length() > 0) {
+                            deductedBalance = arr.getJSONObject(0).optDouble("balance", nextBalance)
+                        } else {
+                            // 0 rows matched balance >= giftCost -> insufficient coins!
+                            return@withContext GiftDeductionResult(
+                                ok = false,
+                                newBalance = fetchWalletBalance(cleanSender),
+                                insufficient = true,
+                                error = "Insufficient coins"
+                            )
+                        }
+                    } else if (attempt == 0 && resp.code == 401) {
+                        val refreshed = try { SupabaseClient.refreshAccessTokenBlocking(context, force = true) } catch (_: Exception) { null }
+                        if (!refreshed.isNullOrBlank() && refreshed != token) {
+                            token = refreshed
+                            retry401 = true
+                        }
+                    } else {
+                        Log.w(TAG, "Wallet deduct failed (${resp.code}): $raw")
+                        return@withContext GiftDeductionResult(
+                            ok = false,
+                            newBalance = currentBalance,
+                            error = "Could not process coin payment."
+                        )
+                    }
+                }
+                if (!retry401) break
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Wallet deduct exception: ${e.message}")
+            return@withContext GiftDeductionResult(
+                ok = false,
+                newBalance = currentBalance,
+                error = "Network error processing gift."
+            )
+        }
+
+        val finalBal = deductedBalance ?: return@withContext GiftDeductionResult(
+            ok = false,
+            newBalance = fetchWalletBalance(cleanSender),
+            insufficient = true,
+            error = "Insufficient coins"
+        )
+
+        // 3. Credit host share according to platform_economy_settings (default 90%)
+        val cleanHost = hostId?.trim().orEmpty()
+        if (cleanHost.isNotEmpty() && cleanHost != cleanSender) {
+            try {
+                var pct = 0.90
+                try {
+                    val ecoReq = Request.Builder()
+                        .url("${SupabaseClient.SUPABASE_URL}/rest/v1/platform_economy_settings?select=gift_receiver_percent&limit=1")
+                        .header("apikey", SupabaseClient.ANON_KEY)
+                        .header("Authorization", "Bearer $token")
+                        .get()
+                        .build()
+                    http.newCall(ecoReq).execute().use { r ->
+                        if (r.isSuccessful) {
+                            val arr = JSONArray(r.body?.string().orEmpty().ifBlank { "[]" })
+                            if (arr.length() > 0) {
+                                val rawPct = arr.getJSONObject(0).optDouble("gift_receiver_percent", 90.0)
+                                if (!rawPct.isNaN()) pct = (rawPct.coerceIn(0.0, 100.0)) / 100.0
+                            }
+                        }
+                    }
+                } catch (_: Exception) {}
+
+                val hostShare = Math.round(giftCost * pct * 100.0) / 100.0
+                val platformShare = Math.round((giftCost - hostShare) * 100.0) / 100.0
+
+                // Check host wallet
+                val hwReq = Request.Builder()
+                    .url("${SupabaseClient.SUPABASE_URL}/rest/v1/wallets?select=balance&user_id=eq.$cleanHost&limit=1")
+                    .header("apikey", SupabaseClient.ANON_KEY)
+                    .header("Authorization", "Bearer $token")
+                    .get()
+                    .build()
+                var hostExists = false
+                var hostCurrent = 0.0
+                http.newCall(hwReq).execute().use { r ->
+                    if (r.isSuccessful) {
+                        val arr = JSONArray(r.body?.string().orEmpty().ifBlank { "[]" })
+                        if (arr.length() > 0) {
+                            hostExists = true
+                            hostCurrent = arr.getJSONObject(0).optDouble("balance", 0.0)
+                        }
+                    }
+                }
+                if (hostExists) {
+                    val nextHostBal = Math.round((hostCurrent + hostShare) * 100.0) / 100.0
+                    val patchHw = Request.Builder()
+                        .url("${SupabaseClient.SUPABASE_URL}/rest/v1/wallets?user_id=eq.$cleanHost")
+                        .patch(JSONObject().put("balance", nextHostBal).toString().toRequestBody(jsonMedia))
+                        .header("apikey", SupabaseClient.ANON_KEY)
+                        .header("Authorization", "Bearer $token")
+                        .header("Prefer", "return=minimal")
+                        .build()
+                    http.newCall(patchHw).execute().close()
+                } else {
+                    postRestTable(
+                        "wallets",
+                        JSONObject().put("user_id", cleanHost).put("balance", hostShare),
+                        token
+                    )
+                }
+
+                // Best-effort log gift transaction
+                if (!streamId.isNullOrBlank()) {
+                    try {
+                        val tx = JSONObject().apply {
+                            put("sender_id", cleanSender)
+                            put("receiver_id", cleanHost)
+                            put("gift_id", giftId)
+                            put("content_id", streamId)
+                            put("content_type", "live")
+                            put("coins_spent", giftCost)
+                            put("receiver_share", hostShare)
+                            put("platform_share", platformShare)
+                        }
+                        postRestTable("gift_transactions", tx, token)
+                    } catch (_: Exception) {}
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Credit host share notice: ${e.message}")
+            }
+        }
+
+        GiftDeductionResult(ok = true, newBalance = finalBal)
+    }
+
+    suspend fun checkIsFollowing(myUserId: String, hostUserId: String): Boolean = withContext(Dispatchers.IO) {
+        if (myUserId.isBlank() || hostUserId.isBlank() || myUserId == hostUserId || myUserId.startsWith("viewer_")) {
+            return@withContext false
+        }
+        try {
+            val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/follows" +
+                "?select=id&follower_id=eq.$myUserId&following_id=eq.$hostUserId&limit=1"
+            val req = Request.Builder()
+                .url(url)
+                .header("apikey", SupabaseClient.ANON_KEY)
+                .header("Authorization", "Bearer ${bearerToken()}")
+                .get()
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext false
+                val arr = JSONArray(resp.body?.string().orEmpty().ifBlank { "[]" })
+                arr.length() > 0
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun toggleFollow(myUserId: String, hostUserId: String, currentlyFollowing: Boolean): Boolean =
+        withContext(Dispatchers.IO) {
+            if (myUserId.isBlank() || hostUserId.isBlank() || myUserId == hostUserId || myUserId.startsWith("viewer_")) {
+                return@withContext currentlyFollowing
+            }
+            val token = bearerToken()
+            try {
+                if (currentlyFollowing) {
+                    val req = Request.Builder()
+                        .url("${SupabaseClient.SUPABASE_URL}/rest/v1/follows?follower_id=eq.$myUserId&following_id=eq.$hostUserId")
+                        .delete()
+                        .header("apikey", SupabaseClient.ANON_KEY)
+                        .header("Authorization", "Bearer $token")
+                        .build()
+                    http.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) return@withContext false
+                    }
+                } else {
+                    val row = JSONObject().put("follower_id", myUserId).put("following_id", hostUserId)
+                    val (code, _) = postRestTable("follows", row, token)
+                    if (code in 200..299 || code == 409) return@withContext true
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "toggleFollow notice: ${e.message}")
+            }
+            currentlyFollowing
+        }
 
     suspend fun fetchActiveStreams(excludeStreamId: String? = null): List<LiveStreamRecord> =
         withContext(Dispatchers.IO) {
             val byId = LinkedHashMap<String, LiveStreamRecord>()
+            val seenHostUserIds = mutableSetOf<String>()
+            val now = System.currentTimeMillis()
             val token = bearerToken()
-            // 1. Query `streams` where is_live = true
+            // 1. Query `streams` where is_live = true (newest first; deduplicate by host & skip stale ghosts)
             try {
                 val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/streams" +
-                    "?select=*&is_live=eq.true&order=created_at.desc&limit=25"
+                    "?select=*&is_live=eq.true&order=created_at.desc&limit=30"
                 val req = Request.Builder()
                     .url(url)
                     .header("apikey", SupabaseClient.ANON_KEY)
@@ -541,12 +1021,21 @@ class LiveSupabaseService(private val context: Context) {
                             val o = arr.getJSONObject(i)
                             val id = o.optString("id")
                             if (id.isBlank() || id == excludeStreamId) continue
+                            val updatedMs = parseIsoToMs(o.optString("updated_at"))
+                            val createdMs = parseIsoToMs(o.optString("created_at"))
+                            // Skip ghost streams whose heartbeat/timestamps are stale or missing
+                            if (updatedMs == 0L && createdMs == 0L) continue
+                            if (updatedMs > 0L && now - updatedMs > STALE_HEARTBEAT_MS) continue
+                            if (updatedMs == 0L && createdMs > 0L && now - createdMs > STALE_FALLBACK_MS) continue
                             val uid = o.optString("user_id")
-                            val (dn, un, av) = if (uid.isNotBlank()) fetchUserProfile(uid) else Triple("Creator", "", null)
+                            if (uid.isNotBlank() && !seenHostUserIds.add(uid)) continue
+                            val rawTitle = o.optString("title")
+                            val (rawDn, un, av) = if (uid.isNotBlank()) fetchUserProfile(uid) else Triple("", "", null)
+                            val dn = resolveDisplayName(rawDn, un, rawTitle)
                             byId[id] = LiveStreamRecord(
                                 id = id,
                                 userId = uid,
-                                title = o.optString("title").ifBlank { "$dn's Live" },
+                                title = rawTitle.ifBlank { if (dn != "Loading...") "$dn's Live" else "Live" },
                                 streamKey = o.optString("stream_key", id),
                                 roomType = LiveMode.fromWire(o.optString("room_type")),
                                 hostDisplayName = dn,
@@ -556,7 +1045,9 @@ class LiveSupabaseService(private val context: Context) {
                                 welcomeMessage = o.optString("welcome_message").takeIf { it.isNotBlank() && it != "null" },
                                 viewerCount = maxOf(1, o.optInt("viewer_count", 1)),
                                 likesCount = o.optInt("likes_count", 0),
-                                togetherSlots = o.optInt("together_slots", 4).coerceIn(3, 10)
+                                togetherSlots = o.optInt("together_slots", 4).coerceIn(3, 10),
+                                createdAtMs = createdMs,
+                                updatedAtMs = updatedMs
                             )
                         }
                     }
@@ -568,7 +1059,7 @@ class LiveSupabaseService(private val context: Context) {
             // 2. Also query `live_streams` where status in (live, active)
             try {
                 val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/live_streams" +
-                    "?select=*&status=in.(live,active)&order=started_at.desc&limit=25"
+                    "?select=*&status=in.(live,active)&order=started_at.desc&limit=30"
                 val req = Request.Builder()
                     .url(url)
                     .header("apikey", SupabaseClient.ANON_KEY)
@@ -582,12 +1073,20 @@ class LiveSupabaseService(private val context: Context) {
                             val o = arr.getJSONObject(i)
                             val id = o.optString("id").ifBlank { o.optString("livepeer_stream_id") }
                             if (id.isBlank() || id == excludeStreamId || byId.containsKey(id)) continue
+                            val updatedMs = parseIsoToMs(o.optString("updated_at"))
+                            val createdMs = parseIsoToMs(o.optString("started_at").ifBlank { o.optString("created_at") })
+                            if (updatedMs == 0L && createdMs == 0L) continue
+                            if (updatedMs > 0L && now - updatedMs > STALE_HEARTBEAT_MS) continue
+                            if (updatedMs == 0L && createdMs > 0L && now - createdMs > STALE_FALLBACK_MS) continue
                             val uid = o.optString("user_id")
-                            val (dn, un, av) = if (uid.isNotBlank()) fetchUserProfile(uid) else Triple("Creator", "", null)
+                            if (uid.isNotBlank() && !seenHostUserIds.add(uid)) continue
+                            val rawTitle = o.optString("title")
+                            val (rawDn, un, av) = if (uid.isNotBlank()) fetchUserProfile(uid) else Triple("", "", null)
+                            val dn = resolveDisplayName(rawDn, un, rawTitle)
                             byId[id] = LiveStreamRecord(
                                 id = id,
                                 userId = uid,
-                                title = o.optString("title").ifBlank { "$dn's Live" },
+                                title = rawTitle.ifBlank { if (dn != "Loading...") "$dn's Live" else "Live" },
                                 streamKey = o.optString("stream_key", id),
                                 roomType = LiveMode.SOLO,
                                 hostDisplayName = dn,
@@ -597,7 +1096,9 @@ class LiveSupabaseService(private val context: Context) {
                                 welcomeMessage = null,
                                 viewerCount = maxOf(1, o.optInt("viewer_count", 1)),
                                 likesCount = o.optInt("likes_count", 0),
-                                togetherSlots = 4
+                                togetherSlots = 4,
+                                createdAtMs = createdMs,
+                                updatedAtMs = updatedMs
                             )
                         }
                     }
@@ -836,5 +1337,8 @@ class LiveSupabaseService(private val context: Context) {
 
     companion object {
         private const val TAG = "BanterLiveSupabase"
+        private const val STALE_HEARTBEAT_MS = 150_000L // 2.5 minutes without DB heartbeat = ghost stream
+        private const val STALE_FALLBACK_MS = 150_000L // 2.5 minutes fallback if table lacks updated_at
+        private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }

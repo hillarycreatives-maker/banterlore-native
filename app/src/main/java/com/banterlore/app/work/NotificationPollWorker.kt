@@ -2,6 +2,7 @@ package com.banterlore.app.work
 
 import android.content.Context
 import android.net.Uri
+import android.util.Base64
 import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
@@ -68,6 +69,7 @@ class NotificationPollWorker(
             syncPersonalSocialAlerts(activeToken)
             pollUnreadDirectMessages(userId, myIds, activeToken)
             pollUnreadUserNotifications(userId, myIds, activeToken)
+            pollRecentPostEngagement(userId, myIds, activeToken)
 
             val followedIds = fetchFollowedCreatorIds(myIds, activeToken)
             val interactedIds = fetchRecentlyInteractedCreatorIds(myIds, activeToken)
@@ -84,23 +86,44 @@ class NotificationPollWorker(
         return Result.success()
     }
 
+    private fun isJwtExpiringSoon(jwt: String): Boolean {
+        return try {
+            val parts = jwt.split(".")
+            if (parts.size != 3) return false
+            val decoded = Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+            val claims = JSONObject(String(decoded, Charsets.UTF_8))
+            val expSec = claims.optLong("exp", 0L)
+            val nowSec = System.currentTimeMillis() / 1000L
+            expSec > 0L && expSec <= nowSec + 120L
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private suspend fun ensureValidToken(initialToken: String): String? {
+        var candidate = initialToken
+        if (isJwtExpiringSoon(candidate)) {
+            val refreshed = SupabaseClient.refreshAccessToken(applicationContext)
+            if (!refreshed.isNullOrBlank()) {
+                candidate = refreshed
+            }
+        }
         val probeUrl = "${SupabaseClient.SUPABASE_URL}/rest/v1/user_notifications?select=id&limit=1"
         val probeReq = Request.Builder()
             .url(probeUrl)
             .addHeader("apikey", SupabaseClient.ANON_KEY)
-            .addHeader("Authorization", "Bearer $initialToken")
+            .addHeader("Authorization", "Bearer $candidate")
             .build()
         return try {
             client.newCall(probeReq).execute().use { resp ->
                 if (resp.code == 401 || resp.code == 403) {
-                    SupabaseClient.refreshAccessToken(applicationContext) ?: initialToken
+                    SupabaseClient.refreshAccessToken(applicationContext) ?: candidate
                 } else {
-                    initialToken
+                    candidate
                 }
             }
         } catch (_: Exception) {
-            initialToken
+            candidate
         }
     }
 
@@ -155,7 +178,7 @@ class NotificationPollWorker(
 
         fun fetchDmArray(filter: String): JSONArray? {
             val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/direct_messages" +
-                "?$filter&is_read=eq.false&order=created_at.desc&limit=10&select=id,sender_id,message,media_type"
+                "?$filter&is_read=eq.false&order=created_at.desc&limit=15&select=id,sender_id,message,media_type,created_at"
             val req = Request.Builder()
                 .url(url)
                 .addHeader("apikey", SupabaseClient.ANON_KEY)
@@ -168,7 +191,14 @@ class NotificationPollWorker(
         }
 
         val arr = fetchDmArray(combinedFilter) ?: fetchDmArray(fallbackFilter) ?: return
-        // Process oldest -> newest so MessagingStyle stacks chronologically with newest at bottom/top
+        if (arr.length() == 0) return
+
+        // Server-side truth: latest timestamp we sent a message to each partner (zero clock skew)
+        val lastSentToPartner = fetchLastSentTimestampsByPartner(myIds, token)
+        val nowMs = System.currentTimeMillis()
+        val cleanedReadPartners = mutableSetOf<String>()
+
+        // Process oldest -> newest so MessagingStyle stacks chronologically
         for (i in (arr.length() - 1) downTo 0) {
             val msg = arr.optJSONObject(i) ?: continue
             val msgId = msg.optString("id", "")
@@ -180,15 +210,46 @@ class NotificationPollWorker(
                 NotificationHelper.wasAlreadyNotified(applicationContext, "dm_$msgId")
             ) continue
 
-            val activePartner = NotificationHelper.getActiveChatPartner(applicationContext)
-            if (!activePartner.isNullOrBlank() && activePartner == senderId) {
+            val msgMs = parseIsoToMillis(msg.optString("created_at", ""))
+            // Never push stale unread messages older than 24h
+            if (msgMs > 0L && (nowMs - msgMs) > 24L * 3600L * 1000L) {
                 NotificationHelper.markAsNotified(applicationContext, dedupKey)
                 continue
             }
 
-            val senderInfo = fetchSenderProfile(senderId, token)
-            val senderName = senderInfo.first ?: "New Message"
-            val avatarUrl = senderInfo.second
+            val senderProfile = fetchSenderProfileFull(senderId, token)
+            val senderIds = senderProfile.allIds
+
+            val activePartner = NotificationHelper.getActiveChatPartner(applicationContext)
+            if (!activePartner.isNullOrBlank() && senderIds.contains(activePartner)) {
+                NotificationHelper.markAsNotified(applicationContext, dedupKey)
+                continue
+            }
+
+            // Skip if user already replied to this partner after this message (server timestamp check)
+            val lastSentMs = senderIds.mapNotNull { lastSentToPartner[it] }.maxOrNull() ?: 0L
+            if (msgMs > 0L && lastSentMs > 0L && msgMs <= lastSentMs) {
+                NotificationHelper.markAsNotified(applicationContext, dedupKey)
+                if (cleanedReadPartners.add(senderId)) {
+                    markDmThreadReadSilently(senderId, token)
+                }
+                continue
+            }
+
+            // Skip if user locally opened/replied to this partner after this message (15s clock-skew grace buffer)
+            val localRepliedAt = senderIds.maxOfOrNull {
+                NotificationHelper.getDmPartnerRepliedAt(applicationContext, it)
+            } ?: 0L
+            if (msgMs > 0L && localRepliedAt > 0L && (msgMs + 15_000L) < localRepliedAt) {
+                NotificationHelper.markAsNotified(applicationContext, dedupKey)
+                if (cleanedReadPartners.add(senderId)) {
+                    markDmThreadReadSilently(senderId, token)
+                }
+                continue
+            }
+
+            val senderName = senderProfile.name ?: "New Message"
+            val avatarUrl = senderProfile.avatar
             val rawContent = msg.optString("message", "").trim()
             val mediaType = msg.optString("media_type", "")
             val preview = when {
@@ -217,6 +278,50 @@ class NotificationPollWorker(
                 null
             )
         }
+    }
+
+    private fun fetchLastSentTimestampsByPartner(myIds: List<String>, token: String): Map<String, Long> {
+        val result = mutableMapOf<String, Long>()
+        try {
+            val senderFilter = if (myIds.size > 1) "sender_id=in.(${myIds.joinToString(",")})" else "sender_id=eq.${myIds.first()}"
+            fun querySent(selectCols: String): JSONArray? {
+                val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/direct_messages" +
+                    "?$senderFilter&order=created_at.desc&limit=60&select=$selectCols"
+                val req = Request.Builder()
+                    .url(url)
+                    .addHeader("apikey", SupabaseClient.ANON_KEY)
+                    .addHeader("Authorization", "Bearer $token")
+                    .build()
+                return client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) null
+                    else JSONArray(resp.body?.string() ?: "[]")
+                }
+            }
+            val arr = querySent("receiver_id,recipient_id,created_at") ?: querySent("receiver_id,created_at") ?: return result
+            for (i in 0 until arr.length()) {
+                val row = arr.optJSONObject(i) ?: continue
+                val ts = parseIsoToMillis(row.optString("created_at", ""))
+                if (ts <= 0L) continue
+                val r1 = row.optString("receiver_id", "").trim()
+                val r2 = row.optString("recipient_id", "").trim()
+                if (r1.isNotEmpty() && ts > (result[r1] ?: 0L)) result[r1] = ts
+                if (r2.isNotEmpty() && ts > (result[r2] ?: 0L)) result[r2] = ts
+            }
+        } catch (_: Exception) {}
+        return result
+    }
+
+    private fun markDmThreadReadSilently(partnerId: String, token: String) {
+        try {
+            val body = JSONObject().put("p_partner_id", partnerId).toString()
+            val req = Request.Builder()
+                .url("${SupabaseClient.SUPABASE_URL}/rest/v1/rpc/mark_dm_thread_read")
+                .addHeader("apikey", SupabaseClient.ANON_KEY)
+                .addHeader("Authorization", "Bearer $token")
+                .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            client.newCall(req).execute().close()
+        } catch (_: Exception) {}
     }
 
     private fun pollUnreadUserNotifications(userId: String, myIds: List<String>, token: String) {
@@ -252,12 +357,20 @@ class NotificationPollWorker(
                     notifObj?.optString("message", "You have a new update.") ?: "You have a new update."
                 }
                 val notifType = notifObj?.optString("type", "")?.ifBlank { "" } ?: ""
-                val actionUrl = notifObj?.optString("action_url", "/notifications")?.ifBlank { "/notifications" }
+                var actionUrl = notifObj?.optString("action_url", "/notifications")?.ifBlank { "/notifications" }
                     ?: "/notifications"
 
                 if (NotificationHelper.isRemovedLaughNotification(notifType, "$title $message")) {
                     NotificationHelper.markAsNotified(applicationContext, dedupKey)
                     continue
+                }
+
+                val metaLower = "$notifType $title $message".lowercase(Locale.ROOT)
+                if ((actionUrl.startsWith("/post/") || actionUrl.startsWith("/song/")) &&
+                    (metaLower.contains("comment") || metaLower.contains("replied") || actionUrl.contains("comment=")) &&
+                    !actionUrl.contains("openComments=")
+                ) {
+                    actionUrl += (if (actionUrl.contains("?")) "&" else "?") + "openComments=1"
                 }
 
                 NotificationHelper.markAsNotified(applicationContext, dedupKey)
@@ -281,6 +394,89 @@ class NotificationPollWorker(
                     null
                 )
             }
+        }
+    }
+
+    /**
+     * Fallback for closed-app comment pushes: checks recent comments (last 2 hours) on the user's latest posts
+     * so comment notifications (with inline Reply button) always arrive even if an edge push was missed.
+     */
+    private fun pollRecentPostEngagement(userId: String, myIds: List<String>, token: String) {
+        try {
+            val authorFilter = if (myIds.size > 1) "user_id=in.(${myIds.joinToString(",")})" else "user_id=eq.${myIds.first()}"
+            val postsUrl = "${SupabaseClient.SUPABASE_URL}/rest/v1/user_posts" +
+                "?$authorFilter&order=created_at.desc&limit=10&select=id"
+            val postsReq = Request.Builder()
+                .url(postsUrl)
+                .addHeader("apikey", SupabaseClient.ANON_KEY)
+                .addHeader("Authorization", "Bearer $token")
+                .build()
+            val postIds = client.newCall(postsReq).execute().use { resp ->
+                if (!resp.isSuccessful) return
+                val arr = JSONArray(resp.body?.string() ?: "[]")
+                (0 until arr.length()).mapNotNull {
+                    arr.optJSONObject(it)?.optString("id", "")?.trim()?.takeIf { id -> id.isNotEmpty() }
+                }
+            }
+            if (postIds.isEmpty()) return
+
+            val sinceIso = isoHoursAgo(2)
+            val idsParam = postIds.joinToString(",")
+            fun queryComments(col: String): JSONArray? {
+                val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/comments" +
+                    "?$col=in.($idsParam)&created_at=gte.$sinceIso&order=created_at.desc&limit=10&select=id,$col,user_id,content,created_at"
+                val req = Request.Builder()
+                    .url(url)
+                    .addHeader("apikey", SupabaseClient.ANON_KEY)
+                    .addHeader("Authorization", "Bearer $token")
+                    .build()
+                return client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) null
+                    else JSONArray(resp.body?.string() ?: "[]")
+                }
+            }
+
+            val commentsArr = queryComments("media_id") ?: queryComments("post_id") ?: return
+            for (i in 0 until commentsArr.length()) {
+                val row = commentsArr.optJSONObject(i) ?: continue
+                val cmtId = row.optString("id", "").trim()
+                val postId = row.optString("media_id", "").ifBlank { row.optString("post_id", "") }.trim()
+                val actorId = row.optString("user_id", "").trim()
+                val content = row.optString("content", "").trim()
+                if (cmtId.isEmpty() || postId.isEmpty() || actorId.isEmpty() || myIds.contains(actorId)) continue
+
+                val dedupKey = "cmt_eng_${userId}_$cmtId"
+                if (NotificationHelper.wasAlreadyNotified(applicationContext, dedupKey) ||
+                    NotificationHelper.wasAlreadyNotified(applicationContext, "notif_$cmtId") ||
+                    NotificationHelper.wasAlreadyNotified(applicationContext, "cmt_$cmtId")
+                ) continue
+
+                val (actorName, avatar) = fetchSenderProfile(actorId, token)
+                val displayName = actorName ?: "Someone"
+                val preview = if (content.isNotEmpty()) {
+                    "\"" + (if (content.length > 110) content.take(107) + "..." else content) + "\""
+                } else {
+                    "Commented on your post"
+                }
+                val route = "/post/$postId?actor=${Uri.encode(actorId)}&comment=${Uri.encode(cmtId)}&openComments=1"
+
+                NotificationHelper.markAsNotified(applicationContext, dedupKey)
+                NotificationHelper.showNotification(
+                    applicationContext,
+                    "$displayName commented on your post",
+                    preview,
+                    abs(dedupKey.hashCode()),
+                    route,
+                    "comment",
+                    avatar,
+                    userId,
+                    null,
+                    null,
+                    null
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "pollRecentPostEngagement notice: ${e.message}")
         }
     }
 
@@ -687,29 +883,61 @@ class NotificationPollWorker(
         return seen
     }
 
-    private fun fetchSenderProfile(senderId: String, token: String): Pair<String?, String?> {
+    private data class SenderProfile(val name: String?, val avatar: String?, val allIds: Set<String>)
+
+    private fun fetchSenderProfileFull(senderId: String, token: String): SenderProfile {
+        val ids = linkedSetOf(senderId)
         return try {
             val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/profiles" +
-                "?or=(user_id.eq.$senderId,id.eq.$senderId)&select=display_name,username,avatar_url&limit=1"
+                "?or=(user_id.eq.$senderId,id.eq.$senderId)&select=id,user_id,display_name,username,avatar_url&limit=1"
             val req = Request.Builder()
                 .url(url)
                 .addHeader("apikey", SupabaseClient.ANON_KEY)
                 .addHeader("Authorization", "Bearer $token")
                 .build()
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return Pair(null, null)
+                if (!resp.isSuccessful) return SenderProfile(null, null, ids)
                 val arr = JSONArray(resp.body?.string() ?: "[]")
-                if (arr.length() == 0) return Pair(null, null)
+                if (arr.length() == 0) return SenderProfile(null, null, ids)
                 val obj = arr.getJSONObject(0)
+                obj.optString("id", "").trim().takeIf { it.isNotEmpty() }?.let { ids.add(it) }
+                obj.optString("user_id", "").trim().takeIf { it.isNotEmpty() }?.let { ids.add(it) }
                 val name = obj.optString("display_name", "").ifBlank {
                     obj.optString("username", "").ifBlank { null }
                 }
                 val avatar = obj.optString("avatar_url", "").ifBlank { null }
-                Pair(name, avatar)
+                SenderProfile(name, avatar, ids)
             }
         } catch (_: Exception) {
-            Pair(null, null)
+            SenderProfile(null, null, ids)
         }
+    }
+
+    private fun fetchSenderProfile(senderId: String, token: String): Pair<String?, String?> {
+        val p = fetchSenderProfileFull(senderId, token)
+        return Pair(p.name, p.avatar)
+    }
+
+    private fun parseIsoToMillis(iso: String?): Long {
+        if (iso.isNullOrBlank()) return 0L
+        val clean = iso.trim()
+        val formats = arrayOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+            "yyyy-MM-dd'T'HH:mm:ssXXX",
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'"
+        )
+        // Normalize microsecond precision (e.g. .123456+00:00 -> .123+00:00) for SimpleDateFormat
+        val normalized = clean.replace(Regex("\\.(\\d{3})\\d+"), ".$1")
+        for (fmt in formats) {
+            try {
+                val sdf = SimpleDateFormat(fmt, Locale.US)
+                sdf.timeZone = TimeZone.getTimeZone("UTC")
+                val d = sdf.parse(normalized)
+                if (d != null) return d.time
+            } catch (_: Exception) {}
+        }
+        return 0L
     }
 
     private fun isoHoursAgo(hours: Int): String {
