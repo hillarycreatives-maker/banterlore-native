@@ -251,6 +251,10 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
         if (TextUtils.isEmpty(route)) {
             String postId = data.get("post_id");
             String songId = data.get("song_id");
+            String streamId = data.get("stream_id");
+            if (TextUtils.isEmpty(streamId)) {
+                streamId = data.get("streamId");
+            }
             String chatId = data.get("chat_id");
             String senderId = data.get("sender_id");
             String userId = data.get("user_id");
@@ -259,6 +263,8 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
                 route = "/post/" + postId;
             } else if (!TextUtils.isEmpty(songId)) {
                 route = "/song/" + songId;
+            } else if (!TextUtils.isEmpty(streamId)) {
+                route = "/live?stream=" + android.net.Uri.encode(streamId.trim()) + "&from=push";
             } else if (!TextUtils.isEmpty(senderId)) {
                 route = "/messages/" + senderId;
             } else if (!TextUtils.isEmpty(chatId)) {
@@ -268,6 +274,9 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
             } else {
                 route = "/notifications";
             }
+        }
+        if (!TextUtils.isEmpty(route) && route.startsWith("/live") && !route.contains("from=")) {
+            route = route + (route.contains("?") ? "&" : "?") + "from=push";
         }
 
         // 4. Resolve Type & Media Avatar

@@ -24,6 +24,8 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -692,6 +694,13 @@ class LiveSupabaseService(private val context: Context) {
             } catch (_: Exception) {}
         }
 
+    fun persistLikesCountFireAndForget(streamId: String, likesCount: Int) {
+        if (streamId.isBlank()) return
+        cleanupScope.launch {
+            persistLikesCount(streamId, likesCount)
+        }
+    }
+
     suspend fun persistLikesCount(streamId: String, likesCount: Int) = withContext(Dispatchers.IO) {
         if (streamId.isBlank()) return@withContext
         try {
@@ -705,6 +714,185 @@ class LiveSupabaseService(private val context: Context) {
             http.newCall(req).execute().close()
         } catch (_: Exception) {}
     }
+
+    suspend fun updateStreamRoomsPartner(streamId: String, partner: RoomsPartner?) =
+        withContext(Dispatchers.IO) {
+            if (streamId.isBlank()) return@withContext
+            val patch = JSONObject().apply {
+                put("room_type", LiveMode.ROOMS.wireValue)
+                put("room_status", if (partner != null) "paired" else "searching")
+                put("partner_stream_id", partner?.streamId ?: JSONObject.NULL)
+                put("partner_user_id", partner?.userId?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            }
+            try {
+                val token = bearerToken()
+                var req = Request.Builder()
+                    .url("${SupabaseClient.SUPABASE_URL}/rest/v1/streams?id=eq.$streamId")
+                    .patch(patch.toString().toRequestBody(jsonMedia))
+                    .header("apikey", SupabaseClient.ANON_KEY)
+                    .header("Authorization", "Bearer $token")
+                    .header("Prefer", "return=minimal")
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val body = resp.body?.string().orEmpty()
+                        var retries = 0
+                        while (retries < 3 && patch.length() > 0 &&
+                            (body.contains("PGRST204") || body.contains("42703") || body.contains("column"))
+                        ) {
+                            val missing = extractMissingColumnName(body) ?: break
+                            if (!patch.has(missing)) break
+                            patch.remove(missing)
+                            retries++
+                        }
+                        if (patch.length() > 0 && retries > 0) {
+                            req = Request.Builder()
+                                .url("${SupabaseClient.SUPABASE_URL}/rest/v1/streams?id=eq.$streamId")
+                                .patch(patch.toString().toRequestBody(jsonMedia))
+                                .header("apikey", SupabaseClient.ANON_KEY)
+                                .header("Authorization", "Bearer $token")
+                                .header("Prefer", "return=minimal")
+                                .build()
+                            http.newCall(req).execute().close()
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "updateStreamRoomsPartner notice: ${e.message}")
+            }
+        }
+
+    private fun localCommentPrefs() =
+        context.applicationContext.getSharedPreferences(LOCAL_COMMENTS_PREFS, Context.MODE_PRIVATE)
+
+    private fun loadLocalStreamComments(streamId: String): List<LiveChatMessage> {
+        if (streamId.isBlank()) return emptyList()
+        return try {
+            val raw = localCommentPrefs().getString("c_$streamId", null).orEmpty()
+            if (raw.isBlank()) return emptyList()
+            val arr = JSONArray(raw)
+            val list = ArrayList<LiveChatMessage>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val text = o.optString("text")
+                if (text.isBlank()) continue
+                list.add(
+                    LiveChatMessage(
+                        id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
+                        userId = o.optString("user_id"),
+                        displayName = o.optString("display_name", "Viewer"),
+                        username = o.optString("username"),
+                        avatarUrl = o.optString("avatar_url").takeIf { it.isNotBlank() && it != "null" },
+                        text = text,
+                        giftEmoji = o.optString("gift_emoji").takeIf { it.isNotBlank() && it != "null" },
+                        giftName = o.optString("gift_name").takeIf { it.isNotBlank() && it != "null" },
+                        giftCoins = o.optInt("gift_coins", 0),
+                        timestampMs = o.optLong("ts", System.currentTimeMillis())
+                    )
+                )
+            }
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveLocalStreamComment(streamId: String, msg: LiveChatMessage) {
+        if (streamId.isBlank() || msg.isSystem) return
+        try {
+            val existing = loadLocalStreamComments(streamId).filterNot { it.id == msg.id }.toMutableList()
+            existing.add(msg)
+            val trimmed = existing.takeLast(80)
+            val arr = JSONArray()
+            for (m in trimmed) {
+                arr.put(
+                    JSONObject().apply {
+                        put("id", m.id)
+                        put("user_id", m.userId)
+                        put("display_name", m.displayName)
+                        put("username", m.username)
+                        put("avatar_url", m.avatarUrl ?: JSONObject.NULL)
+                        put("text", m.text)
+                        put("gift_emoji", m.giftEmoji ?: JSONObject.NULL)
+                        put("gift_name", m.giftName ?: JSONObject.NULL)
+                        put("gift_coins", m.giftCoins)
+                        put("ts", m.timestampMs)
+                    }
+                )
+            }
+            localCommentPrefs().edit().putString("c_$streamId", arr.toString()).apply()
+        } catch (_: Exception) {}
+    }
+
+    suspend fun saveStreamComment(streamId: String, msg: LiveChatMessage) =
+        withContext(Dispatchers.IO) {
+            if (streamId.isBlank() || msg.isSystem || msg.text.isBlank()) return@withContext
+            saveLocalStreamComment(streamId, msg)
+            if (streamCommentsTableMissing) return@withContext
+            try {
+                val row = JSONObject().apply {
+                    put("id", msg.id)
+                    put("stream_id", streamId)
+                    put("user_id", msg.userId.ifBlank { JSONObject.NULL })
+                    put("display_name", msg.displayName)
+                    put("username", msg.username)
+                    put("avatar_url", msg.avatarUrl ?: JSONObject.NULL)
+                    put("text", msg.text)
+                }
+                val (code, body) = postRestTable("stream_comments", row, bearerToken())
+                if (code == 404 || body.contains("PGRST205") || body.contains("42P01")) {
+                    streamCommentsTableMissing = true
+                }
+            } catch (_: Exception) {}
+        }
+
+    suspend fun fetchStreamComments(streamId: String): List<LiveChatMessage> =
+        withContext(Dispatchers.IO) {
+            if (streamId.isBlank()) return@withContext emptyList()
+            val merged = LinkedHashMap<String, LiveChatMessage>()
+            // 1. Hydrate local cache immediately so returning users see their comments right away
+            for (m in loadLocalStreamComments(streamId)) {
+                merged[m.id] = m
+            }
+            // 2. Fetch persisted comments from Supabase `stream_comments` table if provisioned
+            if (!streamCommentsTableMissing) {
+                try {
+                    val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/stream_comments" +
+                        "?select=*&stream_id=eq.$streamId&order=created_at.asc&limit=80"
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("apikey", SupabaseClient.ANON_KEY)
+                        .header("Authorization", "Bearer ${bearerToken()}")
+                        .get()
+                        .build()
+                    http.newCall(req).execute().use { resp ->
+                        val raw = resp.body?.string().orEmpty()
+                        if (resp.isSuccessful) {
+                            val arr = JSONArray(raw.ifBlank { "[]" })
+                            for (i in 0 until arr.length()) {
+                                val o = arr.optJSONObject(i) ?: continue
+                                val text = o.optString("text").ifBlank { o.optString("message") }
+                                if (text.isBlank()) continue
+                                val id = o.optString("id").ifBlank { UUID.randomUUID().toString() }
+                                merged[id] = LiveChatMessage(
+                                    id = id,
+                                    userId = o.optString("user_id"),
+                                    displayName = o.optString("display_name", "Viewer"),
+                                    username = o.optString("username"),
+                                    avatarUrl = o.optString("avatar_url").takeIf { it.isNotBlank() && it != "null" },
+                                    text = text,
+                                    timestampMs = parseIsoToMs(o.optString("created_at")).takeIf { it > 0L }
+                                        ?: System.currentTimeMillis()
+                                )
+                            }
+                        } else if (resp.code == 404 || raw.contains("PGRST205") || raw.contains("42P01")) {
+                            streamCommentsTableMissing = true
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+            merged.values.sortedBy { it.timestampMs }.takeLast(80)
+        }
 
     suspend fun isStreamStillLive(streamId: String): Boolean = withContext(Dispatchers.IO) {
         if (streamId.isBlank()) return@withContext false
@@ -1032,12 +1220,41 @@ class LiveSupabaseService(private val context: Context) {
                             val rawTitle = o.optString("title")
                             val (rawDn, un, av) = if (uid.isNotBlank()) fetchUserProfile(uid) else Triple("", "", null)
                             val dn = resolveDisplayName(rawDn, un, rawTitle)
+                            val partnerStreamId = o.optString("partner_stream_id").takeIf { it.isNotBlank() && it != "null" }
+                            val partnerUserId = o.optString("partner_user_id").takeIf { it.isNotBlank() && it != "null" }
+                            var partnerDn: String? = null
+                            var partnerAv: String? = null
+                            if (!partnerUserId.isNullOrBlank()) {
+                                val (pDn, pUn, pAv) = fetchUserProfile(partnerUserId)
+                                partnerDn = resolveDisplayName(pDn, pUn, null).takeIf { it != "Loading..." }
+                                partnerAv = pAv
+                            }
+                            val guestArr = o.optJSONArray("together_guests")
+                            val guestAvatars = mutableListOf<String>()
+                            var guestCount = o.optInt("guest_count", 0)
+                            if (guestArr != null) {
+                                guestCount = maxOf(guestCount, guestArr.length())
+                                for (gi in 0 until guestArr.length()) {
+                                    val gObj = guestArr.optJSONObject(gi) ?: continue
+                                    val gAv = gObj.optString("avatar_url").takeIf { it.isNotBlank() && it != "null" }
+                                    if (gAv != null && guestAvatars.size < 4) guestAvatars.add(gAv)
+                                }
+                            }
+                            val rawModeWire = o.optString("room_type").ifBlank { o.optString("mode") }
+                            val resolvedMode = when {
+                                rawModeWire.equals("rooms", ignoreCase = true) || !partnerStreamId.isNullOrBlank() -> LiveMode.ROOMS
+                                rawModeWire.equals("together", ignoreCase = true) ||
+                                    rawModeWire.equals("multi_guests", ignoreCase = true) ||
+                                    rawModeWire.equals("multi_8", ignoreCase = true) ||
+                                    guestCount > 0 -> LiveMode.TOGETHER
+                                else -> LiveMode.SOLO
+                            }
                             byId[id] = LiveStreamRecord(
                                 id = id,
                                 userId = uid,
                                 title = rawTitle.ifBlank { if (dn != "Loading...") "$dn's Live" else "Live" },
                                 streamKey = o.optString("stream_key", id),
-                                roomType = LiveMode.fromWire(o.optString("room_type")),
+                                roomType = resolvedMode,
                                 hostDisplayName = dn,
                                 hostUsername = un,
                                 hostAvatarUrl = av,
@@ -1046,6 +1263,12 @@ class LiveSupabaseService(private val context: Context) {
                                 viewerCount = maxOf(1, o.optInt("viewer_count", 1)),
                                 likesCount = o.optInt("likes_count", 0),
                                 togetherSlots = o.optInt("together_slots", 4).coerceIn(3, 10),
+                                partnerStreamId = partnerStreamId,
+                                partnerUserId = partnerUserId,
+                                partnerDisplayName = partnerDn,
+                                partnerAvatarUrl = partnerAv,
+                                togetherGuestCount = guestCount,
+                                guestAvatarUrls = guestAvatars,
                                 createdAtMs = createdMs,
                                 updatedAtMs = updatedMs
                             )
@@ -1083,20 +1306,46 @@ class LiveSupabaseService(private val context: Context) {
                             val rawTitle = o.optString("title")
                             val (rawDn, un, av) = if (uid.isNotBlank()) fetchUserProfile(uid) else Triple("", "", null)
                             val dn = resolveDisplayName(rawDn, un, rawTitle)
+                            val rawModeWire = o.optString("room_type").ifBlank { o.optString("mode") }
+                            val partnerStreamId = o.optString("partner_stream_id").takeIf { it.isNotBlank() && it != "null" }
+                            val partnerUserId = o.optString("partner_user_id").takeIf { it.isNotBlank() && it != "null" }
+                            val guestArr = o.optJSONArray("together_guests")
+                            val guestAvatars = mutableListOf<String>()
+                            var guestCount = o.optInt("guest_count", 0)
+                            if (guestArr != null) {
+                                guestCount = maxOf(guestCount, guestArr.length())
+                                for (gi in 0 until guestArr.length()) {
+                                    val gObj = guestArr.optJSONObject(gi) ?: continue
+                                    val gAv = gObj.optString("avatar_url").takeIf { it.isNotBlank() && it != "null" }
+                                    if (gAv != null && guestAvatars.size < 4) guestAvatars.add(gAv)
+                                }
+                            }
+                            val resolvedMode = when {
+                                rawModeWire.equals("rooms", ignoreCase = true) || !partnerStreamId.isNullOrBlank() -> LiveMode.ROOMS
+                                rawModeWire.equals("together", ignoreCase = true) ||
+                                    rawModeWire.equals("multi_guests", ignoreCase = true) ||
+                                    rawModeWire.equals("multi_8", ignoreCase = true) ||
+                                    guestCount > 0 -> LiveMode.TOGETHER
+                                else -> LiveMode.SOLO
+                            }
                             byId[id] = LiveStreamRecord(
                                 id = id,
                                 userId = uid,
                                 title = rawTitle.ifBlank { if (dn != "Loading...") "$dn's Live" else "Live" },
                                 streamKey = o.optString("stream_key", id),
-                                roomType = LiveMode.SOLO,
+                                roomType = resolvedMode,
                                 hostDisplayName = dn,
                                 hostUsername = un,
                                 hostAvatarUrl = av,
-                                thumbnailUrl = av,
+                                thumbnailUrl = o.optString("thumbnail_url").takeIf { it.isNotBlank() && it != "null" } ?: av,
                                 welcomeMessage = null,
                                 viewerCount = maxOf(1, o.optInt("viewer_count", 1)),
                                 likesCount = o.optInt("likes_count", 0),
-                                togetherSlots = 4,
+                                togetherSlots = o.optInt("together_slots", 4).coerceIn(3, 10),
+                                partnerStreamId = partnerStreamId,
+                                partnerUserId = partnerUserId,
+                                togetherGuestCount = guestCount,
+                                guestAvatarUrls = guestAvatars,
                                 createdAtMs = createdMs,
                                 updatedAtMs = updatedMs
                             )
@@ -1123,7 +1372,8 @@ class LiveSupabaseService(private val context: Context) {
         isRoomsMode: Boolean,
         onBroadcast: (topic: String, event: String, payload: JSONObject) -> Unit,
         onPresenceCount: (count: Int) -> Unit,
-        onGlobalTopicJoined: () -> Unit = {}
+        onGlobalTopicJoined: () -> Unit = {},
+        onStreamTopicJoined: () -> Unit = {}
     ): RealtimeSession {
         val session = RealtimeSession(
             http = http,
@@ -1136,7 +1386,8 @@ class LiveSupabaseService(private val context: Context) {
             isRoomsMode = isRoomsMode,
             onBroadcast = onBroadcast,
             onPresenceCount = onPresenceCount,
-            onGlobalTopicJoined = onGlobalTopicJoined
+            onGlobalTopicJoined = onGlobalTopicJoined,
+            onStreamTopicJoined = onStreamTopicJoined
         )
         session.connect()
         return session
@@ -1153,22 +1404,30 @@ class LiveSupabaseService(private val context: Context) {
         private val isRoomsMode: Boolean,
         private val onBroadcast: (topic: String, event: String, payload: JSONObject) -> Unit,
         private val onPresenceCount: (count: Int) -> Unit,
-        private val onGlobalTopicJoined: () -> Unit = {}
+        private val onGlobalTopicJoined: () -> Unit = {},
+        private val onStreamTopicJoined: () -> Unit = {}
     ) {
         private val refCounter = AtomicInteger(1)
         private val scheduler = Executors.newSingleThreadScheduledExecutor()
         private var heartbeatFuture: ScheduledFuture<*>? = null
+        private var reconnectFuture: ScheduledFuture<*>? = null
         @Volatile
         private var ws: WebSocket? = null
         @Volatile
+        private var socketOpen = false
+        @Volatile
         private var closed = false
+        private var reconnectAttempt = 0
         private val presenceKeys = mutableSetOf<String>()
+        private val joinedTopics = ConcurrentHashMap.newKeySet<String>()
+        private val pendingByTopic = ConcurrentHashMap<String, ConcurrentLinkedQueue<JSONObject>>()
 
         val streamTopic = "realtime:stream:$streamId"
         val globalTopic = "realtime:banterlore-global-live-v2"
         val roomsTopic = "realtime:banterlore-rooms-match-v1"
 
         fun connect() {
+            if (closed) return
             val wsUrl = SupabaseClient.SUPABASE_URL
                 .replace("https://", "wss://")
                 .replace("http://", "ws://") +
@@ -1177,7 +1436,14 @@ class LiveSupabaseService(private val context: Context) {
             val req = Request.Builder().url(wsUrl).build()
             ws = http.newWebSocket(req, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
+                    if (closed) {
+                        webSocket.close(1000, "closed")
+                        return
+                    }
                     Log.d(TAG, "Supabase Realtime connected for stream=$streamId")
+                    socketOpen = true
+                    reconnectAttempt = 0
+                    joinedTopics.clear()
                     joinTopic(streamTopic, withPresence = true)
                     joinTopic(globalTopic, withPresence = isHost)
                     if (isRoomsMode) joinTopic(roomsTopic, withPresence = false)
@@ -1229,11 +1495,16 @@ class LiveSupabaseService(private val context: Context) {
                                 }
                             }
                             "phx_reply" -> {
-                                if (payload.optString("status") == "ok") {
-                                    if (topic == streamTopic) {
-                                        trackPresence()
-                                    } else if (topic == globalTopic && isHost) {
-                                        onGlobalTopicJoined()
+                                if (payload.optString("status") == "ok" && topic.isNotBlank() && topic != "phoenix") {
+                                    val firstJoin = joinedTopics.add(topic)
+                                    flushPendingForTopic(topic)
+                                    if (firstJoin) {
+                                        if (topic == streamTopic) {
+                                            trackPresence()
+                                            onStreamTopicJoined()
+                                        } else if (topic == globalTopic && isHost) {
+                                            onGlobalTopicJoined()
+                                        }
                                     }
                                 }
                             }
@@ -1243,10 +1514,39 @@ class LiveSupabaseService(private val context: Context) {
                     }
                 }
 
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    socketOpen = false
+                    joinedTopics.clear()
+                    if (!closed) scheduleReconnect()
+                }
+
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    socketOpen = false
+                    joinedTopics.clear()
                     Log.w(TAG, "Realtime socket failure: ${t.message}")
+                    if (!closed) scheduleReconnect()
                 }
             })
+        }
+
+        private fun scheduleReconnect() {
+            if (closed) return
+            reconnectFuture?.cancel(false)
+            val delayMs = when (reconnectAttempt) {
+                0 -> 1500L
+                1 -> 3000L
+                2 -> 6000L
+                else -> 10_000L
+            }
+            reconnectAttempt++
+            try {
+                reconnectFuture = scheduler.schedule({
+                    if (!closed) {
+                        Log.d(TAG, "Reconnecting Supabase Realtime for stream=$streamId (attempt=$reconnectAttempt)")
+                        connect()
+                    }
+                }, delayMs, TimeUnit.MILLISECONDS)
+            } catch (_: Exception) {}
         }
 
         private fun joinTopic(topic: String, withPresence: Boolean) {
@@ -1269,6 +1569,25 @@ class LiveSupabaseService(private val context: Context) {
             )
         }
 
+        private fun enqueueOrSend(topic: String, obj: JSONObject) {
+            if (closed) return
+            if (socketOpen && joinedTopics.contains(topic)) {
+                sendRaw(obj)
+            } else {
+                val q = pendingByTopic.getOrPut(topic) { ConcurrentLinkedQueue() }
+                q.add(obj)
+                while (q.size > 40) q.poll()
+            }
+        }
+
+        private fun flushPendingForTopic(topic: String) {
+            val q = pendingByTopic[topic] ?: return
+            while (!closed && socketOpen) {
+                val next = q.poll() ?: break
+                sendRaw(next)
+            }
+        }
+
         private fun trackPresence() {
             val meta = JSONObject().apply {
                 put("user_id", myUserId)
@@ -1277,7 +1596,8 @@ class LiveSupabaseService(private val context: Context) {
                 put("avatar_url", myAvatarUrl ?: JSONObject.NULL)
                 put("role", if (isHost) "host" else "viewer")
             }
-            sendRaw(
+            enqueueOrSend(
+                streamTopic,
                 JSONObject().apply {
                     put("topic", streamTopic)
                     put("event", "presence")
@@ -1292,7 +1612,8 @@ class LiveSupabaseService(private val context: Context) {
         }
 
         fun trackGlobalPresence(meta: JSONObject) {
-            sendRaw(
+            enqueueOrSend(
+                globalTopic,
                 JSONObject().apply {
                     put("topic", globalTopic)
                     put("event", "presence")
@@ -1307,7 +1628,8 @@ class LiveSupabaseService(private val context: Context) {
         }
 
         fun sendBroadcast(topic: String = streamTopic, event: String, payload: JSONObject) {
-            sendRaw(
+            enqueueOrSend(
+                topic,
                 JSONObject().apply {
                     put("topic", topic)
                     put("event", "broadcast")
@@ -1328,7 +1650,11 @@ class LiveSupabaseService(private val context: Context) {
 
         fun close() {
             closed = true
+            socketOpen = false
+            joinedTopics.clear()
+            pendingByTopic.clear()
             try { heartbeatFuture?.cancel(true) } catch (_: Exception) {}
+            try { reconnectFuture?.cancel(true) } catch (_: Exception) {}
             try { ws?.close(1000, "closed") } catch (_: Exception) {}
             ws = null
             try { scheduler.shutdownNow() } catch (_: Exception) {}
@@ -1337,8 +1663,11 @@ class LiveSupabaseService(private val context: Context) {
 
     companion object {
         private const val TAG = "BanterLiveSupabase"
+        private const val LOCAL_COMMENTS_PREFS = "banterlore_live_comments_cache"
         private const val STALE_HEARTBEAT_MS = 150_000L // 2.5 minutes without DB heartbeat = ghost stream
         private const val STALE_FALLBACK_MS = 150_000L // 2.5 minutes fallback if table lacks updated_at
+        @Volatile
+        private var streamCommentsTableMissing = false
         private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }

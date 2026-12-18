@@ -114,6 +114,8 @@ data class LiveStreamRecord(
     val partnerUserId: String? = null,
     val partnerDisplayName: String? = null,
     val partnerAvatarUrl: String? = null,
+    val togetherGuestCount: Int = 0,
+    val guestAvatarUrls: List<String> = emptyList(),
     val createdAtMs: Long = 0L,
     val updatedAtMs: Long = 0L
 )
@@ -125,14 +127,9 @@ object LiveLikeMath {
     )
 
     /**
-     * BanterLore signature time-minute last-digit liking logic matching web `aS()`:
-     * minute % 10 -> 0 maps to 10; 1..5 -> +1..+5; 6..10 -> +1..+5.
+     * Single like per tap (minute last-digit multiplier removed).
      */
-    fun likesForCurrentMinute(minute: Int = java.util.Calendar.getInstance().get(java.util.Calendar.MINUTE)): Int {
-        val lastDigit = ((minute % 10) + 10) % 10
-        val r = if (lastDigit == 0) 10 else lastDigit
-        return if (r <= 5) r else r - 5
-    }
+    fun likesForCurrentMinute(): Int = 1
 }
 
 data class AgoraStatusState(

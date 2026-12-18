@@ -107,6 +107,7 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
     private var viewerWatchdogJob: Job? = null
     private var likeComboHideJob: Job? = null
     private var lastLikePersistMs: Long = 0L
+    private var hasUnflushedLikes: Boolean = false
     private val heartSeq = AtomicLong(1L)
     private val sessionGuard = LiveSessionGuard()
     private val roomsConnectionSeq = AtomicLong(0L)
@@ -384,6 +385,14 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
             // If watching a paired Rooms stream, also subscribe to partner's Agora channel
             if (stream.roomType == LiveMode.ROOMS && !stream.partnerStreamId.isNullOrBlank()) {
                 subscribeToPartnerChannel(stream.partnerStreamId, sessionEpoch)
+            }
+        }
+
+        // Hydrate any persisted/cached comments right away so returning viewers see prior chat
+        viewModelScope.launch {
+            val savedComments = supabase.fetchStreamComments(stream.id)
+            if (savedComments.isNotEmpty() && sessionGuard.isCurrent(sessionEpoch) && _uiState.value.activeStream?.id == stream.id) {
+                mergeComments(savedComments)
             }
         }
 
@@ -749,6 +758,7 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
         }
         roomsConnectionSeq.incrementAndGet()
         agoraController.leaveSecondaryChannel()
+        viewModelScope.launch { supabase.updateStreamRoomsPartner(myStream.id, null) }
         _uiState.update { it.copy(roomsPartner = null, roomsSearching = true, toastMessage = "Searching for next creator...") }
     }
 
@@ -885,6 +895,14 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                         announceLiveOnGlobalTopic(rec, isInitial = true)
                     }
                 }
+            },
+            onStreamTopicJoined = {
+                if (!isHost && sessionGuard.isCurrent(sessionEpoch) && _uiState.value.activeStream?.id == streamId) {
+                    realtimeSession?.sendBroadcast(
+                        event = "comment_history_request",
+                        payload = JSONObject().put("requester_id", myUserId)
+                    )
+                }
             }
         )
     }
@@ -893,23 +911,87 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
         val st = _uiState.value
         val myStreamId = st.activeStream?.id.orEmpty()
         when (event) {
-            "chat", "message" -> {
+            "comment", "chat", "message" -> {
                 val text = payload.optString("text").ifBlank { payload.optString("message") }
                 if (text.isBlank()) return
+                val ts = parseCommentTimestamp(payload.optString("created_at"))
+                    .takeIf { it > 0L } ?: System.currentTimeMillis()
                 val msg = LiveChatMessage(
                     id = payload.optString("id").ifBlank { UUID.randomUUID().toString() },
                     userId = payload.optString("user_id"),
                     displayName = payload.optString("display_name", "Viewer"),
                     username = payload.optString("username"),
                     avatarUrl = payload.optString("avatar_url").takeIf { it.isNotBlank() && it != "null" },
-                    text = text
+                    text = text,
+                    timestampMs = ts
                 )
                 appendChat(msg)
+                if (myStreamId.isNotBlank()) {
+                    viewModelScope.launch { supabase.saveStreamComment(myStreamId, msg) }
+                }
+            }
+            "comment_history_request" -> {
+                if (st.role == LiveRole.HOST && st.chatMessages.isNotEmpty()) {
+                    val arr = org.json.JSONArray()
+                    for (m in st.chatMessages.filterNot { it.isSystem }.takeLast(50)) {
+                        arr.put(
+                            JSONObject().apply {
+                                put("id", m.id)
+                                put("user_id", m.userId)
+                                put("display_name", m.displayName)
+                                put("username", m.username)
+                                put("avatar_url", m.avatarUrl ?: JSONObject.NULL)
+                                put("text", m.text)
+                                put("ts", m.timestampMs)
+                            }
+                        )
+                    }
+                    if (arr.length() > 0) {
+                        realtimeSession?.sendBroadcast(
+                            event = "comment_history_sync",
+                            payload = JSONObject().put("messages", arr)
+                        )
+                    }
+                }
+            }
+            "comment_history_sync" -> {
+                val arr = payload.optJSONArray("messages") ?: return
+                val list = ArrayList<LiveChatMessage>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val text = o.optString("text").ifBlank { o.optString("message") }
+                    if (text.isBlank()) continue
+                    val ts = o.optLong("ts", 0L).takeIf { it > 0L }
+                        ?: parseCommentTimestamp(o.optString("created_at")).takeIf { it > 0L }
+                        ?: System.currentTimeMillis()
+                    list.add(
+                        LiveChatMessage(
+                            id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
+                            userId = o.optString("user_id"),
+                            displayName = o.optString("display_name", "Viewer"),
+                            username = o.optString("username"),
+                            avatarUrl = o.optString("avatar_url").takeIf { it.isNotBlank() && it != "null" },
+                            text = text,
+                            timestampMs = ts
+                        )
+                    )
+                }
+                if (list.isNotEmpty()) {
+                    mergeComments(list)
+                }
             }
             "like" -> {
                 val added = maxOf(1, payload.optInt("added", 1))
-                _uiState.update { it.copy(likesCount = it.likesCount + added) }
-                spawnFloatingHeartBurst(minOf(added, 4))
+                val reportedCount = payload.optInt("count", 0)
+                _uiState.update { cur ->
+                    val nextLikes = if (reportedCount > 0) {
+                        maxOf(cur.likesCount + added, reportedCount)
+                    } else {
+                        cur.likesCount + added
+                    }
+                    cur.copy(likesCount = nextLikes)
+                }
+                spawnFloatingHeartBurst(minOf(added, 3))
             }
             "gift" -> {
                 val sender = payload.optString("display_name", "Supporter")
@@ -1085,6 +1167,7 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                     if (partner.streamId.isNotBlank()) {
                         _uiState.update { it.copy(roomsPartner = partner, roomsSearching = false) }
                         subscribeToPartnerChannel(partner.streamId)
+                        viewModelScope.launch { supabase.updateStreamRoomsPartner(myStreamId, partner) }
                         val session = realtimeSession
                         session?.sendBroadcast(
                             topic = session.roomsTopic,
@@ -1119,6 +1202,7 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                     if (partner.streamId.isNotBlank()) {
                         _uiState.update { it.copy(roomsPartner = partner, roomsSearching = false) }
                         subscribeToPartnerChannel(partner.streamId)
+                        viewModelScope.launch { supabase.updateStreamRoomsPartner(myStreamId, partner) }
                     }
                 }
             }
@@ -1126,6 +1210,7 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                 if (payload.optString("toStreamId") == myStreamId) {
                     roomsConnectionSeq.incrementAndGet()
                     agoraController.leaveSecondaryChannel()
+                    viewModelScope.launch { supabase.updateStreamRoomsPartner(myStreamId, null) }
                     _uiState.update { it.copy(roomsPartner = null, roomsSearching = true) }
                 }
             }
@@ -1308,22 +1393,41 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
         val text = rawText.trim()
         if (text.isEmpty()) return
         val st = _uiState.value
-        val name = if (st.role == LiveRole.HOST) st.hostDisplayName
+        val streamId = st.activeStream?.id.orEmpty()
+        val name = if (st.role == LiveRole.HOST) "${st.hostDisplayName} (Host)"
         else SupabaseClient.currentUserName?.takeIf { it.isNotBlank() } ?: "Viewer"
+        val handle = if (st.role == LiveRole.HOST) st.hostUsername
+        else SupabaseClient.currentUserHandle.orEmpty()
         val msg = LiveChatMessage(
-            id = UUID.randomUUID().toString(),
+            id = "msg_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}",
             userId = st.myUserId,
             displayName = name,
-            text = text
+            username = handle,
+            avatarUrl = if (st.role == LiveRole.HOST) st.hostAvatarUrl else null,
+            text = text,
+            timestampMs = System.currentTimeMillis()
         )
         appendChat(msg)
+        if (streamId.isNotBlank()) {
+            viewModelScope.launch {
+                supabase.saveStreamComment(streamId, msg)
+            }
+        }
+        val isoNow = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }.format(java.util.Date(msg.timestampMs))
+        // Use event="comment" to match the web client on topic stream:<streamId>
         realtimeSession?.sendBroadcast(
-            event = "chat",
+            event = "comment",
             payload = JSONObject().apply {
                 put("id", msg.id)
+                put("stream_id", streamId)
                 put("user_id", msg.userId)
+                put("username", msg.username)
                 put("display_name", msg.displayName)
+                put("avatar_url", msg.avatarUrl ?: JSONObject.NULL)
                 put("text", msg.text)
+                put("created_at", isoNow)
             }
         )
     }
@@ -1340,12 +1444,13 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                 likeComboVisible = true
             )
         }
+        hasUnflushedLikes = true
         likeComboHideJob?.cancel()
         likeComboHideJob = viewModelScope.launch {
-            delay(1600L)
+            delay(1400L)
             _uiState.update { it.copy(likeComboVisible = false, likeComboCount = 0) }
         }
-        spawnFloatingHeartBurst(minOf(added, 5))
+        spawnFloatingHeartBurst(1)
         realtimeSession?.sendBroadcast(
             event = "like",
             payload = JSONObject().apply {
@@ -1354,8 +1459,9 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
             }
         )
         val now = System.currentTimeMillis()
-        if (streamId.isNotBlank() && now - lastLikePersistMs > 1200L) {
+        if (streamId.isNotBlank() && now - lastLikePersistMs > 900L) {
             lastLikePersistMs = now
+            hasUnflushedLikes = false
             viewModelScope.launch {
                 supabase.persistLikesCount(streamId, nextTotal)
             }
@@ -1621,6 +1727,10 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
             // Process-scoped non-cancellable DB cleanup so finishing/closing the Activity ALWAYS removes the stream!
             supabase.endLiveStreamFireAndForget(streamId, st.myUserId)
         }
+        if (!streamId.isNullOrBlank() && hasUnflushedLikes) {
+            hasUnflushedLikes = false
+            supabase.persistLikesCountFireAndForget(streamId, st.likesCount)
+        }
         session?.close()
         realtimeSession = null
         agoraController.release()
@@ -1641,6 +1751,34 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
             if (cur.chatMessages.any { it.id == msg.id }) cur
             else cur.copy(chatMessages = (cur.chatMessages + msg).takeLast(80))
         }
+    }
+
+    private fun mergeComments(incoming: List<LiveChatMessage>) {
+        _uiState.update { cur ->
+            val byId = LinkedHashMap<String, LiveChatMessage>()
+            for (m in cur.chatMessages) byId[m.id] = m
+            for (m in incoming) byId[m.id] = m
+            cur.copy(chatMessages = byId.values.sortedBy { it.timestampMs }.takeLast(80))
+        }
+    }
+
+    private fun parseCommentTimestamp(raw: String?): Long {
+        if (raw.isNullOrBlank() || raw == "null") return 0L
+        val formats = arrayOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+            "yyyy-MM-dd'T'HH:mm:ssXXX"
+        )
+        for (pattern in formats) {
+            try {
+                val sdf = java.text.SimpleDateFormat(pattern, java.util.Locale.US)
+                sdf.timeZone = java.util.TimeZone.getTimeZone("UTC")
+                val d = sdf.parse(raw.trim())
+                if (d != null) return d.time
+            } catch (_: Exception) {}
+        }
+        return 0L
     }
 
     private fun spawnFloatingHeartBurst(count: Int) {
@@ -1679,12 +1817,34 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
             if (id.isBlank()) return null
             val prof = o.optJSONObject("host_profile") ?: o.optJSONObject("profiles")
             val partnerProf = o.optJSONObject("partner_profile")
+            val partnerStreamId = o.optString("partner_stream_id").takeIf { it.isNotBlank() && it != "null" }
+            val partnerUserId = o.optString("partner_user_id").takeIf { it.isNotBlank() && it != "null" }
+            val guestArr = o.optJSONArray("together_guests")
+            val guestAvatars = mutableListOf<String>()
+            var guestCount = o.optInt("guest_count", 0)
+            if (guestArr != null) {
+                guestCount = maxOf(guestCount, guestArr.length())
+                for (gi in 0 until guestArr.length()) {
+                    val gObj = guestArr.optJSONObject(gi) ?: continue
+                    val gAv = gObj.optString("avatar_url").takeIf { it.isNotBlank() && it != "null" }
+                    if (gAv != null && guestAvatars.size < 4) guestAvatars.add(gAv)
+                }
+            }
+            val rawModeWire = o.optString("room_type").ifBlank { o.optString("mode") }
+            val resolvedMode = when {
+                rawModeWire.equals("rooms", ignoreCase = true) || !partnerStreamId.isNullOrBlank() -> LiveMode.ROOMS
+                rawModeWire.equals("together", ignoreCase = true) ||
+                    rawModeWire.equals("multi_guests", ignoreCase = true) ||
+                    rawModeWire.equals("multi_8", ignoreCase = true) ||
+                    guestCount > 0 -> LiveMode.TOGETHER
+                else -> LiveMode.SOLO
+            }
             LiveStreamRecord(
                 id = id,
                 userId = o.optString("user_id"),
                 title = o.optString("title").ifBlank { "Live Broadcast" },
                 streamKey = o.optString("stream_key", id),
-                roomType = LiveMode.fromWire(o.optString("room_type")),
+                roomType = resolvedMode,
                 hostDisplayName = prof?.optString("display_name")?.takeIf { it.isNotBlank() && !it.equals("creator", ignoreCase = true) && !it.equals("live creator", ignoreCase = true) }
                     ?: prof?.optString("username")?.takeIf { it.isNotBlank() && !it.equals("creator", ignoreCase = true) }
                     ?: o.optString("host_display_name").takeIf { it.isNotBlank() && !it.equals("creator", ignoreCase = true) }
@@ -1697,10 +1857,12 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
                 viewerCount = maxOf(1, o.optInt("viewer_count", 1)),
                 likesCount = o.optInt("likes_count", 0),
                 togetherSlots = o.optInt("together_slots", 4).coerceIn(3, 10),
-                partnerStreamId = o.optString("partner_stream_id").takeIf { it.isNotBlank() && it != "null" },
-                partnerUserId = o.optString("partner_user_id").takeIf { it.isNotBlank() && it != "null" },
+                partnerStreamId = partnerStreamId,
+                partnerUserId = partnerUserId,
                 partnerDisplayName = partnerProf?.optString("display_name")?.takeIf { it.isNotBlank() },
-                partnerAvatarUrl = partnerProf?.optString("avatar_url")?.takeIf { it.isNotBlank() && it != "null" }
+                partnerAvatarUrl = partnerProf?.optString("avatar_url")?.takeIf { it.isNotBlank() && it != "null" },
+                togetherGuestCount = guestCount,
+                guestAvatarUrls = guestAvatars
             )
         } catch (e: Exception) {
             Log.e(TAG, "parseStreamRecord error", e)
@@ -1711,6 +1873,10 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
     override fun onCleared() {
         val st = _uiState.value
         val activeId = st.activeStream?.id
+        if (!activeId.isNullOrBlank() && hasUnflushedLikes) {
+            hasUnflushedLikes = false
+            supabase.persistLikesCountFireAndForget(activeId, st.likesCount)
+        }
         if (st.role == LiveRole.HOST && st.isLiveActive && !activeId.isNullOrBlank()) {
             supabase.endLiveStreamFireAndForget(activeId, st.myUserId)
         }

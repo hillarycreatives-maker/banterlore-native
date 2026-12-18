@@ -133,7 +133,7 @@ class SupabaseFeedRepository(private val context: Context) {
         )
         try {
             val token = authToken()
-            val url = "$supabaseUrl/rest/v1/user_posts?id=not.in.(bd3f9065-9e4d-45cb-8cf7-e17c270c53f3,10c1a749-b7ee-4284-9a02-67812e0818df,20d23c9d-f03a-4b5c-8561-8cfcaf6c162b,dde6ae03-3ec9-4ef4-a257-7ace1ffef0b6,a60872e4-2a74-4792-be0d-d06bbee574d3)&select=id,user_id,caption,media_url,media_urls,thumbnail_url,post_type,created_at,likes_count,comments_count,audio_url&order=created_at.desc&limit=25"
+            val url = "$supabaseUrl/rest/v1/user_posts?id=not.in.(bd3f9065-9e4d-45cb-8cf7-e17c270c53f3,10c1a749-b7ee-4284-9a02-67812e0818df,20d23c9d-f03a-4b5c-8561-8cfcaf6c162b,dde6ae03-3ec9-4ef4-a257-7ace1ffef0b6,a60872e4-2a74-4792-be0d-d06bbee574d3)&select=id,user_id,caption,media_url,media_urls,thumbnail_url,post_type,created_at,likes_count,comments_count,views_count,audio_url&order=created_at.desc&limit=25"
             val request = Request.Builder()
                 .url(url)
                 .addHeader("apikey", anonKey)
@@ -199,6 +199,25 @@ class SupabaseFeedRepository(private val context: Context) {
                         } catch (e: Exception) {
                             Log.w("SupabaseFeed", "Reposts hydration warning: ${e.message}")
                         }
+                        try {
+                            val repReactUrl = "$supabaseUrl/rest/v1/reactions?user_id=in.($myIdsFilter)&content_id=in.($postIdsFilter)&reaction_type=eq.repost&select=content_id"
+                            val repReactReq = Request.Builder()
+                                .url(repReactUrl)
+                                .addHeader("apikey", anonKey)
+                                .addHeader("Authorization", "Bearer $token")
+                                .build()
+                            client.newCall(repReactReq).execute().use { rrResp ->
+                                if (rrResp.isSuccessful) {
+                                    val arr = JSONArray(rrResp.body?.string() ?: "[]")
+                                    for (r in 0 until arr.length()) {
+                                        val cid = arr.getJSONObject(r).optString("content_id", "")
+                                        if (cid.isNotEmpty()) repostedIds.add(cid)
+                                    }
+                                }
+                            }
+                        } catch (e: Exception) {
+                            Log.w("SupabaseFeed", "Repost reaction hydration warning: ${e.message}")
+                        }
                     }
 
                     val profilesMap = mutableMapOf<String, Triple<String, String, String?>>()
@@ -247,6 +266,7 @@ class SupabaseFeedRepository(private val context: Context) {
                         val likes = item.optInt("likes_count", 0)
                         val comments = item.optInt("comments_count", 0)
                         val reposts = item.optInt("reposts_count", 0)
+                        val views = item.optInt("views_count", 0)
                         val createdAt = item.optString("created_at", "")
 
                         val mediaUrlsList = mutableListOf<String>()
@@ -291,6 +311,7 @@ class SupabaseFeedRepository(private val context: Context) {
                                 likesCount = likes.coerceAtLeast(0),
                                 commentsCount = comments.coerceAtLeast(0),
                                 repostsCount = reposts.coerceAtLeast(0),
+                                viewsCount = views.coerceAtLeast(0),
                                 isLiked = likedIds.contains(id),
                                 isReposted = repostedIds.contains(id),
                                 createdAt = createdAt

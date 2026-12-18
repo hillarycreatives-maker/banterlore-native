@@ -205,6 +205,30 @@ fun PostCommentHubSheet(
                             fontWeight = FontWeight.Bold
                         )
                     }
+
+                    Text(text = "•", color = Color(0xFFCBD5E1), fontSize = 14.sp)
+
+                    // Views Count
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .padding(vertical = 4.dp)
+                            .testTag("comments_views_count")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Visibility,
+                            contentDescription = "Views",
+                            tint = Color(0xFF64748B),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = formatCompactStat(post.viewsCount),
+                            color = Color(0xFF0F172A),
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
 
                 // Right: Circular Close Button
@@ -828,5 +852,13 @@ private fun RecentPostGridCard(
                 fontSize = 10.5.sp
             )
         }
+    }
+}
+
+private fun formatCompactStat(count: Int): String {
+    return when {
+        count >= 1_000_000 -> String.format(java.util.Locale.US, "%.1fM", count / 1_000_000.0)
+        count >= 1_000 -> String.format(java.util.Locale.US, "%.1fK", count / 1_000.0)
+        else -> count.coerceAtLeast(0).toString()
     }
 }

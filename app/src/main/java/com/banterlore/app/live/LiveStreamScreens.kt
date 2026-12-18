@@ -864,6 +864,7 @@ fun ActiveLiveStage(
     onRequestSeat: () -> Unit,
     onDoubleTapLike: (() -> Unit)? = null,
     onSingleTapStage: (() -> Unit)? = null,
+    isHalfMode: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val gestureMod = if (onDoubleTapLike != null || onSingleTapStage != null) {
@@ -876,8 +877,8 @@ fun ActiveLiveStage(
     } else modifier
     Box(modifier = gestureMod.background(Color.Black)) {
         when (ui.mode) {
-            LiveMode.SOLO -> SoloAgoraStage(ui, agora, agoraController)
-            LiveMode.ROOMS -> RoomsAgoraStage(ui, agora, agoraController)
+            LiveMode.SOLO -> key(isHalfMode) { SoloAgoraStage(ui, agora, agoraController) }
+            LiveMode.ROOMS -> key(isHalfMode) { RoomsAgoraStage(ui, agora, agoraController, isHalfMode) }
             LiveMode.TOGETHER -> TogetherAgoraStage(ui, agora, agoraController, onRequestSeat)
         }
     }
@@ -945,7 +946,8 @@ private fun SoloAgoraStage(
 private fun RoomsAgoraStage(
     ui: LiveUiState,
     agora: AgoraStatusState,
-    agoraController: NativeAgoraController
+    agoraController: NativeAgoraController,
+    isHalfMode: Boolean = false
 ) {
     val isHost = ui.role == LiveRole.HOST
     val hostRemoteUid = remember(agora.remotePrimaryUids, ui.activeStream?.userId) {
@@ -958,14 +960,8 @@ private fun RoomsAgoraStage(
     }
     val partnerRemoteUid = agora.secondaryRemoteUid
 
-    Column(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        // TOP 50%: Partner Creator (or Searching state)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .background(Color(0xFF101018))
-        ) {
+    val partnerPane: @Composable (Modifier) -> Unit = { paneMod ->
+        Box(modifier = paneMod.background(Color(0xFF101018))) {
             val partner = ui.roomsPartner
             if (partner != null) {
                 AndroidView(
@@ -987,55 +983,56 @@ private fun RoomsAgoraStage(
                 )
                 if (partnerRemoteUid == 0) {
                     Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().background(Color(0xAA0A0A0D))) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
-                            Text("Loading...", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
+                            Text("Loading...", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(10.dp)
+                        .padding(8.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(Color.Black.copy(alpha = 0.65f))
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .background(Color.Black.copy(alpha = 0.68f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
-                    Text(partner.displayName, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(partner.displayName, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             } else {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .fillMaxSize()
-                        .statusBarsPadding()
-                        .padding(top = 16.dp)
+                        .then(if (!isHalfMode) Modifier.statusBarsPadding().padding(top = 16.dp) else Modifier.padding(top = 28.dp))
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
-                        Text("Searching for a Rooms partner...", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
                         Text(
-                            "You'll auto-pair as soon as another creator goes live in Rooms.",
-                            color = TextSecondary,
-                            fontSize = 11.sp,
+                            if (isHalfMode) "Waiting for partner" else "Searching for a Rooms partner...",
+                            color = Color.White,
+                            fontSize = if (isHalfMode) 11.sp else 13.sp,
+                            fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 24.dp)
+                            modifier = Modifier.padding(horizontal = 10.dp)
                         )
+                        if (!isHalfMode) {
+                            Text(
+                                "You'll auto-pair as soon as another creator goes live in Rooms.",
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 24.dp)
+                            )
+                        }
                     }
                 }
             }
         }
+    }
 
-        // Crisp 2dp divider between Top & Bottom 50%
-        Box(modifier = Modifier.fillMaxWidth().height(2.dp).background(Color.White.copy(alpha = 0.25f)))
-
-        // BOTTOM 50%: Your Camera ("You") for Host, or Host Camera for Viewer
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .background(Color.Black)
-        ) {
+    val hostPane: @Composable (Modifier) -> Unit = { paneMod ->
+        Box(modifier = paneMod.background(Color.Black)) {
             if (isHost && agora.isCameraMuted) {
                 CameraMutedPlaceholder("You", ui.hostAvatarUrl)
             } else {
@@ -1068,14 +1065,30 @@ private fun RoomsAgoraStage(
             }
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(10.dp)
+                    .align(if (isHalfMode) Alignment.BottomStart else Alignment.TopStart)
+                    .padding(8.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(Color.Black.copy(alpha = 0.65f))
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .background(Color.Black.copy(alpha = 0.68f))
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
             ) {
-                Text(if (isHost) "You" else ui.hostDisplayName, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text(if (isHost) "You" else ui.hostDisplayName, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+        }
+    }
+
+    if (isHalfMode) {
+        // HALF-SCREEN 2-PERSON ROOMS: Side-by-side (Host LEFT, Partner RIGHT) so both streamers fit completely
+        Row(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+            hostPane(Modifier.fillMaxHeight().weight(1f))
+            Box(modifier = Modifier.fillMaxHeight().width(2.dp).background(Color.White.copy(alpha = 0.35f)))
+            partnerPane(Modifier.fillMaxHeight().weight(1f))
+        }
+    } else {
+        // FULLSCREEN 2-PERSON ROOMS: Stacked (Partner TOP, Host BOTTOM)
+        Column(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+            partnerPane(Modifier.fillMaxWidth().weight(1f))
+            Box(modifier = Modifier.fillMaxWidth().height(2.dp).background(Color.White.copy(alpha = 0.25f)))
+            hostPane(Modifier.fillMaxWidth().weight(1f))
         }
     }
 }
@@ -1340,17 +1353,55 @@ fun ViewerHalfModeStreamDetailsBar(
     onOpenGifts: () -> Unit,
     onSendLike: () -> Unit,
     onOpenOptions: () -> Unit,
-    onExpandFullscreen: () -> Unit
+    onExpandFullscreen: () -> Unit,
+    dragProgress: Float = 0f
 ) {
+    val barBg = Color(0xFF232536) // Distinct slate-indigo band clearly separating stream from recommendations
+    val barBorder = Color(0xFF3E4360)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF141418))
-            .border(width = 0.5.dp, color = BorderSubtle)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .background(barBg)
+            .border(width = 1.dp, color = barBorder)
+            .padding(horizontal = 12.dp)
+            .padding(bottom = 6.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        // Row 1 (matches sleek test-stream format): Avatar + Name + Follow | Comments + 3-dots
+        // Tactile Drag-Down Handle Strip (drag down or tap to restore fullscreen)
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 28.dp)
+                .minimumInteractiveComponentSize()
+                .clickable(onClick = onExpandFullscreen)
+                .testTag("half_mode_drag_handle")
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(if (dragProgress > 0.15f) 56.dp else 40.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (dragProgress > 0.35f) BrandRed
+                            else Color.White.copy(alpha = 0.52f)
+                        )
+                )
+                Text(
+                    if (dragProgress > 0.5f) "Release for full screen" else "Drag down for full screen",
+                    color = if (dragProgress > 0.35f) Color.White else Color(0xFFB4B9D2),
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        // Row 1: Avatar + Name + Follow | Comments + 3-dots
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1751,7 +1802,7 @@ fun ViewerHalfModeRecommendations(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(BgInk)
+            .background(Color(0xFF0A0B0F)) // Distinct deep dark background contrasting with #232536 info bar above
             .navigationBarsPadding()
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1868,7 +1919,7 @@ fun ViewerHalfModeRecommendations(
                             Text("${stream.viewerCount}", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
 
-                        // Top-right LIVE / mode badge
+                        // Top-right LIVE / mode badge (shows accurate stream type & participant count)
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier
@@ -1876,6 +1927,12 @@ fun ViewerHalfModeRecommendations(
                                 .padding(8.dp)
                         ) {
                             if (stream.roomType != LiveMode.SOLO) {
+                                val badgeLabel = if (stream.roomType == LiveMode.ROOMS) {
+                                    "2P ROOMS"
+                                } else {
+                                    val liveCount = 1 + stream.togetherGuestCount
+                                    if (stream.togetherGuestCount > 0) "TOGETHER • $liveCount" else "TOGETHER"
+                                }
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
@@ -1885,7 +1942,7 @@ fun ViewerHalfModeRecommendations(
                                         .padding(horizontal = 5.dp, vertical = 2.dp)
                                 ) {
                                     Text(
-                                        if (stream.roomType == LiveMode.ROOMS) "ROOMS" else "TOGETHER",
+                                        badgeLabel,
                                         color = if (stream.roomType == LiveMode.ROOMS) Color.Black else Color.White,
                                         fontSize = 8.sp,
                                         fontWeight = FontWeight.Black
@@ -1902,19 +1959,81 @@ fun ViewerHalfModeRecommendations(
                             }
                         }
 
-                        // Center glowing host avatar
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .padding(bottom = 16.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    Brush.linearGradient(listOf(BrandRed, Color(0xFFF59E0B)))
-                                )
-                                .padding(2.5.dp)
-                        ) {
-                            HostAvatarCircle(stream.hostAvatarUrl, stream.hostDisplayName, 54.dp)
+                        // Center glowing avatar(s): dual for Rooms, stack for Together, single for Solo
+                        if (stream.roomType == LiveMode.ROOMS) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy((-12).dp),
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .padding(bottom = 16.dp)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Brush.linearGradient(listOf(BrandRed, Color(0xFFF59E0B))))
+                                        .padding(2.dp)
+                                ) {
+                                    HostAvatarCircle(stream.hostAvatarUrl, stream.hostDisplayName, 44.dp)
+                                }
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Brush.linearGradient(listOf(Color(0xFFF59E0B), BrandRed)))
+                                        .padding(2.dp)
+                                ) {
+                                    HostAvatarCircle(
+                                        stream.partnerAvatarUrl,
+                                        stream.partnerDisplayName ?: "Co-host",
+                                        44.dp
+                                    )
+                                }
+                            }
+                        } else if (stream.roomType == LiveMode.TOGETHER && stream.guestAvatarUrls.isNotEmpty()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy((-10).dp),
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .padding(bottom = 16.dp)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Brush.linearGradient(listOf(Color(0xFF8B5CF6), BrandRed)))
+                                        .padding(2.dp)
+                                ) {
+                                    HostAvatarCircle(stream.hostAvatarUrl, stream.hostDisplayName, 44.dp)
+                                }
+                                stream.guestAvatarUrls.take(2).forEachIndexed { idx, gAv ->
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.85f))
+                                            .padding(1.5.dp)
+                                    ) {
+                                        HostAvatarCircle(gAv, "Guest ${idx + 1}", 34.dp)
+                                    }
+                                }
+                            }
+                        } else {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .padding(bottom = 16.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        Brush.linearGradient(listOf(BrandRed, Color(0xFFF59E0B)))
+                                    )
+                                    .padding(2.5.dp)
+                            ) {
+                                HostAvatarCircle(stream.hostAvatarUrl, stream.hostDisplayName, 54.dp)
+                            }
                         }
 
                         // Bottom creator name & title

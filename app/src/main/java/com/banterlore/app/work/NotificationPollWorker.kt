@@ -648,6 +648,19 @@ class NotificationPollWorker(
         }
     }
 
+    private fun parseIsoEpochMs(raw: String?): Long {
+        if (raw.isNullOrBlank() || raw == "null") return 0L
+        return try {
+            java.time.Instant.parse(raw).toEpochMilli()
+        } catch (_: Exception) {
+            try {
+                java.time.OffsetDateTime.parse(raw).toInstant().toEpochMilli()
+            } catch (_: Exception) {
+                0L
+            }
+        }
+    }
+
     private fun pollLiveStreamsFromCircle(
         userId: String,
         myIds: List<String>,
@@ -655,9 +668,11 @@ class NotificationPollWorker(
         token: String
     ) {
         if (socialCircleIds.isEmpty()) return
+        val maxHeartbeatAgeMs = 3L * 60L * 1000L
+        val nowMs = System.currentTimeMillis()
         try {
             val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/streams" +
-                "?is_live=eq.true&order=created_at.desc&limit=20&select=id,user_id,title,thumbnail_url"
+                "?is_live=eq.true&order=updated_at.desc&limit=20&select=id,user_id,title,thumbnail_url,updated_at,created_at"
             val req = Request.Builder()
                 .url(url)
                 .addHeader("apikey", SupabaseClient.ANON_KEY)
@@ -674,6 +689,12 @@ class NotificationPollWorker(
                 if (streamId.isEmpty() || hostId.isEmpty() || myIds.contains(hostId)) continue
                 if (!socialCircleIds.contains(hostId)) continue
 
+                // Skip ghost/abandoned streams whose heartbeat stopped >3 minutes ago
+                val updatedMs = parseIsoEpochMs(stream.optString("updated_at", ""))
+                val createdMs = parseIsoEpochMs(stream.optString("created_at", ""))
+                val freshnessMs = if (updatedMs > 0L) updatedMs else createdMs
+                if (freshnessMs <= 0L || (nowMs - freshnessMs) > maxHeartbeatAgeMs) continue
+
                 val dedupKey = "live_circle_${userId}_$streamId"
                 if (NotificationHelper.wasAlreadyNotified(applicationContext, dedupKey)) continue
 
@@ -688,7 +709,7 @@ class NotificationPollWorker(
                     "$hostName is LIVE now",
                     "$streamTitle • Tap to watch",
                     abs(dedupKey.hashCode()),
-                    "/live?stream=$streamId",
+                    "/live?stream=$streamId&from=push",
                     "live",
                     thumb,
                     userId,

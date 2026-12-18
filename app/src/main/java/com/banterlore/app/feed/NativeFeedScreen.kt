@@ -10,6 +10,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -35,6 +37,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -104,19 +107,11 @@ fun NativeFeedScreen(
         }
     }
 
-    // Pre-cache first 1.5MB of upcoming videos via VideoPreloadManager + WorkManager for 0ms scroll start
+    // Single coordinated preload pipeline (next 2 videos only, cancels out-of-window jobs)
     LaunchedEffect(pagerState.currentPage, posts) {
         if (posts.isNotEmpty()) {
             val videoUrlByIndex = posts.map { if (!it.isPhotoPost) it.mediaUrl else "" }
             preloadManager.preloadUpcomingVideos(pagerState.currentPage, videoUrlByIndex)
-            val nextPosts = posts.drop(pagerState.currentPage + 1).take(2)
-            val upcomingUrls = nextPosts.mapNotNull { post ->
-                val url = post.mediaUrl.ifEmpty { post.thumbnailUrl ?: "" }
-                url.takeIf { it.isNotEmpty() }
-            }
-            if (upcomingUrls.isNotEmpty()) {
-                com.banterlore.app.cache.BanterLoreMediaCache.preCacheMedia(context, upcomingUrls)
-            }
         }
     }
 
@@ -148,8 +143,15 @@ fun NativeFeedScreen(
                 )
             }
         } else {
+            val snapFlingBehavior = PagerDefaults.flingBehavior(
+                state = pagerState,
+                pagerSnapDistance = PagerSnapDistance.atMost(1),
+                snapPositionalThreshold = 0.25f
+            )
             VerticalPager(
                 state = pagerState,
+                beyondViewportPageCount = 1,
+                flingBehavior = snapFlingBehavior,
                 modifier = Modifier.fillMaxSize()
             ) { page ->
                 val post = posts.getOrNull(page)
@@ -564,11 +566,13 @@ private fun NativeVideoPlayerSurface(
         return
     }
 
-    val exoPlayer = remember(pageIndex, videoUrl) {
+    var retriedOnce by remember(post.id, videoUrl) { mutableStateOf(false) }
+
+    val exoPlayer = remember(videoUrl) {
         preloadManager.getOrCreatePlayer(pageIndex, videoUrl)
     }
 
-    DisposableEffect(exoPlayer) {
+    DisposableEffect(exoPlayer, post.id) {
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
                 firstFrameRendered = true
@@ -579,6 +583,23 @@ private fun NativeVideoPlayerSurface(
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY && exoPlayer.playWhenReady) {
                     firstFrameRendered = true
+                } else if (playbackState == Player.STATE_ENDED) {
+                    exoPlayer.seekTo(0L)
+                    if (isActive && !isUserPaused) exoPlayer.play()
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (!retriedOnce) {
+                    retriedOnce = true
+                    isBuffering = true
+                    exoPlayer.prepare()
+                    if (isActive && !isUserPaused) {
+                        exoPlayer.playWhenReady = true
+                        exoPlayer.play()
+                    }
+                } else {
+                    isBuffering = false
                 }
             }
         }
@@ -590,6 +611,9 @@ private fun NativeVideoPlayerSurface(
 
     LaunchedEffect(isActive, isUserPaused, exoPlayer) {
         if (isActive && !isUserPaused) {
+            if (exoPlayer.playbackState == Player.STATE_IDLE) {
+                exoPlayer.prepare()
+            }
             exoPlayer.playWhenReady = true
             exoPlayer.play()
         } else {

@@ -19,6 +19,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -26,6 +27,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import android.content.Context
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -312,64 +316,110 @@ class LiveStreamActivity : ComponentActivity() {
                             )
                         }
                     } else if (ui.role == LiveRole.VIEWER && ui.mode != LiveMode.TOGETHER && ui.viewerHalfMode) {
-                        Column(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-                            Box(modifier = Modifier.fillMaxWidth().weight(0.36f)) {
-                                ActiveLiveStage(
-                                    ui = ui,
-                                    agora = agora,
-                                    agoraController = viewModel.agoraController,
-                                    onRequestSeat = viewModel::requestTogetherSeat,
-                                    onDoubleTapLike = viewModel::sendLike,
-                                    onSingleTapStage = { viewModel.setViewerHalfMode(false) },
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                                FloatingHeartsLayer(
-                                    hearts = ui.floatingHearts,
-                                    likeComboCount = ui.likeComboCount,
-                                    likeComboVisible = ui.likeComboVisible
-                                )
-                                LiveTopHud(
-                                    ui = ui,
-                                    agora = agora,
-                                    onNextPartner = viewModel::nextRoomsPartner,
-                                    onEndOrLeave = { handleReturnOrLeaveAction() },
-                                    onOpenMenu = { showOptionsSheet = true },
-                                    onOpenShare = { showShareOverlay = true },
-                                    onToggleHalfMode = viewModel::toggleViewerHalfMode,
-                                    onRetry = viewModel::retryCameraAndConnection
-                                )
+                        val density = LocalDensity.current
+                        var dragDeltaPx by remember(ui.activeStream?.id, ui.viewerHalfMode) { mutableFloatStateOf(0f) }
+                        val expandThresholdPx = remember(density) { with(density) { 68.dp.toPx() } }
+
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize().background(Color(0xFF0A0B0F))) {
+                            val totalHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+                            val baseStageFraction = if (ui.mode == LiveMode.ROOMS) 0.42f else 0.40f
+                            val extraFraction = (dragDeltaPx / totalHeightPx).coerceIn(0f, 1f - baseStageFraction)
+                            val stageHeightDp = with(density) {
+                                (totalHeightPx * (baseStageFraction + extraFraction)).toDp()
                             }
-                            ViewerHalfModeStreamDetailsBar(
-                                ui = ui,
-                                onToggleFollow = viewModel::toggleFollowHost,
-                                onToggleComments = viewModel::toggleViewerHalfComments,
-                                onOpenGifts = {
-                                    viewModel.refreshWalletBalance()
-                                    showGiftSheet = true
-                                },
-                                onSendLike = viewModel::sendLike,
-                                onOpenOptions = { showOptionsSheet = true },
-                                onExpandFullscreen = { viewModel.setViewerHalfMode(false) }
-                            )
-                            if (ui.viewerHalfCommentsOpen) {
-                                ViewerHalfModeCommentsPanel(
-                                    ui = ui,
-                                    onSendChat = viewModel::sendChatMessage,
-                                    onSendLike = viewModel::sendLike,
-                                    onOpenGifts = {
-                                        viewModel.refreshWalletBalance()
-                                        showGiftSheet = true
-                                    },
-                                    onOpenShare = { showShareOverlay = true },
-                                    onCloseComments = { viewModel.setViewerHalfCommentsOpen(false) },
-                                    modifier = Modifier.weight(0.64f)
-                                )
-                            } else {
-                                ViewerHalfModeRecommendations(
-                                    recommended = ui.recommendedStreams,
-                                    onSelectStream = viewModel::switchViewerStream,
-                                    modifier = Modifier.weight(0.64f)
-                                )
+
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                // Top Half: Entire stream pushed cleanly upward (Left/Right side-by-side for Rooms!)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(stageHeightDp)
+                                        .background(Color.Black)
+                                ) {
+                                    ActiveLiveStage(
+                                        ui = ui,
+                                        agora = agora,
+                                        agoraController = viewModel.agoraController,
+                                        onRequestSeat = viewModel::requestTogetherSeat,
+                                        onDoubleTapLike = viewModel::sendLike,
+                                        onSingleTapStage = { viewModel.setViewerHalfMode(false) },
+                                        isHalfMode = true,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    FloatingHeartsLayer(
+                                        hearts = ui.floatingHearts,
+                                        likeComboCount = ui.likeComboCount,
+                                        likeComboVisible = ui.likeComboVisible
+                                    )
+                                    LiveTopHud(
+                                        ui = ui,
+                                        agora = agora,
+                                        onNextPartner = viewModel::nextRoomsPartner,
+                                        onEndOrLeave = { handleReturnOrLeaveAction() },
+                                        onOpenMenu = { showOptionsSheet = true },
+                                        onOpenShare = { showShareOverlay = true },
+                                        onToggleHalfMode = viewModel::toggleViewerHalfMode,
+                                        onRetry = viewModel::retryCameraAndConnection
+                                    )
+                                }
+
+                                // Distinct separator/info bar with drag-down handle to restore fullscreen
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .pointerInput(expandThresholdPx) {
+                                            detectVerticalDragGestures(
+                                                onDragStart = { dragDeltaPx = 0f },
+                                                onVerticalDrag = { _, dragAmount ->
+                                                    dragDeltaPx = (dragDeltaPx + dragAmount).coerceAtLeast(0f)
+                                                },
+                                                onDragEnd = {
+                                                    if (dragDeltaPx >= expandThresholdPx) {
+                                                        dragDeltaPx = 0f
+                                                        viewModel.setViewerHalfMode(false)
+                                                    } else {
+                                                        dragDeltaPx = 0f
+                                                    }
+                                                },
+                                                onDragCancel = { dragDeltaPx = 0f }
+                                            )
+                                        }
+                                ) {
+                                    ViewerHalfModeStreamDetailsBar(
+                                        ui = ui,
+                                        onToggleFollow = viewModel::toggleFollowHost,
+                                        onToggleComments = viewModel::toggleViewerHalfComments,
+                                        onOpenGifts = {
+                                            viewModel.refreshWalletBalance()
+                                            showGiftSheet = true
+                                        },
+                                        onSendLike = viewModel::sendLike,
+                                        onOpenOptions = { showOptionsSheet = true },
+                                        onExpandFullscreen = { viewModel.setViewerHalfMode(false) },
+                                        dragProgress = (dragDeltaPx / expandThresholdPx).coerceIn(0f, 1f)
+                                    )
+                                }
+
+                                if (ui.viewerHalfCommentsOpen) {
+                                    ViewerHalfModeCommentsPanel(
+                                        ui = ui,
+                                        onSendChat = viewModel::sendChatMessage,
+                                        onSendLike = viewModel::sendLike,
+                                        onOpenGifts = {
+                                            viewModel.refreshWalletBalance()
+                                            showGiftSheet = true
+                                        },
+                                        onOpenShare = { showShareOverlay = true },
+                                        onCloseComments = { viewModel.setViewerHalfCommentsOpen(false) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                } else {
+                                    ViewerHalfModeRecommendations(
+                                        recommended = ui.recommendedStreams,
+                                        onSelectStream = viewModel::switchViewerStream,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
                     } else if (ui.mode == LiveMode.TOGETHER) {

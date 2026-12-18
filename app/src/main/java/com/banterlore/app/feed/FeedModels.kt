@@ -20,6 +20,7 @@ data class FeedPost(
     val likesCount: Int = 0,
     val commentsCount: Int = 0,
     val repostsCount: Int = 0,
+    val viewsCount: Int = 0,
     val giftsCount: Int = 0,
     val isLiked: Boolean = false,
     val isReposted: Boolean = false,

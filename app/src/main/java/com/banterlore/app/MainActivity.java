@@ -130,6 +130,7 @@ public class MainActivity extends Activity {
     private Uri pendingCaptureUri;
     private PermissionRequest pendingWebPermissionRequest;
     private volatile boolean isWatchingLiveStream = false;
+    private volatile String pendingLiveReturnOrigin = "";
     private BroadcastReceiver uploadCompletionReceiver;
     private BroadcastReceiver uploadProgressReceiver;
     private BroadcastReceiver directReplySentReceiver;
@@ -1106,6 +1107,11 @@ public class MainActivity extends Activity {
 
         if (targetRoute.contains("/live") || targetRoute.contains("live-hub")) {
             isWatchingLiveStream = true;
+            if (targetRoute.contains("from=push")) {
+                pendingLiveReturnOrigin = "push";
+            } else if (targetRoute.contains("from=notifications")) {
+                pendingLiveReturnOrigin = "notifications";
+            }
         } else {
             isWatchingLiveStream = false;
         }
@@ -1741,6 +1747,8 @@ public class MainActivity extends Activity {
             isWatchingLiveStream = false;
             final String endedId = (data != null) ? data.getStringExtra(LiveStreamActivity.RESULT_ENDED_STREAM_ID) : null;
             final boolean openTopUp = data != null && data.getBooleanExtra(LiveStreamActivity.RESULT_OPEN_TOPUP, false);
+            final String returnOrigin = pendingLiveReturnOrigin != null ? pendingLiveReturnOrigin : "";
+            pendingLiveReturnOrigin = "";
             runOnUiThread(() -> {
                 if (webView == null) return;
                 try {
@@ -1748,12 +1756,18 @@ public class MainActivity extends Activity {
                     webView.resumeTimers();
                 } catch (Exception ignored) {}
                 String quotedEnded = JSONObject.quote(endedId != null ? endedId : "");
+                String targetRoute = "notifications".equals(returnOrigin)
+                        ? "/notifications"
+                        : ("push".equals(returnOrigin) ? "/" : "");
+                String quotedTarget = JSONObject.quote(targetRoute);
                 String js = "(function(){try{" +
                         "var eid=" + quotedEnded + ";" +
+                        "var ret=" + quotedTarget + ";" +
                         "if(eid){window.dispatchEvent(new CustomEvent('banterlore:stream-ended',{detail:{streamId:eid}}));}" +
                         "window.dispatchEvent(new CustomEvent('banterlore:refresh-live'));" +
                         "window.dispatchEvent(new Event('banterlore-live-closed'));" +
                         "window.dispatchEvent(new Event('banterlore-resume-all'));" +
+                        "if(ret){window.__BL_LIVE_RETURN_ORIGIN='';try{window.history.replaceState({},'',ret);window.dispatchEvent(new PopStateEvent('popstate'));}catch(e){}}" +
                         "setTimeout(function(){try{window.dispatchEvent(new Event('banterlore-live-closed'));window.dispatchEvent(new Event('banterlore-resume-all'));}catch(e){}},180);" +
                         "}catch(e){}})()";
                 webView.evaluateJavascript(js, null);
@@ -5323,10 +5337,17 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void openNativeLiveViewer(String streamJson) {
+            openNativeLiveViewerWithOrigin(streamJson, "");
+        }
+
+        @JavascriptInterface
+        public void openNativeLiveViewerWithOrigin(String streamJson, String origin) {
             if (streamJson == null || streamJson.trim().isEmpty()) return;
+            final String cleanOrigin = origin != null ? origin.trim().toLowerCase(java.util.Locale.ROOT) : "";
             runOnUiThread(() -> {
                 try {
                     deactivateNativeLiveBroadcast();
+                    pendingLiveReturnOrigin = cleanOrigin;
                     if (webView != null) {
                         webView.evaluateJavascript("(function(){try{window.dispatchEvent(new Event('banterlore-live-opened'));window.dispatchEvent(new Event('banterlore-pause-all'));}catch(e){}})();", null);
                     }
