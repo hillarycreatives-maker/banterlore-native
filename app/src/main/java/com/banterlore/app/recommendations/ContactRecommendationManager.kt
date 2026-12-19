@@ -1,7 +1,14 @@
 package com.banterlore.app.recommendations
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.ContactsContract
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.banterlore.app.NotificationHelper
 import com.banterlore.app.upload.SupabaseClient
 import com.banterlore.app.utils.ContactsHelper
@@ -20,12 +27,14 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 /**
- * Continuously monitors the user's device contacts (with polite throttling) to:
- * 1. Detect whenever a contact joins BanterLore -> Push + Alert Center only (never an in-app toast).
- * 2. Detect when a matched contact shares a new post that the user has not seen yet -> Push + Alert Center only.
+ * Continuously monitors the user's device contacts to:
+ * 1. Immediately detect when a newly added phone contact is already on BanterLore (bypasses throttle).
+ * 2. Periodically detect when existing contacts newly join BanterLore -> Push + Alert Center only.
+ * 3. Detect when a matched contact shares a new unseen post -> Push + Alert Center only.
  */
 object ContactRecommendationManager {
     private const val TAG = "ContactRecommendation"
@@ -34,15 +43,32 @@ object ContactRecommendationManager {
     private const val NOTIFIED_KEY_PREFIX = "notified_user_ids_"
     private const val NOTIFIED_POSTS_PREFIX = "notified_contact_posts_"
     private const val MATCHED_MAP_PREFIX = "matched_contacts_map_"
+    private const val SCANNED_SUFFIXES_PREFIX = "scanned_phone_suffixes_"
     private const val LAST_SCAN_TS_PREFIX = "last_contact_scan_ts_"
     private const val SYNCED_ACCOUNT_PREFIX = "synced_account_"
-    private const val SCAN_THROTTLE_MS = 30L * 60L * 1000L // 30 minutes between automatic scans
+    private const val SCAN_THROTTLE_MS = 5L * 60L * 1000L // 5 minutes between unchanged full scans
+    private const val OBSERVER_DEBOUNCE_MS = 5_000L // debounce batch contact imports
+    private const val RPC_BATCH_SIZE = 400
+    private const val MAX_JOIN_NOTIFS_PER_SCAN = 8
+
+    private val isScanning = AtomicBoolean(false)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var contactsObserver: ContentObserver? = null
+    private var observerContext: Context? = null
+    private var pendingObserverScan: Runnable? = null
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .build()
+    }
+
+    fun hasContactsPermission(context: Context): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
     }
 
     fun hasCompletedForAccount(context: Context, userId: String?): Boolean {
@@ -87,6 +113,56 @@ object ContactRecommendationManager {
         }
     }
 
+    /**
+     * Watches the Android Contacts provider while the app is alive so saving a new contact
+     * triggers a debounced check immediately without waiting for the next periodic worker.
+     */
+    fun registerContactsObserver(context: Context) {
+        val appContext = context.applicationContext
+        if (!hasContactsPermission(appContext)) return
+        if (contactsObserver != null) return
+        try {
+            val observer = object : ContentObserver(mainHandler) {
+                override fun onChange(selfChange: Boolean) {
+                    super.onChange(selfChange)
+                    pendingObserverScan?.let { mainHandler.removeCallbacks(it) }
+                    val task = Runnable {
+                        CoroutineScope(Dispatchers.IO).launch {
+                            // force = false still immediately detects & scans any newly added phone numbers
+                            scanContactsAndPostsNow(appContext, force = false)
+                        }
+                    }
+                    pendingObserverScan = task
+                    mainHandler.postDelayed(task, OBSERVER_DEBOUNCE_MS)
+                }
+            }
+            appContext.contentResolver.registerContentObserver(
+                ContactsContract.Contacts.CONTENT_URI,
+                true,
+                observer
+            )
+            contactsObserver = observer
+            observerContext = appContext
+            Log.d(TAG, "Contacts ContentObserver registered")
+        } catch (e: Exception) {
+            Log.w(TAG, "registerContactsObserver notice: ${e.message}")
+        }
+    }
+
+    fun unregisterContactsObserver() {
+        pendingObserverScan?.let { mainHandler.removeCallbacks(it) }
+        pendingObserverScan = null
+        val obs = contactsObserver
+        val ctx = observerContext
+        contactsObserver = null
+        observerContext = null
+        if (obs != null && ctx != null) {
+            try {
+                ctx.contentResolver.unregisterContentObserver(obs)
+            } catch (_: Exception) {}
+        }
+    }
+
     fun scanAndRecommend(context: Context) {
         val appContext = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
@@ -95,6 +171,10 @@ object ContactRecommendationManager {
     }
 
     suspend fun scanContactsAndPostsNow(context: Context, force: Boolean = false) = withContext(Dispatchers.IO) {
+        if (!isScanning.compareAndSet(false, true)) {
+            Log.d(TAG, "Skipping contact watch: scan already in progress")
+            return@withContext
+        }
         val appContext = context.applicationContext
         try {
             SupabaseClient.init(appContext)
@@ -112,13 +192,9 @@ object ContactRecommendationManager {
             val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val lastScanTs = prefs.getLong("$LAST_SCAN_TS_PREFIX$myId", 0L)
             val now = System.currentTimeMillis()
-            if (!force && lastScanTs > 0L && (now - lastScanTs) < SCAN_THROTTLE_MS) {
-                Log.d(TAG, "Skipping contact watch: throttled")
-                return@withContext
-            }
-            prefs.edit().putLong("$LAST_SCAN_TS_PREFIX$myId", now).apply()
+            val throttleExpired = force || lastScanTs <= 0L || (now - lastScanTs) >= SCAN_THROTTLE_MS
 
-            // Load previously matched contacts so we can still check their new posts even if contacts scan is skipped
+            // Load previously matched contacts so we can also monitor their new posts
             val matchedMapKey = "$MATCHED_MAP_PREFIX$myId"
             val matchedContacts = try {
                 JSONObject(prefs.getString(matchedMapKey, "{}") ?: "{}")
@@ -126,16 +202,18 @@ object ContactRecommendationManager {
                 JSONObject()
             }
 
-            // Step 1: Continuously watch device address book for contacts who joined BanterLore
-            val contacts = ContactsHelper.getAddressBookContacts(appContext)
+            // Step 1: Read device address book if permission is granted and check for newly added numbers
+            val canReadContacts = hasContactsPermission(appContext)
+            val contacts = if (canReadContacts) ContactsHelper.getAddressBookContacts(appContext) else emptyList()
+
+            val phoneToName = mutableMapOf<String, String>()
+            val suffixSet = linkedSetOf<String>()
             if (contacts.isNotEmpty()) {
                 val runtimePrefs = appContext.getSharedPreferences(RUNTIME_PREFS, Context.MODE_PRIVATE)
                 val myPhoneDigits = runtimePrefs.getString("phone_number", "")?.replace("[^0-9]".toRegex(), "") ?: ""
                 val myS9 = if (myPhoneDigits.length >= 9) myPhoneDigits.takeLast(9) else myPhoneDigits
                 val myS8 = if (myPhoneDigits.length >= 8) myPhoneDigits.takeLast(8) else myPhoneDigits
 
-                val phoneToName = mutableMapOf<String, String>()
-                val suffixSet = linkedSetOf<String>()
                 for (contact in contacts) {
                     val digits = contact.phoneNumber.replace("[^0-9]".toRegex(), "")
                     if (digits.length >= 7) {
@@ -150,99 +228,144 @@ object ContactRecommendationManager {
                         if (s8 != s9) suffixSet.add(s8)
                     }
                 }
+            }
 
-                if (suffixSet.isNotEmpty()) {
-                    val profilesArray = matchContactsViaRpc(suffixSet, userToken)
-                    if (profilesArray != null) {
-                        val notifiedKey = "$NOTIFIED_KEY_PREFIX$myId"
-                        val notifiedSet = prefs.getStringSet(notifiedKey, mutableSetOf())?.toMutableSet() ?: mutableSetOf()
-                        var newJoinsNotified = 0
+            val scannedKey = "$SCANNED_SUFFIXES_PREFIX$myId"
+            val previousSuffixes = prefs.getStringSet(scannedKey, emptySet()) ?: emptySet()
+            val newSuffixes = if (suffixSet.isNotEmpty()) {
+                suffixSet.filter { !previousSuffixes.contains(it) }.toSet()
+            } else {
+                emptySet()
+            }
 
-                        for (i in 0 until profilesArray.length()) {
-                            val profile = profilesArray.optJSONObject(i) ?: continue
-                            val matchedUserId = profile.optString("user_id", "").trim()
-                            val matchedProfileId = profile.optString("id", "").trim()
-                            if (matchedUserId.isEmpty() || matchedUserId == myId) continue
+            // Skip only when throttle hasn't expired AND no new phone numbers were added to Contacts
+            if (!throttleExpired && newSuffixes.isEmpty()) {
+                Log.d(TAG, "Skipping contact watch: throttled and no new contacts")
+                return@withContext
+            }
 
-                            val suffix = profile.optString("matched_suffix", "")
-                            val rawContactName = phoneToName[suffix] ?: phoneToName[suffix.takeLast(8)] ?: ""
-                            val cleanContactName = rawContactName
-                                .replace(Regex("\\s*\\([^)]*founder[^)]*\\)", RegexOption.IGNORE_CASE), "")
-                                .replace(Regex("\\bfounder\\b", RegexOption.IGNORE_CASE), "")
-                                .trim()
-                            val displayName = profile.optString("display_name", "").trim()
-                            val primaryName = when {
-                                displayName.isNotBlank() && (cleanContactName.isBlank() || rawContactName.contains("founder", ignoreCase = true)) -> displayName
-                                cleanContactName.isNotBlank() -> cleanContactName
-                                displayName.isNotBlank() -> displayName
-                                else -> "A contact"
-                            }
-                            val avatarUrl = profile.optString("avatar_url", "").trim()
+            val targetSuffixes = if (throttleExpired) suffixSet else newSuffixes
+            if (throttleExpired) {
+                prefs.edit().putLong("$LAST_SCAN_TS_PREFIX$myId", now).apply()
+            }
 
-                            // Persist matched contact metadata so we also monitor their posts & livestreams
-                            val contactMeta = JSONObject().apply {
-                                put("name", primaryName)
-                                put("display_name", displayName.ifBlank { primaryName })
-                                put("avatar_url", avatarUrl)
-                                if (matchedProfileId.isNotBlank()) put("profile_id", matchedProfileId)
-                            }
-                            matchedContacts.put(matchedUserId, contactMeta)
+            if (targetSuffixes.isNotEmpty()) {
+                val profilesArray = matchContactsViaRpcBatched(targetSuffixes, userToken)
+                if (profilesArray != null) {
+                    val notifiedKey = "$NOTIFIED_KEY_PREFIX$myId"
+                    val notifiedSet = prefs.getStringSet(notifiedKey, mutableSetOf())?.toMutableSet() ?: mutableSetOf()
+                    var newJoinsNotified = 0
 
-                            // Notify ONLY once per newly joined contact (Push + Alert Center only — never in-app toast)
-                            if (!notifiedSet.contains(matchedUserId)) {
-                                if (newJoinsNotified < 4) {
-                                    val label = if (displayName.isNotBlank() && !displayName.equals(primaryName, ignoreCase = true)) {
-                                        "$primaryName ($displayName)"
-                                    } else {
-                                        primaryName
-                                    }
-                                    val title = "$primaryName is on BanterLore"
-                                    val message = "$label from your contacts is on BanterLore. Tap to view their profile."
-                                    val route = "/user/$matchedUserId"
-                                    val notifId = abs(("contact_join_${myId}_$matchedUserId").hashCode())
+                    for (i in 0 until profilesArray.length()) {
+                        val profile = profilesArray.optJSONObject(i) ?: continue
+                        val matchedUserId = profile.optString("user_id", "").trim()
+                        val matchedProfileId = profile.optString("id", "").trim()
+                        if (matchedUserId.isEmpty() || matchedUserId == myId) continue
 
-                                    NotificationHelper.showNotification(
-                                        appContext,
-                                        title,
-                                        message,
-                                        notifId,
-                                        route,
-                                        "contact_recommendation",
-                                        avatarUrl.ifBlank { null },
-                                        myId,
-                                        null,
-                                        null,
-                                        null
-                                    )
-                                    notifiedSet.add(matchedUserId)
-                                    newJoinsNotified++
-                                }
-                            }
+                        val suffix = profile.optString("matched_suffix", "")
+                        val rawContactName = phoneToName[suffix] ?: phoneToName[suffix.takeLast(8)] ?: ""
+                        val cleanContactName = rawContactName
+                            .replace(Regex("\\s*\\([^)]*founder[^)]*\\)", RegexOption.IGNORE_CASE), "")
+                            .replace(Regex("\\bfounder\\b", RegexOption.IGNORE_CASE), "")
+                            .trim()
+                        val displayName = profile.optString("display_name", "").trim()
+                        val primaryName = when {
+                            displayName.isNotBlank() && (cleanContactName.isBlank() || rawContactName.contains("founder", ignoreCase = true)) -> displayName
+                            cleanContactName.isNotBlank() -> cleanContactName
+                            displayName.isNotBlank() -> displayName
+                            else -> "A contact"
                         }
+                        val avatarUrl = profile.optString("avatar_url", "").trim()
 
-                        prefs.edit()
-                            .putStringSet(notifiedKey, notifiedSet)
-                            .putString(matchedMapKey, matchedContacts.toString())
-                            .putBoolean("$SYNCED_ACCOUNT_PREFIX$myId", true)
-                            .apply()
-                        Log.d(TAG, "Contact watch matched=${matchedContacts.length()}, newly notified=$newJoinsNotified")
+                        val contactMeta = JSONObject().apply {
+                            put("name", primaryName)
+                            put("display_name", displayName.ifBlank { primaryName })
+                            put("avatar_url", avatarUrl)
+                            if (matchedProfileId.isNotBlank()) put("profile_id", matchedProfileId)
+                        }
+                        matchedContacts.put(matchedUserId, contactMeta)
+
+                        // Notify once per newly joined/added BanterLore contact (Push + Alert Center only)
+                        if (!notifiedSet.contains(matchedUserId) && newJoinsNotified < MAX_JOIN_NOTIFS_PER_SCAN) {
+                            val label = if (displayName.isNotBlank() && !displayName.equals(primaryName, ignoreCase = true)) {
+                                "$primaryName ($displayName)"
+                            } else {
+                                primaryName
+                            }
+                            val title = "$primaryName is on BanterLore"
+                            val message = "$label from your contacts is on BanterLore. Tap to view their profile."
+                            val route = "/user/$matchedUserId"
+                            val notifId = abs(("contact_join_${myId}_$matchedUserId").hashCode())
+
+                            NotificationHelper.showNotification(
+                                appContext,
+                                title,
+                                message,
+                                notifId,
+                                route,
+                                "contact_recommendation",
+                                avatarUrl.ifBlank { null },
+                                myId,
+                                null,
+                                null,
+                                null
+                            )
+                            notifiedSet.add(matchedUserId)
+                            newJoinsNotified++
+                        }
                     }
+
+                    val updatedSuffixes = HashSet(suffixSet)
+                    prefs.edit()
+                        .putStringSet(notifiedKey, notifiedSet)
+                        .putStringSet(scannedKey, updatedSuffixes)
+                        .putString(matchedMapKey, matchedContacts.toString())
+                        .putBoolean("$SYNCED_ACCOUNT_PREFIX$myId", true)
+                        .apply()
+                    Log.d(
+                        TAG,
+                        "Contact watch matched=${matchedContacts.length()}, scanned=${targetSuffixes.size}, newContacts=${newSuffixes.size}, newlyNotified=$newJoinsNotified"
+                    )
                 }
+            } else if (canReadContacts && contacts.isEmpty()) {
+                // Keep synced state clean if address book is empty
+                prefs.edit().putStringSet(scannedKey, emptySet()).apply()
             }
 
             // Step 2: Check for recent unseen posts from matched contacts -> Push + Alert Center only
-            if (matchedContacts.length() > 0) {
+            if (throttleExpired && matchedContacts.length() > 0) {
                 checkMatchedContactsPosts(appContext, myId, userToken, matchedContacts, prefs)
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error in contact watch scan", e)
+        } finally {
+            isScanning.set(false)
         }
     }
 
-    private fun matchContactsViaRpc(suffixSet: Set<String>, userToken: String): JSONArray? {
+    private fun matchContactsViaRpcBatched(suffixSet: Set<String>, userToken: String): JSONArray? {
+        val list = suffixSet.toList()
+        val combined = JSONArray()
+        var anySuccess = false
+        var idx = 0
+        while (idx < list.size) {
+            val chunk = list.subList(idx, minOf(idx + RPC_BATCH_SIZE, list.size))
+            val res = matchContactsViaRpc(chunk, userToken)
+            if (res != null) {
+                anySuccess = true
+                for (i in 0 until res.length()) {
+                    res.optJSONObject(i)?.let { combined.put(it) }
+                }
+            }
+            idx += RPC_BATCH_SIZE
+        }
+        return if (anySuccess) combined else null
+    }
+
+    private fun matchContactsViaRpc(suffixes: List<String>, userToken: String): JSONArray? {
         return try {
             val suffixesJson = JSONArray()
-            suffixSet.take(500).forEach { suffixesJson.put(it) }
+            suffixes.forEach { suffixesJson.put(it) }
             val rpcPayload = JSONObject().put("p_suffixes", suffixesJson).toString()
             val reqBody = rpcPayload.toRequestBody("application/json; charset=utf-8".toMediaType())
             val req = Request.Builder()

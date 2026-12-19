@@ -450,23 +450,36 @@ public class MainActivity extends Activity {
                             if (u == null) return false;
                             String sc = u.getScheme() != null ? u.getScheme().toLowerCase(java.util.Locale.US) : "";
                             String hs = u.getHost() != null ? u.getHost().toLowerCase(java.util.Locale.US) : "";
-                            if ("banterlore".equals(sc) || "intent".equals(sc) || "whatsapp".equals(sc)
-                                    || "tel".equals(sc) || "mailto".equals(sc) || "market".equals(sc)) {
-                                try {
-                                    Intent ext = new Intent(Intent.ACTION_VIEW, u);
-                                    ext.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                                    startActivity(ext);
-                                } catch (Exception ignored) {}
+                            String lowerUrl = u.toString().toLowerCase(java.util.Locale.US);
+
+                            if (isBlockedNavigationScheme(sc)) {
+                                return true;
+                            }
+                            if ("banterlore".equals(sc) || "intent".equals(sc) || "market".equals(sc)
+                                    || isExternalAppScheme(sc) || isPlayStoreUri(u)) {
+                                handleExternalOrAppUri(MainActivity.this, u, false);
                                 dismissPopup.run();
                                 return true;
                             }
-                            if ("wa.me".equals(hs) || hs.endsWith("whatsapp.com") || hs.endsWith("instagram.com")
-                                    || hs.endsWith("tiktok.com") || hs.endsWith("t.me") || hs.endsWith("facebook.com")) {
-                                try {
-                                    Intent ext = new Intent(Intent.ACTION_VIEW, u);
-                                    ext.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                                    startActivity(ext);
-                                } catch (Exception ignored) {}
+                            // Keep OAuth and Paystack checkout flows inside the popup WebView.
+                            boolean keepInPopup = isPaystackHost(hs)
+                                    || isLocalAppAssetHost(hs)
+                                    || hs.equals("accounts.google.com")
+                                    || hs.endsWith(".google.com") && lowerUrl.contains("oauth")
+                                    || hs.endsWith("supabase.co") && lowerUrl.contains("/auth")
+                                    || hs.equals("appleid.apple.com")
+                                    || lowerUrl.contains("/auth/v1/authorize")
+                                    || isOAuthCallbackUri(u);
+                            if (keepInPopup) {
+                                return false;
+                            }
+                            if (isBanterLoreHost(hs) && !isForceExternalUri(u)) {
+                                handleExternalOrAppUri(MainActivity.this, u, false);
+                                dismissPopup.run();
+                                return true;
+                            }
+                            if ("http".equals(sc) || "https".equals(sc)) {
+                                handleExternalOrAppUri(MainActivity.this, u, true);
                                 dismissPopup.run();
                                 return true;
                             }
@@ -506,7 +519,7 @@ public class MainActivity extends Activity {
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
         settings.setSupportZoom(false);
-        settings.setTextZoom(100);
+        settings.setTextZoom(FontScaleHelper.WEBVIEW_TEXT_ZOOM_PERCENT);
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
@@ -546,9 +559,15 @@ public class MainActivity extends Activity {
                         pendingNotificationRoute = deferredRoute;
                         executeRouteNavigation(deferredRoute);
                         if (webView != null) {
-                            webView.postDelayed(() -> executeRouteNavigation(deferredRoute), 150);
-                            webView.postDelayed(() -> executeRouteNavigation(deferredRoute), 600);
-                            webView.postDelayed(() -> executeRouteNavigation(deferredRoute), 1400);
+                            webView.postDelayed(() -> {
+                                if (deferredRoute.equals(pendingNotificationRoute)) executeRouteNavigation(deferredRoute);
+                            }, 150);
+                            webView.postDelayed(() -> {
+                                if (deferredRoute.equals(pendingNotificationRoute)) executeRouteNavigation(deferredRoute);
+                            }, 600);
+                            webView.postDelayed(() -> {
+                                if (deferredRoute.equals(pendingNotificationRoute)) executeRouteNavigation(deferredRoute);
+                            }, 1400);
                         }
                     }
                 }
@@ -1103,6 +1122,25 @@ public class MainActivity extends Activity {
                 if (soundParam != null && !soundParam.trim().isEmpty()) {
                     return "/sound/" + soundParam.trim();
                 }
+                String comicParam = data.getQueryParameter("comic");
+                if (comicParam != null && !comicParam.trim().isEmpty()) {
+                    return "/comic/" + comicParam.trim();
+                }
+                String hashtagParam = data.getQueryParameter("hashtag");
+                if (hashtagParam != null && !hashtagParam.trim().isEmpty()) {
+                    return "/hashtag/" + Uri.encode(hashtagParam.trim());
+                }
+                String productParam = data.getQueryParameter("product");
+                if (productParam != null && !productParam.trim().isEmpty()) {
+                    return "/shop/product/" + productParam.trim();
+                }
+                String storyParam = data.getQueryParameter("story");
+                if (storyParam == null || storyParam.trim().isEmpty()) {
+                    storyParam = data.getQueryParameter("story_id");
+                }
+                if (storyParam != null && !storyParam.trim().isEmpty()) {
+                    return "/messages?story_id=" + Uri.encode(storyParam.trim());
+                }
                 String groupParam = data.getQueryParameter("group_invite");
                 if (groupParam == null || groupParam.trim().isEmpty()) {
                     groupParam = data.getQueryParameter("group");
@@ -1144,6 +1182,12 @@ public class MainActivity extends Activity {
 
     private static String sanitizeRouteString(String r) {
         String trimmed = r.trim();
+        String lower = trimmed.toLowerCase(java.util.Locale.US);
+        if (lower.startsWith("javascript:") || lower.startsWith("data:")
+                || lower.startsWith("file:") || lower.startsWith("content:")
+                || lower.startsWith("blob:") || lower.startsWith("vbscript:")) {
+            return "/";
+        }
         if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
             try {
                 Uri parsed = Uri.parse(trimmed);
@@ -2156,9 +2200,295 @@ public class MainActivity extends Activity {
             return true;
         }
         if (("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
-                && ("banterlore.app".equalsIgnoreCase(host) || "www.banterlore.app".equalsIgnoreCase(host))) {
-            return hasOAuthParams(data.getQuery()) || hasOAuthParams(data.getFragment());
+                && isBanterLoreHost(host)) {
+            String path = data.getPath() != null ? data.getPath().toLowerCase(java.util.Locale.US) : "";
+            String query = data.getQuery() != null ? data.getQuery() : "";
+            String fragment = data.getFragment() != null ? data.getFragment() : "";
+            // Group invite links legitimately use ?group_invite=...&code=...; never swallow them as OAuth callbacks.
+            if (path.startsWith("/s/group/") || path.startsWith("/messages")
+                    || query.contains("group_invite=") || query.contains("group=")) {
+                return false;
+            }
+            if (fragment.contains("access_token=") || fragment.contains("refresh_token=")
+                    || query.contains("access_token=") || query.contains("refresh_token=")
+                    || query.contains("error_description=")) {
+                return true;
+            }
+            boolean isAuthPath = path.isEmpty() || "/".equals(path)
+                    || path.startsWith("/auth") || path.startsWith("/login")
+                    || path.startsWith("/claim-artist");
+            return isAuthPath && hasOAuthParams(query);
         }
+        return false;
+    }
+
+    private static boolean isBanterLoreHost(@Nullable String host) {
+        if (host == null) return false;
+        String h = host.toLowerCase(java.util.Locale.US);
+        return "banterlore.app".equals(h) || "www.banterlore.app".equals(h);
+    }
+
+    private static boolean isLocalAppAssetHost(@Nullable String host) {
+        return host != null && "appassets.androidplatform.net".equalsIgnoreCase(host);
+    }
+
+    private static boolean isPaystackHost(@Nullable String host) {
+        if (host == null) return false;
+        String h = host.toLowerCase(java.util.Locale.US);
+        return h.equals("paystack.com") || h.endsWith(".paystack.com")
+                || h.equals("paystack.co") || h.endsWith(".paystack.co");
+    }
+
+    private static boolean isPlayStoreUri(@Nullable Uri uri) {
+        if (uri == null) return false;
+        String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(java.util.Locale.US) : "";
+        if ("market".equals(scheme)) return true;
+        if (!"https".equals(scheme) && !"http".equals(scheme)) return false;
+        String host = uri.getHost() != null ? uri.getHost().toLowerCase(java.util.Locale.US) : "";
+        String path = uri.getPath() != null ? uri.getPath().toLowerCase(java.util.Locale.US) : "";
+        return "play.google.com".equals(host) && path.startsWith("/store");
+    }
+
+    private static boolean isBlockedNavigationScheme(@Nullable String scheme) {
+        if (scheme == null) return false;
+        String s = scheme.toLowerCase(java.util.Locale.US);
+        return "javascript".equals(s) || "vbscript".equals(s)
+                || "file".equals(s) || "content".equals(s)
+                || "data".equals(s) || "blob".equals(s);
+    }
+
+    private static boolean isExternalAppScheme(@Nullable String scheme) {
+        if (scheme == null) return false;
+        String s = scheme.toLowerCase(java.util.Locale.US);
+        return "mailto".equals(s) || "tel".equals(s)
+                || "sms".equals(s) || "smsto".equals(s)
+                || "whatsapp".equals(s) || "fb".equals(s)
+                || "fb-messenger".equals(s) || "instagram".equals(s)
+                || "snssdk1233".equals(s) || "tiktok".equals(s)
+                || "tg".equals(s) || "twitter".equals(s)
+                || "snapchat".equals(s);
+    }
+
+    private static boolean isSafeFallbackScheme(@Nullable String scheme) {
+        if (scheme == null) return false;
+        String s = scheme.toLowerCase(java.util.Locale.US);
+        return "https".equals(s) || "http".equals(s) || "market".equals(s) || "banterlore".equals(s);
+    }
+
+    private static boolean isForceExternalUri(@Nullable Uri uri) {
+        if (uri == null) return false;
+        try {
+            String flag = uri.getQueryParameter("open_external");
+            if ("1".equals(flag) || "true".equalsIgnoreCase(flag)) return true;
+        } catch (Exception ignored) {}
+        return false;
+    }
+
+    private static boolean isValidAndroidPackageName(@Nullable String pkg) {
+        return pkg != null && pkg.matches("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$");
+    }
+
+    private static void openPlayStoreListing(Context context, Uri uri) {
+        String rawQuery = uri.getQuery();
+        String idParam = null;
+        try {
+            idParam = uri.getQueryParameter("id");
+        } catch (Exception ignored) {}
+
+        // Build canonical Play Store app URI and HTTPS web fallback
+        Uri marketUri = null;
+        Uri webUri = null;
+        String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(java.util.Locale.US) : "";
+        String path = uri.getPath() != null ? uri.getPath() : "";
+
+        if ("market".equals(scheme)) {
+            marketUri = uri;
+            String safeQuery = (rawQuery != null && !rawQuery.isEmpty()) ? ("?" + rawQuery) : "?id=com.banterlore.app";
+            webUri = Uri.parse("https://play.google.com/store/apps/details" + safeQuery);
+        } else {
+            webUri = uri;
+            if (idParam != null && isValidAndroidPackageName(idParam.trim())) {
+                String safeQuery = (rawQuery != null && !rawQuery.isEmpty()) ? rawQuery : ("id=" + Uri.encode(idParam.trim()));
+                if (path.startsWith("/store/apps/details")) {
+                    marketUri = Uri.parse("market://details?" + safeQuery);
+                }
+            }
+        }
+
+        if (marketUri != null) {
+            try {
+                Intent playAppIntent = new Intent(Intent.ACTION_VIEW, marketUri);
+                playAppIntent.setPackage("com.android.vending");
+                playAppIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                context.startActivity(playAppIntent);
+                return;
+            } catch (Exception ignored) {}
+            try {
+                Intent genericMarket = new Intent(Intent.ACTION_VIEW, marketUri);
+                genericMarket.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                context.startActivity(genericMarket);
+                return;
+            } catch (Exception ignored) {}
+        }
+
+        try {
+            Intent browserIntent = new Intent(Intent.ACTION_VIEW, webUri);
+            browserIntent.addCategory(Intent.CATEGORY_BROWSABLE);
+            browserIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(browserIntent);
+        } catch (Exception e) {
+            Log.w("BanterLoreBridge", "Unable to open Play Store link: " + uri, e);
+            showLinkUnavailableToast(context, "Unable to open Google Play link");
+        }
+    }
+
+    private static void showLinkUnavailableToast(Context context, String message) {
+        try {
+            if (context instanceof Activity) {
+                Activity act = (Activity) context;
+                act.runOnUiThread(() -> Toast.makeText(act, message, Toast.LENGTH_SHORT).show());
+            } else {
+                new Handler(Looper.getMainLooper()).post(() ->
+                        Toast.makeText(context.getApplicationContext(), message, Toast.LENGTH_SHORT).show()
+                );
+            }
+        } catch (Exception ignored) {}
+    }
+
+    static boolean handleExternalOrAppUri(Context context, @Nullable Uri uri, boolean forceExternalForBanterHost) {
+        if (uri == null || context == null) return false;
+        String rawUrl = uri.toString();
+        String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(java.util.Locale.US) : "";
+        String host = uri.getHost() != null ? uri.getHost().toLowerCase(java.util.Locale.US) : "";
+
+        if (isBlockedNavigationScheme(scheme)) {
+            return true;
+        }
+
+        // 1. Custom BanterLore deep links -> route strictly in-app
+        if ("banterlore".equals(scheme)) {
+            if (context instanceof MainActivity) {
+                MainActivity act = (MainActivity) context;
+                Intent synthetic = new Intent(Intent.ACTION_VIEW, uri);
+                String route = act.resolveDeepLinkRoute(synthetic);
+                if (route != null && !route.trim().isEmpty()) {
+                    act.runOnUiThread(() -> {
+                        if (!act.tryLaunchNativeDmFromRoute(route, synthetic)) {
+                            act.executeRouteNavigation(route);
+                        }
+                    });
+                }
+            } else {
+                try {
+                    Intent launch = new Intent(context, MainActivity.class);
+                    launch.setAction(Intent.ACTION_VIEW);
+                    launch.setData(uri);
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                    context.startActivity(launch);
+                } catch (Exception e) {
+                    Log.w("BanterLoreBridge", "Cannot handle banterlore URI: " + rawUrl, e);
+                }
+            }
+            return true;
+        }
+
+        // 2. Android intent:// URIs with safe validation & Play Store fallback
+        if ("intent".equals(scheme)) {
+            try {
+                Intent parsedIntent = Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME);
+                parsedIntent.addCategory(Intent.CATEGORY_BROWSABLE);
+                parsedIntent.setComponent(null);
+                parsedIntent.setSelector(null);
+                parsedIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+
+                Uri dataUri = parsedIntent.getData();
+                if (dataUri != null) {
+                    String dataScheme = dataUri.getScheme() != null ? dataUri.getScheme().toLowerCase(java.util.Locale.US) : "";
+                    if (isBlockedNavigationScheme(dataScheme)) {
+                        return true;
+                    }
+                    if ("banterlore".equals(dataScheme) || (isBanterLoreHost(dataUri.getHost()) && !isForceExternalUri(dataUri) && !isOAuthCallbackUri(dataUri))) {
+                        return handleExternalOrAppUri(context, dataUri, false);
+                    }
+                }
+                if (parsedIntent.resolveActivity(context.getPackageManager()) != null) {
+                    context.startActivity(parsedIntent);
+                    return true;
+                }
+                String fallbackUrl = parsedIntent.getStringExtra("browser_fallback_url");
+                if (fallbackUrl != null && !fallbackUrl.trim().isEmpty()) {
+                    Uri fbUri = Uri.parse(fallbackUrl.trim());
+                    if (isSafeFallbackScheme(fbUri.getScheme())) {
+                        return handleExternalOrAppUri(context, fbUri, true);
+                    }
+                }
+                String pkg = parsedIntent.getPackage();
+                if (isValidAndroidPackageName(pkg)) {
+                    openPlayStoreListing(context, Uri.parse("market://details?id=" + Uri.encode(pkg)));
+                    return true;
+                }
+            } catch (Exception e) {
+                Log.w("BanterLoreBridge", "Cannot handle intent URI: " + rawUrl, e);
+                showLinkUnavailableToast(context, "Unable to open link");
+            }
+            return true;
+        }
+
+        // 3. Google Play Store links (market:// or https://play.google.com/store/...)
+        if (isPlayStoreUri(uri)) {
+            openPlayStoreListing(context, uri);
+            return true;
+        }
+
+        // 4. Phone, email, SMS, and social app schemes
+        if (isExternalAppScheme(scheme)) {
+            try {
+                Intent appIntent = new Intent(Intent.ACTION_VIEW, uri);
+                appIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(appIntent);
+            } catch (Exception e) {
+                Log.w("BanterLoreBridge", "Cannot open scheme: " + scheme, e);
+                showLinkUnavailableToast(context, "No app available to open this link");
+            }
+            return true;
+        }
+
+        // 5. Internal banterlore.app HTTP(S) links (unless explicitly requested external or OAuth)
+        if (("http".equals(scheme) || "https".equals(scheme))
+                && isBanterLoreHost(host)
+                && !forceExternalForBanterHost
+                && !isForceExternalUri(uri)
+                && !isOAuthCallbackUri(uri)) {
+            if (context instanceof MainActivity) {
+                MainActivity act = (MainActivity) context;
+                Intent synthetic = new Intent(Intent.ACTION_VIEW, uri);
+                String route = act.resolveDeepLinkRoute(synthetic);
+                if (route != null && !route.trim().isEmpty()) {
+                    act.runOnUiThread(() -> {
+                        if (!act.tryLaunchNativeDmFromRoute(route, synthetic)) {
+                            act.executeRouteNavigation(route);
+                        }
+                    });
+                    return true;
+                }
+            }
+        }
+
+        // 6. Standard external HTTP(S) outside links -> default browser
+        if ("http".equals(scheme) || "https".equals(scheme)) {
+            try {
+                Intent browserIntent = new Intent(Intent.ACTION_VIEW, uri);
+                browserIntent.addCategory(Intent.CATEGORY_BROWSABLE);
+                browserIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(browserIntent);
+                return true;
+            } catch (Exception e) {
+                Log.w("BanterLoreBridge", "Cannot open external link: " + uri, e);
+                showLinkUnavailableToast(context, "No browser available to open this link");
+                return true;
+            }
+        }
+
         return false;
     }
 
@@ -2444,7 +2774,7 @@ public class MainActivity extends Activity {
             webView.resumeTimers();
             webViewPausedForBg = false;
             notifyWebViewAppForegrounded();
-            webView.getSettings().setTextZoom(100);
+            webView.getSettings().setTextZoom(FontScaleHelper.WEBVIEW_TEXT_ZOOM_PERCENT);
             boolean liveStageVisible = agoraVideoStage != null && agoraVideoStage.getVisibility() == View.VISIBLE;
             int resumeBgColor = "dark".equalsIgnoreCase(currentSystemTheme) ? Color.parseColor("#0A0A0A") : Color.WHITE;
             webView.setBackgroundColor(liveStageVisible ? Color.TRANSPARENT : resumeBgColor);
@@ -2474,6 +2804,11 @@ public class MainActivity extends Activity {
             deliverCompletedWorkUploads();
             sweepOrphanedUploadNotifications();
             BanterLoreMessagingService.syncStoredTokenAsync(MainActivity.this);
+            try {
+                com.banterlore.app.recommendations.ContactRecommendationManager.INSTANCE.registerContactsObserver(MainActivity.this);
+                com.banterlore.app.work.WorkUploadScheduler.scheduleContactUriTrigger(MainActivity.this);
+                com.banterlore.app.recommendations.ContactRecommendationManager.INSTANCE.scanAndRecommend(MainActivity.this);
+            } catch (Exception ignored) {}
         }
         if (mainRoot != null) {
             ViewCompat.requestApplyInsets(mainRoot);
@@ -2512,7 +2847,7 @@ public class MainActivity extends Activity {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
             if (webView != null) {
-                webView.getSettings().setTextZoom(100);
+                webView.getSettings().setTextZoom(FontScaleHelper.WEBVIEW_TEXT_ZOOM_PERCENT);
             }
             if (mainRoot != null) {
                 ViewCompat.requestApplyInsets(mainRoot);
@@ -2527,7 +2862,7 @@ public class MainActivity extends Activity {
         }
         super.onConfigurationChanged(newConfig);
         if (webView != null) {
-            webView.getSettings().setTextZoom(100);
+            webView.getSettings().setTextZoom(FontScaleHelper.WEBVIEW_TEXT_ZOOM_PERCENT);
         }
         if (mainRoot != null) {
             ViewCompat.requestApplyInsets(mainRoot);
@@ -2688,6 +3023,9 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        try {
+            com.banterlore.app.recommendations.ContactRecommendationManager.INSTANCE.unregisterContactsObserver();
+        } catch (Exception ignored) {}
         splashHandler.removeCallbacksAndMessages(null);
         if (uploadCompletionReceiver != null) {
             try {
@@ -2756,127 +3094,30 @@ public class MainActivity extends Activity {
 
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-            Uri uri = request.getUrl();
+            Uri uri = request != null ? request.getUrl() : null;
             if (uri != null) {
-                String scheme = uri.getScheme();
-                String host = uri.getHost();
-                String rawUrl = uri.toString();
-                if ("banterlore".equalsIgnoreCase(scheme)) {
-                    try {
-                        if (view.getContext() instanceof MainActivity) {
-                            MainActivity act = (MainActivity) view.getContext();
-                            Intent synthetic = new Intent(Intent.ACTION_VIEW, uri);
-                            String route = act.resolveDeepLinkRoute(synthetic);
-                            if (route != null && !route.trim().isEmpty()) {
-                                act.executeRouteNavigation(route);
-                                return true;
-                            }
-                        }
-                    } catch (Exception e) {
-                        Log.w("BanterLoreBridge", "Cannot handle banterlore URI: " + rawUrl, e);
-                    }
+                String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(java.util.Locale.US) : "";
+                String host = uri.getHost() != null ? uri.getHost().toLowerCase(java.util.Locale.US) : "";
+
+                if (isBlockedNavigationScheme(scheme)) {
                     return true;
                 }
-                if ("market".equalsIgnoreCase(scheme)) {
-                    try {
-                        Intent intent = new Intent(Intent.ACTION_VIEW, uri);
-                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        view.getContext().startActivity(intent);
-                        return true;
-                    } catch (Exception e) {
-                        String q = uri.getQuery();
-                        String fallback = "https://play.google.com/store/apps/details" + (q != null && !q.isEmpty() ? "?" + q : "?id=com.banterlore.app");
-                        try {
-                            Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(fallback));
-                            webIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                            view.getContext().startActivity(webIntent);
-                        } catch (Exception ignored) {}
-                        return true;
-                    }
+                if ("banterlore".equals(scheme)
+                        || "intent".equals(scheme)
+                        || isPlayStoreUri(uri)
+                        || isExternalAppScheme(scheme)) {
+                    return handleExternalOrAppUri(view.getContext(), uri, false);
                 }
-                if ("intent".equalsIgnoreCase(scheme)) {
-                    try {
-                        Intent parsedIntent = Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME);
-                        parsedIntent.addCategory(Intent.CATEGORY_BROWSABLE);
-                        parsedIntent.setComponent(null);
-                        parsedIntent.setSelector(null);
-                        parsedIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        if (parsedIntent.getData() != null && "banterlore".equalsIgnoreCase(parsedIntent.getData().getScheme())) {
-                            if (view.getContext() instanceof MainActivity) {
-                                MainActivity act = (MainActivity) view.getContext();
-                                String route = act.resolveDeepLinkRoute(parsedIntent);
-                                if (route != null && !route.trim().isEmpty()) {
-                                    act.executeRouteNavigation(route);
-                                    return true;
-                                }
-                            }
-                        }
-                        if (parsedIntent.resolveActivity(view.getContext().getPackageManager()) != null) {
-                            view.getContext().startActivity(parsedIntent);
-                            return true;
-                        }
-                        String fallbackUrl = parsedIntent.getStringExtra("browser_fallback_url");
-                        if (fallbackUrl != null && !fallbackUrl.trim().isEmpty()) {
-                            Intent fbIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl));
-                            fbIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                            view.getContext().startActivity(fbIntent);
-                            return true;
-                        }
-                        String pkg = parsedIntent.getPackage();
-                        if (pkg != null && !pkg.trim().isEmpty()) {
-                            try {
-                                Intent marketIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + pkg));
-                                marketIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                                view.getContext().startActivity(marketIntent);
-                                return true;
-                            } catch (Exception ignored) {}
-                        }
-                    } catch (Exception e) {
-                        Log.w("BanterLoreBridge", "Cannot handle intent URI: " + rawUrl, e);
-                    }
-                    return true;
-                }
-                if ("mailto".equalsIgnoreCase(scheme)
-                        || "tel".equalsIgnoreCase(scheme)
-                        || "whatsapp".equalsIgnoreCase(scheme)
-                        || "fb".equalsIgnoreCase(scheme)
-                        || "fb-messenger".equalsIgnoreCase(scheme)
-                        || "instagram".equalsIgnoreCase(scheme)
-                        || "snssdk1233".equalsIgnoreCase(scheme)
-                        || "tiktok".equalsIgnoreCase(scheme)
-                        || "tg".equalsIgnoreCase(scheme)
-                        || "twitter".equalsIgnoreCase(scheme)
-                        || "snapchat".equalsIgnoreCase(scheme)) {
-                    try {
-                        Intent intent = new Intent(Intent.ACTION_VIEW, uri);
-                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        view.getContext().startActivity(intent);
-                    } catch (Exception e) {
-                        Log.w("BanterLoreBridge", "Cannot open scheme: " + scheme, e);
-                    }
-                    return true;
-                }
-                // External browser links (e.g., https://banterlore.app/menu or Play Store links)
-                // should open in the user's browser or target app cleanly,
-                // while Paystack checkout flows stay smoothly inside the in-app WebView.
-                String lowerHost = host != null ? host.toLowerCase(java.util.Locale.US) : "";
-                boolean isPaystackHost = lowerHost.equals("paystack.com")
-                        || lowerHost.endsWith(".paystack.com")
-                        || lowerHost.equals("paystack.co")
-                        || lowerHost.endsWith(".paystack.co");
+
+                // Keep local bundled assets and Paystack checkout flows inside the in-app WebView.
+                // Route banterlore.app content links in-app unless explicitly marked open_external=1.
+                // Open all other external HTTP(S) links cleanly in the user's browser.
                 if (request.isForMainFrame()
-                        && ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
-                        && host != null
-                        && !"appassets.androidplatform.net".equalsIgnoreCase(host)
-                        && !isPaystackHost) {
-                    try {
-                        Intent intent = new Intent(Intent.ACTION_VIEW, uri);
-                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        view.getContext().startActivity(intent);
-                        return true;
-                    } catch (Exception e) {
-                        Log.w("BanterLoreBridge", "Cannot open external link: " + uri, e);
-                    }
+                        && ("http".equals(scheme) || "https".equals(scheme))
+                        && !host.isEmpty()
+                        && !isLocalAppAssetHost(host)
+                        && !isPaystackHost(host)) {
+                    return handleExternalOrAppUri(view.getContext(), uri, false);
                 }
             }
             return false;
@@ -3162,9 +3403,24 @@ public class MainActivity extends Activity {
             }
             if (routeToDeliver != null && !routeToDeliver.trim().isEmpty()) {
                 final String finalRoute = routeToDeliver;
-                view.postDelayed(() -> activity.executeRouteNavigation(finalRoute), 150);
-                view.postDelayed(() -> activity.executeRouteNavigation(finalRoute), 600);
-                view.postDelayed(() -> activity.executeRouteNavigation(finalRoute), 1400);
+                view.postDelayed(() -> {
+                    if (finalRoute.equals(activity.pendingNotificationRoute)
+                            || finalRoute.equals(InstallReferrerHelper.peekPendingRoute(activity))) {
+                        activity.executeRouteNavigation(finalRoute);
+                    }
+                }, 150);
+                view.postDelayed(() -> {
+                    if (finalRoute.equals(activity.pendingNotificationRoute)
+                            || finalRoute.equals(InstallReferrerHelper.peekPendingRoute(activity))) {
+                        activity.executeRouteNavigation(finalRoute);
+                    }
+                }, 600);
+                view.postDelayed(() -> {
+                    if (finalRoute.equals(activity.pendingNotificationRoute)
+                            || finalRoute.equals(InstallReferrerHelper.peekPendingRoute(activity))) {
+                        activity.executeRouteNavigation(finalRoute);
+                    }
+                }, 1400);
             }
             // Do not mutate modal display styles directly from native; React state & Radix DismissableLayer
             // handle Escape/back and backdrop clicks cleanly without leaving body pointer-events locked.
@@ -3280,6 +3536,33 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void openPlayStoreUrl(String urlOrPackage) {
+            if (urlOrPackage == null || urlOrPackage.trim().isEmpty()) {
+                openPlayStore();
+                return;
+            }
+            final String raw = urlOrPackage.trim();
+            runOnUiThread(() -> {
+                try {
+                    Uri target;
+                    if (isValidAndroidPackageName(raw)) {
+                        target = Uri.parse("market://details?id=" + Uri.encode(raw));
+                    } else {
+                        target = Uri.parse(raw);
+                    }
+                    if (isPlayStoreUri(target)) {
+                        openPlayStoreListing(MainActivity.this, target);
+                    } else {
+                        PlayStoreUpdateManager.INSTANCE.openPlayStorePage(MainActivity.this);
+                    }
+                } catch (Exception e) {
+                    Log.w("BanterLoreBridge", "Unable to open Play Store URL: " + raw, e);
+                    PlayStoreUpdateManager.INSTANCE.openPlayStorePage(MainActivity.this);
+                }
+            });
+        }
+
+        @JavascriptInterface
         public void openRateUs() {
             runOnUiThread(() -> {
                 PlayStoreRateManager.INSTANCE.openPlayStoreRating(MainActivity.this);
@@ -3297,22 +3580,31 @@ public class MainActivity extends Activity {
             try {
                 String cleanUrl = url.trim();
                 Uri parsed = Uri.parse(cleanUrl);
-                String scheme = parsed != null ? parsed.getScheme() : null;
-                if (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme)) {
+                String scheme = parsed != null && parsed.getScheme() != null
+                        ? parsed.getScheme().toLowerCase(java.util.Locale.US)
+                        : "";
+                if (isBlockedNavigationScheme(scheme)) {
                     return;
                 }
-                String lower = cleanUrl.toLowerCase(java.util.Locale.US);
-                if (lower.contains("accounts.google.com")
-                        || lower.contains("/auth/v1/authorize")
-                        || lower.contains("supabase.co/auth")
-                        || lower.contains("provider=google")) {
-                    awaitingExternalOAuth = true;
+                if ("https".equals(scheme) || "http".equals(scheme)) {
+                    String lower = cleanUrl.toLowerCase(java.util.Locale.US);
+                    if (lower.contains("accounts.google.com")
+                            || lower.contains("/auth/v1/authorize")
+                            || lower.contains("supabase.co/auth")
+                            || lower.contains("provider=google")) {
+                        awaitingExternalOAuth = true;
+                        Intent intent = new Intent(Intent.ACTION_VIEW, parsed);
+                        intent.addCategory(Intent.CATEGORY_BROWSABLE);
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(intent);
+                        return;
+                    }
                 }
-                Intent intent = new Intent(Intent.ACTION_VIEW, parsed);
-                startActivity(intent);
+                handleExternalOrAppUri(MainActivity.this, parsed, true);
             } catch (Exception error) {
                 awaitingExternalOAuth = false;
-                Log.e("BanterLoreAuth", "Unable to open OAuth browser", error);
+                Log.e("BanterLoreAuth", "Unable to open external link", error);
+                showLinkUnavailableToast(MainActivity.this, "Unable to open link");
             }
         }
 

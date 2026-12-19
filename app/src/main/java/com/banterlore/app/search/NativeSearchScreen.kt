@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -17,9 +18,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -45,6 +51,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.banterlore.app.player.NativeAudioManager
 import com.banterlore.app.utils.*
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -56,11 +63,16 @@ fun NativeSearchScreen(
     initialQuery: String = "",
     onBack: () -> Unit,
     onOpenUser: (String) -> Unit,
-    onOpenPost: (String) -> Unit,
+    onOpenPost: (SearchPostItem) -> Unit,
     onOpenGroup: (String) -> Unit,
     onOpenMessage: (userId: String, displayName: String, avatarUrl: String?) -> Unit,
     onOpenSubscribe: (String) -> Unit,
     onOpenGroupsDirectory: () -> Unit,
+    onOpenLiveStream: (SearchLiveStreamItem) -> Unit = {},
+    onOpenHashtag: (String) -> Unit = {},
+    onOpenSound: (String) -> Unit = {},
+    onOpenCatalogSong: (SearchCatalogSongItem) -> Unit = {},
+    onRequireAuth: () -> Unit = {},
     onSharePost: (postId: String, caption: String) -> Unit
 ) {
     val context = LocalContext.current
@@ -76,6 +88,7 @@ fun NativeSearchScreen(
     val firstFrameRendered by videoPool.firstFrameRendered.collectAsStateWithLifecycle()
     val isVideoBuffering by videoPool.isBuffering.collectAsStateWithLifecycle()
     val isVideoPlaying by videoPool.isPlaying.collectAsStateWithLifecycle()
+    val hasVideoError by videoPool.hasError.collectAsStateWithLifecycle()
     val isMuted by videoPool.isMuted.collectAsStateWithLifecycle()
 
     var query by remember { mutableStateOf(initialQuery) }
@@ -83,6 +96,8 @@ fun NativeSearchScreen(
     var hasSubmittedQuery by remember { mutableStateOf(initialQuery.trim().isNotEmpty()) }
     var isInputFocused by remember { mutableStateOf(false) }
     var activeTab by remember { mutableStateOf(SearchTab.ALL) }
+    var activeCommentPost by remember { mutableStateOf<SearchPostItem?>(null) }
+    val feedRepoForComments = remember(context) { com.banterlore.app.feed.SupabaseFeedRepository(context) }
 
     var discovery by remember { mutableStateOf(SearchDiscoveryBundle()) }
     var loadingDiscovery by remember { mutableStateOf(true) }
@@ -92,26 +107,31 @@ fun NativeSearchScreen(
     var feedLoopCounter by remember { mutableIntStateOf(0) }
 
     var suggestions by remember { mutableStateOf<List<SearchSuggestionItem>>(emptyList()) }
+    var suggestionsDismissedByScroll by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var results by remember { mutableStateOf(SearchResultsBundle()) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
+    var searchRunId by remember { mutableIntStateOf(0) }
 
     val discoveryListState = rememberLazyListState()
-    val resultsListState = rememberLazyListState()
+    val resultsListState = remember(searchRunId) { LazyListState() }
     val isShowingResults = submittedQuery.isNotBlank()
     val activeListState = if (isShowingResults) resultsListState else discoveryListState
 
-    val showSuggestions = isInputFocused && !hasSubmittedQuery &&
+    val showSuggestions = isInputFocused && !hasSubmittedQuery && !suggestionsDismissedByScroll &&
         query.trim().isNotEmpty() && suggestions.isNotEmpty()
 
     fun dismissSuggestionsAndKeyboard() {
         isInputFocused = false
+        suggestionsDismissedByScroll = true
         focusManager.clearFocus()
         keyboardController?.hide()
     }
 
     fun executeSearch(term: String) {
         val clean = term.trim()
+        searchJob?.cancel()
         query = clean
         hasSubmittedQuery = true
         suggestions = emptyList()
@@ -119,17 +139,19 @@ fun NativeSearchScreen(
         if (clean.isEmpty()) {
             submittedQuery = ""
             results = SearchResultsBundle()
+            searching = false
             errorMsg = null
             return
         }
         submittedQuery = clean
         activeTab = SearchTab.ALL
+        searchRunId += 1
+        results = SearchResultsBundle()
+        searching = true
+        errorMsg = null
         val updatedRecent = repository.saveRecentSearch(clean)
         discovery = discovery.copy(recentSearches = updatedRecent)
-        scope.launch {
-            resultsListState.scrollToItem(0)
-            searching = true
-            errorMsg = null
+        searchJob = scope.launch {
             repository.searchAll(clean).fold(
                 onSuccess = { results = it },
                 onFailure = { errorMsg = it.message ?: "Search failed" }
@@ -139,11 +161,13 @@ fun NativeSearchScreen(
     }
 
     fun clearSearchToDiscovery() {
+        searchJob?.cancel()
         query = ""
         submittedQuery = ""
         hasSubmittedQuery = false
         suggestions = emptyList()
         results = SearchResultsBundle()
+        searching = false
         errorMsg = null
         activeTab = SearchTab.ALL
         dismissSuggestionsAndKeyboard()
@@ -176,7 +200,7 @@ fun NativeSearchScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
-                    videoPool.pause()
+                    videoPool.releaseDecoder()
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     // Ensure stuck autocomplete dropdown never lingers on return from a post
@@ -184,6 +208,7 @@ fun NativeSearchScreen(
                         isInputFocused = false
                         suggestions = emptyList()
                     }
+                    videoPool.resumeIfNeeded()
                 }
                 else -> Unit
             }
@@ -195,9 +220,10 @@ fun NativeSearchScreen(
         }
     }
 
-    // Back gesture: dismiss dropdown -> clear results -> finish
-    BackHandler(enabled = showSuggestions || isShowingResults) {
+    // Back gesture: dismiss sheet -> dropdown -> clear results -> finish
+    BackHandler(enabled = activeCommentPost != null || showSuggestions || isShowingResults) {
         when {
+            activeCommentPost != null -> activeCommentPost = null
             showSuggestions -> dismissSuggestionsAndKeyboard()
             isShowingResults -> clearSearchToDiscovery()
         }
@@ -240,13 +266,13 @@ fun NativeSearchScreen(
         )
     }
 
-    // Auto-dismiss dropdown immediately when user scrolls
+    // Auto-hide suggestion dropdown on scroll WITHOUT hiding keyboard mid-fling (prevents viewport jump)
     LaunchedEffect(activeListState) {
         snapshotFlow { activeListState.isScrollInProgress }
             .distinctUntilChanged()
             .collect { scrolling ->
                 if (scrolling && isInputFocused) {
-                    dismissSuggestionsAndKeyboard()
+                    suggestionsDismissedByScroll = true
                 }
             }
     }
@@ -285,7 +311,7 @@ fun NativeSearchScreen(
     }
 
     LaunchedEffect(activeListState, postsByKey, activeTab, isShowingResults) {
-        if (isShowingResults && (activeTab == SearchTab.USERS || activeTab == SearchTab.SONGS)) {
+        if (isShowingResults && activeTab != SearchTab.ALL && activeTab != SearchTab.POSTS) {
             videoPool.setActiveVideo(null, null)
             return@LaunchedEffect
         }
@@ -331,6 +357,11 @@ fun NativeSearchScreen(
     }
 
     fun handleToggleFollowOnPost(post: SearchPostItem) {
+        if (!repository.isAuthenticated()) {
+            videoPool.pause()
+            onRequireAuth()
+            return
+        }
         if (post.userId.isBlank()) return
         scope.launch {
             repository.toggleFollow(post.userId, post.isAuthorFollowing).onSuccess { nowFollowing ->
@@ -350,6 +381,11 @@ fun NativeSearchScreen(
     }
 
     fun handleToggleLikeOnPost(post: SearchPostItem) {
+        if (!repository.isAuthenticated()) {
+            videoPool.pause()
+            onRequireAuth()
+            return
+        }
         val rawPostId = post.id.substringBefore("_c")
         scope.launch {
             repository.toggleLike(rawPostId, post.postType, post.isLiked).onSuccess { nowLiked ->
@@ -362,11 +398,19 @@ fun NativeSearchScreen(
                         if (it.id == post.id) it.copy(isLiked = nowLiked, likesCount = (it.likesCount + delta).coerceAtLeast(0L)) else it
                     }
                 )
+                activeCommentPost = activeCommentPost?.let { ap ->
+                    if (ap.id == post.id) ap.copy(isLiked = nowLiked, likesCount = (ap.likesCount + delta).coerceAtLeast(0L)) else ap
+                }
             }
         }
     }
 
     fun handleToggleRepostOnPost(post: SearchPostItem) {
+        if (!repository.isAuthenticated()) {
+            videoPool.pause()
+            onRequireAuth()
+            return
+        }
         val rawPostId = post.id.substringBefore("_c")
         scope.launch {
             repository.toggleRepost(rawPostId, post.isReposted).onSuccess { nowReposted ->
@@ -379,7 +423,40 @@ fun NativeSearchScreen(
                         if (it.id == post.id) it.copy(isReposted = nowReposted, repostsCount = (it.repostsCount + delta).coerceAtLeast(0L)) else it
                     }
                 )
+                activeCommentPost = activeCommentPost?.let { ap ->
+                    if (ap.id == post.id) ap.copy(isReposted = nowReposted, repostsCount = (ap.repostsCount + delta).coerceAtLeast(0L)) else ap
+                }
             }
+        }
+    }
+
+    fun handleShareOnPost(post: SearchPostItem) {
+        val rawId = post.id.substringBefore("_c")
+        discoveryPosts = discoveryPosts.map {
+            if (it.id == post.id) it.copy(sharesCount = it.sharesCount + 1L) else it
+        }
+        results = results.copy(
+            posts = results.posts.map {
+                if (it.id == post.id) it.copy(sharesCount = it.sharesCount + 1L) else it
+            }
+        )
+        scope.launch {
+            repository.recordShare(rawId, post.sharesCount)
+        }
+        onSharePost(rawId, post.caption)
+    }
+
+    fun incrementCommentCountOnPost(post: SearchPostItem) {
+        discoveryPosts = discoveryPosts.map {
+            if (it.id == post.id) it.copy(commentsCount = it.commentsCount + 1L) else it
+        }
+        results = results.copy(
+            posts = results.posts.map {
+                if (it.id == post.id) it.copy(commentsCount = it.commentsCount + 1L) else it
+            }
+        )
+        activeCommentPost = activeCommentPost?.let { ap ->
+            if (ap.id == post.id) ap.copy(commentsCount = ap.commentsCount + 1L) else ap
         }
     }
 
@@ -435,7 +512,7 @@ fun NativeSearchScreen(
                         ) {
                             if (query.isEmpty()) {
                                 Text(
-                                    text = "Search people, songs",
+                                    text = "Search people, posts, songs",
                                     color = BanterMuted,
                                     fontSize = 14.sp,
                                     maxLines = 1,
@@ -447,6 +524,7 @@ fun NativeSearchScreen(
                                 onValueChange = {
                                     query = it
                                     hasSubmittedQuery = false
+                                    suggestionsDismissedByScroll = false
                                     if (it.isBlank()) {
                                         suggestions = emptyList()
                                     }
@@ -460,6 +538,9 @@ fun NativeSearchScreen(
                                     .fillMaxWidth()
                                     .onFocusChanged { focusState ->
                                         isInputFocused = focusState.isFocused
+                                        if (focusState.isFocused) {
+                                            suggestionsDismissedByScroll = false
+                                        }
                                     }
                                     .testTag("search_query_input")
                             )
@@ -507,7 +588,7 @@ fun NativeSearchScreen(
                     }
                 }
 
-                // Facebook-style Filter chip row: All, Posts, Users, Songs
+                // Filter chip row: All, Posts, Users, Songs, Not Available, Hashtags, Sounds
                 LazyRow(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -516,17 +597,36 @@ fun NativeSearchScreen(
                 ) {
                     items(SearchTab.entries) { tab ->
                         val selected = tab == activeTab
+                        val tabIcon = when (tab) {
+                            SearchTab.ALL -> Icons.Filled.Search
+                            SearchTab.POSTS -> Icons.Filled.Newspaper
+                            SearchTab.USERS -> Icons.Filled.Group
+                            SearchTab.SONGS -> Icons.Filled.MusicNote
+                            SearchTab.NOT_AVAILABLE -> Icons.Filled.Info
+                            SearchTab.HASHTAGS -> Icons.Filled.Tag
+                            SearchTab.SOUNDS -> Icons.Filled.GraphicEq
+                        }
                         FilterChip(
                             selected = selected,
                             onClick = {
                                 activeTab = tab
                                 dismissSuggestionsAndKeyboard()
                             },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = tabIcon,
+                                    contentDescription = null,
+                                    tint = if (selected) Color.White else BanterMuted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
                             label = {
                                 Text(
                                     text = tab.label,
                                     fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.sp
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             },
                             shape = RoundedCornerShape(20.dp),
@@ -660,12 +760,28 @@ fun NativeSearchScreen(
                         }
                     }
 
-                    // TRENDING PUBLIC GROUPS
+                    // LIVE STREAMS
+                    if (discovery.liveStreams.isNotEmpty()) {
+                        item(key = "discovery_live_section") {
+                            Spacer(Modifier.height(6.dp))
+                            LiveStreamCarouselSection(
+                                title = "LIVE NOW",
+                                streams = discovery.liveStreams,
+                                onOpenLive = { stream ->
+                                    videoPool.pause()
+                                    onOpenLiveStream(stream)
+                                }
+                            )
+                        }
+                    }
+
+                    // TRENDING PUBLIC GROUPS (horizontal left/right scrollable LazyRow)
                     if (discovery.groups.isNotEmpty()) {
                         item(key = "groups_header") {
                             Spacer(Modifier.height(6.dp))
                             SectionHeaderRow(
                                 title = "TRENDING PUBLIC GROUPS",
+                                icon = Icons.Filled.Group,
                                 actionLabel = "Explore all",
                                 onAction = {
                                     videoPool.pause()
@@ -684,17 +800,26 @@ fun NativeSearchScreen(
                                         onOpenGroup = {
                                             videoPool.pause()
                                             onOpenGroup(group.id)
-                                        }
+                                        },
+                                        modifier = Modifier.width(188.dp)
                                     )
                                 }
                             }
                         }
                     }
 
-                    // TRENDING & NEW ENDLESS FEED
+                    // TRENDING ON BANTERLORE + Live across X members
                     item(key = "trending_feed_header") {
                         Spacer(Modifier.height(8.dp))
-                        SectionHeaderRow(title = "TRENDING & NEW")
+                        val membersText = if (discovery.totalMemberCount > 0L) {
+                            val n = discovery.totalMemberCount
+                            "Live across $n ${if (n == 1L) "member" else "members"}"
+                        } else null
+                        SectionHeaderRow(
+                            title = "TRENDING ON BANTERLORE",
+                            icon = Icons.Filled.TrendingUp,
+                            trailingMutedText = membersText
+                        )
                     }
 
                     if (loadingDiscovery && discoveryPosts.isEmpty()) {
@@ -711,6 +836,25 @@ fun NativeSearchScreen(
                     } else {
                         items(discoveryPosts, key = { "post_${it.id}" }) { post ->
                             val rawId = post.id.substringBefore("_c")
+                            val isSongPlaying = post.isSong && audioState.trackId == rawId && audioState.isPlaying
+                            val toggleSong: () -> Unit = {
+                                val audioUrl = post.audioUrl.orEmpty()
+                                if (audioUrl.isNotBlank()) {
+                                    videoPool.pause()
+                                    if (isSongPlaying) {
+                                        NativeAudioManager.pause()
+                                    } else {
+                                        NativeAudioManager.play(
+                                            context = context,
+                                            audioUrl = audioUrl,
+                                            title = post.caption.ifBlank { "Untitled Song" },
+                                            artist = post.artistName?.takeIf { it.isNotBlank() } ?: post.authorName,
+                                            artworkUrl = post.posterUrl.orEmpty(),
+                                            trackId = rawId
+                                        )
+                                    }
+                                }
+                            }
                             FacebookPostCard(
                                 post = post,
                                 isSelf = post.userId == repository.currentUserId(),
@@ -720,14 +864,22 @@ fun NativeSearchScreen(
                                 isVideoBuffering = isVideoBuffering && activeVideoPostId == post.id,
                                 isVideoPlaying = isVideoPlaying && activeVideoPostId == post.id,
                                 isMuted = isMuted,
+                                isVideoError = hasVideoError && activeVideoPostId == post.id,
+                                onRetryVideo = { videoPool.retryActiveVideo(post.id, post.videoUrl.orEmpty()) },
+                                isSongPlaying = isSongPlaying,
+                                onToggleSongPlay = toggleSong,
                                 onOpenAuthor = {
                                     videoPool.pause()
                                     onOpenUser(post.userId)
                                 },
                                 onOpenPost = {
-                                    videoPool.pause()
-                                    NativeAudioManager.pause()
-                                    onOpenPost(rawId)
+                                    if (post.isSong && !post.audioUrl.isNullOrBlank()) {
+                                        toggleSong()
+                                    } else {
+                                        videoPool.pause()
+                                        NativeAudioManager.pause()
+                                        onOpenPost(post)
+                                    }
                                 },
                                 onToggleFollow = { handleToggleFollowOnPost(post) },
                                 onSubscribe = {
@@ -735,8 +887,12 @@ fun NativeSearchScreen(
                                     onOpenSubscribe(post.userId)
                                 },
                                 onToggleLike = { handleToggleLikeOnPost(post) },
+                                onComment = {
+                                    videoPool.pause()
+                                    activeCommentPost = post
+                                },
                                 onToggleRepost = { handleToggleRepostOnPost(post) },
-                                onShare = { onSharePost(rawId, post.caption) }
+                                onShare = { handleShareOnPost(post) }
                             )
                         }
 
@@ -763,7 +919,20 @@ fun NativeSearchScreen(
                 when {
                     searching -> {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = BanterRed)
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                                modifier = Modifier.padding(24.dp)
+                            ) {
+                                CircularProgressIndicator(color = BanterRed, strokeWidth = 2.5.dp)
+                                Spacer(Modifier.height(12.dp))
+                                Text(
+                                    text = "Searching across BanterLore & music catalog...",
+                                    color = BanterMuted,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
                         }
                     }
                     errorMsg != null -> {
@@ -774,18 +943,29 @@ fun NativeSearchScreen(
                     }
                     else -> {
                         val hasAny = when (activeTab) {
-                            SearchTab.ALL -> results.people.isNotEmpty() || results.posts.isNotEmpty() ||
-                                results.songs.isNotEmpty() || results.groups.isNotEmpty()
+                            SearchTab.ALL -> results.liveStreams.isNotEmpty() ||
+                                results.people.isNotEmpty() || results.posts.isNotEmpty() ||
+                                results.songs.isNotEmpty() || results.catalogSongs.isNotEmpty() ||
+                                results.hashtags.isNotEmpty() || results.sounds.isNotEmpty() ||
+                                results.groups.isNotEmpty()
                             SearchTab.POSTS -> results.posts.isNotEmpty()
                             SearchTab.USERS -> results.people.isNotEmpty()
                             SearchTab.SONGS -> results.songs.isNotEmpty()
+                            SearchTab.NOT_AVAILABLE -> results.catalogSongs.isNotEmpty()
+                            SearchTab.HASHTAGS -> results.hashtags.isNotEmpty()
+                            SearchTab.SOUNDS -> results.sounds.isNotEmpty()
                         }
 
                         if (!hasAny) {
                             EmptyStateBlock(
                                 icon = Icons.Filled.Search,
                                 title = "No matches for \"$submittedQuery\"",
-                                subtitle = "Try a different name, keyword, hashtag, or song title."
+                                subtitle = when (activeTab) {
+                                    SearchTab.NOT_AVAILABLE -> "No unavailable catalog tracks matched this search."
+                                    SearchTab.HASHTAGS -> "No matching hashtags found."
+                                    SearchTab.SOUNDS -> "No matching sounds found."
+                                    else -> "Try a different name, keyword, hashtag, or song title."
+                                }
                             )
                         } else {
                             LazyColumn(
@@ -793,6 +973,20 @@ fun NativeSearchScreen(
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(bottom = 28.dp)
                             ) {
+                                // LIVE STREAMS (shown in All tab when matches exist)
+                                if (activeTab == SearchTab.ALL && results.liveStreams.isNotEmpty()) {
+                                    item(key = "res_live_section") {
+                                        LiveStreamCarouselSection(
+                                            title = "LIVE NOW",
+                                            streams = results.liveStreams,
+                                            onOpenLive = { stream ->
+                                                videoPool.pause()
+                                                onOpenLiveStream(stream)
+                                            }
+                                        )
+                                    }
+                                }
+
                                 // PEOPLE
                                 if ((activeTab == SearchTab.ALL || activeTab == SearchTab.USERS) && results.people.isNotEmpty()) {
                                     val peopleSlice = if (activeTab == SearchTab.ALL) results.people.take(3) else results.people
@@ -812,19 +1006,24 @@ fun NativeSearchScreen(
                                                 onOpenUser(person.userId)
                                             },
                                             onToggleFollow = {
-                                                scope.launch {
-                                                    repository.toggleFollow(person.userId, person.isFollowing).onSuccess { nowFollowing ->
-                                                        val delta = if (nowFollowing) 1L else -1L
-                                                        results = results.copy(
-                                                            people = results.people.map {
-                                                                if (it.userId == person.userId) {
-                                                                    it.copy(
-                                                                        isFollowing = nowFollowing,
-                                                                        followersCount = (it.followersCount + delta).coerceAtLeast(0L)
-                                                                    )
-                                                                } else it
-                                                            }
-                                                        )
+                                                if (!repository.isAuthenticated()) {
+                                                    videoPool.pause()
+                                                    onRequireAuth()
+                                                } else {
+                                                    scope.launch {
+                                                        repository.toggleFollow(person.userId, person.isFollowing).onSuccess { nowFollowing ->
+                                                            val delta = if (nowFollowing) 1L else -1L
+                                                            results = results.copy(
+                                                                people = results.people.map {
+                                                                    if (it.userId == person.userId) {
+                                                                        it.copy(
+                                                                            isFollowing = nowFollowing,
+                                                                            followersCount = (it.followersCount + delta).coerceAtLeast(0L)
+                                                                        )
+                                                                    } else it
+                                                                }
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             },
@@ -853,6 +1052,25 @@ fun NativeSearchScreen(
                                     }
                                     items(postSlice, key = { "post_${it.id}" }) { post ->
                                         val rawId = post.id.substringBefore("_c")
+                                        val isSongPlaying = post.isSong && audioState.trackId == rawId && audioState.isPlaying
+                                        val toggleSong: () -> Unit = {
+                                            val audioUrl = post.audioUrl.orEmpty()
+                                            if (audioUrl.isNotBlank()) {
+                                                videoPool.pause()
+                                                if (isSongPlaying) {
+                                                    NativeAudioManager.pause()
+                                                } else {
+                                                    NativeAudioManager.play(
+                                                        context = context,
+                                                        audioUrl = audioUrl,
+                                                        title = post.caption.ifBlank { "Untitled Song" },
+                                                        artist = post.artistName?.takeIf { it.isNotBlank() } ?: post.authorName,
+                                                        artworkUrl = post.posterUrl.orEmpty(),
+                                                        trackId = rawId
+                                                    )
+                                                }
+                                            }
+                                        }
                                         FacebookPostCard(
                                             post = post,
                                             isSelf = post.userId == repository.currentUserId(),
@@ -862,14 +1080,22 @@ fun NativeSearchScreen(
                                             isVideoBuffering = isVideoBuffering && activeVideoPostId == post.id,
                                             isVideoPlaying = isVideoPlaying && activeVideoPostId == post.id,
                                             isMuted = isMuted,
+                                            isVideoError = hasVideoError && activeVideoPostId == post.id,
+                                            onRetryVideo = { videoPool.retryActiveVideo(post.id, post.videoUrl.orEmpty()) },
+                                            isSongPlaying = isSongPlaying,
+                                            onToggleSongPlay = toggleSong,
                                             onOpenAuthor = {
                                                 videoPool.pause()
                                                 onOpenUser(post.userId)
                                             },
                                             onOpenPost = {
-                                                videoPool.pause()
-                                                NativeAudioManager.pause()
-                                                onOpenPost(rawId)
+                                                if (post.isSong && !post.audioUrl.isNullOrBlank()) {
+                                                    toggleSong()
+                                                } else {
+                                                    videoPool.pause()
+                                                    NativeAudioManager.pause()
+                                                    onOpenPost(post)
+                                                }
                                             },
                                             onToggleFollow = { handleToggleFollowOnPost(post) },
                                             onSubscribe = {
@@ -877,20 +1103,25 @@ fun NativeSearchScreen(
                                                 onOpenSubscribe(post.userId)
                                             },
                                             onToggleLike = { handleToggleLikeOnPost(post) },
+                                            onComment = {
+                                                videoPool.pause()
+                                                activeCommentPost = post
+                                            },
                                             onToggleRepost = { handleToggleRepostOnPost(post) },
-                                            onShare = { onSharePost(rawId, post.caption) }
+                                            onShare = { handleShareOnPost(post) }
                                         )
                                     }
                                 }
 
-                                // SONGS
+                                // SONGS ("AVAILABLE SONGS" header matching old search)
                                 if ((activeTab == SearchTab.ALL || activeTab == SearchTab.SONGS) && results.songs.isNotEmpty()) {
-                                    val songSlice = if (activeTab == SearchTab.ALL) results.songs.take(5) else results.songs
+                                    val songSlice = if (activeTab == SearchTab.ALL) results.songs.take(4) else results.songs
                                     item(key = "res_songs_header") {
                                         Spacer(Modifier.height(6.dp))
                                         SectionHeaderRow(
-                                            title = "SONGS",
-                                            actionLabel = if (activeTab == SearchTab.ALL && results.songs.size > 5) "View all (${results.songs.size})" else null,
+                                            title = "AVAILABLE SONGS",
+                                            icon = Icons.Filled.MusicNote,
+                                            actionLabel = if (activeTab == SearchTab.ALL && results.songs.size > 4) "View all (${results.songs.size})" else null,
                                             onAction = { activeTab = SearchTab.SONGS }
                                         )
                                     }
@@ -918,12 +1149,57 @@ fun NativeSearchScreen(
                                     }
                                 }
 
+                                // HASHTAGS
+                                if ((activeTab == SearchTab.ALL || activeTab == SearchTab.HASHTAGS) && results.hashtags.isNotEmpty()) {
+                                    val tagSlice = if (activeTab == SearchTab.ALL) results.hashtags.take(5) else results.hashtags
+                                    item(key = "res_hashtags_header") {
+                                        Spacer(Modifier.height(6.dp))
+                                        SectionHeaderRow(
+                                            title = "HASHTAGS",
+                                            actionLabel = if (activeTab == SearchTab.ALL && results.hashtags.size > 5) "View all (${results.hashtags.size})" else null,
+                                            onAction = { activeTab = SearchTab.HASHTAGS }
+                                        )
+                                    }
+                                    items(tagSlice, key = { "tag_${it.id}" }) { hashtag ->
+                                        HashtagResultCard(
+                                            hashtag = hashtag,
+                                            onClick = {
+                                                videoPool.pause()
+                                                onOpenHashtag(hashtag.name)
+                                            }
+                                        )
+                                    }
+                                }
+
+                                // SOUNDS
+                                if ((activeTab == SearchTab.ALL || activeTab == SearchTab.SOUNDS) && results.sounds.isNotEmpty()) {
+                                    val soundSlice = if (activeTab == SearchTab.ALL) results.sounds.take(5) else results.sounds
+                                    item(key = "res_sounds_header") {
+                                        Spacer(Modifier.height(6.dp))
+                                        SectionHeaderRow(
+                                            title = "SOUNDS",
+                                            actionLabel = if (activeTab == SearchTab.ALL && results.sounds.size > 5) "View all (${results.sounds.size})" else null,
+                                            onAction = { activeTab = SearchTab.SOUNDS }
+                                        )
+                                    }
+                                    items(soundSlice, key = { "sound_${it.id}" }) { sound ->
+                                        SoundResultCard(
+                                            sound = sound,
+                                            onClick = {
+                                                videoPool.pause()
+                                                onOpenSound(sound.id)
+                                            }
+                                        )
+                                    }
+                                }
+
                                 // GROUPS (shown in All tab when matches exist)
                                 if (activeTab == SearchTab.ALL && results.groups.isNotEmpty()) {
                                     item(key = "res_groups_header") {
                                         Spacer(Modifier.height(6.dp))
                                         SectionHeaderRow(
                                             title = "GROUPS",
+                                            icon = Icons.Filled.Group,
                                             actionLabel = "Explore all",
                                             onAction = {
                                                 videoPool.pause()
@@ -942,9 +1218,56 @@ fun NativeSearchScreen(
                                                     onOpenGroup = {
                                                         videoPool.pause()
                                                         onOpenGroup(group.id)
-                                                    }
+                                                    },
+                                                    modifier = Modifier.width(196.dp)
                                                 )
                                             }
+                                        }
+                                    }
+                                }
+
+                                // NOT AVAILABLE (horizontal compact carousel in All tab, full vertical list in Not Available tab)
+                                if ((activeTab == SearchTab.ALL || activeTab == SearchTab.NOT_AVAILABLE) && results.catalogSongs.isNotEmpty()) {
+                                    item(key = "res_catalog_header") {
+                                        Spacer(Modifier.height(6.dp))
+                                        SectionHeaderRow(
+                                            title = "NOT AVAILABLE",
+                                            icon = Icons.Filled.Info,
+                                            actionLabel = if (activeTab == SearchTab.ALL && results.catalogSongs.size > 1) {
+                                                "Not Available (${results.catalogSongs.size})"
+                                            } else null,
+                                            onAction = { activeTab = SearchTab.NOT_AVAILABLE },
+                                            trailingMutedText = if (activeTab == SearchTab.NOT_AVAILABLE) {
+                                                "${results.catalogSongs.size} ${if (results.catalogSongs.size == 1) "song" else "songs"}"
+                                            } else null
+                                        )
+                                    }
+                                    if (activeTab == SearchTab.ALL) {
+                                        item(key = "res_catalog_row") {
+                                            LazyRow(
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                items(results.catalogSongs, key = { "cat_${it.id}" }) { cat ->
+                                                    CompactCatalogSongCard(
+                                                        song = cat,
+                                                        onClick = {
+                                                            videoPool.pause()
+                                                            onOpenCatalogSong(cat)
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        items(results.catalogSongs, key = { "cat_${it.id}" }) { cat ->
+                                            CatalogSongCard(
+                                                song = cat,
+                                                onClick = {
+                                                    videoPool.pause()
+                                                    onOpenCatalogSong(cat)
+                                                }
+                                            )
                                         }
                                     }
                                 }
@@ -965,11 +1288,7 @@ fun NativeSearchScreen(
                 SearchSuggestionDropdown(
                     suggestions = suggestions,
                     onSelectSuggestion = { item ->
-                        if (item.kind == SuggestionKind.USER) {
-                            executeSearch(item.title)
-                        } else {
-                            executeSearch(item.query)
-                        }
+                        executeSearch(item.query)
                     },
                     onFillSuggestion = { item ->
                         query = item.query
@@ -980,6 +1299,40 @@ fun NativeSearchScreen(
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                 )
             }
+            // Inline Comments Bottom Sheet (comment directly without leaving Search)
+            activeCommentPost?.let { commentSearchPost ->
+                val feedPost = remember(commentSearchPost) { commentSearchPost.toFeedPost() }
+                com.banterlore.app.feed.PostCommentHubSheet(
+                    post = feedPost,
+                    isOpen = true,
+                    onDismiss = { activeCommentPost = null },
+                    onLikePost = { handleToggleLikeOnPost(commentSearchPost) },
+                    onRepostPost = { handleToggleRepostOnPost(commentSearchPost) },
+                    onCommentAdded = { incrementCommentCountOnPost(commentSearchPost) },
+                    onSelectRecentPost = { recent ->
+                        activeCommentPost = null
+                        videoPool.pause()
+                        onOpenPost(
+                            SearchPostItem(
+                                id = recent.id,
+                                userId = recent.userId,
+                                postType = recent.postType,
+                                caption = "",
+                                thumbnailUrl = recent.thumbnailUrl,
+                                mediaUrl = recent.mediaUrl,
+                                videoUrlRaw = if (recent.postType.equals("video", true)) recent.mediaUrl else null,
+                                likesCount = recent.likesCount.toLong(),
+                                authorName = commentSearchPost.authorName,
+                                authorHandle = commentSearchPost.authorHandle,
+                                authorAvatar = commentSearchPost.authorAvatar,
+                                isAuthorVerified = commentSearchPost.isAuthorVerified,
+                                createdAt = recent.createdAt
+                            )
+                        )
+                    },
+                    repository = feedRepoForComments
+                )
+            }
         }
     }
 }
@@ -987,34 +1340,64 @@ fun NativeSearchScreen(
 @Composable
 private fun SectionHeaderRow(
     title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     actionLabel: String? = null,
-    onAction: (() -> Unit)? = null
+    onAction: (() -> Unit)? = null,
+    trailingMutedText: String? = null
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 2.dp),
+            .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = title,
-            color = BanterMuted,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.5.sp
-        )
-        if (!actionLabel.isNullOrBlank() && onAction != null) {
-            TextButton(
-                onClick = onAction,
-                contentPadding = PaddingValues(horizontal = 10.dp),
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f, fill = false)
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = BanterRed,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+            }
+            Text(
+                text = title,
+                color = BanterMuted,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        when {
+            !actionLabel.isNullOrBlank() && onAction != null -> {
+                TextButton(
+                    onClick = onAction,
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(
+                        text = actionLabel,
+                        color = BanterRed,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+            !trailingMutedText.isNullOrBlank() -> {
                 Text(
-                    text = actionLabel,
-                    color = BanterRed,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
+                    text = trailingMutedText,
+                    color = BanterMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1
                 )
             }
         }

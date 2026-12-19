@@ -18,6 +18,7 @@ class BanterLoreApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        try { cleanStaleWebViewVariationsSeed() } catch (_: Throwable) {}
         try { NotificationHelper.createNotificationChannels(this) } catch (t: Throwable) { Log.w(TAG, "createNotificationChannels: ${t.message}") }
         try { SupabaseClient.init(this) } catch (t: Throwable) { Log.w(TAG, "SupabaseClient.init: ${t.message}") }
         try { WorkUploadScheduler.schedulePeriodicMaintenance(this) } catch (t: Throwable) { Log.w(TAG, "schedulePeriodicMaintenance: ${t.message}") }
@@ -26,5 +27,18 @@ class BanterLoreApp : Application() {
         try { WorkUploadScheduler.scheduleContactWatch(this) } catch (t: Throwable) { Log.w(TAG, "scheduleContactWatch: ${t.message}") }
         try { ReminderScheduler.cancelReminder(this) } catch (t: Throwable) { Log.w(TAG, "cancelReminder: ${t.message}") }
         Log.d(TAG, "BanterLoreApp initialized and ready")
+    }
+
+    private fun cleanStaleWebViewVariationsSeed() {
+        val dataRoot = filesDir?.parentFile ?: return
+        val webViewDirs = dataRoot.listFiles { f -> f.isDirectory && f.name.startsWith("app_webview") } ?: return
+        for (dir in webViewDirs) {
+            listOf("variations_seed", "variations_seed_new", "variations_stamp").forEach { name ->
+                val target = java.io.File(dir, name)
+                if (target.exists() && target.isFile) {
+                    runCatching { target.delete() }
+                }
+            }
+        }
     }
 }

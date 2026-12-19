@@ -25,6 +25,8 @@ data class FeedPost(
     val giftsCount: Int = 0,
     val isLiked: Boolean = false,
     val isReposted: Boolean = false,
+    val isFollowing: Boolean = false,
+    val isSubscribed: Boolean = false,
     val downloadsLocked: Boolean = false,
     val commentsDisabled: Boolean = false,
     val createdAt: String = ""

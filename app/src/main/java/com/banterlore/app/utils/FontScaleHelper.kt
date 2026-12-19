@@ -8,13 +8,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 
 /**
- * Locks typography to Android's standard Medium (1.0f) font scale across both
+ * Locks typography to a fixed +10% (1.10f) font scale across both
  * native View/WebView contexts and Jetpack Compose screens so system Small/Large/Huge
- * font-size settings cannot distort layouts or cause controls to overflow.
+ * font-size settings cannot distort layouts while giving readable 60% sizing.
  */
 object FontScaleHelper {
 
-    const val FIXED_MEDIUM_FONT_SCALE: Float = 1.0f
+    const val FIXED_MEDIUM_FONT_SCALE: Float = 1.10f
+    const val WEBVIEW_TEXT_ZOOM_PERCENT: Int = 110
 
     @JvmStatic
     fun lockMediumFontScale(base: Context?): Context? {

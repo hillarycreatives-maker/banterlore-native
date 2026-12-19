@@ -139,6 +139,13 @@ object BanterThemePrefs {
             .putString(KEY_THEME, resolved)
             .apply()
     }
+
+    @JvmStatic
+    fun isDarkModeForViewer(context: Context): Boolean {
+        com.banterlore.app.upload.SupabaseClient.init(context)
+        val isLoggedIn = !com.banterlore.app.upload.SupabaseClient.currentUserToken.isNullOrBlank()
+        return isLoggedIn && isDarkMode(context)
+    }
 }
 
 @Composable

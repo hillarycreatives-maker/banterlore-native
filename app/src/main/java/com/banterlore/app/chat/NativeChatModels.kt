@@ -11,7 +11,10 @@ data class ChatPartner(
     val avatarUrl: String? = null,
     val isVerified: Boolean = false,
     val isOnline: Boolean = false,
-    val lastSeenAt: String? = null
+    val lastSeenAt: String? = null,
+    val isLive: Boolean = false,
+    val liveStreamId: String? = null,
+    val isFriend: Boolean = false
 )
 
 @Immutable

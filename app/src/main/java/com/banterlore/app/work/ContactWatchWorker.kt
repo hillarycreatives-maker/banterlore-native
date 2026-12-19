@@ -7,8 +7,8 @@ import androidx.work.WorkerParameters
 import com.banterlore.app.recommendations.ContactRecommendationManager
 
 /**
- * Lightweight periodic WorkManager worker that keeps a gentle eye on device contacts:
- *  - Notifies via Push + Alert Center when a contact joins BanterLore
+ * Lightweight background WorkManager worker that continuously watches device contacts:
+ *  - Notifies via Push + Alert Center when a new contact is added or joins BanterLore
  *  - Notifies via Push + Alert Center when a matched contact shares a new unseen post
  * Zero in-app toast popups; respects battery & network constraints.
  */
@@ -24,6 +24,10 @@ class ContactWatchWorker(
         } catch (e: Exception) {
             Log.w(TAG, "ContactWatchWorker notice: ${e.message}")
             Result.success()
+        } finally {
+            try {
+                WorkUploadScheduler.scheduleContactUriTrigger(applicationContext)
+            } catch (_: Exception) {}
         }
     }
 

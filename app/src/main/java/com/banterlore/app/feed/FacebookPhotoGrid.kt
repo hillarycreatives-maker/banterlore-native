@@ -26,17 +26,17 @@ import coil.compose.AsyncImage
 fun FacebookPhotoGrid(
     photos: List<String>,
     modifier: Modifier = Modifier,
+    cornerRadius: androidx.compose.ui.unit.Dp = 14.dp,
     onPhotoClick: (index: Int) -> Unit
 ) {
     if (photos.isEmpty()) return
 
-    val cornerRadius = 14.dp
     val gap = 3.dp
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(cornerRadius))
+            .then(if (cornerRadius > 0.dp) Modifier.clip(RoundedCornerShape(cornerRadius)) else Modifier)
             .background(Color(0xFF0F0F11))
             .testTag("facebook_photo_grid")
     ) {

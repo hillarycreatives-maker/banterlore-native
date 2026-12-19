@@ -9,6 +9,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -42,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -51,8 +53,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.banterlore.app.utils.LocalBanterPalette
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.time.Duration
+import java.time.Instant
+import java.time.OffsetDateTime
 import kotlin.random.Random
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -131,7 +138,8 @@ fun FeedOverlay(
 
         // Supabase persistence
         coroutineScope.launch {
-            repository.toggleLike(post.id, nextLiked)
+            val isSongPost = post.postType == "song" || post.postType == "song_clip"
+            repository.toggleLike(post.id, nextLiked, isSong = isSongPost)
         }
     }
 
@@ -155,21 +163,68 @@ fun FeedOverlay(
 
     // Trigger repost action
     val triggerRepost: () -> Unit = {
-        val nextReposted = !post.isReposted
-        val nextCount = if (nextReposted) post.repostsCount + 1 else (post.repostsCount - 1).coerceAtLeast(0)
-        onPostUpdated(post.copy(isReposted = nextReposted, repostsCount = nextCount))
+        if (com.banterlore.app.upload.SupabaseClient.currentUserToken.isNullOrBlank()) {
+            com.banterlore.app.utils.openWebRouteFallback(context, "/auth")
+        } else {
+            val nextReposted = !post.isReposted
+            val nextCount = if (nextReposted) post.repostsCount + 1 else (post.repostsCount - 1).coerceAtLeast(0)
+            onPostUpdated(post.copy(isReposted = nextReposted, repostsCount = nextCount))
 
-        coroutineScope.launch {
-            repostRotation.animateTo(
-                targetValue = repostRotation.value + 360f,
-                animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing)
-            )
+            coroutineScope.launch {
+                repostRotation.animateTo(
+                    targetValue = repostRotation.value + 360f,
+                    animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing)
+                )
+            }
+
+            Toast.makeText(context, "Reposted to your followers' feeds.", Toast.LENGTH_SHORT).show()
+
+            coroutineScope.launch {
+                val isSongPost = post.postType == "song" || post.postType == "song_clip"
+                repository.toggleRepost(post.id, nextReposted, isSong = isSongPost)
+            }
         }
+    }
 
-        Toast.makeText(context, "Reposted to your followers' feeds.", Toast.LENGTH_SHORT).show()
+    var isFollowBusy by remember(post.id) { mutableStateOf(false) }
+    var isSubscribeBusy by remember(post.id) { mutableStateOf(false) }
 
-        coroutineScope.launch {
-            repository.toggleRepost(post.id, nextReposted)
+    val triggerFollow: () -> Unit = {
+        if (com.banterlore.app.upload.SupabaseClient.currentUserToken.isNullOrBlank()) {
+            com.banterlore.app.utils.openWebRouteFallback(context, "/auth")
+        } else if (!isFollowBusy && post.userId.isNotBlank()) {
+            val prevFollowing = post.isFollowing
+            val optimistic = !prevFollowing
+            isFollowBusy = true
+            onPostUpdated(post.copy(isFollowing = optimistic))
+            coroutineScope.launch {
+                val persisted = repository.toggleFollow(post.userId, prevFollowing)
+                onPostUpdated(post.copy(isFollowing = persisted))
+                isFollowBusy = false
+            }
+        }
+    }
+
+    val triggerSubscribe: () -> Unit = {
+        if (com.banterlore.app.upload.SupabaseClient.currentUserToken.isNullOrBlank()) {
+            com.banterlore.app.utils.openWebRouteFallback(context, "/auth")
+        } else if (!isSubscribeBusy && post.userId.isNotBlank()) {
+            val prevSubscribed = post.isSubscribed
+            val optimistic = !prevSubscribed
+            isSubscribeBusy = true
+            onPostUpdated(post.copy(isSubscribed = optimistic))
+            coroutineScope.launch {
+                val persisted = repository.toggleSubscribe(post.userId, prevSubscribed)
+                onPostUpdated(post.copy(isSubscribed = persisted))
+                if (persisted != prevSubscribed) {
+                    Toast.makeText(
+                        context,
+                        if (persisted) "Subscribed to creator" else "Subscription canceled",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                isSubscribeBusy = false
+            }
         }
     }
 
@@ -189,13 +244,13 @@ fun FeedOverlay(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .fillMaxHeight(0.45f)
+                .fillMaxHeight(0.38f)
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
                             Color.Transparent,
-                            Color.Black.copy(alpha = 0.5f),
-                            Color.Black.copy(alpha = 0.85f)
+                            Color.Black.copy(alpha = 0.45f),
+                            Color.Black.copy(alpha = 0.80f)
                         )
                     )
                 )
@@ -215,235 +270,330 @@ fun FeedOverlay(
         }
 
         // =========================================================================
-        // 1. POST DESCRIPTION / CAPTION (Bottom-Left, above buttons)
-        // Alignment: Alignment.BottomStart
+        // 1. TOP AUTHOR HEADER BAR (BanterLore original style: Avatar, Name, Age, Follow, Subscribe)
+        // =========================================================================
+        val displayNameToShow = when {
+            post.displayName.isNotBlank() && !post.displayName.equals("user", ignoreCase = true) && !post.displayName.equals("creator", ignoreCase = true) -> post.displayName
+            post.username.isNotBlank() && !post.username.equals("user", ignoreCase = true) && !post.username.equals("creator", ignoreCase = true) -> post.username
+            else -> "Member"
+        }
+        val compactAge = remember(post.createdAt) { formatCompactPostAge(post.createdAt) }
+        val isOwnPost = repository.isCurrentUser(post.userId)
+
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Black.copy(alpha = 0.78f),
+                            Color.Black.copy(alpha = 0.36f),
+                            Color.Transparent
+                        )
+                    )
+                )
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .testTag("post_author_header"),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clickable(enabled = post.userId.isNotBlank()) { onOpenProfile(post.userId) },
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (!post.userAvatar.isNullOrBlank()) {
+                    AsyncImage(
+                        model = post.userAvatar,
+                        contentDescription = displayNameToShow,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .border(1.5.dp, Color.White.copy(alpha = 0.45f), CircleShape),
+                        contentScale = ContentScale.Crop
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF282832))
+                            .border(1.5.dp, Color.White.copy(alpha = 0.4f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = displayNameToShow.firstOrNull()?.uppercase() ?: "B",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(enabled = post.userId.isNotBlank()) { onOpenProfile(post.userId) }
+                    .padding(vertical = 2.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = displayNameToShow,
+                        color = Color.White,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (post.isVerified) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = "Verified",
+                            tint = Color(0xFFEF3154),
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+                if (compactAge.isNotBlank()) {
+                    Text(
+                        text = compactAge,
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 11.sp,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            if (!isOwnPost && post.userId.isNotBlank()) {
+                Spacer(modifier = Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { triggerFollow() }
+                        .testTag("header_follow_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (post.isFollowing) Color.White.copy(alpha = 0.16f) else Color(0xFFEF3154),
+                        border = if (post.isFollowing) BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)) else null
+                    ) {
+                        Text(
+                            text = if (post.isFollowing) "Following" else "+ Follow",
+                            color = Color.White,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { triggerSubscribe() }
+                        .testTag("header_subscribe_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (post.isSubscribed) Color(0xFF25252E) else Color.White,
+                        border = if (post.isSubscribed) BorderStroke(1.dp, Color(0xFFEF3154)) else null
+                    ) {
+                        Text(
+                            text = if (post.isSubscribed) "Subscribed" else "Subscribe",
+                            color = if (post.isSubscribed) Color.White else Color(0xFF111115),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // =========================================================================
+        // 2. BOTTOM-LEFT CAPTION & FROSTED PILL ACTION ROW (No creator name / No music marquee)
         // =========================================================================
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .navigationBarsPadding()
-                .padding(start = 14.dp, end = 76.dp, bottom = 48.dp)
+                .padding(start = 14.dp, end = 88.dp, bottom = 14.dp)
                 .testTag("post_caption_container"),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Creator Name + @username + Verified Badge
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable { onOpenProfile(post.userId) }
-                    .padding(vertical = 2.dp)
-            ) {
-                val displayNameToShow = when {
-                    post.displayName.isNotBlank() && !post.displayName.equals("user", ignoreCase = true) && !post.displayName.equals("creator", ignoreCase = true) -> post.displayName
-                    post.username.isNotBlank() && !post.username.equals("user", ignoreCase = true) && !post.username.equals("creator", ignoreCase = true) -> post.username
-                    else -> "Loading..."
-                }
-                Text(
-                    text = displayNameToShow,
-                    color = Color.White,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.titleMedium
-                )
-                if (post.username.isNotBlank() && !post.username.equals("user", ignoreCase = true) && !post.username.equals(displayNameToShow, ignoreCase = true)) {
-                    Spacer(modifier = Modifier.width(6.dp))
+            if (post.caption.isNotBlank() && post.postType != "text") {
+                val isLongCaption = post.caption.length > 55 || post.caption.contains("\n")
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { isCommentSheetOpen = true }
+                        .padding(vertical = 1.dp)
+                ) {
                     Text(
-                        text = if (post.username.startsWith("@")) post.username else "@${post.username}",
-                        color = Color.White.copy(alpha = 0.8f),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Normal
+                        text = post.caption,
+                        color = Color.White.copy(alpha = 0.96f),
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        lineHeight = 18.sp,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
-                }
-                if (post.isVerified) {
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Icon(
-                        imageVector = Icons.Default.CheckCircle,
-                        contentDescription = "Verified Badge",
-                        tint = Color(0xFFE11D48),
-                        modifier = Modifier.size(15.dp)
-                    )
+                    if (isLongCaption) {
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "more",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp,
+                            modifier = Modifier.padding(bottom = 1.dp)
+                        )
+                    }
                 }
             }
 
-            // Caption text clamped to 2 lines with "more" button that opens comment/description modal
-            val isLongCaption = post.caption.length > 40 || post.caption.contains("\n")
             Row(
-                verticalAlignment = Alignment.Bottom,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable {
-                        if (isLongCaption) {
-                            isCommentSheetOpen = true
+                modifier = Modifier.testTag("horizontal_action_bar"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // a) LIKE PILL
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.wrapContentSize()
+                ) {
+                    particles.forEach { particle ->
+                        FloatingParticleHeart(particle = particle)
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .scale(likeScale.value)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { triggerLike() }
+                            .testTag("like_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.50f))
+                                .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (post.isLiked) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
+                                contentDescription = "Like",
+                                tint = if (post.isLiked) Color(0xFFFE2C55) else Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "${post.likesCount}",
+                                color = if (post.isLiked) Color(0xFFFE2C55) else Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
-                    .padding(vertical = 1.dp)
-            ) {
-                Text(
-                    text = post.caption,
-                    color = Color.White.copy(alpha = 0.95f),
-                    fontSize = 13.5.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    lineHeight = 18.sp,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                if (isLongCaption) {
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "more",
-                        color = Color(0xFFFE2C55),
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.5.sp,
-                        modifier = Modifier
-                            .clickable { isCommentSheetOpen = true }
-                            .padding(2.dp)
-                    )
-                }
-            }
-
-            // Sound bar: Music icon + scrolling marquee title ("♫ Original Sound - Artist")
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .padding(top = 2.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color.Black.copy(alpha = 0.35f))
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.MusicNote,
-                    contentDescription = "Music",
-                    tint = Color.White,
-                    modifier = Modifier.size(13.dp)
-                )
-                Spacer(modifier = Modifier.width(5.dp))
-                MarqueeSoundTitle(
-                    title = "♫ ${post.soundTitle} - ${post.soundArtist}"
-                )
-            }
-        }
-
-        // =========================================================================
-        // 2. HORIZONTAL ACTION BAR (Bottom-Left, under caption)
-        // Alignment: Alignment.BottomStart
-        // =========================================================================
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .navigationBarsPadding()
-                .padding(start = 14.dp, bottom = 6.dp)
-                .testTag("horizontal_action_bar"),
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // a) LIKE BUTTON
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.wrapContentSize()
-            ) {
-                // Floating particles
-                particles.forEach { particle ->
-                    FloatingParticleHeart(particle = particle)
                 }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                // b) COMMENT PILL
+                Box(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
-                        .scale(likeScale.value)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { triggerLike() }
-                        .padding(horizontal = 4.dp, vertical = 6.dp)
-                        .testTag("like_button")
+                        .clickable { isCommentSheetOpen = true }
+                        .testTag("comment_button"),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = if (post.isLiked) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
-                        contentDescription = "Like",
-                        tint = if (post.isLiked) Color(0xFFFE2C55) else Color.White,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "${post.likesCount}",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.shadow(elevation = 2.dp, shape = CircleShape)
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.50f))
+                            .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ChatBubbleOutline,
+                            contentDescription = "Comment",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "${post.commentsCount}",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
-            }
 
-            // b) COMMENT BUTTON
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { isCommentSheetOpen = true }
-                    .padding(horizontal = 4.dp, vertical = 6.dp)
-                    .testTag("comment_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.ChatBubbleOutline,
-                    contentDescription = "Comment",
-                    tint = Color.White,
-                    modifier = Modifier.size(23.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = "${post.commentsCount}",
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
-            // c) REPOST BUTTON
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { triggerRepost() }
-                    .padding(horizontal = 4.dp, vertical = 6.dp)
-                    .testTag("repost_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Repeat,
-                    contentDescription = "Repost",
-                    tint = if (post.isReposted) Color(0xFFE11D48) else Color.White,
+                // c) REPOST PILL
+                Box(
                     modifier = Modifier
-                        .size(23.dp)
-                        .rotate(repostRotation.value)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = "${post.repostsCount}",
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                        .minimumInteractiveComponentSize()
+                        .clickable { triggerRepost() }
+                        .testTag("repost_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.50f))
+                            .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Repeat,
+                            contentDescription = "Repost",
+                            tint = if (post.isReposted) Color(0xFFEF3154) else Color.White,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .rotate(repostRotation.value)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "${post.repostsCount}",
+                            color = if (post.isReposted) Color(0xFFEF3154) else Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
         }
 
         // =========================================================================
-        // 3. VERTICAL RIGHT COLUMN (Bottom-Right)
-        // Alignment: Alignment.BottomEnd
+        // 3. VERTICAL RIGHT COLUMN (Bottom-Right: Gift + Options)
         // =========================================================================
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .padding(end = 12.dp, bottom = 6.dp)
+                .padding(end = 12.dp, bottom = 14.dp)
                 .testTag("vertical_right_column"),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // a) GIFT BUTTON: only shown on media/video posts; hidden on text-only posts
+            // a) GIFT BUTTON (white icon matching original BanterLore viewer; hidden on text posts)
             if (post.postType != "text") {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -456,19 +606,12 @@ fun FeedOverlay(
                 ) {
                     Icon(
                         imageVector = Icons.Default.CardGiftcard,
-                        contentDescription = "Virtual Gift",
-                        tint = Color(0xFFFFD700), // Gold gift
-                        modifier = Modifier.size(26.dp)
+                        contentDescription = "Send Gift",
+                        tint = Color.White,
+                        modifier = Modifier.size(27.dp)
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Diamond,
-                            contentDescription = null,
-                            tint = Color(0xFFE11D48),
-                            modifier = Modifier.size(10.dp)
-                        )
-                        Spacer(modifier = Modifier.width(2.dp))
+                    if (post.giftsCount > 0) {
+                        Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = "${post.giftsCount}",
                             color = Color.White,
@@ -480,39 +623,36 @@ fun FeedOverlay(
             }
 
             // b) OPTIONS BUTTON WITH 3 HORIZONTAL DOTS & LABEL
-            Box {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { isMoreMenuOpen = true }
+                    .padding(4.dp)
+                    .testTag("more_menu_button")
+            ) {
+                Box(
                     modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { isMoreMenuOpen = true }
-                        .padding(4.dp)
-                        .testTag("more_menu_button")
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.5f)),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.5f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.MoreHoriz,
-                            contentDescription = "Options",
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = "Options",
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium
+                    Icon(
+                        imageVector = Icons.Default.MoreHoriz,
+                        contentDescription = "Options",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
-
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = "Options",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         }
     }
@@ -526,12 +666,13 @@ fun FeedOverlay(
         val isCreator = repository.isCurrentUser(post.userId)
         val showCreatorControlsHorizontally = fromProfile && isCreator
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val palette = LocalBanterPalette.current
 
         ModalBottomSheet(
             onDismissRequest = { isMoreMenuOpen = false },
             sheetState = sheetState,
-            containerColor = Color(0xFF14141B),
-            contentColor = Color.White,
+            containerColor = palette.bg,
+            contentColor = palette.text,
             dragHandle = {
                 Box(
                     modifier = Modifier
@@ -544,7 +685,7 @@ fun FeedOverlay(
                             .width(42.dp)
                             .height(4.dp)
                             .clip(RoundedCornerShape(2.dp))
-                            .background(Color.White.copy(alpha = 0.25f))
+                            .background(palette.muted.copy(alpha = 0.35f))
                     )
                     IconButton(
                         onClick = { isMoreMenuOpen = false },
@@ -556,7 +697,7 @@ fun FeedOverlay(
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Close options menu",
-                            tint = Color.White
+                            tint = palette.text
                         )
                     }
                 }
@@ -572,7 +713,7 @@ fun FeedOverlay(
             ) {
                 Text(
                     text = "Share to Apps",
-                    color = Color.White.copy(alpha = 0.72f),
+                    color = palette.muted,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -648,7 +789,7 @@ fun FeedOverlay(
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = label,
-                                color = Color.White,
+                                color = palette.text,
                                 fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -658,7 +799,7 @@ fun FeedOverlay(
                     }
                 }
 
-                HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                HorizontalDivider(color = palette.border)
 
                 if (showCreatorControlsHorizontally) {
                     Row(
@@ -672,14 +813,14 @@ fun FeedOverlay(
                         ) {
                             Text(
                                 text = "Creator Controls",
-                                color = Color.White.copy(alpha = 0.72f),
+                                color = palette.muted,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                             OverlaySheetActionTile(
                                 icon = Icons.Default.Lock,
                                 label = if (post.downloadsLocked) "Unlock Downloads" else "Lock Downloads",
-                                tint = Color.White,
+                                tint = palette.text,
                                 onClick = {
                                     val nextLocked = !post.downloadsLocked
                                     coroutineScope.launch {
@@ -699,7 +840,7 @@ fun FeedOverlay(
                             OverlaySheetActionTile(
                                 icon = Icons.Default.CommentsDisabled,
                                 label = if (post.commentsDisabled) "Enable Comments" else "Disable Comments",
-                                tint = Color.White,
+                                tint = palette.text,
                                 onClick = {
                                     val nextDisabled = !post.commentsDisabled
                                     coroutineScope.launch {
@@ -738,14 +879,14 @@ fun FeedOverlay(
                         ) {
                             Text(
                                 text = "Media Controls",
-                                color = Color.White.copy(alpha = 0.72f),
+                                color = palette.muted,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                             OverlaySheetActionTile(
                                 icon = Icons.Default.BookmarkBorder,
                                 label = "Save Favorite",
-                                tint = Color.White,
+                                tint = palette.text,
                                 onClick = {
                                     coroutineScope.launch {
                                         val ok = repository.toggleFavorite(post.id, true)
@@ -757,7 +898,7 @@ fun FeedOverlay(
                             OverlaySheetActionTile(
                                 icon = Icons.Default.ContentCopy,
                                 label = "Copy Link",
-                                tint = Color.White,
+                                tint = palette.text,
                                 onClick = {
                                     clipboardManager.setText(AnnotatedString(shareUrl))
                                     Toast.makeText(context, "Link copied to clipboard", Toast.LENGTH_SHORT).show()
@@ -769,7 +910,7 @@ fun FeedOverlay(
                 } else {
                     Text(
                         text = "Media Controls",
-                        color = Color.White.copy(alpha = 0.72f),
+                        color = palette.muted,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -777,7 +918,7 @@ fun FeedOverlay(
                         OverlaySheetActionTile(
                             icon = Icons.Default.BookmarkBorder,
                             label = "Save to Favorites",
-                            tint = Color.White,
+                            tint = palette.text,
                             onClick = {
                                 coroutineScope.launch {
                                     val ok = repository.toggleFavorite(post.id, true)
@@ -789,7 +930,7 @@ fun FeedOverlay(
                         OverlaySheetActionTile(
                             icon = Icons.Default.VisibilityOff,
                             label = "Not Interested",
-                            tint = Color.White.copy(alpha = 0.85f),
+                            tint = palette.text,
                             onClick = {
                                 coroutineScope.launch {
                                     repository.setContentInterest(post.id, "not_interested")
@@ -862,13 +1003,15 @@ private fun OverlaySheetActionTile(
     tint: Color,
     onClick: () -> Unit
 ) {
+    val palette = LocalBanterPalette.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF20202A))
+            .background(palette.surface)
+            .border(1.dp, palette.border, RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
@@ -971,33 +1114,24 @@ private fun openNativeSocialDestination(context: Context, key: String, caption: 
     }
 }
 
-@Composable
-private fun MarqueeSoundTitle(title: String) {
-    val infiniteTransition = rememberInfiniteTransition(label = "marquee")
-    val offsetX by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = -120f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 6000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "soundMarquee"
-    )
-
-    Box(
-        modifier = Modifier
-            .widthIn(max = 160.dp)
-            .clipToBounds()
-    ) {
-        Row(modifier = Modifier.offset(x = offsetX.dp)) {
-            Text(
-                text = "$title    $title",
-                color = Color.White.copy(alpha = 0.9f),
-                fontSize = 11.5.sp,
-                maxLines = 1,
-                softWrap = false
-            )
+private fun formatCompactPostAge(iso: String): String {
+    if (iso.isBlank()) return ""
+    return try {
+        val instant = try {
+            OffsetDateTime.parse(iso).toInstant()
+        } catch (_: Exception) {
+            Instant.parse(iso)
         }
+        val secs = Duration.between(instant, Instant.now()).seconds.coerceAtLeast(0)
+        when {
+            secs < 60 -> "just now"
+            secs < 3600 -> "${secs / 60}m"
+            secs < 86_400 -> "${secs / 3600}h"
+            secs < 604_800 -> "${secs / 86_400}d"
+            else -> "${secs / 604_800}w"
+        }
+    } catch (_: Exception) {
+        ""
     }
 }
 

@@ -69,6 +69,7 @@ fun PostCommentHubSheet(
         val hasToken = !com.banterlore.app.upload.SupabaseClient.currentUserToken.isNullOrBlank()
         if (!hasToken) {
             android.widget.Toast.makeText(context, "Please sign in to post a comment.", android.widget.Toast.LENGTH_SHORT).show()
+            com.banterlore.app.utils.openWebRouteFallback(context, "/auth")
             return
         }
         commentInputText = ""
@@ -86,15 +87,17 @@ fun PostCommentHubSheet(
         )
         comments = listOf(optimistic) + comments
         onCommentAdded()
+        val isSongPost = post.postType == "song" || post.postType == "song_clip"
         coroutineScope.launch {
-            val saved = repository.addComment(post.id, text)
+            val saved = repository.addComment(post.id, text, isSong = isSongPost)
             comments = comments.map { if (it.id == optimisticId) saved else it }
             isSubmittingComment = false
         }
     }
 
     LaunchedEffect(post.id) {
-        comments = repository.getComments(post.id)
+        val isSongPost = post.postType == "song" || post.postType == "song_clip"
+        comments = repository.getComments(post.id, isSong = isSongPost)
         recentPosts = repository.getRecentPostsByCreator(post.userId, post.id)
     }
 

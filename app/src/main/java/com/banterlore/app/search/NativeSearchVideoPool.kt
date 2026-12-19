@@ -42,7 +42,7 @@ class NativeSearchVideoPool(private val context: Context) {
 
     companion object {
         private const val TAG = "NativeSearchVideoPool"
-        private const val PRELOAD_BYTES = 1_000_000L
+        private const val PRELOAD_BYTES = 400_000L
     }
 
     private val appContext = context.applicationContext
@@ -65,9 +65,13 @@ class NativeSearchVideoPool(private val context: Context) {
     }
 
     private val preloadJobs = ConcurrentHashMap<String, Job>()
+    private val cacheBypassedUrls = ConcurrentHashMap.newKeySet<String>()
     private var prepareJob: Job? = null
+    private var retryJob: Job? = null
     private var activeUrl: String? = null
+    private var activeUsingCache = false
     private var manuallyPausedPostId: String? = null
+    private var decoderRetryAttempts = ConcurrentHashMap<String, Int>()
     private var released = false
     private var playerInstance: ExoPlayer? = null
 
@@ -86,8 +90,11 @@ class NativeSearchVideoPool(private val context: Context) {
     private val _hasError = MutableStateFlow(false)
     val hasError: StateFlow<Boolean> = _hasError.asStateFlow()
 
-    private val _isMuted = MutableStateFlow(true)
+    private val _isMuted = MutableStateFlow(false)
     val isMuted: StateFlow<Boolean> = _isMuted.asStateFlow()
+
+    private val _playerVersion = MutableStateFlow(0)
+    val playerVersion: StateFlow<Int> = _playerVersion.asStateFlow()
 
     init {
         // Warm up SimpleCache strictly on background IO thread so Main thread never stalls.
@@ -111,11 +118,11 @@ class NativeSearchVideoPool(private val context: Context) {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ 1_500,
-                /* maxBufferMs = */ 15_000,
-                /* bufferForPlaybackMs = */ 250,
-                /* bufferForPlaybackAfterRebufferMs = */ 500
+                /* maxBufferMs = */ 12_000,
+                /* bufferForPlaybackMs = */ 200,
+                /* bufferForPlaybackAfterRebufferMs = */ 400
             )
-            .setBackBuffer(2_000, true)
+            .setBackBuffer(1_500, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
@@ -139,6 +146,8 @@ class NativeSearchVideoPool(private val context: Context) {
                     override fun onRenderedFirstFrame() {
                         _firstFrameRendered.value = true
                         _isBuffering.value = false
+                        _hasError.value = false
+                        _activePostId.value?.let { decoderRetryAttempts.remove(it) }
                     }
 
                     override fun onPlaybackStateChanged(playbackState: Int) {
@@ -153,12 +162,61 @@ class NativeSearchVideoPool(private val context: Context) {
                     }
 
                     override fun onPlayerError(error: PlaybackException) {
-                        Log.w(TAG, "Inline video error: ${error.message}")
+                        Log.w(TAG, "Inline video error (${error.errorCodeName}): ${error.message}")
                         _isBuffering.value = false
+                        val currentId = _activePostId.value
+                        val currentUrl = activeUrl
+                        if (released || currentId == null || currentUrl == null || manuallyPausedPostId == currentId) {
+                            _hasError.value = true
+                            return
+                        }
+
+                        // 1. If failure happened while reading through cache, immediately fall back to clean HTTP stream
+                        if (activeUsingCache && !cacheBypassedUrls.contains(currentUrl)) {
+                            cacheBypassedUrls.add(currentUrl)
+                            activeUsingCache = false
+                            _isBuffering.value = true
+                            _hasError.value = false
+                            val fallbackItem = MediaItem.Builder().setUri(currentUrl).build()
+                            startPlayback(httpMediaSourceFactory, fallbackItem, usingCache = false)
+                            return
+                        }
+
+                        val isDecoderIssue =
+                            error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                            error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+                            error.errorCode == PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ||
+                            error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
+                            (error.message?.contains("resource", ignoreCase = true) == true) ||
+                            (error.message?.contains("released", ignoreCase = true) == true)
+
+                        val attempts = decoderRetryAttempts[currentId] ?: 0
+                        if (isDecoderIssue && attempts < 2) {
+                            decoderRetryAttempts[currentId] = attempts + 1
+                            releasePlayerInstanceOnly()
+                            _isBuffering.value = true
+                            _hasError.value = false
+                            val savedId = currentId
+                            val savedUrl = currentUrl
+                            retryJob?.cancel()
+                            retryJob = scope.launch {
+                                kotlinx.coroutines.delay(160L)
+                                withContext(Dispatchers.Main) {
+                                    if (!released && _activePostId.value == savedId && activeUrl == savedUrl) {
+                                        val mediaItem = MediaItem.Builder().setUri(savedUrl).build()
+                                        startPlayback(httpMediaSourceFactory, mediaItem, usingCache = false)
+                                    }
+                                }
+                            }
+                            return
+                        }
                         _hasError.value = true
                     }
                 })
-            }.also { playerInstance = it }
+            }.also {
+                playerInstance = it
+                _playerVersion.value = _playerVersion.value + 1
+            }
     }
 
     fun setActiveVideo(postId: String?, videoUrl: String?) {
@@ -166,22 +224,32 @@ class NativeSearchVideoPool(private val context: Context) {
         val cleanUrl = videoUrl?.trim().takeIf { !it.isNullOrBlank() && it.startsWith("http") }
         if (postId.isNullOrBlank() || cleanUrl == null) {
             prepareJob?.cancel()
-            pause()
+            retryJob?.cancel()
+            releasePlayerInstanceOnly()
             _activePostId.value = null
             activeUrl = null
+            activeUsingCache = false
             _firstFrameRendered.value = false
             _isBuffering.value = false
+            _hasError.value = false
             return
         }
 
         if (_activePostId.value == postId && activeUrl == cleanUrl) {
             val p = playerInstance
-            if (p != null && manuallyPausedPostId != postId && !p.playWhenReady) {
-                p.volume = if (_isMuted.value) 0f else 1f
-                p.playWhenReady = true
+            if (p != null) {
+                if (manuallyPausedPostId != postId && !p.playWhenReady) {
+                    p.volume = if (_isMuted.value) 0f else 1f
+                    p.playWhenReady = true
+                }
+                return
             }
-            return
         }
+
+        // Cancel any active CacheWriter job for this exact URL so there is zero span-lock conflict!
+        preloadJobs.remove(cleanUrl)?.cancel()
+        prepareJob?.cancel()
+        retryJob?.cancel()
 
         manuallyPausedPostId = null
         _activePostId.value = postId
@@ -189,18 +257,18 @@ class NativeSearchVideoPool(private val context: Context) {
         _firstFrameRendered.value = false
         _isBuffering.value = true
         _hasError.value = false
-        prepareJob?.cancel()
 
-        // Use cache factory if already warm; otherwise fall back to instant direct HTTP so UI never blocks.
-        val mediaItem = MediaItem.Builder()
-            .setUri(cleanUrl)
-            .setCustomCacheKey(cleanUrl)
-            .build()
+        val bypassCache = cacheBypassedUrls.contains(cleanUrl)
+        val mediaItem = if (bypassCache) {
+            MediaItem.Builder().setUri(cleanUrl).build()
+        } else {
+            MediaItem.Builder().setUri(cleanUrl).setCustomCacheKey(cleanUrl).build()
+        }
 
-        val readyFactory = cachedMediaSourceFactory
+        val readyFactory = if (!bypassCache) cachedMediaSourceFactory else null
         if (readyFactory != null) {
-            startPlayback(readyFactory, mediaItem)
-        } else if (BanterLoreMediaCache.isReady()) {
+            startPlayback(readyFactory, mediaItem, usingCache = true)
+        } else if (!bypassCache && BanterLoreMediaCache.isReady()) {
             prepareJob = scope.launch {
                 val factory = runCatching {
                     val cache = BanterLoreMediaCache.getSimpleCache(appContext)
@@ -211,20 +279,29 @@ class NativeSearchVideoPool(private val context: Context) {
                         .also { cacheFactoryInstance = it }
                         .let { DefaultMediaSourceFactory(it) }
                         .also { cachedMediaSourceFactory = it }
-                }.getOrNull() ?: httpMediaSourceFactory
+                }.getOrNull()
                 withContext(Dispatchers.Main) {
                     if (!released && _activePostId.value == postId && activeUrl == cleanUrl) {
-                        startPlayback(factory, mediaItem)
+                        if (factory != null) {
+                            startPlayback(factory, mediaItem, usingCache = true)
+                        } else {
+                            startPlayback(httpMediaSourceFactory, MediaItem.Builder().setUri(cleanUrl).build(), usingCache = false)
+                        }
                     }
                 }
             }
         } else {
-            startPlayback(httpMediaSourceFactory, mediaItem)
+            startPlayback(httpMediaSourceFactory, mediaItem, usingCache = false)
         }
     }
 
-    private fun startPlayback(factory: DefaultMediaSourceFactory, mediaItem: MediaItem) {
+    private fun startPlayback(
+        factory: DefaultMediaSourceFactory,
+        mediaItem: MediaItem,
+        usingCache: Boolean
+    ) {
         try {
+            activeUsingCache = usingCache
             val p = ensurePlayer()
             p.setMediaSource(factory.createMediaSource(mediaItem))
             p.volume = if (_isMuted.value) 0f else 1f
@@ -263,8 +340,59 @@ class NativeSearchVideoPool(private val context: Context) {
         val nextMuted = !_isMuted.value
         _isMuted.value = nextMuted
         try {
-            playerInstance?.volume = if (nextMuted) 0f else 1f
+            playerInstance?.let { p ->
+                p.volume = if (nextMuted) 0f else 1f
+                if (!nextMuted && !p.isPlaying && manuallyPausedPostId != _activePostId.value) {
+                    p.playWhenReady = true
+                }
+            }
         } catch (_: Throwable) {}
+    }
+
+    fun retryActiveVideo(postId: String, videoUrl: String) {
+        if (released) return
+        decoderRetryAttempts.remove(postId)
+        videoUrl.trim().takeIf { it.startsWith("http") }?.let { cacheBypassedUrls.add(it) }
+        manuallyPausedPostId = null
+        releasePlayerInstanceOnly()
+        activeUrl = null
+        _activePostId.value = null
+        setActiveVideo(postId, videoUrl)
+    }
+
+    /**
+     * Releases the ExoPlayer and its hardware MediaCodec immediately on ON_PAUSE/ON_STOP
+     * while preserving [activePostId] / [activeUrl] so [resumeIfNeeded] can restore on return.
+     */
+    fun releaseDecoder() {
+        prepareJob?.cancel()
+        retryJob?.cancel()
+        releasePlayerInstanceOnly()
+        _firstFrameRendered.value = false
+        _isBuffering.value = false
+        _isPlaying.value = false
+    }
+
+    fun resumeIfNeeded() {
+        if (released) return
+        val id = _activePostId.value
+        val url = activeUrl
+        if (id != null && url != null && playerInstance == null && manuallyPausedPostId != id) {
+            setActiveVideo(id, url)
+        }
+    }
+
+    private fun releasePlayerInstanceOnly() {
+        val old = playerInstance
+        playerInstance = null
+        if (old != null) {
+            try {
+                old.stop()
+                old.release()
+            } catch (_: Throwable) {}
+        }
+        _playerVersion.value = _playerVersion.value + 1
+        _isPlaying.value = false
     }
 
     fun pause() {
@@ -288,7 +416,12 @@ class NativeSearchVideoPool(private val context: Context) {
         val wanted = LinkedHashSet<String>()
         videoUrls.asSequence()
             .map { it.trim() }
-            .filter { it.startsWith("http") && !it.contains(".m3u8", ignoreCase = true) }
+            .filter {
+                it.startsWith("http") &&
+                    !it.contains(".m3u8", ignoreCase = true) &&
+                    it != activeUrl &&
+                    !cacheBypassedUrls.contains(it)
+            }
             .take(2)
             .forEach { wanted.add(it) }
 
@@ -306,7 +439,7 @@ class NativeSearchVideoPool(private val context: Context) {
             val job = scope.launch {
                 try {
                     val cache = BanterLoreMediaCache.getSimpleCache(appContext)
-                    if (cache.isCached(url, 0L, 450_000L)) return@launch
+                    if (cache.isCached(url, 0L, 350_000L)) return@launch
                     val spec = DataSpec.Builder()
                         .setUri(Uri.parse(url))
                         .setKey(url)
@@ -325,6 +458,7 @@ class NativeSearchVideoPool(private val context: Context) {
     fun release() {
         released = true
         prepareJob?.cancel()
+        retryJob?.cancel()
         preloadJobs.values.forEach { runCatching { it.cancel() } }
         preloadJobs.clear()
         scope.cancel()

@@ -402,15 +402,41 @@ object WorkUploadScheduler {
             .build()
 
         val contactWatchRequest = PeriodicWorkRequestBuilder<ContactWatchWorker>(
-            4, TimeUnit.HOURS
+            1, TimeUnit.HOURS
         )
             .setConstraints(constraints)
             .build()
 
         WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
             "banterlore_contact_watch_work",
-            ExistingPeriodicWorkPolicy.KEEP,
+            ExistingPeriodicWorkPolicy.UPDATE,
             contactWatchRequest
         )
+        scheduleContactUriTrigger(context)
+    }
+
+    @JvmStatic
+    fun scheduleContactUriTrigger(context: Context) {
+        if (!com.banterlore.app.recommendations.ContactRecommendationManager.hasContactsPermission(context)) {
+            return
+        }
+        try {
+            val triggerConstraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .addContentUriTrigger(android.provider.ContactsContract.Contacts.CONTENT_URI, true)
+                .setTriggerContentUpdateDelay(5, TimeUnit.SECONDS)
+                .setTriggerContentMaxDelay(60, TimeUnit.SECONDS)
+                .build()
+
+            val triggerRequest = OneTimeWorkRequestBuilder<ContactWatchWorker>()
+                .setConstraints(triggerConstraints)
+                .build()
+
+            WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+                "banterlore_contact_uri_trigger_work",
+                ExistingWorkPolicy.REPLACE,
+                triggerRequest
+            )
+        } catch (_: Exception) {}
     }
 }

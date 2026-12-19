@@ -9,7 +9,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.foundation.pager.VerticalPager
@@ -18,6 +17,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
@@ -25,12 +29,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -39,6 +45,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.activity.compose.BackHandler
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -46,6 +53,12 @@ import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.banterlore.app.player.NativeAudioManager
 import com.banterlore.app.player.VideoPreloadManager
+import com.banterlore.app.upload.SupabaseClient
+import com.banterlore.app.utils.BanterRed
+import com.banterlore.app.utils.LocalBanterPalette
+import com.banterlore.app.utils.openWebRouteFallback
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -53,6 +66,7 @@ import kotlinx.coroutines.launch
 fun NativeFeedScreen(
     repository: SupabaseFeedRepository,
     initialPostId: String? = null,
+    initialPreviewPost: FeedPost? = null,
     onBack: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -73,11 +87,7 @@ fun NativeFeedScreen(
                     }
                     isAppResumed = true
                 }
-                Lifecycle.Event.ON_PAUSE -> {
-                    isAppResumed = false
-                    preloadManager.pauseAll()
-                }
-                Lifecycle.Event.ON_STOP -> {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                     isAppResumed = false
                     stoppedOnce = true
                     preloadManager.releaseAll()
@@ -97,8 +107,12 @@ fun NativeFeedScreen(
         }
     }
 
-    var posts by remember { mutableStateOf<List<FeedPost>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
+    var posts by remember(initialPreviewPost) {
+        mutableStateOf(listOfNotNull(initialPreviewPost))
+    }
+    var isLoading by remember(initialPreviewPost) {
+        mutableStateOf(initialPreviewPost == null)
+    }
     var isLoadingMore by remember { mutableStateOf(false) }
     var hasMore by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
@@ -117,24 +131,52 @@ fun NativeFeedScreen(
 
     val reloadFeed: () -> Unit = {
         coroutineScope.launch {
-            isLoading = true
+            if (posts.isEmpty()) isLoading = true
             loadError = null
-            val res = repository.getFeedPostsResult(limit = 20, offset = 0)
-            posts = res.posts
+            val targetDeferred = if (!initialPostId.isNullOrBlank()) {
+                async { repository.getPostByIdFast(initialPostId) }
+            } else {
+                null
+            }
+            val feedDeferred = async { repository.getFeedPostsResult(limit = 15, offset = 0) }
+            val storiesDeferred = async { repository.getStories() }
+
+            val targetPost = targetDeferred?.await()
+            if (targetPost != null) {
+                val existingRest = posts.filterNot { it.id == targetPost.id }
+                posts = listOf(targetPost) + existingRest
+                isLoading = false
+            }
+
+            val res = feedDeferred.await()
+            stories = storiesDeferred.await()
+
+            val combined = when {
+                targetPost != null -> listOf(targetPost) + res.posts.filterNot { it.id == targetPost.id }
+                !initialPostId.isNullOrBlank() && initialPreviewPost != null && res.posts.none { it.id == initialPostId } -> {
+                    listOf(initialPreviewPost) + res.posts
+                }
+                else -> res.posts
+            }
+            if (combined.isNotEmpty() || posts.isEmpty()) {
+                posts = combined
+            }
             hasMore = res.hasMore
-            loadError = res.errorMessage
-            stories = repository.getStories()
+            if (posts.isEmpty()) {
+                loadError = res.errorMessage
+            }
             isLoading = false
-            if (!initialPostId.isNullOrEmpty()) {
-                val idx = res.posts.indexOfFirst { it.id == initialPostId }
-                if (idx >= 0) {
+
+            if (!initialPostId.isNullOrBlank()) {
+                val idx = posts.indexOfFirst { it.id == initialPostId }
+                if (idx >= 0 && pagerState.currentPage != idx) {
                     pagerState.scrollToPage(idx)
                 }
             }
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(initialPostId) {
         reloadFeed()
     }
 
@@ -146,16 +188,34 @@ fun NativeFeedScreen(
         }
     }
 
+    // Instantly pause and mute previous video player and audio manager on page change or exit
+    LaunchedEffect(pagerState.currentPage, posts) {
+        val currentIdx = pagerState.currentPage
+        posts.forEachIndexed { idx, post ->
+            if (idx != currentIdx) {
+                val url = post.mediaUrl
+                if (url.isNotBlank()) {
+                    val p = preloadManager.getPlayerOrNull(url)
+                    if (p != null) {
+                        p.volume = 0f
+                        p.playWhenReady = false
+                        p.pause()
+                    }
+                }
+            }
+        }
+    }
+
     // Pause background WebView/music audio whenever a video page becomes active,
     // and play attached native audio seamlessly for photo/text posts carrying audioUrl.
     LaunchedEffect(pagerState.currentPage, posts, isAppResumed, activeStory, activePhotoViewerPost, activeCommentsPost) {
         val current = posts.getOrNull(pagerState.currentPage)
         val isModalOpen = activeStory != null || activePhotoViewerPost != null || activeCommentsPost != null
         if (!isAppResumed || isModalOpen || current == null) {
-            NativeAudioManager.pause()
-        } else if (current.isPhotoPost || current.postType == "text" || current.postType == "audio") {
+            NativeAudioManager.stop()
+        } else if (current.isPhotoPost || current.postType == "text" || current.postType == "audio" || current.postType == "song") {
             val soundUrl = current.audioUrl?.takeIf { it.startsWith("http") }
-                ?: if (current.postType == "audio") current.mediaUrl.takeIf { it.startsWith("http") } else null
+                ?: if (current.postType == "audio" || current.postType == "song") current.mediaUrl.takeIf { it.startsWith("http") } else null
             if (!soundUrl.isNullOrBlank()) {
                 NativeAudioManager.play(
                     context = context,
@@ -167,10 +227,10 @@ fun NativeFeedScreen(
                     loop = true
                 )
             } else {
-                NativeAudioManager.pause()
+                NativeAudioManager.stop()
             }
         } else {
-            NativeAudioManager.pause()
+            NativeAudioManager.stop()
         }
     }
 
@@ -191,7 +251,9 @@ fun NativeFeedScreen(
     // + automatic infinite pagination near the end of the feed.
     LaunchedEffect(pagerState.currentPage, posts) {
         if (posts.isNotEmpty()) {
-            val videoUrlByIndex = posts.map { if (!it.isPhotoPost && it.postType != "audio" && it.postType != "text") it.mediaUrl else "" }
+            val videoUrlByIndex = posts.map {
+                if (!it.isPhotoPost && it.postType != "audio" && it.postType != "song" && it.postType != "text") it.mediaUrl else ""
+            }
             preloadManager.preloadUpcomingVideos(pagerState.currentPage, videoUrlByIndex)
             if (hasMore && !isLoadingMore && pagerState.currentPage >= posts.size - 3) {
                 isLoadingMore = true
@@ -209,301 +271,492 @@ fun NativeFeedScreen(
         }
     }
 
+    val activePost = posts.getOrNull(pagerState.currentPage)
+    val palette = LocalBanterPalette.current
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF121214))
+            .background(palette.bg)
             .testTag("native_feed_screen")
     ) {
-        if (isLoading) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator(color = Color(0xFFFE2C55))
-            }
-        } else if (loadError != null && posts.isEmpty()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // =================================================================
+            // 1. TOP NAVBAR: [← BACK]      Explore      [Delete?] [X]
+            // =================================================================
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(32.dp)
-                    .testTag("native_feed_error_state"),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = loadError ?: "Couldn't load feed",
-                    color = Color.White,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 16.sp,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                Button(
-                    onClick = reloadFeed,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFE2C55)),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("native_feed_retry_button")
-                ) {
-                    Text("Try again", color = Color.White, fontWeight = FontWeight.Bold)
-                }
-            }
-        } else if (posts.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(32.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = "No posts yet",
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                OutlinedButton(
-                    onClick = reloadFeed,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("native_feed_empty_refresh_button")
-                ) {
-                    Text("Refresh", color = Color.White)
-                }
-            }
-        } else {
-            val snapFlingBehavior = PagerDefaults.flingBehavior(
-                state = pagerState,
-                pagerSnapDistance = PagerSnapDistance.atMost(1),
-                snapPositionalThreshold = 0.25f
-            )
-            VerticalPager(
-                state = pagerState,
-                beyondViewportPageCount = 1,
-                flingBehavior = snapFlingBehavior,
-                modifier = Modifier.fillMaxSize()
-            ) { page ->
-                val post = posts.getOrNull(page)
-                if (post != null) {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        if (post.isPhotoPost) {
-                            // Darkened backdrop for photo post
-                            val firstPhoto = post.allPhotos.firstOrNull() ?: post.mediaUrl
-                            if (firstPhoto.isNotBlank()) {
-                                AsyncImage(
-                                    model = firstPhoto,
-                                    contentDescription = null,
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Crop
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(Color.Black.copy(alpha = 0.72f))
-                                )
-                            }
-
-                            // Facebook-style multi-photo rectangular collage grid in center
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .align(Alignment.Center)
-                                    .padding(horizontal = 14.dp, vertical = 70.dp)
-                            ) {
-                                FacebookPhotoGrid(
-                                    photos = post.allPhotos,
-                                    onPhotoClick = { clickedIndex ->
-                                        activePhotoIndex = clickedIndex
-                                        activePhotoViewerPost = post
-                                    }
-                                )
-                            }
-                        } else {
-                            val isPageActive = isAppResumed &&
-                                pagerState.currentPage == page &&
-                                activeStory == null &&
-                                activePhotoViewerPost == null &&
-                                activeCommentsPost == null
-                            NativeVideoPlayerSurface(
-                                post = post,
-                                pageIndex = page,
-                                isActive = isPageActive,
-                                isAppResumed = isAppResumed,
-                                resumeEpoch = resumeEpoch,
-                                preloadManager = preloadManager
-                            )
-                        }
-
-                        // Feed interaction overlay
-                        FeedOverlay(
-                            post = post,
-                            onPostUpdated = { updatedPost ->
-                                posts = posts.map { if (it.id == updatedPost.id) updatedPost else it }
-                            },
-                            onPostDeleted = { deletedPostId ->
-                                posts = posts.filterNot { it.id == deletedPostId }
-                            },
-                            onOpenProfile = { userId ->
-                                try {
-                                    val profileIntent = android.content.Intent(
-                                        context,
-                                        com.banterlore.app.MainActivity::class.java
-                                    ).apply {
-                                        action = android.content.Intent.ACTION_VIEW
-                                        data = android.net.Uri.parse("banterlore://profile/$userId")
-                                        flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
-                                            android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                                            android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
-                                    }
-                                    context.startActivity(profileIntent)
-                                } catch (e: Exception) {
-                                    Toast.makeText(context, "Unable to open profile", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            repository = repository,
-                            onSelectRecentPost = { recentPost ->
-                                val existingIndex = posts.indexOfFirst { it.id == recentPost.id }
-                                if (existingIndex != -1) {
-                                    coroutineScope.launch {
-                                        pagerState.animateScrollToPage(existingIndex)
-                                    }
-                                } else {
-                                    val newPost = FeedPost(
-                                        id = recentPost.id,
-                                        userId = recentPost.userId,
-                                        username = post.username,
-                                        displayName = post.displayName,
-                                        userAvatar = post.userAvatar,
-                                        isVerified = post.isVerified,
-                                        caption = "Creator post from gallery #banterlore",
-                                        soundTitle = "Original Sound",
-                                        soundArtist = post.displayName,
-                                        mediaUrl = recentPost.mediaUrl,
-                                        thumbnailUrl = recentPost.thumbnailUrl,
-                                        postType = recentPost.postType,
-                                        likesCount = recentPost.likesCount
-                                    )
-                                    val updatedList = posts.toMutableList()
-                                    val insertIndex = (pagerState.currentPage + 1).coerceAtMost(updatedList.size)
-                                    updatedList.add(insertIndex, newPost)
-                                    posts = updatedList
-                                    coroutineScope.launch {
-                                        pagerState.animateScrollToPage(insertIndex)
-                                    }
-                                }
-                            }
-                        )
-                    }
-                }
-            }
-        }
-
-        // Top Navigation Header (Back + Stories Pill + Refresh)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("native_feed_back_button")
+                    .fillMaxWidth()
+                    .background(palette.bg)
+                    .statusBarsPadding()
+                    .testTag("feed_top_navbar")
             ) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
-                        .background(Color.Black.copy(alpha = 0.5f), CircleShape),
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-
-            // Top Stories horizontal preview chip row
-            if (stories.isNotEmpty()) {
-                androidx.compose.foundation.lazy.LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 8.dp)
-                ) {
-                    items(stories.size) { idx ->
-                        val story = stories[idx]
+                    // Left: BACK pill button
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .minimumInteractiveComponentSize()
+                            .clickable(onClick = onBack)
+                            .testTag("native_feed_back_button"),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .clickable { activeStory = story }
-                                .background(
-                                    color = Color(0xFF1C1C20).copy(alpha = 0.85f),
-                                    shape = RoundedCornerShape(16.dp)
-                                )
-                                .border(
-                                    width = 1.5.dp,
-                                    color = if (idx == 0) Color(0xFF33333A) else Color(0xFFEF3154),
-                                    shape = RoundedCornerShape(16.dp)
-                                )
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .clip(CircleShape)
+                                .background(palette.surface)
+                                .border(1.dp, palette.border, CircleShape)
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
                         ) {
-                            AsyncImage(
-                                model = story.coverUrl,
-                                contentDescription = story.title,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape),
-                                contentScale = ContentScale.Crop
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = palette.text,
+                                modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(5.dp))
                             Text(
-                                text = story.creator,
-                                color = Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
+                                text = "BACK",
+                                color = palette.text,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp
                             )
                         }
                     }
-                }
-            } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+
+                    // Center: Explore title
                     Text(
-                        text = "For You",
-                        color = Color.White,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.ExtraBold
+                        text = "Explore",
+                        color = palette.text,
+                        fontSize = 16.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .testTag("feed_top_explore_title")
                     )
+
+                    // Right: Optional Delete (own post) + Exit X button
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.align(Alignment.CenterEnd)
+                    ) {
+                        if (activePost != null && repository.isCurrentUser(activePost.userId)) {
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clickable {
+                                        val targetId = activePost.id
+                                        coroutineScope.launch {
+                                            val ok = repository.deletePost(targetId)
+                                            if (ok) {
+                                                posts = posts.filterNot { it.id == targetId }
+                                                Toast.makeText(context, "Post deleted", Toast.LENGTH_SHORT).show()
+                                                if (posts.isEmpty()) onBack()
+                                            } else {
+                                                Toast.makeText(context, "Could not delete post", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                    .testTag("native_feed_delete_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFEF3154))
+                                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = "Delete post",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "DELETE",
+                                        color = Color.White,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.6.sp
+                                    )
+                                }
+                            }
+                        }
+
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("native_feed_close_button")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.surface)
+                                    .border(1.dp, palette.border, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Exit",
+                                    tint = palette.text,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(color = palette.border, thickness = 0.5.dp)
+            }
+
+            // =================================================================
+            // 2. MIDDLE POST PANE (Clean full-bleed area between top bar and empty lower bar)
+            // =================================================================
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(Color.Black)
+            ) {
+                if (isLoading) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(palette.bg),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        CircularProgressIndicator(color = BanterRed)
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "LOADING POST...",
+                            color = palette.muted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 1.2.sp
+                        )
+                    }
+                } else if (loadError != null && posts.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(palette.bg)
+                            .padding(32.dp)
+                            .testTag("native_feed_error_state"),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = loadError ?: "Couldn't load feed",
+                            color = palette.text,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 16.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Button(
+                            onClick = reloadFeed,
+                            colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("native_feed_retry_button")
+                        ) {
+                            Text("Try again", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                } else if (posts.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(palette.bg)
+                            .padding(32.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "No posts yet",
+                            color = palette.text,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        OutlinedButton(
+                            onClick = reloadFeed,
+                            border = BorderStroke(1.dp, palette.border),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("native_feed_empty_refresh_button")
+                        ) {
+                            Text("Refresh", color = palette.text)
+                        }
+                    }
+                } else {
+                    val snapFlingBehavior = PagerDefaults.flingBehavior(
+                        state = pagerState,
+                        pagerSnapDistance = PagerSnapDistance.atMost(1),
+                        snapPositionalThreshold = 0.25f
+                    )
+                    VerticalPager(
+                        state = pagerState,
+                        beyondViewportPageCount = 1,
+                        flingBehavior = snapFlingBehavior,
+                        modifier = Modifier.fillMaxSize()
+                    ) { page ->
+                        val post = posts.getOrNull(page)
+                        if (post != null) {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                if (post.isPhotoPost) {
+                                    val photos = post.allPhotos
+                                    if (photos.size <= 1) {
+                                        val singlePhoto = photos.firstOrNull() ?: post.mediaUrl
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(Color(0xFF0E0F12))
+                                                .clickable(
+                                                    interactionSource = remember { MutableInteractionSource() },
+                                                    indication = null
+                                                ) {
+                                                    activePhotoIndex = 0
+                                                    activePhotoViewerPost = post
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (singlePhoto.isNotBlank()) {
+                                                AsyncImage(
+                                                    model = singlePhoto,
+                                                    contentDescription = post.caption.ifBlank { "Photo post" },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    contentScale = ContentScale.FillWidth
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        val firstPhoto = photos.firstOrNull() ?: post.mediaUrl
+                                        if (firstPhoto.isNotBlank()) {
+                                            AsyncImage(
+                                                model = firstPhoto,
+                                                contentDescription = null,
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentScale = ContentScale.Crop
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(Color.Black.copy(alpha = 0.72f))
+                                            )
+                                        }
+
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .align(Alignment.Center)
+                                                .padding(top = 56.dp, bottom = 56.dp)
+                                        ) {
+                                            FacebookPhotoGrid(
+                                                photos = photos,
+                                                cornerRadius = 0.dp,
+                                                onPhotoClick = { clickedIndex ->
+                                                    activePhotoIndex = clickedIndex
+                                                    activePhotoViewerPost = post
+                                                }
+                                            )
+                                        }
+                                    }
+                                } else if (post.postType == "audio" || post.postType == "song") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    listOf(Color(0xFF1F122B), Color(0xFF0E0E13), Color.Black)
+                                                )
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        val cover = post.thumbnailUrl?.takeIf { it.isNotBlank() } ?: post.userAvatar
+                                        if (!cover.isNullOrBlank()) {
+                                            AsyncImage(
+                                                model = cover,
+                                                contentDescription = post.soundTitle,
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentScale = ContentScale.Crop,
+                                                alpha = 0.35f
+                                            )
+                                        }
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 24.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(160.dp)
+                                                    .clip(RoundedCornerShape(20.dp))
+                                                    .background(Color(0xFF252530)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (!cover.isNullOrBlank()) {
+                                                    AsyncImage(
+                                                        model = cover,
+                                                        contentDescription = post.soundTitle,
+                                                        modifier = Modifier.fillMaxSize(),
+                                                        contentScale = ContentScale.Crop
+                                                    )
+                                                } else {
+                                                    Icon(
+                                                        imageVector = Icons.Default.MusicNote,
+                                                        contentDescription = "Song artwork",
+                                                        tint = Color(0xFFE11D48),
+                                                        modifier = Modifier.size(64.dp)
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(14.dp))
+                                            Text(
+                                                text = post.caption.ifBlank { post.soundTitle },
+                                                color = Color.White,
+                                                fontSize = 18.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                textAlign = TextAlign.Center
+                                            )
+                                        }
+                                    }
+                                } else if (post.postType == "text" && post.mediaUrl.isBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(
+                                                Brush.linearGradient(
+                                                    listOf(Color(0xFF4C1D95), Color(0xFF9D174D), Color(0xFF0F172A))
+                                                )
+                                            )
+                                            .padding(horizontal = 24.dp, vertical = 72.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = post.caption.ifBlank { "BanterLore" },
+                                            color = Color.White,
+                                            fontSize = 22.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            lineHeight = 30.sp,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                } else {
+                                    val isPageActive = isAppResumed &&
+                                        pagerState.currentPage == page &&
+                                        activeStory == null &&
+                                        activePhotoViewerPost == null &&
+                                        activeCommentsPost == null
+                                    NativeVideoPlayerSurface(
+                                        post = post,
+                                        pageIndex = page,
+                                        isActive = isPageActive,
+                                        isAppResumed = isAppResumed,
+                                        resumeEpoch = resumeEpoch,
+                                        preloadManager = preloadManager
+                                    )
+                                }
+
+                                FeedOverlay(
+                                    post = post,
+                                    onPostUpdated = { updatedPost ->
+                                        posts = posts.map { if (it.id == updatedPost.id) updatedPost else it }
+                                    },
+                                    onPostDeleted = { deletedPostId ->
+                                        posts = posts.filterNot { it.id == deletedPostId }
+                                    },
+                                    onOpenProfile = { userId ->
+                                        try {
+                                            val profileIntent = android.content.Intent(
+                                                context,
+                                                com.banterlore.app.MainActivity::class.java
+                                            ).apply {
+                                                action = android.content.Intent.ACTION_VIEW
+                                                data = android.net.Uri.parse("banterlore://profile/$userId")
+                                                flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                                                    android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                                    android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                            }
+                                            context.startActivity(profileIntent)
+                                        } catch (e: Exception) {
+                                            Toast.makeText(context, "Unable to open profile", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    repository = repository,
+                                    onSelectRecentPost = { recentPost ->
+                                        val existingIndex = posts.indexOfFirst { it.id == recentPost.id }
+                                        if (existingIndex != -1) {
+                                            coroutineScope.launch {
+                                                pagerState.animateScrollToPage(existingIndex)
+                                            }
+                                        } else {
+                                            val newPost = FeedPost(
+                                                id = recentPost.id,
+                                                userId = recentPost.userId,
+                                                username = post.username,
+                                                displayName = post.displayName,
+                                                userAvatar = post.userAvatar,
+                                                isVerified = post.isVerified,
+                                                caption = "Creator post from gallery #banterlore",
+                                                soundTitle = "Original Sound",
+                                                soundArtist = post.displayName,
+                                                mediaUrl = recentPost.mediaUrl,
+                                                thumbnailUrl = recentPost.thumbnailUrl,
+                                                postType = recentPost.postType,
+                                                likesCount = recentPost.likesCount,
+                                                isFollowing = post.isFollowing,
+                                                isSubscribed = post.isSubscribed,
+                                                createdAt = recentPost.createdAt
+                                            )
+                                            val updatedList = posts.toMutableList()
+                                            val insertIndex = (pagerState.currentPage + 1).coerceAtMost(updatedList.size)
+                                            updatedList.add(insertIndex, newPost)
+                                            posts = updatedList
+                                            coroutineScope.launch {
+                                                pagerState.animateScrollToPage(insertIndex)
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
-            IconButton(
-                onClick = reloadFeed,
+            // =================================================================
+            // 3. COMPLETELY EMPTY LOWER NAV BAR (Zero icons, zero writings)
+            // =================================================================
+            Column(
                 modifier = Modifier
-                    .size(48.dp)
-                    .testTag("native_feed_refresh_button")
+                    .fillMaxWidth()
+                    .background(palette.bg)
+                    .navigationBarsPadding()
+                    .testTag("feed_bottom_navbar")
             ) {
+                HorizontalDivider(color = palette.border, thickness = 0.5.dp)
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
-                        .background(Color.Black.copy(alpha = 0.5f), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "Refresh",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+                        .fillMaxWidth()
+                        .height(52.dp)
+                )
             }
         }
 
@@ -652,19 +905,25 @@ fun NativeFeedScreen(
                         likesCount = (commentPost.likesCount + if (willLike) 1 else -1).coerceAtLeast(0)
                     )
                     posts = posts.map { if (it.id == updated.id) updated else it }
+                    val isSongPost = commentPost.postType == "song" || commentPost.postType == "song_clip"
                     coroutineScope.launch {
-                        repository.toggleLike(commentPost.id, willLike)
+                        repository.toggleLike(commentPost.id, willLike, isSong = isSongPost)
                     }
                 },
                 onRepostPost = {
-                    val willRepost = !commentPost.isReposted
-                    val updated = commentPost.copy(
-                        isReposted = willRepost,
-                        repostsCount = (commentPost.repostsCount + if (willRepost) 1 else -1).coerceAtLeast(0)
-                    )
-                    posts = posts.map { if (it.id == updated.id) updated else it }
-                    coroutineScope.launch {
-                        repository.toggleRepost(commentPost.id, willRepost)
+                    if (SupabaseClient.currentUserToken.isNullOrBlank()) {
+                        openWebRouteFallback(context, "/auth")
+                    } else {
+                        val willRepost = !commentPost.isReposted
+                        val updated = commentPost.copy(
+                            isReposted = willRepost,
+                            repostsCount = (commentPost.repostsCount + if (willRepost) 1 else -1).coerceAtLeast(0)
+                        )
+                        posts = posts.map { if (it.id == updated.id) updated else it }
+                        val isSongPost = commentPost.postType == "song" || commentPost.postType == "song_clip"
+                        coroutineScope.launch {
+                            repository.toggleRepost(commentPost.id, willRepost, isSong = isSongPost)
+                        }
                     }
                 },
                 onSelectRecentPost = { recentPost ->
@@ -693,10 +952,12 @@ private fun NativeVideoPlayerSurface(
 ) {
     val videoUrl = post.mediaUrl
     var isUserPaused by remember(post.id) { mutableStateOf(false) }
-    var firstFrameRendered by remember(post.id, resumeEpoch) { mutableStateOf(false) }
-    var isBuffering by remember(post.id, resumeEpoch) { mutableStateOf(false) }
+    var isMuted by remember(post.id) { mutableStateOf(false) }
+    var isLandscapeVideo by remember(post.id, videoUrl) { mutableStateOf(false) }
+    var firstFrameRendered by remember(post.id, resumeEpoch, isActive) { mutableStateOf(false) }
+    var isBuffering by remember(post.id, resumeEpoch, isActive) { mutableStateOf(false) }
 
-    if (videoUrl.isBlank() || !isAppResumed) {
+    if (videoUrl.isBlank() || !isAppResumed || !isActive) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -715,13 +976,15 @@ private fun NativeVideoPlayerSurface(
         return
     }
 
+    val retryScope = rememberCoroutineScope()
     var retriedOnce by remember(post.id, videoUrl, resumeEpoch) { mutableStateOf(false) }
     var playbackFailed by remember(post.id, videoUrl, resumeEpoch) { mutableStateOf(false) }
+    var retryEpoch by remember(post.id, videoUrl, resumeEpoch) { mutableIntStateOf(0) }
     val currentIsActive by rememberUpdatedState(isActive)
     val currentIsUserPaused by rememberUpdatedState(isUserPaused)
     val currentIsAppResumed by rememberUpdatedState(isAppResumed)
 
-    val exoPlayer = remember(videoUrl, resumeEpoch) {
+    val exoPlayer = remember(videoUrl, resumeEpoch, retryEpoch) {
         preloadManager.getOrCreatePlayer(pageIndex, videoUrl)
     }
 
@@ -731,6 +994,12 @@ private fun NativeVideoPlayerSurface(
                 firstFrameRendered = true
                 isBuffering = false
                 playbackFailed = false
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    isLandscapeVideo = videoSize.width > videoSize.height
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -749,7 +1018,9 @@ private fun NativeVideoPlayerSurface(
                     error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
                     error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
                     error.errorCode == PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ||
-                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
+                    (error.message?.contains("resource", ignoreCase = true) == true) ||
+                    (error.message?.contains("released", ignoreCase = true) == true)
                 // Never immediately re-allocate a codec while inactive or backgrounded
                 if (!currentIsActive || !currentIsAppResumed) {
                     isBuffering = false
@@ -759,13 +1030,13 @@ private fun NativeVideoPlayerSurface(
                     retriedOnce = true
                     isBuffering = true
                     playbackFailed = false
-                    if (isDecoderReclaimOrFail) {
-                        exoPlayer.stop()
-                    }
-                    exoPlayer.prepare()
-                    if (!currentIsUserPaused) {
-                        exoPlayer.playWhenReady = true
-                        exoPlayer.play()
+                    preloadManager.markCacheBypassed(videoUrl)
+                    preloadManager.releasePlayer(videoUrl)
+                    retryScope.launch {
+                        if (isDecoderReclaimOrFail) delay(140L)
+                        if (currentIsActive && currentIsAppResumed) {
+                            retryEpoch++
+                        }
                     }
                 } else {
                     isBuffering = false
@@ -777,6 +1048,10 @@ private fun NativeVideoPlayerSurface(
         onDispose {
             exoPlayer.removeListener(listener)
         }
+    }
+
+    LaunchedEffect(isMuted, exoPlayer) {
+        exoPlayer.volume = if (isMuted) 0f else 1f
     }
 
     LaunchedEffect(isActive, isUserPaused, exoPlayer) {
@@ -805,24 +1080,32 @@ private fun NativeVideoPlayerSurface(
             ) {
                 if (playbackFailed) {
                     playbackFailed = false
+                    retriedOnce = false
                     isBuffering = true
-                    exoPlayer.prepare()
-                    exoPlayer.playWhenReady = true
-                    exoPlayer.play()
+                    preloadManager.releasePlayer(videoUrl)
+                    retryEpoch++
                 } else {
                     isUserPaused = !isUserPaused
                 }
             }
     ) {
+        val targetResizeMode = if (isLandscapeVideo) {
+            AspectRatioFrameLayout.RESIZE_MODE_FIT
+        } else {
+            AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        }
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     useController = false
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    resizeMode = targetResizeMode
                     player = exoPlayer
                 }
             },
             update = { playerView ->
+                if (playerView.resizeMode != targetResizeMode) {
+                    playerView.resizeMode = targetResizeMode
+                }
                 if (playerView.player !== exoPlayer) {
                     playerView.player = exoPlayer
                 }
@@ -839,7 +1122,7 @@ private fun NativeVideoPlayerSurface(
                 model = thumb,
                 contentDescription = "Video poster",
                 modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
+                contentScale = if (isLandscapeVideo) ContentScale.Fit else ContentScale.Crop
             )
         }
 
@@ -890,6 +1173,30 @@ private fun NativeVideoPlayerSurface(
                     contentDescription = "Resume video",
                     tint = Color.White,
                     modifier = Modifier.size(36.dp)
+                )
+            }
+        }
+
+        IconButton(
+            onClick = { isMuted = !isMuted },
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 64.dp, end = 8.dp)
+                .size(48.dp)
+                .testTag("native_feed_mute_button")
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.55f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                    contentDescription = if (isMuted) "Unmute video" else "Mute video",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }

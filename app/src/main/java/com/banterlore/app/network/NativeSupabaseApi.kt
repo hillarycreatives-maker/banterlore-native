@@ -64,11 +64,27 @@ class NativeSupabaseApi(private val context: Context) {
         ids.distinct()
     }
 
-    fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
+    private fun isJwt(token: String?): Boolean =
+        !token.isNullOrBlank() && token.count { it == '.' } == 2
 
-    private fun executeWithRetry(build: (token: String) -> Request): ApiResponse {
-        var token = currentToken()
-        for (attempt in 0..1) {
+    fun enc(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+    private fun Request.Builder.withSupabaseAuth(token: String?): Request.Builder {
+        addHeader("apikey", anonKey)
+        if (isJwt(token)) {
+            addHeader("Authorization", "Bearer $token")
+        }
+        return this
+    }
+
+    private fun executeWithRetry(
+        allowAnonFallback: Boolean = false,
+        build: (token: String?) -> Request
+    ): ApiResponse {
+        val initialToken = SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() }
+        var token: String? = if (isJwt(initialToken)) initialToken else null
+        var triedAnonFallback = (token == null)
+        for (attempt in 0..2) {
             var shouldRetry = false
             var out: ApiResponse? = null
             try {
@@ -76,10 +92,22 @@ class NativeSupabaseApi(private val context: Context) {
                     val body = resp.body?.string() ?: ""
                     if (resp.isSuccessful) {
                         out = ApiResponse(true, resp.code, body)
-                    } else if (attempt == 0 && (resp.code == 401 || resp.code == 403 || body.contains("JWT", ignoreCase = true))) {
-                        val refreshed = SupabaseClient.refreshAccessTokenBlocking(context, force = false)
-                        if (!refreshed.isNullOrBlank() && refreshed != token) {
-                            token = refreshed
+                    } else if (resp.code == 401 || resp.code == 403 || body.contains("JWT", ignoreCase = true)) {
+                        if (attempt == 0 && token != null) {
+                            val refreshed = SupabaseClient.refreshAccessTokenBlocking(context, force = false)
+                            if (!refreshed.isNullOrBlank() && isJwt(refreshed) && refreshed != token) {
+                                token = refreshed
+                                shouldRetry = true
+                            } else if (allowAnonFallback && !triedAnonFallback) {
+                                token = null
+                                triedAnonFallback = true
+                                shouldRetry = true
+                            } else {
+                                out = ApiResponse(false, resp.code, body)
+                            }
+                        } else if (allowAnonFallback && !triedAnonFallback) {
+                            token = null
+                            triedAnonFallback = true
                             shouldRetry = true
                         } else {
                             out = ApiResponse(false, resp.code, body)
@@ -100,24 +128,24 @@ class NativeSupabaseApi(private val context: Context) {
 
     suspend fun get(pathAndQuery: String): ApiResponse = withContext(Dispatchers.IO) {
         val fullUrl = if (pathAndQuery.startsWith("http")) pathAndQuery else "$supabaseUrl/rest/v1/$pathAndQuery"
-        executeWithRetry { token ->
+        executeWithRetry(allowAnonFallback = true) { token ->
             Request.Builder()
                 .url(fullUrl)
-                .addHeader("apikey", anonKey)
-                .addHeader("Authorization", "Bearer $token")
+                .withSupabaseAuth(token)
                 .build()
         }
     }
 
     suspend fun countExact(pathAndQuery: String): Long? = withContext(Dispatchers.IO) {
         val fullUrl = if (pathAndQuery.startsWith("http")) pathAndQuery else "$supabaseUrl/rest/v1/$pathAndQuery"
-        var token = currentToken()
-        for (attempt in 0..1) {
+        val initialToken = SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() }
+        var token: String? = if (isJwt(initialToken)) initialToken else null
+        var triedAnon = (token == null)
+        for (attempt in 0..2) {
             try {
                 val req = Request.Builder()
                     .url(fullUrl)
-                    .addHeader("apikey", anonKey)
-                    .addHeader("Authorization", "Bearer $token")
+                    .withSupabaseAuth(token)
                     .addHeader("Prefer", "count=exact")
                     .addHeader("Range-Unit", "items")
                     .addHeader("Range", "0-0")
@@ -129,10 +157,15 @@ class NativeSupabaseApi(private val context: Context) {
                         if (total != null) return@withContext total
                         val body = resp.body?.string().orEmpty()
                         return@withContext parseJsonArray(body).length().toLong()
-                    } else if (attempt == 0 && (resp.code == 401 || resp.code == 403)) {
-                        val refreshed = SupabaseClient.refreshAccessTokenBlocking(context, force = false)
-                        if (!refreshed.isNullOrBlank() && refreshed != token) {
+                    } else if (resp.code == 401 || resp.code == 403) {
+                        val refreshed = if (attempt == 0 && token != null) {
+                            SupabaseClient.refreshAccessTokenBlocking(context, force = false)
+                        } else null
+                        if (!refreshed.isNullOrBlank() && isJwt(refreshed) && refreshed != token) {
                             token = refreshed
+                        } else if (!triedAnon) {
+                            token = null
+                            triedAnon = true
                         } else {
                             return@withContext null
                         }
@@ -153,8 +186,7 @@ class NativeSupabaseApi(private val context: Context) {
         executeWithRetry { token ->
             Request.Builder()
                 .url(fullUrl)
-                .addHeader("apikey", anonKey)
-                .addHeader("Authorization", "Bearer $token")
+                .withSupabaseAuth(token)
                 .addHeader("Content-Type", "application/json")
                 .addHeader("Prefer", prefer)
                 .post(bodyStr.toRequestBody(jsonType))
@@ -168,8 +200,7 @@ class NativeSupabaseApi(private val context: Context) {
         executeWithRetry { token ->
             Request.Builder()
                 .url(fullUrl)
-                .addHeader("apikey", anonKey)
-                .addHeader("Authorization", "Bearer $token")
+                .withSupabaseAuth(token)
                 .addHeader("Content-Type", "application/json")
                 .addHeader("Prefer", prefer)
                 .patch(bodyStr.toRequestBody(jsonType))
@@ -182,19 +213,17 @@ class NativeSupabaseApi(private val context: Context) {
         executeWithRetry { token ->
             Request.Builder()
                 .url(fullUrl)
-                .addHeader("apikey", anonKey)
-                .addHeader("Authorization", "Bearer $token")
+                .withSupabaseAuth(token)
                 .delete()
                 .build()
         }
     }
 
     suspend fun rpc(fnName: String, params: JSONObject = JSONObject()): ApiResponse = withContext(Dispatchers.IO) {
-        executeWithRetry { token ->
+        executeWithRetry(allowAnonFallback = fnName == "get_public_profile" || fnName == "get_dynamic_trending_bundle") { token ->
             Request.Builder()
                 .url("$supabaseUrl/rest/v1/rpc/$fnName")
-                .addHeader("apikey", anonKey)
-                .addHeader("Authorization", "Bearer $token")
+                .withSupabaseAuth(token)
                 .addHeader("Content-Type", "application/json")
                 .post(params.toString().toRequestBody(jsonType))
                 .build()
@@ -205,8 +234,7 @@ class NativeSupabaseApi(private val context: Context) {
         executeWithRetry { token ->
             Request.Builder()
                 .url("$supabaseUrl/functions/v1/$fnName")
-                .addHeader("apikey", anonKey)
-                .addHeader("Authorization", "Bearer $token")
+                .withSupabaseAuth(token)
                 .addHeader("Content-Type", "application/json")
                 .post(body.toString().toRequestBody(jsonType))
                 .build()

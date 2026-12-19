@@ -168,14 +168,17 @@ class SupabaseChatRepository(private val context: Context) {
 
             val partnerIds = aggMap.keys.toList()
             val profiles = fetchProfilesMap(partnerIds)
-            val presence = fetchPresenceMap(partnerIds)
-            val verified = fetchVerifiedSet(partnerIds)
+            val allCandidateIds = (partnerIds + profiles.values.flatMap { listOfNotNull(it.userId, it.altId) }).distinct()
+            val presence = fetchPresenceMap(allCandidateIds)
+            val verified = fetchVerifiedSet(allCandidateIds)
+            val liveMap = fetchActiveLiveStreamsMap()
 
             val conversations = aggMap.values.map { agg ->
                 val prof = profiles[agg.partnerId]
-                val pres = presence[agg.partnerId]
                 val canonicalId = prof?.userId?.takeIf { it.isNotBlank() } ?: agg.partnerId
                 val altId = prof?.altId ?: if (canonicalId != agg.partnerId) agg.partnerId else null
+                val pres = presence[agg.partnerId] ?: presence[canonicalId] ?: altId?.let { presence[it] }
+                val streamId = liveMap[canonicalId] ?: liveMap[agg.partnerId] ?: altId?.let { liveMap[it] }
                 ChatConversation(
                     partner = ChatPartner(
                         userId = canonicalId,
@@ -187,7 +190,9 @@ class SupabaseChatRepository(private val context: Context) {
                         avatarUrl = prof?.avatarUrl,
                         isVerified = (agg.partnerId in verified) || (canonicalId in verified),
                         isOnline = pres?.first == true,
-                        lastSeenAt = pres?.second
+                        lastSeenAt = pres?.second,
+                        isLive = !streamId.isNullOrBlank(),
+                        liveStreamId = streamId
                     ),
                     lastMessage = agg.lastMsg,
                     lastMessageAt = agg.lastAt,
@@ -200,6 +205,159 @@ class SupabaseChatRepository(private val context: Context) {
             Log.w(TAG, "loadConversations error: ${e.message}")
             Result.failure(IllegalStateException("Network error loading messages."))
         }
+    }
+
+    /**
+     * Loads all mutual-follow Friends (people who follow each other with the signed-in user),
+     * enriched with live stream status, online presence, and verification badges.
+     * Sorted: Live now first, then online, then alphabetically.
+     */
+    suspend fun loadFriends(): List<ChatPartner> = withContext(Dispatchers.IO) {
+        try {
+            val myIds = getMyAllIds()
+            if (myIds.isEmpty()) return@withContext emptyList()
+            val myIdSet = myIds.toSet()
+            val inClause = myIds.joinToString(",")
+
+            val followingRaw = mutableSetOf<String>()
+            val followersRaw = mutableSetOf<String>()
+
+            val (okOut, resOut) = executeWithAuthRetry { tok ->
+                Request.Builder()
+                    .url("$supabaseUrl/rest/v1/follows?select=following_id&follower_id=in.($inClause)&limit=500")
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $tok")
+                    .build()
+            }
+            if (okOut) {
+                val arr = JSONArray(resOut.second.ifBlank { "[]" })
+                for (i in 0 until arr.length()) {
+                    val fid = arr.optJSONObject(i)?.optString("following_id", "")?.trim().orEmpty()
+                    if (fid.isNotBlank() && fid !in myIdSet) followingRaw.add(fid)
+                }
+            }
+
+            val (okIn, resIn) = executeWithAuthRetry { tok ->
+                Request.Builder()
+                    .url("$supabaseUrl/rest/v1/follows?select=follower_id&following_id=in.($inClause)&limit=500")
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $tok")
+                    .build()
+            }
+            if (okIn) {
+                val arr = JSONArray(resIn.second.ifBlank { "[]" })
+                for (i in 0 until arr.length()) {
+                    val fid = arr.optJSONObject(i)?.optString("follower_id", "")?.trim().orEmpty()
+                    if (fid.isNotBlank() && fid !in myIdSet) followersRaw.add(fid)
+                }
+            }
+
+            if (followingRaw.isEmpty() || followersRaw.isEmpty()) return@withContext emptyList()
+
+            // Hydrate profiles for the union so profiles.id vs profiles.user_id mismatches still match as friends
+            val unionIds = (followingRaw + followersRaw).toList()
+            val profiles = fetchProfilesMap(unionIds)
+
+            fun canonicalKey(rawId: String): String {
+                val p = profiles[rawId]
+                return p?.userId?.takeIf { it.isNotBlank() } ?: rawId
+            }
+
+            val followingCanon = followingRaw.map(::canonicalKey).toSet()
+            val followersCanon = followersRaw.map(::canonicalKey).toSet()
+            val mutualCanon = followingCanon.intersect(followersCanon)
+            if (mutualCanon.isEmpty()) return@withContext emptyList()
+
+            val allFriendIds = (mutualCanon + mutualCanon.mapNotNull { profiles[it]?.altId }).distinct()
+            val presence = fetchPresenceMap(allFriendIds)
+            val verified = fetchVerifiedSet(allFriendIds)
+            val liveMap = fetchActiveLiveStreamsMap()
+
+            mutualCanon.mapNotNull { uid ->
+                val prof = profiles[uid]
+                if (uid in myIdSet || (prof?.altId != null && prof.altId in myIdSet)) return@mapNotNull null
+                val altId = prof?.altId
+                val pres = presence[uid] ?: altId?.let { presence[it] }
+                val streamId = liveMap[uid] ?: altId?.let { liveMap[it] }
+                ChatPartner(
+                    userId = uid,
+                    altId = altId,
+                    displayName = prof?.displayName?.takeIf { it.isNotBlank() }
+                        ?: prof?.username?.takeIf { it.isNotBlank() }
+                        ?: "BanterLore User",
+                    username = prof?.username.orEmpty(),
+                    avatarUrl = prof?.avatarUrl,
+                    isVerified = (uid in verified) || (altId != null && altId in verified),
+                    isOnline = pres?.first == true,
+                    lastSeenAt = pres?.second,
+                    isLive = !streamId.isNullOrBlank(),
+                    liveStreamId = streamId,
+                    isFriend = true
+                )
+            }.sortedWith(
+                compareByDescending<ChatPartner> { it.isLive }
+                    .thenByDescending { it.isOnline }
+                    .thenBy { it.displayName.lowercase() }
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "loadFriends error: ${e.message}")
+            emptyList()
+        }
+    }
+
+    private fun fetchActiveLiveStreamsMap(): Map<String, String> {
+        val map = mutableMapOf<String, String>()
+        // 1. streams table (is_live = true)
+        try {
+            val url = "$supabaseUrl/rest/v1/streams?select=id,user_id,host_id,is_live,status,is_demo&is_live=eq.true&limit=60"
+            val (ok, res) = executeWithAuthRetry { tok ->
+                Request.Builder()
+                    .url(url)
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $tok")
+                    .build()
+            }
+            if (ok) {
+                val arr = JSONArray(res.second.ifBlank { "[]" })
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    if (o.optBoolean("is_demo", false)) continue
+                    if (o.optString("status", "").equals("ended", ignoreCase = true)) continue
+                    val sid = o.optString("id", "").trim()
+                    if (sid.isBlank()) continue
+                    val uid = o.optString("user_id", "").trim()
+                    val hid = o.optString("host_id", "").trim()
+                    if (uid.isNotBlank()) map[uid] = sid
+                    if (hid.isNotBlank()) map[hid] = sid
+                }
+            }
+        } catch (_: Exception) {}
+
+        // 2. live_streams table (status in live,active)
+        try {
+            val url = "$supabaseUrl/rest/v1/live_streams?select=id,user_id,host_id,status,is_demo&status=in.(live,active)&limit=60"
+            val (ok, res) = executeWithAuthRetry { tok ->
+                Request.Builder()
+                    .url(url)
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $tok")
+                    .build()
+            }
+            if (ok) {
+                val arr = JSONArray(res.second.ifBlank { "[]" })
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    if (o.optBoolean("is_demo", false)) continue
+                    val sid = o.optString("id", "").trim()
+                    if (sid.isBlank()) continue
+                    val uid = o.optString("user_id", "").trim()
+                    val hid = o.optString("host_id", "").trim()
+                    if (uid.isNotBlank() && uid !in map) map[uid] = sid
+                    if (hid.isNotBlank() && hid !in map) map[hid] = sid
+                }
+            }
+        } catch (_: Exception) {}
+        return map
     }
 
     suspend fun searchUsers(query: String): List<ChatPartner> = withContext(Dispatchers.IO) {
@@ -634,11 +792,11 @@ class SupabaseChatRepository(private val context: Context) {
                 if (uid.isNotBlank()) map[uid] = partner
             }
         }
-        // Fallback RPC for any missing user IDs
+        // Fallback RPC for any missing user IDs (match Supabase parameter name _user_id)
         for (id in clean) {
             if (id in map) continue
             try {
-                val body = JSONObject().apply { put("p_user_id", id) }.toString()
+                val body = JSONObject().apply { put("_user_id", id) }.toString()
                 val (rOk, rRes) = executeWithAuthRetry { tok ->
                     Request.Builder()
                         .url("$supabaseUrl/rest/v1/rpc/get_public_profile")

@@ -395,6 +395,10 @@
             else if (sp.get("user") || sp.get("profile")) canonicalRoute = "/user/" + (sp.get("user") || sp.get("profile"));
             else if (sp.get("live")) canonicalRoute = "/live/" + sp.get("live");
             else if (sp.get("sound")) canonicalRoute = "/sound/" + sp.get("sound");
+            else if (sp.get("comic")) canonicalRoute = "/comic/" + sp.get("comic");
+            else if (sp.get("hashtag")) canonicalRoute = "/hashtag/" + encodeURIComponent(sp.get("hashtag"));
+            else if (sp.get("product")) canonicalRoute = "/shop/product/" + sp.get("product");
+            else if (sp.get("story") || sp.get("story_id")) canonicalRoute = "/messages?story_id=" + encodeURIComponent(sp.get("story") || sp.get("story_id"));
             else if (sp.get("group_invite") || sp.get("group")) {
               var g = sp.get("group_invite") || sp.get("group");
               var c = sp.get("code") || "";
@@ -1312,6 +1316,14 @@
           var _origPushState = window.history.pushState;
           var _origReplaceState = window.history.replaceState;
           window.history.pushState = function(state, title, url) {
+            if (typeof url === "string") {
+              try {
+                var checkUrl = new URL(url, window.location.origin);
+                if (checkUrl.pathname === "/search" && url.indexOf("force_web=1") === -1 && tryOpenNativeScreenForUrl(url)) {
+                  return;
+                }
+              } catch (e) {}
+            }
             var prevRoute = (window.location.pathname || "/") + (window.location.search || "");
             var ret = _origPushState.apply(this, arguments);
             if (typeof url === "string" && tryOpenNativeScreenForUrl(url)) {

@@ -1,6 +1,6 @@
 import{j as e,B as D,C as u,J as N,s as W,bf as pr}from"./index-BlZXKlh4.js";import{r as t,bG as G,o as J,u as Y,a1 as Q,a0 as X,L as Z,I as ee,A as _BackArrow}from"./vendor-lucide-DK1Ma6XY.js";import{r as _blReactDOM}from"./vendor-recharts-DYZCVu2z.js";
 
-const _isPreviewOnly=(tr)=>{if(!tr)return!1;const sp=String(tr.storage_path||"").toLowerCase(),au=String(tr.audio_url||"").toLowerCase();if(sp.includes("-master.")||au.includes("-master."))return!1;if(sp.startsWith("preview_only:")||sp.startsWith("ref_preview:"))return!0;if(au.includes("/artist-previews/")||au.includes("-preview30.")||au.includes("mzstatic.com"))return!0;return!1};
+const _isPreviewOnly=(tr)=>{if(!tr)return!1;const fa=String(tr.full_audio_url||"").toLowerCase();if(fa&&!fa.includes("/artist-previews/")&&!fa.includes("-preview30.")&&!fa.includes("mzstatic.com"))return!1;const sp=String(tr.storage_path||"").toLowerCase(),au=String(tr.audio_url||"").toLowerCase();if(sp.includes("-master.")||au.includes("-master."))return!1;if(sp.startsWith("preview_only:")||sp.startsWith("ref_preview:"))return!0;if(au.includes("/artist-previews/")||au.includes("-preview30.")||au.includes("mzstatic.com"))return!0;return!1};
 
 const _fmtTime=(sec)=>{const s=Math.max(0,Math.floor(Number(sec)||0)),m=Math.floor(s/60),r=s%60;return`${m}:${r<10?"0":""}${r}`};
 
@@ -114,7 +114,7 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,artistName:artistNameProp,on
   },[_,v,stopAudio,f]);
 
   const coverUrl=(s&&s.image_url)||null;
-  const hasFullMaster=Boolean(s&&s.is_active&&s.audio_url&&!_isPreviewOnly(s));
+  const hasFullMaster=Boolean(s&&s.is_active&&((s.full_audio_url&&!String(s.full_audio_url).includes("-preview30."))||(s.audio_url&&!_isPreviewOnly(s))));
 
   const onPickAudio=(r)=>{
     if(!r)return;
@@ -138,7 +138,7 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,artistName:artistNameProp,on
   };
 
   const togglePlay=()=>{
-    const src=blobUrl||(hasFullMaster?s.audio_url:null);
+    const src=blobUrl||(hasFullMaster?(s.full_audio_url||s.audio_url):null);
     if(!src){u.error("Choose your audio file from storage first");return;}
     if(g&&audioRef.current){
       audioRef.current.pause();
@@ -221,9 +221,9 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,artistName:artistNameProp,on
         const msg=String((err&&err.message)||""),low=msg.toLowerCase();
         if((err&&(err.code==="PGRST204"||err.code==="42703"))||low.includes("column")){
           const m1=msg.match(/'([a-zA-Z0-9_]+)'/)||msg.match(/"([a-zA-Z0-9_]+)"/);
-          if(m1&&m1[1]&&m1[1]in obj&&m1[1]!=="user_id"&&m1[1]!=="title"){const nx={...obj};delete nx[m1[1]];return nx;}
-          for(const k of["style","storage_path","preview_start_seconds","preview_end_seconds","track_price","caption"]){
-            if(k in obj){const nx={...obj};delete nx[k];return nx;}
+          if(m1&&m1[1]&&m1[1]in obj&&m1[1]!=="user_id"&&m1[1]!=="title"){const nx={...obj};if(m1[1]==="full_audio_url")nx.audio_url=audioUrl;delete nx[m1[1]];return nx;}
+          for(const k of["full_audio_url","preview_url","style","storage_path","preview_start_seconds","preview_end_seconds","track_price","caption"]){
+            if(k in obj){const nx={...obj};if(k==="full_audio_url")nx.audio_url=audioUrl;delete nx[k];return nx;}
           }
         }
         if(err&&err.code==="23502"){
@@ -245,15 +245,18 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,artistName:artistNameProp,on
       };
 
       const _genre=String((_track&&(_track.style||_track.primaryGenreName))||"").trim();
+      const _existingPrev=String((_track&&(_track.preview_url||(_isPreviewOnly(_track)?_track.audio_url:"")))||"").trim()||null;
       const _updFields={
         artist_name:resolvedArtist,
-        audio_url:audioUrl,
+        preview_url:_existingPrev,
+        full_audio_url:audioUrl,
+        audio_url:_existingPrev||audioUrl,
         ...(finalCover?{image_url:finalCover}:{}),
         ...(_genre?{style:_genre}:{}),
         storage_path:storageKey,
         track_price:0,
         preview_start_seconds:0,
-        preview_end_seconds:60,
+        preview_end_seconds:30,
         is_active:!0
       };
 

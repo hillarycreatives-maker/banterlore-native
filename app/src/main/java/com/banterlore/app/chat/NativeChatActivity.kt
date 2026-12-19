@@ -67,7 +67,8 @@ class NativeChatActivity : ComponentActivity() {
                         repository = repository,
                         onBack = { finish() },
                         onOpenThread = { selected -> currentPartner = selected },
-                        onOpenGroupsWeb = { openInMainApp("banterlore://messages?tab=groups") }
+                        onOpenGroupsWeb = { openInMainApp("banterlore://messages?tab=groups") },
+                        onOpenLive = { streamId -> openInMainApp("banterlore://live/$streamId") }
                     )
                 }
             }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -65,10 +66,13 @@ fun NativeChatInboxScreen(
     repository: SupabaseChatRepository,
     onBack: () -> Unit,
     onOpenThread: (ChatPartner) -> Unit,
-    onOpenGroupsWeb: () -> Unit
+    onOpenGroupsWeb: () -> Unit,
+    onOpenLive: (String) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     var state by remember { mutableStateOf<ChatUiState<List<ChatConversation>>>(ChatUiState.Loading) }
+    var friends by remember { mutableStateOf<List<ChatPartner>>(emptyList()) }
+    var liveFriendPrompt by remember { mutableStateOf<ChatPartner?>(null) }
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<ChatPartner>>(emptyList()) }
@@ -77,6 +81,7 @@ fun NativeChatInboxScreen(
     val loadInbox: () -> Unit = {
         scope.launch {
             if (state !is ChatUiState.Success) state = ChatUiState.Loading
+            launch { friends = repository.loadFriends() }
             val res = repository.loadConversations()
             state = res.fold(
                 onSuccess = { ChatUiState.Success(it) },
@@ -90,6 +95,7 @@ fun NativeChatInboxScreen(
         repository.touchOnlinePresence()
         while (true) {
             delay(8_000L)
+            launch { friends = repository.loadFriends() }
             repository.loadConversations().onSuccess { list ->
                 state = ChatUiState.Success(list)
             }
@@ -313,7 +319,7 @@ fun NativeChatInboxScreen(
                         }
                     }
                     is ChatUiState.Success -> {
-                        if (s.data.isEmpty()) {
+                        if (s.data.isEmpty() && friends.isEmpty()) {
                             Column(
                                 modifier = Modifier.fillMaxSize().padding(32.dp),
                                 verticalArrangement = Arrangement.Center,
@@ -323,7 +329,7 @@ fun NativeChatInboxScreen(
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Text("No messages yet", color = BlText, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                                 Spacer(modifier = Modifier.height(6.dp))
-                                Text("Search someone to start a fast native chat.", color = BlTextMuted, fontSize = 13.sp)
+                                Text("Follow friends back or search someone to start chatting.", color = BlTextMuted, fontSize = 13.sp)
                                 Spacer(modifier = Modifier.height(16.dp))
                                 Button(
                                     onClick = { searchOpen = true },
@@ -335,12 +341,224 @@ fun NativeChatInboxScreen(
                             }
                         } else {
                             LazyColumn(modifier = Modifier.fillMaxSize().testTag("chat_conversations_list")) {
-                                items(s.data, key = { it.partner.userId }) { conv ->
-                                    ConversationRow(conv = conv, onClick = { onOpenThread(conv.partner) })
+                                if (friends.isNotEmpty()) {
+                                    item(key = "friends_strip") {
+                                        FriendsHorizontalStrip(
+                                            friends = friends,
+                                            onFriendClick = { friend ->
+                                                if (friend.isLive && !friend.liveStreamId.isNullOrBlank()) {
+                                                    liveFriendPrompt = friend
+                                                } else {
+                                                    onOpenThread(friend)
+                                                }
+                                            }
+                                        )
+                                        HorizontalDivider(color = BlDivider)
+                                    }
+                                }
+                                if (s.data.isEmpty()) {
+                                    item(key = "empty_chats_hint") {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 32.dp, vertical = 48.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Icon(Icons.Default.ChatBubbleOutline, contentDescription = null, tint = BlTextMuted, modifier = Modifier.size(40.dp))
+                                            Spacer(modifier = Modifier.height(10.dp))
+                                            Text("No conversations yet", color = BlText, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Text("Tap a friend above to start a chat.", color = BlTextMuted, fontSize = 13.sp)
+                                        }
+                                    }
+                                } else {
+                                    item(key = "chats_header") {
+                                        Text(
+                                            text = "Chats",
+                                            color = BlTextMuted,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)
+                                        )
+                                    }
+                                    items(s.data, key = { it.partner.userId }) { conv ->
+                                        ConversationRow(
+                                            conv = conv,
+                                            onClick = { onOpenThread(conv.partner) }
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    val liveTarget = liveFriendPrompt
+    if (liveTarget != null) {
+        AlertDialog(
+            onDismissRequest = { liveFriendPrompt = null },
+            containerColor = BlSurface,
+            titleContentColor = BlText,
+            textContentColor = BlTextMuted,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = liveTarget.displayName,
+                        color = BlText,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(color = BlPrimary, shape = RoundedCornerShape(6.dp)) {
+                        Text(
+                            text = "LIVE",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            },
+            text = {
+                Text("Your friend is live right now. Would you like to watch their stream or send a message?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val sid = liveTarget.liveStreamId
+                        liveFriendPrompt = null
+                        if (!sid.isNullOrBlank()) onOpenLive(sid)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BlPrimary),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("friend_watch_live_button")
+                ) {
+                    Icon(Icons.Default.LiveTv, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Watch Live", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        liveFriendPrompt = null
+                        onOpenThread(liveTarget)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("friend_send_message_button")
+                ) {
+                    Text("Message", color = BlText, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun FriendsHorizontalStrip(
+    friends: List<ChatPartner>,
+    onFriendClick: (ChatPartner) -> Unit
+) {
+    val liveCount = remember(friends) { friends.count { it.isLive } }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 10.dp, bottom = 12.dp)
+            .testTag("chat_friends_strip")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Friends (${friends.size})",
+                color = BlText,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
+            )
+            if (liveCount > 0) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(color = BlPrimary.copy(alpha = 0.14f), shape = RoundedCornerShape(999.dp)) {
+                    Text(
+                        text = "$liveCount Live",
+                        color = BlPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(friends, key = { it.userId }) { friend ->
+                val shortName = friend.displayName.trim().substringBefore(" ").ifBlank { friend.username.ifBlank { "Friend" } }
+                Column(
+                    modifier = Modifier
+                        .width(68.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onFriendClick(friend) }
+                        .padding(vertical = 4.dp)
+                        .testTag("chat_friend_${friend.userId}"),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    ChatAvatar(
+                        url = friend.avatarUrl,
+                        name = friend.displayName,
+                        isOnline = friend.isOnline,
+                        size = 56.dp,
+                        isLive = friend.isLive
+                    )
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = shortName,
+                            color = BlText,
+                            fontSize = 11.5.sp,
+                            fontWeight = if (friend.isLive) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (friend.isVerified) {
+                            Spacer(modifier = Modifier.width(2.dp))
+                            Icon(
+                                Icons.Default.CheckCircle,
+                                contentDescription = "Verified",
+                                tint = BlAccent,
+                                modifier = Modifier.size(11.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = when {
+                            friend.isLive -> "Live now"
+                            friend.isOnline -> "Active"
+                            else -> "Friend"
+                        },
+                        color = when {
+                            friend.isLive -> BlPrimary
+                            friend.isOnline -> BlOnlineGreen
+                            else -> BlTextMuted
+                        },
+                        fontSize = 10.sp,
+                        fontWeight = if (friend.isLive) FontWeight.Bold else FontWeight.Normal,
+                        maxLines = 1
+                    )
                 }
             }
         }
@@ -358,7 +576,13 @@ private fun ConversationRow(conv: ChatConversation, onClick: () -> Unit) {
             .testTag("chat_conversation_${conv.partner.userId}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ChatAvatar(conv.partner.avatarUrl, conv.partner.displayName, conv.partner.isOnline, 52.dp)
+        ChatAvatar(
+            url = conv.partner.avatarUrl,
+            name = conv.partner.displayName,
+            isOnline = conv.partner.isOnline,
+            size = 52.dp,
+            isLive = conv.partner.isLive
+        )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -374,6 +598,18 @@ private fun ConversationRow(conv: ChatConversation, onClick: () -> Unit) {
                 if (conv.partner.isVerified) {
                     Spacer(modifier = Modifier.width(4.dp))
                     Icon(Icons.Default.CheckCircle, contentDescription = "Verified", tint = BlAccent, modifier = Modifier.size(15.dp))
+                }
+                if (conv.partner.isLive) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Surface(color = BlPrimary, shape = RoundedCornerShape(4.dp)) {
+                        Text(
+                            text = "LIVE",
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(3.dp))
@@ -1000,36 +1236,67 @@ private fun MessageBubble(
 }
 
 @Composable
-private fun ChatAvatar(url: String?, name: String, isOnline: Boolean, size: androidx.compose.ui.unit.Dp) {
-    Box(modifier = Modifier.size(size)) {
+private fun ChatAvatar(
+    url: String?,
+    name: String,
+    isOnline: Boolean,
+    size: androidx.compose.ui.unit.Dp,
+    isLive: Boolean = false
+) {
+    Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
+        val innerModifier = if (isLive) {
+            Modifier
+                .fillMaxSize()
+                .border(2.5.dp, BlPrimary, CircleShape)
+                .padding(3.dp)
+                .clip(CircleShape)
+        } else {
+            Modifier
+                .fillMaxSize()
+                .clip(CircleShape)
+        }
+
         if (!url.isNullOrBlank()) {
             AsyncImage(
                 model = url,
                 contentDescription = name,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(CircleShape)
-                    .background(BlSurfaceElevated)
+                modifier = innerModifier.background(BlSurfaceElevated)
             )
         } else {
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(CircleShape)
+                modifier = innerModifier
                     .background(BlSurfaceElevated)
-                    .border(1.dp, BlDivider, CircleShape),
+                    .then(if (isLive) Modifier else Modifier.border(1.dp, BlDivider, CircleShape)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = name.trim().firstOrNull()?.uppercase() ?: "?",
                     color = BlText,
                     fontWeight = FontWeight.Bold,
-                    fontSize = (size.value * 0.38f).sp
+                    fontSize = (size.value * 0.36f).sp
                 )
             }
         }
-        if (isOnline) {
+        if (isLive) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .offset(y = 2.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(BlPrimary)
+                    .border(1.dp, BlBg, RoundedCornerShape(4.dp))
+                    .padding(horizontal = 4.dp, vertical = 1.dp)
+            ) {
+                Text(
+                    text = "LIVE",
+                    color = Color.White,
+                    fontSize = 7.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    lineHeight = 9.sp
+                )
+            }
+        } else if (isOnline) {
             Box(
                 modifier = Modifier
                     .size(12.dp)

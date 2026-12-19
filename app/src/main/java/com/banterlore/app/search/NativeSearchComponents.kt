@@ -10,6 +10,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -20,12 +22,15 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NorthWest
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tag
@@ -37,6 +42,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -220,7 +227,7 @@ fun FacebookPersonCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
-                        if (person.isVerified) {
+                        if (person.isVerified || person.isArtist) {
                             Spacer(Modifier.width(4.dp))
                             VerifiedCheckIcon(size = 15.dp)
                         }
@@ -357,71 +364,66 @@ fun TrendingGroupCard(
 ) {
     Surface(
         modifier = modifier
-            .width(216.dp)
             .clickable(onClick = onOpenGroup)
             .testTag("group_card_${group.id}"),
         color = BanterBg,
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, BanterBorder)
+        border = BorderStroke(1.5.dp, BanterBorder),
+        shadowElevation = 2.dp
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(BanterSurfaceVariant),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Filled.Group, contentDescription = group.name, tint = BanterRed, modifier = Modifier.size(22.dp))
-                    if (!group.avatarUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = group.avatarUrl,
-                            contentDescription = group.name,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.matchParentSize()
-                        )
-                    }
+        Column(modifier = Modifier.padding(8.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(104.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(BanterRed.copy(alpha = 0.10f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Filled.Group, contentDescription = group.name, tint = BanterRed, modifier = Modifier.size(34.dp))
+                if (!group.avatarUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = group.avatarUrl,
+                        contentDescription = group.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.matchParentSize()
+                    )
                 }
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    text = group.name,
-                    color = BanterText,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    lineHeight = 17.sp,
-                    modifier = Modifier.weight(1f)
-                )
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                text = group.description?.takeIf { it.isNotBlank() } ?: "Join the conversation on BanterLore.",
+                text = group.name,
+                color = BanterText,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = group.description?.takeIf { it.isNotBlank() } ?: "Active community group on BanterLore",
                 color = BanterMuted,
-                fontSize = 12.sp,
+                fontSize = 11.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                lineHeight = 16.sp,
-                modifier = Modifier.heightIn(min = 32.dp)
+                lineHeight = 14.sp,
+                modifier = Modifier.heightIn(min = 28.dp)
             )
-            Spacer(Modifier.height(10.dp))
-            Button(
-                onClick = onOpenGroup,
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = BanterRed,
-                    contentColor = Color.White
-                ),
-                contentPadding = PaddingValues(horizontal = 12.dp),
+            Spacer(Modifier.height(8.dp))
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(BanterRed.copy(alpha = 0.12f))
+                    .clickable(onClick = onOpenGroup)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                contentAlignment = Alignment.CenterStart
             ) {
                 Text(
                     text = "Join Group",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    color = BanterRed,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
                     maxLines = 1
                 )
             }
@@ -436,24 +438,30 @@ fun SearchSongCard(
     onPlayToggle: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val palette = LocalBanterPalette.current
+    val emerald = Color(0xFF10B981)
     Surface(
         onClick = onPlayToggle,
-        color = BanterBg,
+        color = palette.bg,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, BanterRed.copy(alpha = 0.28f)),
         modifier = modifier
             .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 5.dp)
             .testTag("song_card_${song.id}")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(50.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(BanterSurfaceVariant),
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(BanterRed.copy(alpha = 0.12f))
+                    .border(1.dp, BanterRed.copy(alpha = 0.30f), RoundedCornerShape(12.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(Icons.Filled.MusicNote, contentDescription = song.title, tint = BanterRed)
@@ -465,25 +473,94 @@ fun SearchSongCard(
                         modifier = Modifier.matchParentSize()
                     )
                 }
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(Color.Black.copy(alpha = if (isPlaying) 0.42f else 0.26f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause song" else "Play song",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        color = emerald.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.dp, emerald.copy(alpha = 0.35f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(emerald)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "AVAILABLE",
+                                color = emerald,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.5.sp
+                            )
+                        }
+                    }
+                    if (!song.style.isNullOrBlank()) {
+                        Text(
+                            text = "• ${song.style.uppercase()}",
+                            color = palette.muted,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
                 Text(
                     text = song.title,
-                    color = BanterText,
-                    fontWeight = FontWeight.SemiBold,
+                    color = palette.text,
+                    fontWeight = FontWeight.Bold,
                     fontSize = 14.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "${song.artistName} • ${formatCompactCount(song.playCount)} plays",
-                    color = BanterMuted,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = song.artistName.ifBlank { "BanterLore Artist" },
+                        color = palette.muted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (song.isArtistVerified) {
+                        Spacer(Modifier.width(4.dp))
+                        VerifiedCheckIcon(size = 13.dp)
+                    }
+                    if (song.playCount > 0L) {
+                        Text(
+                            text = " • ${formatCompactCount(song.playCount)} plays",
+                            color = palette.muted,
+                            fontSize = 11.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
             IconButton(
                 onClick = onPlayToggle,
@@ -493,7 +570,7 @@ fun SearchSongCard(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .background(if (isPlaying) BanterRed else BanterSurfaceVariant),
+                        .background(if (isPlaying) BanterRed else palette.surfaceVariant),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -506,7 +583,6 @@ fun SearchSongCard(
             }
         }
     }
-    HorizontalDivider(color = BanterBorder, thickness = 0.5.dp)
 }
 
 @Composable
@@ -519,11 +595,16 @@ fun FacebookPostCard(
     isVideoBuffering: Boolean,
     isVideoPlaying: Boolean,
     isMuted: Boolean,
+    isVideoError: Boolean = false,
+    onRetryVideo: () -> Unit = {},
+    isSongPlaying: Boolean = false,
+    onToggleSongPlay: () -> Unit = {},
     onOpenAuthor: () -> Unit,
     onOpenPost: () -> Unit,
     onToggleFollow: () -> Unit,
     onSubscribe: () -> Unit,
     onToggleLike: () -> Unit,
+    onComment: () -> Unit,
     onToggleRepost: () -> Unit,
     onShare: () -> Unit,
     modifier: Modifier = Modifier
@@ -535,11 +616,46 @@ fun FacebookPostCard(
             .background(palette.bg)
             .testTag("search_post_card_${post.id}")
     ) {
+        if (!post.discoveryBadge.isNullOrBlank()) {
+            val isNewBadge = post.discoveryBadge.equals("NEW", ignoreCase = true)
+            val badgeColor = if (isNewBadge) Color(0xFF10B981) else BanterRed
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, top = 10.dp)
+            ) {
+                Surface(
+                    color = badgeColor.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.35f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(badgeColor)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = if (isNewBadge) "NEW" else "TRENDING",
+                            color = badgeColor,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.6.sp
+                        )
+                    }
+                }
+            }
+        }
         // Post header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
+                .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
@@ -629,9 +745,11 @@ fun FacebookPostCard(
             }
         }
 
-        val hasVisualMedia = (post.isVideo && !post.videoUrl.isNullOrBlank()) || post.imageUrls.isNotEmpty()
+        val hasVisualMedia = (post.isVideo && !post.videoUrl.isNullOrBlank()) ||
+            post.imageUrls.isNotEmpty() ||
+            (post.isSong && !post.audioUrl.isNullOrBlank())
 
-        // Caption (above media for video/photo posts; inside colored card for text-only posts)
+        // Caption (above media for video/photo/song posts; inside colored card for text-only posts)
         if (hasVisualMedia && post.caption.isNotBlank()) {
             Text(
                 text = post.caption,
@@ -650,6 +768,13 @@ fun FacebookPostCard(
 
         // Media body
         when {
+            post.isSong && !post.audioUrl.isNullOrBlank() -> {
+                SongPostMedia(
+                    post = post,
+                    isPlaying = isSongPlaying,
+                    onTogglePlay = onToggleSongPlay
+                )
+            }
             post.isVideo && !post.videoUrl.isNullOrBlank() -> {
                 InlineVideoPostMedia(
                     post = post,
@@ -659,6 +784,8 @@ fun FacebookPostCard(
                     isBuffering = isVideoBuffering,
                     isPlaying = isVideoPlaying,
                     isMuted = isMuted,
+                    hasError = isVideoError,
+                    onRetry = onRetryVideo,
                     onOpenPost = onOpenPost
                 )
             }
@@ -678,17 +805,18 @@ fun FacebookPostCard(
             }
         }
 
-        // Action bar (Like | Comment | Repost | Share)
+        // Action bar (Like | Comment | Repost | Share) with counts directly below each icon
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .height(54.dp)
                 .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             PostActionItem(
                 icon = if (post.isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                label = if (post.likesCount > 0) formatCompactCount(post.likesCount) else "Like",
+                label = "Like",
+                count = post.likesCount,
                 tint = if (post.isLiked) BanterRed else palette.muted,
                 onClick = onToggleLike,
                 testTag = "post_like_${post.id}",
@@ -696,15 +824,17 @@ fun FacebookPostCard(
             )
             PostActionItem(
                 icon = Icons.Filled.ChatBubbleOutline,
-                label = if (post.commentsCount > 0) formatCompactCount(post.commentsCount) else "Comment",
+                label = "Comment",
+                count = post.commentsCount,
                 tint = palette.muted,
-                onClick = onOpenPost,
+                onClick = onComment,
                 testTag = "post_comment_${post.id}",
                 modifier = Modifier.weight(1f)
             )
             PostActionItem(
                 icon = Icons.Filled.Repeat,
-                label = if (post.repostsCount > 0) formatCompactCount(post.repostsCount) else "Repost",
+                label = "Repost",
+                count = post.repostsCount,
                 tint = if (post.isReposted) BanterRed else palette.muted,
                 onClick = onToggleRepost,
                 testTag = "post_repost_${post.id}",
@@ -713,6 +843,7 @@ fun FacebookPostCard(
             PostActionItem(
                 icon = Icons.Filled.Share,
                 label = "Share",
+                count = post.sharesCount,
                 tint = palette.muted,
                 onClick = onShare,
                 testTag = "post_share_${post.id}",
@@ -734,26 +865,28 @@ fun FacebookPostCard(
 private fun PostActionItem(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
+    count: Long,
     tint: Color,
     onClick: () -> Unit,
     testTag: String,
     modifier: Modifier = Modifier
 ) {
-    Row(
+    Column(
         modifier = modifier
             .fillMaxHeight()
             .clickable(onClick = onClick)
             .testTag(testTag),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
         Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(19.dp))
-        Spacer(Modifier.width(5.dp))
+        Spacer(Modifier.height(2.dp))
         Text(
-            text = label,
+            text = formatCompactCount(count.coerceAtLeast(0L)),
             color = tint,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            lineHeight = 12.sp,
             maxLines = 1,
             softWrap = false
         )
@@ -769,37 +902,42 @@ private fun InlineVideoPostMedia(
     isBuffering: Boolean,
     isPlaying: Boolean,
     isMuted: Boolean,
+    hasError: Boolean,
+    onRetry: () -> Unit,
     onOpenPost: () -> Unit
 ) {
     val videoUrl = post.videoUrl.orEmpty()
+    val playerVersion by videoPool.playerVersion.collectAsStateWithLifecycle()
     val videoAlpha by animateFloatAsState(
-        targetValue = if (isActiveVideo && firstFrameRendered) 1f else 0f,
-        animationSpec = tween(durationMillis = 160),
+        targetValue = if (isActiveVideo && firstFrameRendered && !hasError) 1f else 0f,
+        animationSpec = tween(durationMillis = 150),
         label = "video_reveal_alpha"
     )
-    var videoSize by remember { mutableStateOf(VideoSize.UNKNOWN) }
+    var videoSize by remember(post.id) { mutableStateOf(VideoSize.UNKNOWN) }
 
-    if (isActiveVideo) {
-        val activePlayer = videoPool.getPlayerOrNull()
-        DisposableEffect(activePlayer) {
-            if (activePlayer == null) return@DisposableEffect onDispose {}
-            val listener = object : Player.Listener {
-                override fun onVideoSizeChanged(size: VideoSize) {
-                    videoSize = size
-                }
+    val activePlayer = if (isActiveVideo) videoPool.getPlayerOrNull() else null
+    DisposableEffect(isActiveVideo, activePlayer, playerVersion) {
+        if (!isActiveVideo || activePlayer == null) return@DisposableEffect onDispose {}
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(size: VideoSize) {
+                videoSize = size
             }
-            activePlayer.addListener(listener)
+        }
+        activePlayer.addListener(listener)
+        if (activePlayer.videoSize.width > 0 && activePlayer.videoSize.height > 0) {
             videoSize = activePlayer.videoSize
-            onDispose {
-                activePlayer.removeListener(listener)
-            }
+        }
+        onDispose {
+            activePlayer.removeListener(listener)
         }
     }
 
+    // Fixed height matching original Search's maxHeight: 42vh + objectFit: cover so scroll layout never jumps
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(320.dp)
+            .clipToBounds()
             .background(Color.Black)
             .clickable(onClick = onOpenPost),
         contentAlignment = Alignment.Center
@@ -814,22 +952,29 @@ private fun InlineVideoPostMedia(
             )
         }
 
-        // Single TextureView bound ONLY when this card is the active visible video (prevents SurfaceView bleed)
-        if (isActiveVideo) {
+        // Single TextureView bound ONLY when this card is the active visible video
+        if (isActiveVideo && !hasError) {
             AndroidView(
                 factory = { ctx ->
                     TextureView(ctx).apply {
                         isOpaque = false
+                        isFocusable = false
+                        isFocusableInTouchMode = false
                         surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                             override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                                videoPool.getPlayerOrNull()?.setVideoTextureView(this@apply)
+                                val player = videoPool.getPlayerOrNull()
+                                if (player != null && tag !== player) {
+                                    player.setVideoTextureView(this@apply)
+                                    tag = player
+                                }
                                 applyCenterCropMatrix(this@apply, videoSize)
                             }
                             override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
                                 applyCenterCropMatrix(this@apply, videoSize)
                             }
                             override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                                runCatching { videoPool.getPlayerOrNull()?.clearVideoTextureView(this@apply) }
+                                runCatching { (tag as? Player)?.clearVideoTextureView(this@apply) }
+                                tag = null
                                 return true
                             }
                             override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
@@ -837,72 +982,87 @@ private fun InlineVideoPostMedia(
                     }
                 },
                 update = { tv ->
-                    if (tv.isAvailable) {
-                        videoPool.getPlayerOrNull()?.setVideoTextureView(tv)
+                    @Suppress("UNUSED_EXPRESSION")
+                    playerVersion
+                    val player = videoPool.getPlayerOrNull()
+                    if (tv.isAvailable && player != null && tv.tag !== player) {
+                        player.setVideoTextureView(tv)
+                        tv.tag = player
                     }
                     applyCenterCropMatrix(tv, videoSize)
                 },
                 onRelease = { tv ->
-                    runCatching { videoPool.getPlayerOrNull()?.clearVideoTextureView(tv) }
+                    runCatching { (tv.tag as? Player)?.clearVideoTextureView(tv) }
+                    tv.tag = null
                 },
                 modifier = Modifier
                     .fillMaxSize()
+                    .clipToBounds()
                     .graphicsLayer { alpha = videoAlpha }
             )
         }
 
-        // Buffering spinner only while actively preparing this video
-        if (isActiveVideo && isBuffering && !firstFrameRendered) {
+        // Error & Retry overlay
+        if (isActiveVideo && hasError) {
+            Column(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .clickable(onClick = onRetry)
+                    .padding(horizontal = 20.dp, vertical = 14.dp)
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .testTag("video_retry_${post.id}"),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Refresh,
+                    contentDescription = "Retry video",
+                    tint = Color.White,
+                    modifier = Modifier.size(28.dp)
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Couldn't load video",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Tap to retry",
+                    color = Color.White.copy(alpha = 0.78f),
+                    fontSize = 12.sp
+                )
+            }
+        } else if (isActiveVideo && isBuffering && !firstFrameRendered) {
             CircularProgressIndicator(
                 color = Color.White,
                 strokeWidth = 2.5.dp,
                 modifier = Modifier.size(32.dp)
             )
-        }
-
-        // Play indicator when scrolled off or paused
-        if (!isActiveVideo || (!isPlaying && !isBuffering)) {
+        } else if (!isActiveVideo || (!isPlaying && !isBuffering)) {
+            // Centered Play circle when idle or paused (tapping starts/resumes inline)
             Box(
                 modifier = Modifier
-                    .size(54.dp)
+                    .minimumInteractiveComponentSize()
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.55f)),
+                    .background(Color.Black.copy(alpha = 0.60f))
+                    .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                    .clickable { videoPool.togglePlayPause(post.id, videoUrl) }
+                    .testTag("video_play_center_${post.id}"),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Filled.PlayArrow,
                     contentDescription = "Play video",
                     tint = Color.White,
-                    modifier = Modifier.size(30.dp)
+                    modifier = Modifier.size(26.dp)
                 )
             }
         }
 
-        // Bottom-left Play/Pause toggle
-        IconButton(
-            onClick = { videoPool.togglePlayPause(post.id, videoUrl) },
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(6.dp)
-                .testTag("video_play_toggle_${post.id}")
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.6f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (isActiveVideo && isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = if (isActiveVideo && isPlaying) "Pause" else "Play",
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-
-        // Bottom-right Mute/Unmute toggle
+        // Bottom-right Mute/Unmute toggle matching old search
         IconButton(
             onClick = { videoPool.toggleMute() },
             modifier = Modifier
@@ -914,14 +1074,15 @@ private fun InlineVideoPostMedia(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.6f)),
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = if (isMuted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp,
-                    contentDescription = if (isMuted) "Unmute" else "Mute",
+                    contentDescription = if (isMuted) "Unmute video" else "Mute video",
                     tint = Color.White,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }
@@ -960,7 +1121,7 @@ private fun PhotoCarouselMedia(
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 240.dp, max = 380.dp)
+                .height(340.dp)
                 .background(BanterSurfaceVariant)
                 .clickable(onClick = onClick)
         )
@@ -1035,10 +1196,10 @@ private fun ColoredTextPostCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 210.dp)
+            .height(220.dp)
             .background(brush)
             .clickable(onClick = onClick)
-            .padding(horizontal = 24.dp, vertical = 32.dp),
+            .padding(horizontal = 24.dp, vertical = 24.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -1070,3 +1231,594 @@ private fun resolvePostBackgroundBrush(raw: String?): Brush {
     }
     return Brush.linearGradient(listOf(Color(0xFFE11D48), Color(0xFFBE123C)))
 }
+
+@Composable
+private fun SongPostMedia(
+    post: SearchPostItem,
+    isPlaying: Boolean,
+    onTogglePlay: () -> Unit
+) {
+    val palette = LocalBanterPalette.current
+    Surface(
+        onClick = onTogglePlay,
+        color = palette.surface,
+        shape = RoundedCornerShape(0.dp),
+        border = BorderStroke(0.5.dp, palette.border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("song_post_media_${post.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.MusicNote,
+                    contentDescription = post.caption.ifBlank { "Song artwork" },
+                    tint = BanterRed,
+                    modifier = Modifier.size(28.dp)
+                )
+                if (!post.posterUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = post.posterUrl,
+                        contentDescription = post.caption.ifBlank { "Song artwork" },
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.matchParentSize()
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = post.caption.ifBlank { "Untitled Song" },
+                    color = palette.text,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = post.artistName?.takeIf { it.isNotBlank() } ?: post.authorName,
+                    color = palette.muted,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(4.dp))
+                Surface(
+                    color = BanterRed.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text(
+                        text = if (isPlaying) "NOW PLAYING" else "SONG",
+                        color = BanterRed,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            IconButton(
+                onClick = onTogglePlay,
+                modifier = Modifier.testTag("song_post_play_${post.id}")
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(if (isPlaying) BanterRed else palette.surfaceVariant),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause song" else "Play song",
+                        tint = if (isPlaying) Color.White else BanterRed,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun LiveStreamCarouselSection(
+    title: String,
+    streams: List<SearchLiveStreamItem>,
+    onOpenLive: (SearchLiveStreamItem) -> Unit,
+    onViewAll: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalBanterPalette.current
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(BanterRed)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = title,
+                    color = palette.muted,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.5.sp
+                )
+            }
+            if (onViewAll != null) {
+                TextButton(
+                    onClick = onViewAll,
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(
+                        text = "View all",
+                        color = BanterRed,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(streams, key = { "live_${it.id}" }) { stream ->
+                Surface(
+                    onClick = { onOpenLive(stream) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.Black,
+                    border = BorderStroke(1.dp, palette.border),
+                    modifier = Modifier
+                        .width(168.dp)
+                        .height(220.dp)
+                        .testTag("live_stream_card_${stream.id}")
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        val cover = stream.thumbnailUrl ?: stream.avatarUrl
+                        if (!cover.isNullOrBlank()) {
+                            AsyncImage(
+                                model = cover,
+                                contentDescription = stream.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.Black.copy(alpha = 0.35f),
+                                            Color.Transparent,
+                                            Color.Black.copy(alpha = 0.85f)
+                                        )
+                                    )
+                                )
+                        )
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(BanterRed)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "LIVE",
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color.Black.copy(alpha = 0.6f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = formatCompactCount(stream.viewerCount),
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth()
+                                .padding(10.dp)
+                        ) {
+                            if (stream.modeLabel.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color.White.copy(alpha = 0.18f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = stream.modeLabel,
+                                        color = Color.White,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
+                                Spacer(Modifier.height(6.dp))
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                BanterLoreAvatar(stream.avatarUrl, stream.displayName, size = 24.dp)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = stream.displayName,
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = stream.title.ifBlank { "Live on BanterLore" },
+                                color = Color.White.copy(alpha = 0.9f),
+                                fontSize = 11.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                lineHeight = 14.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun CompactCatalogSongCard(
+    song: SearchCatalogSongItem,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalBanterPalette.current
+    Surface(
+        onClick = onClick,
+        color = palette.bg,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, palette.border),
+        modifier = modifier
+            .width(236.dp)
+            .defaultMinSize(minHeight = 76.dp)
+            .testTag("compact_catalog_song_${song.appleTrackId}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Filled.MusicNote, contentDescription = song.title, tint = palette.muted)
+                if (!song.coverUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = song.coverUrl,
+                        contentDescription = song.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.matchParentSize()
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Surface(
+                    color = BanterRed.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, BanterRed.copy(alpha = 0.30f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Info,
+                            contentDescription = null,
+                            tint = BanterRed,
+                            modifier = Modifier.size(10.dp)
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            text = "NOT AVAILABLE",
+                            color = BanterRed,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.4.sp
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = song.title,
+                    color = palette.text,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = song.artistName,
+                        color = palette.muted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (song.artistOnBanterlore) {
+                        Spacer(Modifier.width(4.dp))
+                        VerifiedCheckIcon(size = 12.dp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun CatalogSongCard(
+    song: SearchCatalogSongItem,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalBanterPalette.current
+    Surface(
+        onClick = onClick,
+        color = palette.bg,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, palette.border),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 5.dp)
+            .defaultMinSize(minHeight = 68.dp)
+            .testTag("catalog_song_card_${song.appleTrackId}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Filled.MusicNote, contentDescription = song.title, tint = palette.muted)
+                if (!song.coverUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = song.coverUrl,
+                        contentDescription = song.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.matchParentSize()
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = song.title,
+                    color = palette.text,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = song.artistName,
+                        color = palette.muted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (song.artistOnBanterlore) {
+                        Spacer(Modifier.width(4.dp))
+                        VerifiedCheckIcon(size = 13.dp)
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        color = BanterRed.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.dp, BanterRed.copy(alpha = 0.30f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Filled.Info, contentDescription = null, tint = BanterRed, modifier = Modifier.size(10.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                text = "NOT AVAILABLE",
+                                color = BanterRed,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    if (song.artistOnBanterlore) {
+                        Text(
+                            text = "Artist on BanterLore",
+                            color = BanterRed,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun HashtagResultCard(
+    hashtag: SearchHashtagItem,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalBanterPalette.current
+    Surface(
+        onClick = onClick,
+        color = palette.bg,
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp)
+            .testTag("hashtag_card_${hashtag.name}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(BanterRed.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Tag,
+                    contentDescription = "#${hashtag.name}",
+                    tint = BanterRed,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "#${hashtag.name.removePrefix("#")}",
+                    color = palette.text,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (hashtag.useCount > 0L) {
+                    Text(
+                        text = "${formatCompactCount(hashtag.useCount)} posts",
+                        color = palette.muted,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        }
+    }
+    HorizontalDivider(color = palette.border, thickness = 0.5.dp)
+}
+
+@Composable
+fun SoundResultCard(
+    sound: SearchSoundItem,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalBanterPalette.current
+    Surface(
+        onClick = onClick,
+        color = palette.bg,
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 58.dp)
+            .testTag("sound_card_${sound.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.GraphicEq,
+                    contentDescription = sound.title,
+                    tint = BanterRed,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = sound.title.ifBlank { "Original Sound" },
+                    color = palette.text,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val meta = buildList {
+                    if (!sound.artist.isNullOrBlank()) add(sound.artist)
+                    if (sound.playCount > 0L) add("${formatCompactCount(sound.playCount)} plays")
+                }
+                if (meta.isNotEmpty()) {
+                    Text(
+                        text = meta.joinToString(" • "),
+                        color = palette.muted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+    HorizontalDivider(color = palette.border, thickness = 0.5.dp)
+}
+

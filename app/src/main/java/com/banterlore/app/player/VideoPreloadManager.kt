@@ -27,10 +27,10 @@ class VideoPreloadManager(private val context: Context) {
 
     companion object {
         private const val TAG = "VideoPreloadManager"
-        // Pre-download first 1 MB (moov header + initial GOP frames) without starving active playback
-        const val PRELOAD_BYTES = 1_000_000L
-        // Cap transient overlap during swipe animations to 2; settled page releases down to 1 decoder.
-        const val MAX_ACTIVE_DECODERS = 2
+        // Pre-download first 400 KB (moov header + initial GOP frames) without starving active playback
+        const val PRELOAD_BYTES = 400_000L
+        // Cap to 1 active hardware decoder at a time so devices/emulators never evict codecs via ResourceManager.
+        const val MAX_ACTIVE_DECODERS = 1
     }
 
     private val preloadScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -53,7 +53,12 @@ class VideoPreloadManager(private val context: Context) {
         DefaultMediaSourceFactory(cacheDataSourceFactory)
     }
 
+    private val httpMediaSourceFactory by lazy {
+        DefaultMediaSourceFactory(httpDataSourceFactory)
+    }
+
     private val activePreloadJobs = ConcurrentHashMap<String, Job>()
+    private val cacheBypassedUrls = ConcurrentHashMap.newKeySet<String>()
     // Key players by URL (plus track last-used page index) so list shifts never bind the wrong video
     private val playerPool = ConcurrentHashMap<String, ExoPlayer>()
     private val playerLastIndex = ConcurrentHashMap<String, Int>()
@@ -61,10 +66,10 @@ class VideoPreloadManager(private val context: Context) {
     private fun buildLoadControl(): DefaultLoadControl {
         return DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 35_000,
-                /* bufferForPlaybackMs = */ 500,
-                /* bufferForPlaybackAfterRebufferMs = */ 1_500
+                /* minBufferMs = */ 10_000,
+                /* maxBufferMs = */ 25_000,
+                /* bufferForPlaybackMs = */ 250,
+                /* bufferForPlaybackAfterRebufferMs = */ 500
             )
             .setBackBuffer(5_000, /* retainBackBufferFromKeyframe = */ true)
             .setPrioritizeTimeOverSizeThresholds(true)
@@ -72,7 +77,7 @@ class VideoPreloadManager(private val context: Context) {
     }
 
     /**
-     * Windowed Preload Strategy: Preload the first 1 MB for the next 2 videos only,
+     * Windowed Preload Strategy: Preload the first 400 KB for the next 2 videos only,
      * and cancel any out-of-window preload jobs so the active video keeps full bandwidth.
      */
     fun preloadUpcomingVideos(currentIndex: Int, videoUrls: List<String>) {
@@ -98,13 +103,13 @@ class VideoPreloadManager(private val context: Context) {
         }
 
         for (url in wantedUrls) {
-            if (activePreloadJobs.containsKey(url)) continue
+            if (activePreloadJobs.containsKey(url) || cacheBypassedUrls.contains(url)) continue
             if (url.contains(".m3u8", ignoreCase = true)) continue
 
             val job = preloadScope.launch {
                 try {
                     // Skip if the head segment is already cached in SimpleCache under the exact URL key
-                    if (mediaCache.isCached(url, 0, PRELOAD_BYTES.coerceAtMost(512_000L))) {
+                    if (mediaCache.isCached(url, 0, PRELOAD_BYTES.coerceAtMost(256_000L))) {
                         return@launch
                     }
                     val dataSpec = DataSpec.Builder()
@@ -132,12 +137,23 @@ class VideoPreloadManager(private val context: Context) {
         }
     }
 
+    fun markCacheBypassed(videoUrl: String) {
+        val cleanUrl = videoUrl.trim()
+        if (cleanUrl.isNotEmpty()) {
+            cacheBypassedUrls.add(cleanUrl)
+        }
+    }
+
     /**
      * Obtains or creates a fast-start ExoPlayer keyed by video URL,
      * keeping at most [MAX_ACTIVE_DECODERS] hardware decoders alive around [index].
      */
     fun getOrCreatePlayer(index: Int, videoUrl: String): ExoPlayer {
         val cleanUrl = videoUrl.trim()
+        // Cancel any in-flight CacheWriter preload for this exact URL so SimpleCache locks don't stall playback
+        activePreloadJobs.remove(cleanUrl)?.let { job ->
+            try { job.cancel() } catch (_: Exception) {}
+        }
         playerLastIndex[cleanUrl] = index
         cleanUpOutOfWindowPlayers(index)
 
@@ -148,6 +164,7 @@ class VideoPreloadManager(private val context: Context) {
                 .build()
             val renderersFactory = androidx.media3.exoplayer.DefaultRenderersFactory(context)
                 .setEnableDecoderFallback(true)
+            val useDirectHttp = cacheBypassedUrls.contains(cleanUrl) || cleanUrl.contains(".m3u8", ignoreCase = true)
             ExoPlayer.Builder(context, renderersFactory)
                 .setLoadControl(buildLoadControl())
                 .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
@@ -157,11 +174,30 @@ class VideoPreloadManager(private val context: Context) {
                     repeatMode = ExoPlayer.REPEAT_MODE_ONE
                     val mediaItem = MediaItem.Builder()
                         .setUri(cleanUrl)
-                        .setCustomCacheKey(cleanUrl)
+                        .apply {
+                            if (!useDirectHttp) setCustomCacheKey(cleanUrl)
+                        }
                         .build()
-                    setMediaSource(mediaSourceFactory.createMediaSource(mediaItem))
+                    val sourceFactory = if (useDirectHttp) httpMediaSourceFactory else mediaSourceFactory
+                    setMediaSource(sourceFactory.createMediaSource(mediaItem))
                     prepare()
                 }
+        }
+    }
+
+    fun getPlayerOrNull(videoUrl: String): ExoPlayer? {
+        return playerPool[videoUrl.trim()]
+    }
+
+    fun releasePlayer(videoUrl: String) {
+        val cleanUrl = videoUrl.trim()
+        playerLastIndex.remove(cleanUrl)
+        playerPool.remove(cleanUrl)?.let { player ->
+            try {
+                player.stop()
+                player.release()
+            } catch (_: Throwable) {}
+            Log.d(TAG, "Released decoder for $cleanUrl")
         }
     }
 

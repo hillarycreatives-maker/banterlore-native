@@ -102,7 +102,8 @@ fun FacebookPhotoViewerDialog(
         }
 
         coroutineScope.launch {
-            repository.toggleLike(post.id, willLike)
+            val isSongPost = post.postType == "song" || post.postType == "song_clip"
+            repository.toggleLike(post.id, willLike, isSong = isSongPost)
             onPostUpdated(post.copy(isLiked = willLike, likesCount = likesCount))
         }
     }
@@ -127,7 +128,8 @@ fun FacebookPhotoViewerDialog(
         ).show()
 
         coroutineScope.launch {
-            repository.toggleRepost(post.id, willRepost)
+            val isSongPost = post.postType == "song" || post.postType == "song_clip"
+            repository.toggleRepost(post.id, willRepost, isSong = isSongPost)
             onPostUpdated(post.copy(isReposted = willRepost, repostsCount = repostsCount))
         }
     }
