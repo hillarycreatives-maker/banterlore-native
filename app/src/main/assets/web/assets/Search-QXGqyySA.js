@@ -595,7 +595,7 @@ function Pr(s,N=4){if(!s||s.length===0)return[];if(s.length<=4)return[s];const S
                 playsInline:!0,
                 muted:_vidMuted,
                 loop:!0,
-                preload:"auto",
+                preload:"none",
                 onReady:()=>{if(_inViewRef.current&&m.current&&m.current.paused)_tryPlayVid()}
               },void 0,!1),
               !C&&e.jsxDEV("div",{

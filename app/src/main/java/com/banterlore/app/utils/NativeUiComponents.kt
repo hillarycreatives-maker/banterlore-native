@@ -1,5 +1,6 @@
 package com.banterlore.app.utils
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -24,19 +25,29 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.AsyncImage
 import com.banterlore.app.MainActivity
 import java.time.Duration
@@ -44,30 +55,153 @@ import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.Locale
 
-val BanterRed = Color(0xFFFE2C55)
-val BanterCyan = Color(0xFF25F4EE)
-val BanterBg = Color(0xFF0A0A0E)
-val BanterSurface = Color(0xFF16161D)
-val BanterSurfaceVariant = Color(0xFF21212B)
-val BanterBorder = Color(0xFF2C2C38)
-val BanterMuted = Color(0xFF9CA3AF)
+/**
+ * BanterLore Clean 3-Color System:
+ *   Light mode = White background + Black text + Red highlight
+ *   Dark mode  = Black/dark background + White text + Red highlight
+ */
+val BanterRed = Color(0xFFE11D48)
+val BanterRedSoftLight = Color(0xFFFFF1F2)
+val BanterRedSoftDark = Color(0xFF2A1217)
+val BanterCyan = BanterRed // Deprecated alias redirected to brand red so no screen shows off-brand cyan
+
+data class BanterPalette(
+    val isDark: Boolean,
+    val bg: Color,
+    val surface: Color,
+    val surfaceVariant: Color,
+    val border: Color,
+    val text: Color,
+    val muted: Color,
+    val primary: Color = BanterRed,
+    val primarySoft: Color = if (isDark) BanterRedSoftDark else BanterRedSoftLight
+)
+
+val BanterLightPalette = BanterPalette(
+    isDark = false,
+    bg = Color(0xFFFFFFFF),
+    surface = Color(0xFFF4F4F5),
+    surfaceVariant = Color(0xFFEAECEF),
+    border = Color(0xFFE4E4E7),
+    text = Color(0xFF0A0A0A),
+    muted = Color(0xFF52525B),
+    primary = BanterRed,
+    primarySoft = BanterRedSoftLight
+)
+
+val BanterDarkPalette = BanterPalette(
+    isDark = true,
+    bg = Color(0xFF0A0A0A),
+    surface = Color(0xFF141418),
+    surfaceVariant = Color(0xFF1E1E24),
+    border = Color(0xFF27272E),
+    text = Color(0xFFFFFFFF),
+    muted = Color(0xFFA1A1AA),
+    primary = BanterRed,
+    primarySoft = BanterRedSoftDark
+)
+
+val LocalBanterPalette = compositionLocalOf { BanterLightPalette }
+
+val BanterBg: Color
+    @Composable @ReadOnlyComposable get() = LocalBanterPalette.current.bg
+
+val BanterSurface: Color
+    @Composable @ReadOnlyComposable get() = LocalBanterPalette.current.surface
+
+val BanterSurfaceVariant: Color
+    @Composable @ReadOnlyComposable get() = LocalBanterPalette.current.surfaceVariant
+
+val BanterBorder: Color
+    @Composable @ReadOnlyComposable get() = LocalBanterPalette.current.border
+
+val BanterText: Color
+    @Composable @ReadOnlyComposable get() = LocalBanterPalette.current.text
+
+val BanterMuted: Color
+    @Composable @ReadOnlyComposable get() = LocalBanterPalette.current.muted
+
+object BanterThemePrefs {
+    private const val PREFS_NAME = "banterlore_native_runtime"
+    private const val KEY_THEME = "system_theme"
+
+    @JvmStatic
+    fun isDarkMode(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return "dark".equals(prefs.getString(KEY_THEME, "light"), ignoreCase = true)
+    }
+
+    @JvmStatic
+    fun setTheme(context: Context, theme: String) {
+        val resolved = if ("dark".equals(theme, ignoreCase = true)) "dark" else "light"
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_THEME, resolved)
+            .apply()
+    }
+}
 
 @Composable
-fun BanterLoreTheme(content: @Composable () -> Unit) {
-    FontScaleHelper.LockMediumFontScale {
-        MaterialTheme(
-            colorScheme = darkColorScheme(
-                primary = BanterRed,
-                secondary = BanterCyan,
-                background = BanterBg,
-                surface = BanterSurface,
-                surfaceVariant = BanterSurfaceVariant,
-                onPrimary = Color.White,
-                onBackground = Color.White,
-                onSurface = Color.White
-            ),
-            content = content
+fun BanterLoreTheme(
+    forceDark: Boolean? = null,
+    content: @Composable () -> Unit
+) {
+    val context = LocalContext.current
+    val isDark = forceDark ?: remember(context) { BanterThemePrefs.isDarkMode(context) }
+    val palette = if (isDark) BanterDarkPalette else BanterLightPalette
+
+    val colorScheme = if (isDark) {
+        darkColorScheme(
+            primary = BanterRed,
+            onPrimary = Color.White,
+            secondary = BanterRed,
+            onSecondary = Color.White,
+            background = palette.bg,
+            onBackground = palette.text,
+            surface = palette.surface,
+            onSurface = palette.text,
+            surfaceVariant = palette.surfaceVariant,
+            onSurfaceVariant = palette.muted,
+            outline = palette.border
         )
+    } else {
+        lightColorScheme(
+            primary = BanterRed,
+            onPrimary = Color.White,
+            secondary = BanterRed,
+            onSecondary = Color.White,
+            background = palette.bg,
+            onBackground = palette.text,
+            surface = palette.surface,
+            onSurface = palette.text,
+            surfaceVariant = palette.surfaceVariant,
+            onSurfaceVariant = palette.muted,
+            outline = palette.border
+        )
+    }
+
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val barColor = palette.bg.toArgb()
+            @Suppress("DEPRECATION")
+            window.statusBarColor = barColor
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = barColor
+            val controller = WindowInsetsControllerCompat(window, view)
+            controller.isAppearanceLightStatusBars = !isDark
+            controller.isAppearanceLightNavigationBars = !isDark
+        }
+    }
+
+    FontScaleHelper.LockMediumFontScale {
+        CompositionLocalProvider(LocalBanterPalette provides palette) {
+            MaterialTheme(
+                colorScheme = colorScheme,
+                content = content
+            )
+        }
     }
 }
 
@@ -79,6 +213,7 @@ fun BanterLoreAvatar(
     modifier: Modifier = Modifier,
     showRing: Boolean = false
 ) {
+    val palette = LocalBanterPalette.current
     val cleanUrl = imageUrl?.trim()?.takeIf {
         it.isNotEmpty() && !it.contains("null", ignoreCase = true) &&
             (it.startsWith("http://") || it.startsWith("https://"))
@@ -88,16 +223,16 @@ fun BanterLoreAvatar(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(BanterSurfaceVariant)
+            .background(palette.surfaceVariant)
             .then(
                 if (showRing) Modifier.border(2.dp, BanterRed, CircleShape)
-                else Modifier.border(1.dp, BanterBorder, CircleShape)
+                else Modifier.border(1.dp, palette.border, CircleShape)
             ),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = initial,
-            color = Color.White,
+            color = palette.text,
             fontWeight = FontWeight.Bold,
             fontSize = (size.value * 0.38f).sp
         )
@@ -115,7 +250,7 @@ fun BanterLoreAvatar(
 @Composable
 fun VerifiedCheckIcon(
     size: Dp = 15.dp,
-    tint: Color = Color(0xFF38BDF8),
+    tint: Color = BanterRed,
     modifier: Modifier = Modifier
 ) {
     Icon(
@@ -135,6 +270,7 @@ fun EmptyStateBlock(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null
 ) {
+    val palette = LocalBanterPalette.current
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -146,20 +282,20 @@ fun EmptyStateBlock(
             modifier = Modifier
                 .size(64.dp)
                 .clip(CircleShape)
-                .background(BanterSurface),
+                .background(palette.surface),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = title,
-                tint = BanterMuted,
+                tint = palette.muted,
                 modifier = Modifier.size(30.dp)
             )
         }
         Spacer(Modifier.height(14.dp))
         Text(
             text = title,
-            color = Color.White,
+            color = palette.text,
             fontWeight = FontWeight.Bold,
             fontSize = 17.sp,
             textAlign = TextAlign.Center
@@ -167,7 +303,7 @@ fun EmptyStateBlock(
         Spacer(Modifier.height(6.dp))
         Text(
             text = subtitle,
-            color = BanterMuted,
+            color = palette.muted,
             fontSize = 13.sp,
             textAlign = TextAlign.Center,
             lineHeight = 18.sp

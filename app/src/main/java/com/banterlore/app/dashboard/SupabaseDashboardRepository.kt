@@ -124,14 +124,32 @@ class SupabaseDashboardRepository(context: Context) {
                     ?: economyRow?.optDouble("coin_value_ksh", 0.0)?.takeIf { it > 0.0 }
                     ?: 1.0
 
+                val rpcFollowers = followObj?.optLong("followers_count", 0L) ?: 0L
+                val exactFollowers = if (followObj == null || rpcFollowers == 0L) {
+                    api.countExact("follows?select=id&following_id=eq.$uid") ?: rpcFollowers
+                } else {
+                    rpcFollowers
+                }
+                val rpcViews = statsObj?.optLong("total_views", statsObj.optLong("views", 0L)) ?: 0L
+                val effectiveViews = if (statsObj == null || rpcViews == 0L) {
+                    topPosts.sumOf { it.viewsCount }
+                } else {
+                    rpcViews
+                }
+                val exactSubs = if (subsArr != null) {
+                    subsArr.length().toLong()
+                } else {
+                    api.countExact("subscriptions?select=id&subscribed_to_id=eq.$uid") ?: 0L
+                }
+
                 Result.success(
                     DashboardBundle(
                         walletCoins = walletRow?.optLong("balance", 0L) ?: 0L,
                         coinRateKsh = rate,
                         minWithdrawalCoins = economyRow?.optLong("min_withdrawal_coins", 100L)?.coerceAtLeast(10L) ?: 100L,
-                        followersCount = followObj?.optLong("followers_count", 0L) ?: 0L,
-                        subscribersCount = (subsArr?.length() ?: 0).toLong(),
-                        views90d = statsObj?.optLong("total_views", statsObj.optLong("views", 0L)) ?: 0L,
+                        followersCount = exactFollowers,
+                        subscribersCount = exactSubs,
+                        views90d = effectiveViews,
                         watchHours90d = statsObj?.optDouble("watch_hours", statsObj.optDouble("total_watch_hours", 0.0)) ?: 0.0,
                         giftEarningsCoins = giftCoins,
                         songEarningsCoins = songCoins,

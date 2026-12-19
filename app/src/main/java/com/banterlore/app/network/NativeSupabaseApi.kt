@@ -109,6 +109,44 @@ class NativeSupabaseApi(private val context: Context) {
         }
     }
 
+    suspend fun countExact(pathAndQuery: String): Long? = withContext(Dispatchers.IO) {
+        val fullUrl = if (pathAndQuery.startsWith("http")) pathAndQuery else "$supabaseUrl/rest/v1/$pathAndQuery"
+        var token = currentToken()
+        for (attempt in 0..1) {
+            try {
+                val req = Request.Builder()
+                    .url(fullUrl)
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $token")
+                    .addHeader("Prefer", "count=exact")
+                    .addHeader("Range-Unit", "items")
+                    .addHeader("Range", "0-0")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val cr = resp.header("Content-Range") ?: resp.header("content-range")
+                        val total = cr?.substringAfter("/")?.trim()?.toLongOrNull()
+                        if (total != null) return@withContext total
+                        val body = resp.body?.string().orEmpty()
+                        return@withContext parseJsonArray(body).length().toLong()
+                    } else if (attempt == 0 && (resp.code == 401 || resp.code == 403)) {
+                        val refreshed = SupabaseClient.refreshAccessTokenBlocking(context, force = false)
+                        if (!refreshed.isNullOrBlank() && refreshed != token) {
+                            token = refreshed
+                        } else {
+                            return@withContext null
+                        }
+                    } else {
+                        return@withContext null
+                    }
+                }
+            } catch (_: Exception) {
+                return@withContext null
+            }
+        }
+        null
+    }
+
     suspend fun post(pathAndQuery: String, payload: Any, prefer: String = "return=representation"): ApiResponse = withContext(Dispatchers.IO) {
         val fullUrl = if (pathAndQuery.startsWith("http")) pathAndQuery else "$supabaseUrl/rest/v1/$pathAndQuery"
         val bodyStr = payload.toString()

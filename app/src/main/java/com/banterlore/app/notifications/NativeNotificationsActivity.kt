@@ -10,7 +10,6 @@ import com.banterlore.app.admin.NativeAdminActivity
 import com.banterlore.app.chat.NativeChatActivity
 import com.banterlore.app.dashboard.NativeDashboardActivity
 import com.banterlore.app.feed.NativeFeedActivity
-import com.banterlore.app.profile.NativeProfileActivity
 import com.banterlore.app.utils.BanterLoreTheme
 import com.banterlore.app.utils.FontScaleHelper
 import com.banterlore.app.utils.openWebRouteFallback
@@ -60,9 +59,9 @@ class NativeNotificationsActivity : ComponentActivity() {
             cleanPath == "/messages" -> startActivity(NativeChatActivity.createInboxIntent(this))
             cleanPath.startsWith("/user/") -> {
                 val uid = cleanPath.removePrefix("/user/").trim()
-                startActivity(NativeProfileActivity.createUserIntent(this, uid))
+                openWebRouteFallback(this, "/user/$uid")
             }
-            cleanPath.startsWith("/profile") -> startActivity(NativeProfileActivity.createOwnIntent(this))
+            cleanPath.startsWith("/profile") -> openWebRouteFallback(this, "/profile")
             cleanPath.startsWith("/dashboard") -> startActivity(NativeDashboardActivity.createIntent(this))
             cleanPath.startsWith("/admin") -> startActivity(NativeAdminActivity.createIntent(this))
             else -> openWebRouteFallback(this, url)

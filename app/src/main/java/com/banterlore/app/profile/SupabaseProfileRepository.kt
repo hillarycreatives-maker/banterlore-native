@@ -85,12 +85,12 @@ class SupabaseProfileRepository(private val context: Context) {
             val isOwn = !myUid.isNullOrBlank() && (myUid == profileUserId || myUid == profileAltId)
 
             coroutineScope {
-                val countsDef = async { fetchFollowCounts(profileUserId) }
+                val countsDef = async { fetchFollowCounts(profileUserId, allCandidateIds) }
                 val viewsDef = async { fetchTotalViews(profileUserId) }
                 val verifiedDef = async { fetchIsVerified(profileUserId, row.optBoolean("is_verified", false)) }
                 val onlineDef = async { fetchIsOnline(profileUserId) }
-                val followingDef = async { if (!isOwn && !myUid.isNullOrBlank() && api.isAuthenticated()) fetchIsFollowing(myUid, profileUserId) else false }
-                val blockedDef = async { if (!isOwn && !myUid.isNullOrBlank() && api.isAuthenticated()) fetchIsBlocked(myUid, profileUserId) else false }
+                val followingDef = async { if (!isOwn && !myUid.isNullOrBlank() && api.isAuthenticated()) fetchIsFollowing(myUid, allCandidateIds) else false }
+                val blockedDef = async { if (!isOwn && !myUid.isNullOrBlank() && api.isAuthenticated()) fetchIsBlocked(myUid, allCandidateIds) else false }
                 val adminDef = async { if (isOwn && !myUid.isNullOrBlank() && api.isAuthenticated()) checkIsAdmin(myUid) else false }
                 val socialDef = async { fetchSocialLinks(profileUserId) }
                 val postsDef = async { fetchUserPosts(allCandidateIds) }
@@ -98,6 +98,9 @@ class SupabaseProfileRepository(private val context: Context) {
                 val favsDef = async { fetchUserFavorites(profileUserId) }
 
                 val (followers, following) = countsDef.await()
+                val loadedPosts = postsDef.await()
+                val rpcViews = viewsDef.await()
+                val effectiveViews = if (rpcViews > 0L) rpcViews else loadedPosts.sumOf { it.viewsCount }
                 val summary = ProfileSummary(
                     id = row.optString("id", profileUserId),
                     userId = profileUserId,
@@ -119,7 +122,7 @@ class SupabaseProfileRepository(private val context: Context) {
                     subscribersFreeAllContent = row.optBoolean("subscribers_free_all_content", false),
                     followersCount = followers,
                     followingCount = following,
-                    totalViewsCount = viewsDef.await(),
+                    totalViewsCount = effectiveViews,
                     isFollowing = followingDef.await(),
                     isBlocked = blockedDef.await(),
                     isOwnProfile = isOwn,
@@ -129,7 +132,7 @@ class SupabaseProfileRepository(private val context: Context) {
                 Result.success(
                     ProfileBundle(
                         profile = summary,
-                        posts = postsDef.await(),
+                        posts = loadedPosts,
                         songs = songsDef.await(),
                         favorites = favsDef.await()
                     )
@@ -151,7 +154,10 @@ class SupabaseProfileRepository(private val context: Context) {
         return false
     }
 
-    private suspend fun fetchFollowCounts(userId: String): Pair<Long, Long> {
+    private suspend fun fetchFollowCounts(userId: String, candidateIds: List<String>): Pair<Long, Long> {
+        var followers = 0L
+        var following = 0L
+        var rpcOk = false
         val res = api.rpc("get_follow_counts", JSONObject().put("p_user_id", userId))
         if (res.ok) {
             val obj = when {
@@ -160,10 +166,20 @@ class SupabaseProfileRepository(private val context: Context) {
                 else -> null
             }
             if (obj != null) {
-                return obj.optLong("followers_count", 0L) to obj.optLong("following_count", 0L)
+                followers = obj.optLong("followers_count", 0L)
+                following = obj.optLong("following_count", 0L)
+                rpcOk = true
             }
         }
-        return 0L to 0L
+        val ids = candidateIds.ifEmpty { listOf(userId) }.distinct()
+        if (!rpcOk || (followers == 0L && following == 0L)) {
+            val inClause = ids.joinToString(",")
+            val fRes = api.countExact("follows?select=id&following_id=in.($inClause)")
+            val fgRes = api.countExact("follows?select=id&follower_id=in.($inClause)")
+            if (fRes != null && fRes > followers) followers = fRes
+            if (fgRes != null && fgRes > following) following = fgRes
+        }
+        return followers to following
     }
 
     private suspend fun fetchTotalViews(userId: String): Long {
@@ -187,13 +203,17 @@ class SupabaseProfileRepository(private val context: Context) {
         return NativeSupabaseApi.parseJsonArray(res.body).optJSONObject(0)?.optBoolean("is_online", false) ?: false
     }
 
-    private suspend fun fetchIsFollowing(myUid: String, targetUid: String): Boolean {
-        val res = api.get("follows?select=id&follower_id=eq.$myUid&following_id=eq.$targetUid&limit=1")
+    private suspend fun fetchIsFollowing(myUid: String, targetIds: List<String>): Boolean {
+        if (targetIds.isEmpty()) return false
+        val inClause = targetIds.joinToString(",")
+        val res = api.get("follows?select=id&follower_id=eq.$myUid&following_id=in.($inClause)&limit=1")
         return res.ok && NativeSupabaseApi.parseJsonArray(res.body).length() > 0
     }
 
-    private suspend fun fetchIsBlocked(myUid: String, targetUid: String): Boolean {
-        val res = api.get("blocked_users?select=id&blocker_id=eq.$myUid&blocked_id=eq.$targetUid&limit=1")
+    private suspend fun fetchIsBlocked(myUid: String, targetIds: List<String>): Boolean {
+        if (targetIds.isEmpty()) return false
+        val inClause = targetIds.joinToString(",")
+        val res = api.get("blocked_users?select=id&blocker_id=eq.$myUid&blocked_id=in.($inClause)&limit=1")
         return res.ok && NativeSupabaseApi.parseJsonArray(res.body).length() > 0
     }
 
@@ -402,16 +422,19 @@ class SupabaseProfileRepository(private val context: Context) {
         val blockedIds = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("blocked_id")?.takeIf { id -> id.isNotBlank() } }.distinct()
         val profMap = HashMap<String, Pair<String, String?>>()
         if (blockedIds.isNotEmpty()) {
-            val pRes = api.get("profiles?select=user_id,display_name,username,avatar_url&user_id=in.(${blockedIds.joinToString(",")})")
+            val inList = blockedIds.joinToString(",")
+            val pRes = api.get("profiles?select=id,user_id,display_name,username,avatar_url&or=(user_id.in.($inList),id.in.($inList))")
             if (pRes.ok) {
                 val pArr = NativeSupabaseApi.parseJsonArray(pRes.body)
                 for (i in 0 until pArr.length()) {
                     val o = pArr.optJSONObject(i) ?: continue
                     val uid = o.optString("user_id", "")
+                    val pid = o.optString("id", "")
                     val dn = o.optString("display_name", "").takeIf { it.isNotBlank() && it != "null" }
                         ?: o.optString("username", "").ifBlank { "User" }
                     val av = o.optString("avatar_url", "").takeIf { it.isNotBlank() && it != "null" }
                     if (uid.isNotBlank()) profMap[uid] = dn to av
+                    if (pid.isNotBlank()) profMap[pid] = dn to av
                 }
             }
         }

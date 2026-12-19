@@ -116,6 +116,9 @@ public class MainActivity extends Activity {
     private final Handler splashHandler = new Handler(Looper.getMainLooper());
     private long splashStartElapsedMs = 0L;
     private volatile boolean splashDismissed = false;
+    private volatile boolean isActivityResumed = false;
+    private volatile boolean webViewPausedForBg = false;
+    private volatile boolean needsReloadOnResume = false;
     private volatile String currentSystemTheme = "light";
     private WebViewAssetLoader assetLoader;
     private String pendingAuthCallback;
@@ -202,6 +205,7 @@ public class MainActivity extends Activity {
         splashContainer = findViewById(R.id.splashContainer);
         splashLogo = findViewById(R.id.splashLogo);
         splashStartElapsedMs = SystemClock.elapsedRealtime();
+        currentSystemTheme = com.banterlore.app.utils.BanterThemePrefs.isDarkMode(this) ? "dark" : "light";
 
         getWindow().setStatusBarColor(Color.TRANSPARENT);
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
@@ -937,18 +941,6 @@ public class MainActivity extends Activity {
         String tok = SupabaseClient.getCurrentUserToken();
         boolean isAuthed = tok != null && !tok.isEmpty() && !tok.equals(SupabaseClient.ANON_KEY);
 
-        if (clean.startsWith("/user/")) {
-            String uid = clean.substring("/user/".length()).split("[?#/]")[0].trim();
-            if (!uid.isEmpty()) {
-                startActivity(com.banterlore.app.profile.NativeProfileActivity.createUserIntent(this, uid));
-                return true;
-            }
-        }
-        if (clean.equals("/profile") || clean.startsWith("/profile?")) {
-            if (!isAuthed) return false;
-            startActivity(com.banterlore.app.profile.NativeProfileActivity.createOwnIntent(this));
-            return true;
-        }
         if (clean.equals("/notifications") || clean.startsWith("/notifications?")) {
             if (!isAuthed) return false;
             startActivity(com.banterlore.app.notifications.NativeNotificationsActivity.createIntent(this));
@@ -2392,11 +2384,13 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        isActivityResumed = false;
         pauseWebViewMediaForBackground();
         try {
             CookieManager.getInstance().flush();
         } catch (Exception ignored) {}
-        if (webView != null && splashDismissed) {
+        if (webView != null && splashDismissed && !webViewPausedForBg) {
+            webViewPausedForBg = true;
             webView.onPause();
         }
         super.onPause();
@@ -2404,11 +2398,13 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        isActivityResumed = false;
         pauseWebViewMediaForBackground();
         try {
             CookieManager.getInstance().flush();
         } catch (Exception ignored) {}
-        if (webView != null && splashDismissed) {
+        if (webView != null && splashDismissed && !webViewPausedForBg) {
+            webViewPausedForBg = true;
             webView.onPause();
         }
         super.onStop();
@@ -2438,18 +2434,39 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        isActivityResumed = true;
         if (isFileChooserInFlight && pendingFileCallback == null) {
             isFileChooserInFlight = false;
         }
         if (webView != null) {
+            webView.setVisibility(View.VISIBLE);
             webView.onResume();
+            webView.resumeTimers();
+            webViewPausedForBg = false;
             notifyWebViewAppForegrounded();
             webView.getSettings().setTextZoom(100);
             boolean liveStageVisible = agoraVideoStage != null && agoraVideoStage.getVisibility() == View.VISIBLE;
             int resumeBgColor = "dark".equalsIgnoreCase(currentSystemTheme) ? Color.parseColor("#0A0A0A") : Color.WHITE;
             webView.setBackgroundColor(liveStageVisible ? Color.TRANSPARENT : resumeBgColor);
-            if (liveStageVisible) {
-                webView.invalidate();
+            webView.invalidate();
+            if (needsReloadOnResume) {
+                needsReloadOnResume = false;
+                try {
+                    recreate();
+                    return;
+                } catch (Exception ignored) {
+                    webView.loadUrl("https://appassets.androidplatform.net/");
+                }
+            } else {
+                String currentUrl = null;
+                try {
+                    currentUrl = webView.getUrl();
+                } catch (Exception ignored) {}
+                if (currentUrl == null || currentUrl.trim().isEmpty() || "about:blank".equalsIgnoreCase(currentUrl.trim())) {
+                    webView.loadUrl("https://appassets.androidplatform.net/");
+                } else {
+                    scheduleResumeBlankRecoveryCheck(0);
+                }
             }
             syncNativeRotatedTokensToWeb();
             deliverPendingAuthCallback();
@@ -2628,11 +2645,37 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
     }
 
+    private void scheduleResumeBlankRecoveryCheck(int attempt) {
+        if (webView == null || isFinishing() || isDestroyed() || !isActivityResumed) return;
+        long delayMs = attempt == 0 ? 450L : 1400L;
+        splashHandler.postDelayed(() -> {
+            if (webView == null || isFinishing() || isDestroyed() || !isActivityResumed) return;
+            try {
+                webView.evaluateJavascript(
+                        "(function(){try{var r=document.getElementById('root');if(!r)return 'empty';if(r.children.length===0)return 'empty';if(document.querySelector('#root .bl-boot-splash')&&r.children.length===1)return 'splash';return 'ok';}catch(e){return 'err';}})()",
+                        res -> {
+                            String clean = res != null ? res.replace("\"", "") : "err";
+                            if ("ok".equals(clean)) {
+                                if (webView != null) webView.invalidate();
+                                return;
+                            }
+                            if (attempt == 0) {
+                                scheduleResumeBlankRecoveryCheck(1);
+                            } else if (isActivityResumed && webView != null) {
+                                Log.w("BanterLoreWeb", "Blank WebView detected on resume (" + clean + "); reloading bundle.");
+                                webView.loadUrl("https://appassets.androidplatform.net/");
+                            }
+                        }
+                );
+            } catch (Exception ignored) {}
+        }, delayMs);
+    }
+
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         if (level >= TRIM_MEMORY_RUNNING_LOW || level == TRIM_MEMORY_UI_HIDDEN) {
-            boolean critical = level >= TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_MODERATE;
+            boolean critical = level >= TRIM_MEMORY_RUNNING_CRITICAL;
             trimWebViewMemory(critical);
         }
     }
@@ -3084,9 +3127,13 @@ public class MainActivity extends Activity {
                 if (view != null && view.getContext() instanceof MainActivity) {
                     MainActivity activity = (MainActivity) view.getContext();
                     activity.runOnUiThread(() -> {
-                        try {
-                            activity.recreate();
-                        } catch (Exception ignored) {}
+                        if (activity.isActivityResumed && !activity.isFinishing() && !activity.isDestroyed()) {
+                            try {
+                                activity.recreate();
+                            } catch (Exception ignored) {}
+                        } else {
+                            activity.needsReloadOnResume = true;
+                        }
                     });
                 }
             } catch (Exception ignored) {}
@@ -4122,10 +4169,10 @@ public class MainActivity extends Activity {
         public void openNativeProfile(String userIdOrUsername) {
             runOnUiThread(() -> {
                 String clean = userIdOrUsername != null ? userIdOrUsername.trim() : "";
-                Intent i = clean.isEmpty()
-                        ? com.banterlore.app.profile.NativeProfileActivity.createOwnIntent(MainActivity.this)
-                        : com.banterlore.app.profile.NativeProfileActivity.createUserIntent(MainActivity.this, clean);
-                startActivity(i);
+                String route = clean.isEmpty()
+                        ? "/profile?force_web=1"
+                        : "/user/" + Uri.encode(clean) + "?force_web=1";
+                executeRouteNavigation(route);
             });
         }
 
@@ -5154,6 +5201,7 @@ public class MainActivity extends Activity {
         public void setSystemTheme(String theme) {
             final String resolved = "dark".equalsIgnoreCase(theme) ? "dark" : "light";
             currentSystemTheme = resolved;
+            com.banterlore.app.utils.BanterThemePrefs.setTheme(MainActivity.this, resolved);
             runOnUiThread(() -> {
                 if (splashDismissed && !isFinishing() && !isDestroyed()) {
                     applySystemThemeBars(resolved);

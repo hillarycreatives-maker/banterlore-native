@@ -106,7 +106,7 @@ fun VirtualGiftShopDialog(
                             Icon(
                                 imageVector = Icons.Default.Diamond,
                                 contentDescription = "Diamonds",
-                                tint = Color(0xFF25F4EE),
+                                tint = Color(0xFFE11D48),
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
@@ -210,7 +210,7 @@ fun VirtualGiftShopDialog(
                                 Icon(
                                     imageVector = Icons.Default.Diamond,
                                     contentDescription = null,
-                                    tint = Color(0xFF25F4EE),
+                                    tint = Color(0xFFE11D48),
                                     modifier = Modifier.size(10.dp)
                                 )
                                 Spacer(modifier = Modifier.width(2.dp))

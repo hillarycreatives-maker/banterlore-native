@@ -6,8 +6,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import com.banterlore.app.chat.NativeChatActivity
 import com.banterlore.app.feed.NativeFeedActivity
-import com.banterlore.app.profile.NativeProfileActivity
 import com.banterlore.app.utils.BanterLoreTheme
 import com.banterlore.app.utils.FontScaleHelper
 import com.banterlore.app.utils.openWebRouteFallback
@@ -31,7 +31,7 @@ class NativeSearchActivity : ComponentActivity() {
                     initialQuery = initialQuery,
                     onBack = { finish() },
                     onOpenUser = { uid ->
-                        startActivity(NativeProfileActivity.createUserIntent(this, uid))
+                        openWebRouteFallback(this, "/user/$uid")
                     },
                     onOpenPost = { postId ->
                         startActivity(
@@ -42,6 +42,35 @@ class NativeSearchActivity : ComponentActivity() {
                     },
                     onOpenGroup = { groupId ->
                         openWebRouteFallback(this, "/messages?group_id=$groupId")
+                    },
+                    onOpenMessage = { uid, displayName, avatarUrl ->
+                        startActivity(
+                            NativeChatActivity.createThreadIntent(
+                                this,
+                                uid,
+                                displayName,
+                                avatarUrl.orEmpty()
+                            )
+                        )
+                    },
+                    onOpenSubscribe = { uid ->
+                        openWebRouteFallback(this, "/user/$uid")
+                    },
+                    onOpenGroupsDirectory = {
+                        openWebRouteFallback(this, "/messages?tab=groups")
+                    },
+                    onSharePost = { postId, caption ->
+                        val preview = caption.trim().take(120)
+                        val shareText = if (preview.isNotEmpty()) {
+                            "$preview\nhttps://banterlore.com/post/$postId"
+                        } else {
+                            "Check out this post on BanterLore:\nhttps://banterlore.com/post/$postId"
+                        }
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, shareText)
+                        }
+                        startActivity(Intent.createChooser(shareIntent, "Share post"))
                     }
                 )
             }

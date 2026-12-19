@@ -21,10 +21,10 @@ class NativeFeedActivity : ComponentActivity() {
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
-                    primary = Color(0xFFFE2C55),
-                    secondary = Color(0xFF25F4EE),
+                    primary = Color(0xFFE11D48),
+                    secondary = Color(0xFFE11D48),
                     background = Color.Black,
-                    surface = Color(0xFF16161D)
+                    surface = Color(0xFF141418)
                 )
             ) {
                 NativeFeedScreen(

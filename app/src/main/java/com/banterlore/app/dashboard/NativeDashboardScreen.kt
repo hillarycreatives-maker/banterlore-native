@@ -79,7 +79,7 @@ fun NativeDashboardScreen(
         AlertDialog(
             onDismissRequest = { if (!submitting) showWithdrawDialog = false },
             containerColor = BanterSurface,
-            title = { Text("Withdraw Coins", color = Color.White, fontWeight = FontWeight.Bold) },
+            title = { Text("Withdraw Coins", color = BanterText, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
@@ -149,7 +149,7 @@ fun NativeDashboardScreen(
         AlertDialog(
             onDismissRequest = { if (!submitting) showPricingDialog = false },
             containerColor = BanterSurface,
-            title = { Text("Subscription Pricing", color = Color.White, fontWeight = FontWeight.Bold) },
+            title = { Text("Subscription Pricing", color = BanterText, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
@@ -162,7 +162,7 @@ fun NativeDashboardScreen(
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Unlock All Paid Content", color = Color.White, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                            Text("Unlock All Paid Content", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 14.sp)
                             Text("Subscribers access exclusive posts & music free", color = BanterMuted, fontSize = 12.sp)
                         }
                         Switch(checked = subFreeAll, onCheckedChange = { subFreeAll = it })
@@ -207,13 +207,13 @@ fun NativeDashboardScreen(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = BanterBg),
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("dashboard_back_button")) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = BanterText)
                     }
                 },
-                title = { Text("Creator Dashboard", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp) },
+                title = { Text("Creator Dashboard", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 18.sp) },
                 actions = {
                     IconButton(onClick = { reload() }, modifier = Modifier.testTag("dashboard_refresh_button")) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh dashboard", tint = Color.White)
+                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh dashboard", tint = BanterText)
                     }
                 }
             )
@@ -243,7 +243,7 @@ fun NativeDashboardScreen(
                         Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null, tint = BanterCyan)
+                                    Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null, tint = BanterRed)
                                     Spacer(Modifier.width(8.dp))
                                     Text("Creator Wallet", color = BanterMuted, fontSize = 13.sp)
                                     Spacer(Modifier.weight(1f))
@@ -252,8 +252,8 @@ fun NativeDashboardScreen(
                                     }
                                 }
                                 Spacer(Modifier.height(8.dp))
-                                Text("${b.walletCoins} Coins", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 28.sp)
-                                Text("Est. payout value: KES $estKsh", color = BanterCyan, fontSize = 13.sp)
+                                Text("${b.walletCoins} Coins", color = BanterText, fontWeight = FontWeight.ExtraBold, fontSize = 28.sp)
+                                Text("Est. payout value: KES $estKsh", color = BanterRed, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                 Spacer(Modifier.height(14.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Button(
@@ -262,7 +262,7 @@ fun NativeDashboardScreen(
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier.weight(1f).height(48.dp).testTag("dashboard_withdraw_button")
                                     ) {
-                                        Icon(Icons.Filled.AttachMoney, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Filled.AttachMoney, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text("Withdraw", color = Color.White, fontWeight = FontWeight.Bold)
                                     }
@@ -271,9 +271,9 @@ fun NativeDashboardScreen(
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier.weight(1f).height(48.dp).testTag("dashboard_pricing_button")
                                     ) {
-                                        Icon(Icons.Filled.Star, contentDescription = null, tint = BanterCyan, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Filled.Star, contentDescription = null, tint = BanterRed, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("KES ${b.subscriptionPriceKsh}/mo", color = Color.White, fontWeight = FontWeight.SemiBold)
+                                        Text("KES ${b.subscriptionPriceKsh}/mo", color = BanterText, fontWeight = FontWeight.SemiBold)
                                     }
                                 }
                             }
@@ -299,7 +299,7 @@ fun NativeDashboardScreen(
                     item {
                         Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Monetization Eligibility", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                Text("Monetization Eligibility", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                                 GoalProgressBar("Followers", b.followersCount.toFloat(), b.minFollowers.toFloat())
                                 GoalProgressBar("Subscribers", b.subscribersCount.toFloat(), b.minSubscribers.toFloat())
                                 GoalProgressBar("90d Watch Hours", b.watchHours90d.toFloat(), b.minWatchHours.toFloat())
@@ -309,13 +309,13 @@ fun NativeDashboardScreen(
 
                     if (b.withdrawals.isNotEmpty()) {
                         item {
-                            Text("Recent Withdrawals", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text("Recent Withdrawals", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         }
                         items(b.withdrawals.take(5), key = { it.id }) { w ->
                             Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
-                                        Text("${w.amountCoins} coins via ${w.payoutMethod.uppercase()}", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                        Text("${w.amountCoins} coins via ${w.payoutMethod.uppercase()}", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                                         Text(formatRelativeTime(w.createdAt), color = BanterMuted, fontSize = 12.sp)
                                     }
                                     AssistChip(
@@ -329,7 +329,7 @@ fun NativeDashboardScreen(
                     }
 
                     item {
-                        Text("Top Performing Posts", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text("Top Performing Posts", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     }
                     if (b.topPosts.isEmpty()) {
                         item {
@@ -347,7 +347,7 @@ fun NativeDashboardScreen(
                                     Column(Modifier.weight(1f)) {
                                         Text(
                                             text = post.caption.ifBlank { "${post.postType} post" },
-                                            color = Color.White,
+                                            color = BanterText,
                                             fontWeight = FontWeight.SemiBold,
                                             fontSize = 14.sp,
                                             maxLines = 1,
@@ -355,9 +355,9 @@ fun NativeDashboardScreen(
                                         )
                                         Text(formatRelativeTime(post.createdAt), color = BanterMuted, fontSize = 12.sp)
                                     }
-                                    Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = BanterCyan, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = BanterRed, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("${formatCompactCount(post.viewsCount)} views", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text("${formatCompactCount(post.viewsCount)} views", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                 }
                             }
                         }
@@ -374,7 +374,7 @@ private fun KpiCard(title: String, value: String, modifier: Modifier = Modifier)
         Column(Modifier.padding(12.dp)) {
             Text(title, color = BanterMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(4.dp))
-            Text(value, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text(value, color = BanterText, fontWeight = FontWeight.Bold, fontSize = 18.sp)
         }
     }
 }
@@ -384,13 +384,13 @@ private fun GoalProgressBar(label: String, current: Float, target: Float) {
     val progress = (current / target.coerceAtLeast(1f)).coerceIn(0f, 1f)
     Column {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label, color = Color.White, fontSize = 13.sp)
+            Text(label, color = BanterText, fontSize = 13.sp)
             Text("${current.toInt()} / ${target.toInt()}", color = BanterMuted, fontSize = 12.sp)
         }
         Spacer(Modifier.height(4.dp))
         LinearProgressIndicator(
             progress = { progress },
-            color = if (progress >= 1f) Color(0xFF4ADE80) else BanterRed,
+            color = if (progress >= 1f) Color(0xFF16A34A) else BanterRed,
             trackColor = BanterSurfaceVariant,
             modifier = Modifier.fillMaxWidth().height(7.dp)
         )

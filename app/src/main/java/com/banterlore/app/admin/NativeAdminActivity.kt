@@ -6,9 +6,9 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import com.banterlore.app.profile.NativeProfileActivity
 import com.banterlore.app.utils.BanterLoreTheme
 import com.banterlore.app.utils.FontScaleHelper
+import com.banterlore.app.utils.openWebRouteFallback
 
 class NativeAdminActivity : ComponentActivity() {
 
@@ -27,7 +27,7 @@ class NativeAdminActivity : ComponentActivity() {
                     repository = repository,
                     onBack = { finish() },
                     onOpenUser = { uid ->
-                        startActivity(NativeProfileActivity.createUserIntent(this, uid))
+                        openWebRouteFallback(this, "/user/$uid")
                     }
                 )
             }

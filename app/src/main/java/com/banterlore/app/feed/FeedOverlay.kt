@@ -260,7 +260,7 @@ fun FeedOverlay(
                     Icon(
                         imageVector = Icons.Default.CheckCircle,
                         contentDescription = "Verified Badge",
-                        tint = Color(0xFF25F4EE),
+                        tint = Color(0xFFE11D48),
                         modifier = Modifier.size(15.dp)
                     )
                 }
@@ -415,7 +415,7 @@ fun FeedOverlay(
                 Icon(
                     imageVector = Icons.Outlined.Repeat,
                     contentDescription = "Repost",
-                    tint = if (post.isReposted) Color(0xFF25F4EE) else Color.White,
+                    tint = if (post.isReposted) Color(0xFFE11D48) else Color.White,
                     modifier = Modifier
                         .size(23.dp)
                         .rotate(repostRotation.value)
@@ -465,7 +465,7 @@ fun FeedOverlay(
                         Icon(
                             imageVector = Icons.Default.Diamond,
                             contentDescription = null,
-                            tint = Color(0xFF25F4EE),
+                            tint = Color(0xFFE11D48),
                             modifier = Modifier.size(10.dp)
                         )
                         Spacer(modifier = Modifier.width(2.dp))

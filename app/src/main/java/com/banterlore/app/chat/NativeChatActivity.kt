@@ -7,12 +7,10 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.*
-import androidx.compose.ui.graphics.Color
 import com.banterlore.app.MainActivity
 import com.banterlore.app.NotificationHelper
+import com.banterlore.app.utils.BanterLoreTheme
 import com.banterlore.app.utils.FontScaleHelper
 
 class NativeChatActivity : ComponentActivity() {
@@ -42,44 +40,35 @@ class NativeChatActivity : ComponentActivity() {
         }
 
         setContent {
-            FontScaleHelper.LockMediumFontScale {
-                MaterialTheme(
-                    colorScheme = darkColorScheme(
-                        primary = Color(0xFFFE2C55),
-                        secondary = Color(0xFF25F4EE),
-                        background = Color(0xFF0A0A0E),
-                        surface = Color(0xFF16161D)
+            BanterLoreTheme {
+                var currentPartner by remember { mutableStateOf(initialPartner) }
+
+                LaunchedEffect(currentPartner?.userId) {
+                    val pid = currentPartner?.userId
+                    activePartnerId = pid
+                    NotificationHelper.setActiveChatPartner(this@NativeChatActivity, pid.orEmpty())
+                    if (!pid.isNullOrBlank()) {
+                        NotificationHelper.clearDmNotificationHistory(this@NativeChatActivity, pid)
+                    }
+                }
+
+                val p = currentPartner
+                if (p != null) {
+                    NativeChatThreadScreen(
+                        repository = repository,
+                        initialPartner = p,
+                        onBack = {
+                            if (startedWithThread) finish() else currentPartner = null
+                        },
+                        onOpenProfile = { uid -> openInMainApp("banterlore://profile/$uid") }
                     )
-                ) {
-                    var currentPartner by remember { mutableStateOf(initialPartner) }
-
-                    LaunchedEffect(currentPartner?.userId) {
-                        val pid = currentPartner?.userId
-                        activePartnerId = pid
-                        NotificationHelper.setActiveChatPartner(this@NativeChatActivity, pid.orEmpty())
-                        if (!pid.isNullOrBlank()) {
-                            NotificationHelper.clearDmNotificationHistory(this@NativeChatActivity, pid)
-                        }
-                    }
-
-                    val p = currentPartner
-                    if (p != null) {
-                        NativeChatThreadScreen(
-                            repository = repository,
-                            initialPartner = p,
-                            onBack = {
-                                if (startedWithThread) finish() else currentPartner = null
-                            },
-                            onOpenProfile = { uid -> openInMainApp("banterlore://profile/$uid") }
-                        )
-                    } else {
-                        NativeChatInboxScreen(
-                            repository = repository,
-                            onBack = { finish() },
-                            onOpenThread = { selected -> currentPartner = selected },
-                            onOpenGroupsWeb = { openInMainApp("banterlore://messages?tab=groups") }
-                        )
-                    }
+                } else {
+                    NativeChatInboxScreen(
+                        repository = repository,
+                        onBack = { finish() },
+                        onOpenThread = { selected -> currentPartner = selected },
+                        onOpenGroupsWeb = { openInMainApp("banterlore://messages?tab=groups") }
+                    )
                 }
             }
         }

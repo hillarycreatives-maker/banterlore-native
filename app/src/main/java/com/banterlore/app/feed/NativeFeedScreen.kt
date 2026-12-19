@@ -60,12 +60,28 @@ fun NativeFeedScreen(
     val coroutineScope = rememberCoroutineScope()
     val preloadManager = remember(context) { VideoPreloadManager(context.applicationContext) }
     var isAppResumed by remember { mutableStateOf(true) }
+    var stoppedOnce by remember { mutableStateOf(false) }
+    var resumeEpoch by remember { mutableIntStateOf(0) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> isAppResumed = true
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isAppResumed = false
+                Lifecycle.Event.ON_RESUME -> {
+                    if (stoppedOnce) {
+                        stoppedOnce = false
+                        resumeEpoch++
+                    }
+                    isAppResumed = true
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    isAppResumed = false
+                    preloadManager.pauseAll()
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    isAppResumed = false
+                    stoppedOnce = true
+                    preloadManager.releaseAll()
+                }
                 else -> Unit
             }
         }
@@ -161,6 +177,13 @@ fun NativeFeedScreen(
     DisposableEffect(Unit) {
         onDispose {
             NativeAudioManager.pause()
+        }
+    }
+
+    // Release inactive decoders once the pager settles so at most 1 hardware codec is held at rest.
+    LaunchedEffect(pagerState.settledPage, posts, isAppResumed) {
+        if (isAppResumed && posts.isNotEmpty()) {
+            preloadManager.releaseInactivePlayers(pagerState.settledPage)
         }
     }
 
@@ -307,6 +330,8 @@ fun NativeFeedScreen(
                                 post = post,
                                 pageIndex = page,
                                 isActive = isPageActive,
+                                isAppResumed = isAppResumed,
+                                resumeEpoch = resumeEpoch,
                                 preloadManager = preloadManager
                             )
                         }
@@ -662,14 +687,16 @@ private fun NativeVideoPlayerSurface(
     post: FeedPost,
     pageIndex: Int,
     isActive: Boolean,
+    isAppResumed: Boolean,
+    resumeEpoch: Int,
     preloadManager: VideoPreloadManager
 ) {
     val videoUrl = post.mediaUrl
     var isUserPaused by remember(post.id) { mutableStateOf(false) }
-    var firstFrameRendered by remember(post.id) { mutableStateOf(false) }
-    var isBuffering by remember(post.id) { mutableStateOf(false) }
+    var firstFrameRendered by remember(post.id, resumeEpoch) { mutableStateOf(false) }
+    var isBuffering by remember(post.id, resumeEpoch) { mutableStateOf(false) }
 
-    if (videoUrl.isBlank()) {
+    if (videoUrl.isBlank() || !isAppResumed) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -688,10 +715,13 @@ private fun NativeVideoPlayerSurface(
         return
     }
 
-    var retriedOnce by remember(post.id, videoUrl) { mutableStateOf(false) }
-    var playbackFailed by remember(post.id, videoUrl) { mutableStateOf(false) }
+    var retriedOnce by remember(post.id, videoUrl, resumeEpoch) { mutableStateOf(false) }
+    var playbackFailed by remember(post.id, videoUrl, resumeEpoch) { mutableStateOf(false) }
+    val currentIsActive by rememberUpdatedState(isActive)
+    val currentIsUserPaused by rememberUpdatedState(isUserPaused)
+    val currentIsAppResumed by rememberUpdatedState(isAppResumed)
 
-    val exoPlayer = remember(videoUrl) {
+    val exoPlayer = remember(videoUrl, resumeEpoch) {
         preloadManager.getOrCreatePlayer(pageIndex, videoUrl)
     }
 
@@ -710,17 +740,30 @@ private fun NativeVideoPlayerSurface(
                     playbackFailed = false
                 } else if (playbackState == Player.STATE_ENDED) {
                     exoPlayer.seekTo(0L)
-                    if (isActive && !isUserPaused) exoPlayer.play()
+                    if (currentIsActive && !currentIsUserPaused) exoPlayer.play()
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val isDecoderReclaimOrFail =
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
+                // Never immediately re-allocate a codec while inactive or backgrounded
+                if (!currentIsActive || !currentIsAppResumed) {
+                    isBuffering = false
+                    return
+                }
                 if (!retriedOnce) {
                     retriedOnce = true
                     isBuffering = true
                     playbackFailed = false
+                    if (isDecoderReclaimOrFail) {
+                        exoPlayer.stop()
+                    }
                     exoPlayer.prepare()
-                    if (isActive && !isUserPaused) {
+                    if (!currentIsUserPaused) {
                         exoPlayer.playWhenReady = true
                         exoPlayer.play()
                     }
@@ -783,6 +826,9 @@ private fun NativeVideoPlayerSurface(
                 if (playerView.player !== exoPlayer) {
                     playerView.player = exoPlayer
                 }
+            },
+            onRelease = { playerView ->
+                playerView.player = null
             },
             modifier = Modifier.fillMaxSize()
         )

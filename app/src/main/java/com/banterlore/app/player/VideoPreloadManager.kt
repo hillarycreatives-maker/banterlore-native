@@ -29,7 +29,8 @@ class VideoPreloadManager(private val context: Context) {
         private const val TAG = "VideoPreloadManager"
         // Pre-download first 1 MB (moov header + initial GOP frames) without starving active playback
         const val PRELOAD_BYTES = 1_000_000L
-        const val MAX_ACTIVE_DECODERS = 3
+        // Cap transient overlap during swipe animations to 2; settled page releases down to 1 decoder.
+        const val MAX_ACTIVE_DECODERS = 2
     }
 
     private val preloadScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -145,7 +146,9 @@ class VideoPreloadManager(private val context: Context) {
                 .setUsage(androidx.media3.common.C.USAGE_MEDIA)
                 .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
                 .build()
-            ExoPlayer.Builder(context)
+            val renderersFactory = androidx.media3.exoplayer.DefaultRenderersFactory(context)
+                .setEnableDecoderFallback(true)
+            ExoPlayer.Builder(context, renderersFactory)
                 .setLoadControl(buildLoadControl())
                 .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
                 .setHandleAudioBecomingNoisy(true)
@@ -163,28 +166,61 @@ class VideoPreloadManager(private val context: Context) {
     }
 
     /**
-     * Enforces the 3-decoder window limit to prevent Android GPU decoder exhaustion.
+     * Releases all players except the one for [activeIndex] once scrolling settles,
+     * preventing MediaCodec resource manager eviction on devices/emulators with limited decoders.
+     */
+    fun releaseInactivePlayers(activeIndex: Int) {
+        val keysToRemove = playerPool.keys.filter { url ->
+            val idx = playerLastIndex[url] ?: return@filter true
+            idx != activeIndex
+        }
+        for (key in keysToRemove) {
+            playerLastIndex.remove(key)
+            playerPool.remove(key)?.let { player ->
+                try {
+                    player.stop()
+                    player.release()
+                } catch (_: Throwable) {}
+                Log.d(TAG, "Released inactive decoder for $key (settled at $activeIndex)")
+            }
+        }
+    }
+
+    fun pauseAll() {
+        for (player in playerPool.values) {
+            try {
+                player.playWhenReady = false
+                player.pause()
+            } catch (_: Throwable) {}
+        }
+    }
+
+    /**
+     * Enforces the decoder limit to prevent Android MediaCodec resource exhaustion.
      */
     private fun cleanUpOutOfWindowPlayers(currentIndex: Int) {
         val keysToRemove = playerPool.keys.filter { url ->
             val idx = playerLastIndex[url] ?: return@filter true
-            idx < currentIndex - 1 || idx > currentIndex + 1
+            kotlin.math.abs(idx - currentIndex) > 1
         }.toMutableList()
 
-        // Extra hard cap if rapid jumping left > MAX_ACTIVE_DECODERS entries
-        if (playerPool.size - keysToRemove.size > MAX_ACTIVE_DECODERS) {
+        // Hard cap so rapid jumping never holds more than MAX_ACTIVE_DECODERS decoders
+        val remainingCount = playerPool.size - keysToRemove.size
+        if (remainingCount >= MAX_ACTIVE_DECODERS) {
             val extra = playerPool.keys
                 .filterNot { keysToRemove.contains(it) }
                 .sortedByDescending { kotlin.math.abs((playerLastIndex[it] ?: 0) - currentIndex) }
-                .take((playerPool.size - keysToRemove.size) - MAX_ACTIVE_DECODERS)
+                .take((remainingCount - MAX_ACTIVE_DECODERS) + 1)
             keysToRemove.addAll(extra)
         }
 
         for (key in keysToRemove) {
             playerLastIndex.remove(key)
-            playerPool.remove(key)?.apply {
-                stop()
-                release()
+            playerPool.remove(key)?.let { player ->
+                try {
+                    player.stop()
+                    player.release()
+                } catch (_: Throwable) {}
                 Log.d(TAG, "Released decoder for $key (max $MAX_ACTIVE_DECODERS limit)")
             }
         }
@@ -223,13 +259,15 @@ class VideoPreloadManager(private val context: Context) {
 
     fun releaseAll() {
         for (job in activePreloadJobs.values) {
-            job.cancel()
+            try { job.cancel() } catch (_: Throwable) {}
         }
         activePreloadJobs.clear()
 
         for (player in playerPool.values) {
-            player.stop()
-            player.release()
+            try {
+                player.stop()
+                player.release()
+            } catch (_: Throwable) {}
         }
         playerPool.clear()
         playerLastIndex.clear()

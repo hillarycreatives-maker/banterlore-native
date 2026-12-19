@@ -67,12 +67,12 @@ fun NativeNotificationsScreen(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = BanterBg),
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("notifications_back_button")) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = BanterText)
                     }
                 },
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Alerts", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Text("Alerts", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                         if (unreadCount > 0) {
                             Spacer(Modifier.width(8.dp))
                             Surface(color = BanterRed, shape = CircleShape) {
@@ -100,7 +100,7 @@ fun NativeNotificationsScreen(
                             },
                             modifier = Modifier.testTag("notifications_mark_all_read")
                         ) {
-                            Icon(Icons.Filled.DoneAll, contentDescription = "Mark all read", tint = BanterCyan)
+                            Icon(Icons.Filled.DoneAll, contentDescription = "Mark all read", tint = BanterRed)
                         }
                     }
                 }
@@ -189,7 +189,7 @@ fun NativeNotificationsScreen(
                                     Column(Modifier.weight(1f)) {
                                         Text(
                                             text = notif.title,
-                                            color = Color.White,
+                                            color = BanterText,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 14.sp,
                                             maxLines = 2,
@@ -199,7 +199,7 @@ fun NativeNotificationsScreen(
                                             Spacer(Modifier.height(3.dp))
                                             Text(
                                                 text = notif.message,
-                                                color = Color(0xFFD1D5DB),
+                                                color = BanterMuted,
                                                 fontSize = 13.sp,
                                                 lineHeight = 18.sp,
                                                 maxLines = 3,

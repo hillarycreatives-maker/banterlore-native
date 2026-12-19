@@ -184,9 +184,9 @@ fun NativeAdminAiCoAdminTab(
                 Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = BanterCyan)
+                            Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = BanterRed)
                             Spacer(Modifier.width(8.dp))
-                            Text("AI Operations Audit", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                            Text("AI Operations Audit", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
                             Button(
                                 enabled = !loadingReport,
                                 onClick = {
@@ -209,11 +209,11 @@ fun NativeAdminAiCoAdminTab(
                         if (rep != null) {
                             val badgeColor = when (rep.healthStatus) {
                                 "urgent" -> BanterRed
-                                "attention" -> Color(0xFFF59E0B)
-                                else -> Color(0xFF4ADE80)
+                                "attention" -> Color(0xFFD97706)
+                                else -> Color(0xFF16A34A)
                             }
                             Text(rep.headline, color = badgeColor, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            Text(rep.summary, color = Color(0xFFE5E7EB), fontSize = 13.sp, lineHeight = 18.sp)
+                            Text(rep.summary, color = BanterText, fontSize = 13.sp, lineHeight = 18.sp)
                             rep.keyFindings.forEach { finding ->
                                 Text("• $finding", color = BanterMuted, fontSize = 12.sp)
                             }
@@ -251,7 +251,7 @@ fun NativeAdminAiCoAdminTab(
                     ) {
                         Text(
                             text = msg.text,
-                            color = Color.White,
+                            color = if (msg.isModel) BanterText else Color.White,
                             fontSize = 13.sp,
                             lineHeight = 18.sp,
                             modifier = Modifier.padding(12.dp)
@@ -316,9 +316,9 @@ fun NativeAdminAiCoAdminTab(
                 modifier = Modifier.testTag("admin_ai_chat_send")
             ) {
                 if (sendingChat) {
-                    CircularProgressIndicator(color = BanterCyan, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    CircularProgressIndicator(color = BanterRed, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                 } else {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Ask AI Co-Admin", tint = BanterCyan)
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Ask AI Co-Admin", tint = BanterRed)
                 }
             }
         }
@@ -337,7 +337,7 @@ private fun AiActionCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
-                Text(action.label, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text(action.label, color = BanterText, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 if (action.reason.isNotBlank()) {
                     Text(action.reason, color = BanterMuted, fontSize = 11.sp)
                 }

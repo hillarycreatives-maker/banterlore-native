@@ -773,7 +773,7 @@ private fun RecentPostGridCard(
             Icon(
                 imageVector = Icons.Default.Videocam,
                 contentDescription = null,
-                tint = Color(0xFF25F4EE),
+                tint = Color(0xFFE11D48),
                 modifier = Modifier.size(12.dp)
             )
             Spacer(modifier = Modifier.width(3.dp))

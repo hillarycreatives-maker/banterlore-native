@@ -1264,18 +1264,10 @@
               bridge.openNativeSearch(u.searchParams.get("q") || "");
               return true;
             }
-            if (p.indexOf("/user/") === 0 && typeof bridge.openNativeProfile === "function") {
-              var uid = p.slice(6).split("/")[0];
-              if (uid) {
-                bridge.openNativeProfile(uid);
-                return true;
-              }
-            }
             if (!hasSignedInSession()) return false;
 
-            if ((p === "/profile" || p === "/settings") && typeof bridge.openNativeProfile === "function") {
-              if (p === "/settings" && typeof bridge.openNativeSettings === "function") bridge.openNativeSettings();
-              else bridge.openNativeProfile("");
+            if (p === "/settings" && typeof bridge.openNativeSettings === "function") {
+              bridge.openNativeSettings();
               return true;
             }
             if (p === "/notifications" && typeof bridge.openNativeNotifications === "function") {

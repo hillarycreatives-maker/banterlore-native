@@ -75,7 +75,7 @@ fun NativeAdminScreen(
         AlertDialog(
             onDismissRequest = { replyTicket = null },
             containerColor = BanterSurface,
-            title = { Text(ticket.subject, color = Color.White, fontWeight = FontWeight.Bold) },
+            title = { Text(ticket.subject, color = BanterText, fontWeight = FontWeight.Bold) },
             text = {
                 OutlinedTextField(
                     value = replyText,
@@ -121,19 +121,19 @@ fun NativeAdminScreen(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = BanterBg),
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("admin_back_button")) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = BanterText)
                     }
                 },
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, tint = BanterRed, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Admin Center", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Text("Admin Center", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                     }
                 },
                 actions = {
                     IconButton(onClick = { reload() }, modifier = Modifier.testTag("admin_refresh_button")) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh Admin", tint = Color.White)
+                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh Admin", tint = BanterText)
                     }
                 }
             )
@@ -216,7 +216,7 @@ fun NativeAdminScreen(
                                     }
                                 }
                                 if (s.tickets.isNotEmpty()) {
-                                    item { Text("Support Tickets", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+                                    item { Text("Support Tickets", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
                                     items(s.tickets.take(10), key = { it.id }) { ticket ->
                                         Surface(
                                             onClick = { replyTicket = ticket },
@@ -225,10 +225,10 @@ fun NativeAdminScreen(
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                Icon(Icons.Filled.SupportAgent, contentDescription = null, tint = BanterCyan)
+                                                Icon(Icons.Filled.SupportAgent, contentDescription = null, tint = BanterRed)
                                                 Spacer(Modifier.width(10.dp))
                                                 Column(Modifier.weight(1f)) {
-                                                    Text(ticket.subject, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text(ticket.subject, color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                     Text("${ticket.status.uppercase()} • ${formatRelativeTime(ticket.createdAt)}", color = BanterMuted, fontSize = 12.sp)
                                                 }
                                             }
@@ -265,13 +265,13 @@ fun NativeAdminScreen(
                                     items(s.reports, key = { it.id }) { rep ->
                                         Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                Text("${rep.contentType.uppercase()} • ${rep.status.uppercase()}", color = BanterCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                                Text(rep.reason, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                                Text("${rep.contentType.uppercase()} • ${rep.status.uppercase()}", color = BanterRed, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                Text(rep.reason, color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                                                 if (rep.previewCaption.isNotBlank()) {
                                                     Text(rep.previewCaption, color = BanterMuted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                                 }
                                                 aiScanResults[rep.id]?.let { scanOut ->
-                                                    Text("AI Verdict: $scanOut", color = Color(0xFFFBBF24), fontSize = 12.sp)
+                                                    Text("AI Verdict: $scanOut", color = Color(0xFFD97706), fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                                 }
                                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                     OutlinedButton(
@@ -285,9 +285,9 @@ fun NativeAdminScreen(
                                                         },
                                                         modifier = Modifier.height(48.dp)
                                                     ) {
-                                                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = BanterCyan, modifier = Modifier.size(15.dp))
+                                                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = BanterRed, modifier = Modifier.size(15.dp))
                                                         Spacer(Modifier.width(4.dp))
-                                                        Text("AI Scan", color = Color.White, fontSize = 12.sp)
+                                                        Text("AI Scan", color = BanterText, fontSize = 12.sp)
                                                     }
                                                     Button(
                                                         onClick = {
@@ -297,7 +297,7 @@ fun NativeAdminScreen(
                                                         },
                                                         colors = ButtonDefaults.buttonColors(containerColor = BanterSurfaceVariant),
                                                         modifier = Modifier.height(48.dp)
-                                                    ) { Text("Dismiss", color = Color.White, fontSize = 12.sp) }
+                                                    ) { Text("Dismiss", color = BanterText, fontSize = 12.sp) }
                                                     if (rep.contentType == "post" && rep.targetId.isNotBlank()) {
                                                         Button(
                                                             onClick = {
@@ -346,7 +346,7 @@ fun NativeAdminScreen(
                                     items(s.appeals.filter { it.status == "pending" }, key = { "app_${it.id}" }) { app ->
                                         Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                Text(app.reason.ifBlank { "Appeal from ${app.userId.take(8)}" }, color = Color.White, fontSize = 13.sp)
+                                                Text(app.reason.ifBlank { "Appeal from ${app.userId.take(8)}" }, color = BanterText, fontSize = 13.sp)
                                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                     Button(
                                                         onClick = { scope.launch { repository.resolveAppeal(app.id, app.userId, true).onSuccess { reload() } } },
@@ -374,7 +374,7 @@ fun NativeAdminScreen(
                                             Spacer(Modifier.width(10.dp))
                                             Column(Modifier.weight(1f)) {
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Text(u.displayName, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text(u.displayName, color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                     if (u.isVerified) {
                                                         Spacer(Modifier.width(4.dp))
                                                         VerifiedCheckIcon(size = 14.dp)
@@ -395,7 +395,7 @@ fun NativeAdminScreen(
                                                 },
                                                 modifier = Modifier.heightIn(min = 48.dp)
                                             ) {
-                                                Text(if (u.isVerified) "Unverify" else "Verify", color = BanterCyan, fontSize = 12.sp)
+                                                Text(if (u.isVerified) "Unverify" else "Verify", color = BanterText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                             }
                                             TextButton(
                                                 onClick = {
@@ -419,7 +419,7 @@ fun NativeAdminScreen(
                                 contentPadding = PaddingValues(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                item { Text("Verification Requests", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+                                item { Text("Verification Requests", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
                                 val pendingVer = s.verifications.filter { it.status == "pending" }
                                 if (pendingVer.isEmpty()) {
                                     item { Text("No pending verification requests.", color = BanterMuted, fontSize = 13.sp) }
@@ -428,11 +428,11 @@ fun NativeAdminScreen(
                                         Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                                             Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                                 Column(Modifier.weight(1f)) {
-                                                    Text(vr.displayName, color = Color.White, fontWeight = FontWeight.SemiBold)
+                                                    Text(vr.displayName, color = BanterText, fontWeight = FontWeight.SemiBold)
                                                     if (vr.reason.isNotBlank()) Text(vr.reason, color = BanterMuted, fontSize = 12.sp)
                                                 }
                                                 IconButton(onClick = { scope.launch { repository.setVerificationBadge(vr.userId, true, vr.id).onSuccess { reload() } } }) {
-                                                    Icon(Icons.Filled.Check, contentDescription = "Approve", tint = Color(0xFF4ADE80))
+                                                    Icon(Icons.Filled.Check, contentDescription = "Approve", tint = Color(0xFF16A34A))
                                                 }
                                                 IconButton(onClick = { scope.launch { repository.setVerificationBadge(vr.userId, false, vr.id).onSuccess { reload() } } }) {
                                                     Icon(Icons.Filled.Close, contentDescription = "Reject", tint = BanterRed)
@@ -444,7 +444,7 @@ fun NativeAdminScreen(
 
                                 item {
                                     Spacer(Modifier.height(6.dp))
-                                    Text("Creator Withdrawals", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                    Text("Creator Withdrawals", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                                 }
                                 if (s.withdrawals.isEmpty()) {
                                     item { Text("No withdrawal requests yet.", color = BanterMuted, fontSize = 13.sp) }
@@ -453,12 +453,12 @@ fun NativeAdminScreen(
                                         Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                                             Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                                 Column(Modifier.weight(1f)) {
-                                                    Text("${w.amountCoins} coins • ${w.payoutMethod.uppercase()}", color = Color.White, fontWeight = FontWeight.Bold)
+                                                    Text("${w.amountCoins} coins • ${w.payoutMethod.uppercase()}", color = BanterText, fontWeight = FontWeight.Bold)
                                                     Text("${w.destination.ifBlank { w.userId.take(8) }} • ${w.status.uppercase()}", color = BanterMuted, fontSize = 12.sp)
                                                 }
                                                 if (w.status == "pending") {
                                                     IconButton(onClick = { scope.launch { repository.updateWithdrawal(w.id, true).onSuccess { reload() } } }) {
-                                                        Icon(Icons.Filled.Check, contentDescription = "Approve payout", tint = Color(0xFF4ADE80))
+                                                        Icon(Icons.Filled.Check, contentDescription = "Approve payout", tint = Color(0xFF16A34A))
                                                     }
                                                     IconButton(onClick = { scope.launch { repository.updateWithdrawal(w.id, false).onSuccess { reload() } } }) {
                                                         Icon(Icons.Filled.Close, contentDescription = "Reject payout", tint = BanterRed)
@@ -480,7 +480,7 @@ fun NativeAdminScreen(
                                 if (s.lives.any { it.status == "live" }) {
                                     item {
                                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                            Text("Live Streams", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                                            Text("Live Streams", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
                                             TextButton(
                                                 onClick = { scope.launch { repository.endAllStaleStreams().onSuccess { reload() } } },
                                                 modifier = Modifier.heightIn(min = 48.dp)
@@ -491,8 +491,8 @@ fun NativeAdminScreen(
                                         Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                                             Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                                 Column(Modifier.weight(1f)) {
-                                                    Text(live.title, color = Color.White, fontWeight = FontWeight.SemiBold)
-                                                    Text("${live.viewerCount} viewers", color = BanterCyan, fontSize = 12.sp)
+                                                    Text(live.title, color = BanterText, fontWeight = FontWeight.SemiBold)
+                                                    Text("${live.viewerCount} viewers", color = BanterRed, fontSize = 12.sp)
                                                 }
                                                 Button(
                                                     onClick = { scope.launch { repository.endLiveStream(live.id).onSuccess { reload() } } },
@@ -504,7 +504,7 @@ fun NativeAdminScreen(
                                     }
                                 }
 
-                                item { Text("Recent Music & Sounds", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+                                item { Text("Recent Music & Sounds", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
                                 items(s.songs.take(15), key = { "m_${it.id}" }) { song ->
                                     val isPlaying = audioState.trackId == song.id && audioState.isPlaying
                                     Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
@@ -515,10 +515,10 @@ fun NativeAdminScreen(
                                                     NativeAudioManager.play(context, song.audioUrl, song.title, song.artistName, song.coverUrl.orEmpty(), song.id)
                                                 }
                                             }) {
-                                                Icon(if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, contentDescription = "Preview", tint = BanterCyan)
+                                                Icon(if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, contentDescription = "Preview", tint = BanterRed)
                                             }
                                             Column(Modifier.weight(1f)) {
-                                                Text(song.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(song.title, color = BanterText, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 Text("${song.artistName} • ${if (song.isActive) "Active" else "On Hold"}", color = BanterMuted, fontSize = 12.sp)
                                             }
                                             TextButton(
@@ -528,7 +528,7 @@ fun NativeAdminScreen(
                                                     }
                                                 },
                                                 modifier = Modifier.heightIn(min = 48.dp)
-                                            ) { Text(if (song.isActive) "Hold" else "Approve", color = Color.White, fontSize = 12.sp) }
+                                            ) { Text(if (song.isActive) "Hold" else "Approve", color = BanterText, fontSize = 12.sp) }
                                             IconButton(onClick = { scope.launch { repository.moderateSong(song.id, "delete").onSuccess { reload() } } }) {
                                                 Icon(Icons.Filled.Delete, contentDescription = "Delete song", tint = BanterRed)
                                             }
@@ -536,12 +536,12 @@ fun NativeAdminScreen(
                                     }
                                 }
 
-                                item { Text("Recent Posts", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+                                item { Text("Recent Posts", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
                                 items(s.posts.take(15), key = { "p_${it.id}" }) { post ->
                                     Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                                         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Column(Modifier.weight(1f)) {
-                                                Text(post.caption.ifBlank { "${post.postType} post" }, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(post.caption.ifBlank { "${post.postType} post" }, color = BanterText, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 Text("${post.moderationStatus.uppercase()} • ${formatCompactCount(post.viewsCount)} views", color = BanterMuted, fontSize = 12.sp)
                                             }
                                             TextButton(
@@ -550,7 +550,7 @@ fun NativeAdminScreen(
                                                     scope.launch { repository.moderatePost(post.id, next).onSuccess { reload() } }
                                                 },
                                                 modifier = Modifier.heightIn(min = 48.dp)
-                                            ) { Text(if (post.moderationStatus == "blurred") "Restore" else "Blur", color = BanterCyan, fontSize = 12.sp) }
+                                            ) { Text(if (post.moderationStatus == "blurred") "Restore" else "Blur", color = BanterRed, fontSize = 12.sp) }
                                             IconButton(onClick = { scope.launch { repository.moderatePost(post.id, "delete").onSuccess { reload() } } }) {
                                                 Icon(Icons.Filled.Delete, contentDescription = "Delete post", tint = BanterRed)
                                             }
@@ -572,7 +572,7 @@ private fun AdminStatTile(label: String, value: String, modifier: Modifier = Mod
         Column(Modifier.padding(14.dp)) {
             Text(label, color = BanterMuted, fontSize = 12.sp)
             Spacer(Modifier.height(4.dp))
-            Text(value, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 22.sp)
+            Text(value, color = BanterText, fontWeight = FontWeight.ExtraBold, fontSize = 22.sp)
         }
     }
 }

@@ -40,15 +40,24 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.banterlore.app.utils.BanterBg
+import com.banterlore.app.utils.BanterBorder
+import com.banterlore.app.utils.BanterMuted
+import com.banterlore.app.utils.BanterRed
+import com.banterlore.app.utils.BanterSurface
+import com.banterlore.app.utils.BanterSurfaceVariant
+import com.banterlore.app.utils.BanterText
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val BlPrimary = Color(0xFFFE2C55)
-private val BlAccent = Color(0xFF25F4EE)
-private val BlBg = Color(0xFF0A0A0E)
-private val BlSurface = Color(0xFF16161D)
-private val BlSurfaceElevated = Color(0xFF20202A)
-private val BlTextMuted = Color(0xFFA0A0B0)
+private val BlPrimary = BanterRed
+private val BlAccent = BanterRed
+private val BlBg: Color @Composable @ReadOnlyComposable get() = BanterBg
+private val BlSurface: Color @Composable @ReadOnlyComposable get() = BanterSurface
+private val BlSurfaceElevated: Color @Composable @ReadOnlyComposable get() = BanterSurfaceVariant
+private val BlText: Color @Composable @ReadOnlyComposable get() = BanterText
+private val BlTextMuted: Color @Composable @ReadOnlyComposable get() = BanterMuted
+private val BlDivider: Color @Composable @ReadOnlyComposable get() = BanterBorder
 private val BlOnlineGreen = Color(0xFF22C55E)
 
 @Composable
@@ -142,13 +151,13 @@ fun NativeChatInboxScreen(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Back",
-                        tint = Color.White
+                        tint = BlText
                     )
                 }
 
                 Text(
                     text = "Messages",
-                    color = Color.White,
+                    color = BlText,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.ExtraBold,
                     modifier = Modifier.weight(1f)
@@ -179,7 +188,7 @@ fun NativeChatInboxScreen(
                     Icon(
                         imageVector = Icons.Default.Search,
                         contentDescription = "Search users",
-                        tint = Color.White
+                        tint = BlText
                     )
                 }
 
@@ -192,7 +201,7 @@ fun NativeChatInboxScreen(
                     Icon(
                         imageVector = Icons.Default.Refresh,
                         contentDescription = "Refresh messages",
-                        tint = Color.White
+                        tint = BlText
                     )
                 }
             }
@@ -219,9 +228,9 @@ fun NativeChatInboxScreen(
                         focusedContainerColor = BlSurface,
                         unfocusedContainerColor = BlSurface,
                         focusedBorderColor = BlPrimary,
-                        unfocusedBorderColor = Color.White.copy(alpha = 0.12f),
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
+                        unfocusedBorderColor = BlDivider,
+                        focusedTextColor = BlText,
+                        unfocusedTextColor = BlText,
                         cursorColor = BlPrimary
                     ),
                     modifier = Modifier
@@ -231,7 +240,7 @@ fun NativeChatInboxScreen(
                 )
             }
 
-            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+            HorizontalDivider(color = BlDivider)
 
             if (searchOpen && searchQuery.trim().length >= 2) {
                 if (isSearching) {
@@ -260,7 +269,7 @@ fun NativeChatInboxScreen(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
                                             text = partner.displayName,
-                                            color = Color.White,
+                                            color = BlText,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 15.sp,
                                             maxLines = 1,
@@ -292,7 +301,7 @@ fun NativeChatInboxScreen(
                             verticalArrangement = Arrangement.Center,
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Text(s.message, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Text(s.message, color = BlText, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                             Spacer(modifier = Modifier.height(14.dp))
                             Button(
                                 onClick = loadInbox,
@@ -312,7 +321,7 @@ fun NativeChatInboxScreen(
                             ) {
                                 Icon(Icons.Default.ChatBubbleOutline, contentDescription = null, tint = BlTextMuted, modifier = Modifier.size(48.dp))
                                 Spacer(modifier = Modifier.height(12.dp))
-                                Text("No messages yet", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                Text("No messages yet", color = BlText, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text("Search someone to start a fast native chat.", color = BlTextMuted, fontSize = 13.sp)
                                 Spacer(modifier = Modifier.height(16.dp))
@@ -355,7 +364,7 @@ private fun ConversationRow(conv: ChatConversation, onClick: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = conv.partner.displayName,
-                    color = Color.White,
+                    color = BlText,
                     fontWeight = if (conv.unreadCount > 0) FontWeight.ExtraBold else FontWeight.SemiBold,
                     fontSize = 15.5.sp,
                     maxLines = 1,
@@ -370,7 +379,7 @@ private fun ConversationRow(conv: ChatConversation, onClick: () -> Unit) {
             Spacer(modifier = Modifier.height(3.dp))
             Text(
                 text = if (conv.lastMessageFromMe) "You: ${conv.lastMessage}" else conv.lastMessage,
-                color = if (conv.unreadCount > 0) Color.White else BlTextMuted,
+                color = if (conv.unreadCount > 0) BlText else BlTextMuted,
                 fontWeight = if (conv.unreadCount > 0) FontWeight.SemiBold else FontWeight.Normal,
                 fontSize = 13.5.sp,
                 maxLines = 1,
@@ -558,7 +567,7 @@ fun NativeChatThreadScreen(
                         .size(48.dp)
                         .testTag("chat_thread_back_button")
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = BlText)
                 }
 
                 Row(
@@ -575,7 +584,7 @@ fun NativeChatThreadScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = partner.displayName,
-                                color = Color.White,
+                                color = BlText,
                                 fontSize = 15.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
@@ -602,7 +611,7 @@ fun NativeChatThreadScreen(
                 }
             }
 
-            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+            HorizontalDivider(color = BlDivider)
 
             // Message List
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -615,7 +624,7 @@ fun NativeChatThreadScreen(
                             modifier = Modifier.align(Alignment.Center).padding(32.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Text(s.message, color = Color.White, fontSize = 14.sp)
+                            Text(s.message, color = BlText, fontSize = 14.sp)
                             Spacer(modifier = Modifier.height(12.dp))
                             Button(
                                 onClick = refreshThread,
@@ -632,7 +641,7 @@ fun NativeChatThreadScreen(
                                 modifier = Modifier.align(Alignment.Center).padding(32.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Text("Say hello to ${partner.displayName}", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                                Text("Say hello to ${partner.displayName}", color = BlText, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text("Messages are fast and native.", color = BlTextMuted, fontSize = 13.sp)
                             }
@@ -724,10 +733,10 @@ fun NativeChatThreadScreen(
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = BlSurfaceElevated,
                         unfocusedContainerColor = BlSurfaceElevated,
-                        focusedBorderColor = Color.White.copy(alpha = 0.25f),
-                        unfocusedBorderColor = Color.Transparent,
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
+                        focusedBorderColor = BlPrimary,
+                        unfocusedBorderColor = BlDivider,
+                        focusedTextColor = BlText,
+                        unfocusedTextColor = BlText,
                         cursorColor = BlPrimary
                     ),
                     modifier = Modifier
@@ -768,7 +777,7 @@ fun NativeChatThreadScreen(
         AlertDialog(
             onDismissRequest = { selectedMessage = null },
             containerColor = BlSurface,
-            title = { Text("Message options", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            title = { Text("Message options", color = BlText, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (!msg.isDeleted) {
@@ -781,7 +790,7 @@ fun NativeChatThreadScreen(
                         ) {
                             Icon(Icons.Default.Reply, contentDescription = null, tint = BlAccent)
                             Spacer(modifier = Modifier.width(10.dp))
-                            Text("Reply", color = Color.White, modifier = Modifier.weight(1f))
+                            Text("Reply", color = BlText, modifier = Modifier.weight(1f))
                         }
                         if (msg.text.isNotBlank()) {
                             TextButton(
@@ -792,9 +801,9 @@ fun NativeChatThreadScreen(
                                 },
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                             ) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = null, tint = Color.White)
+                                Icon(Icons.Default.ContentCopy, contentDescription = null, tint = BlText)
                                 Spacer(modifier = Modifier.width(10.dp))
-                                Text("Copy text", color = Color.White, modifier = Modifier.weight(1f))
+                                Text("Copy text", color = BlText, modifier = Modifier.weight(1f))
                             }
                         }
                         if (msg.isMine) {
@@ -905,19 +914,22 @@ private fun MessageBubble(
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
             if (repliedMsg != null && !msg.isDeleted) {
+                val replyBg = if (msg.isMine) Color.White.copy(alpha = 0.18f) else BlBg.copy(alpha = 0.65f)
+                val replyBar = if (msg.isMine) Color.White else BlPrimary
+                val replyText = if (msg.isMine) Color.White.copy(alpha = 0.92f) else BlText.copy(alpha = 0.85f)
                 Row(
                     modifier = Modifier
                         .padding(bottom = 6.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color.Black.copy(alpha = 0.22f))
+                        .background(replyBg)
                         .padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(modifier = Modifier.width(2.5.dp).height(20.dp).background(BlAccent, RoundedCornerShape(2.dp)))
+                    Box(modifier = Modifier.width(2.5.dp).height(20.dp).background(replyBar, RoundedCornerShape(2.dp)))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = repliedMsg.text.ifBlank { "Attachment" },
-                        color = Color.White.copy(alpha = 0.85f),
+                        color = replyText,
                         fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -939,6 +951,8 @@ private fun MessageBubble(
                 if (msg.text.isNotBlank()) Spacer(modifier = Modifier.height(6.dp))
             }
 
+            val bodyColor = if (msg.isMine) Color.White else BlText
+            val metaColor = if (msg.isMine) Color.White.copy(alpha = 0.78f) else BlTextMuted
             if (msg.isDeleted) {
                 Text(
                     text = "Message deleted",
@@ -949,7 +963,7 @@ private fun MessageBubble(
             } else if (msg.text.isNotBlank()) {
                 Text(
                     text = msg.text,
-                    color = Color.White,
+                    color = bodyColor,
                     fontSize = 14.5.sp,
                     lineHeight = 20.sp
                 )
@@ -963,7 +977,7 @@ private fun MessageBubble(
             ) {
                 Text(
                     text = SupabaseChatRepository.formatClockTime(msg.createdAt),
-                    color = Color.White.copy(alpha = 0.72f),
+                    color = metaColor,
                     fontSize = 10.5.sp
                 )
                 if (msg.isMine) {
@@ -975,8 +989,8 @@ private fun MessageBubble(
                     }
                     val tint = when {
                         msg.deliveryState == MessageDeliveryState.FAILED -> Color(0xFFFFD54F)
-                        msg.isRead -> BlAccent
-                        else -> Color.White.copy(alpha = 0.75f)
+                        msg.isRead -> Color.White
+                        else -> Color.White.copy(alpha = 0.72f)
                     }
                     Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(13.dp))
                 }
@@ -1003,12 +1017,13 @@ private fun ChatAvatar(url: String?, name: String, isOnline: Boolean, size: andr
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(CircleShape)
-                    .background(BlSurfaceElevated),
+                    .background(BlSurfaceElevated)
+                    .border(1.dp, BlDivider, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = name.trim().firstOrNull()?.uppercase() ?: "?",
-                    color = Color.White,
+                    color = BlText,
                     fontWeight = FontWeight.Bold,
                     fontSize = (size.value * 0.38f).sp
                 )
