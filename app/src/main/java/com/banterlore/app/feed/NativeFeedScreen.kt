@@ -40,9 +40,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.activity.compose.BackHandler
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import com.banterlore.app.player.NativeAudioManager
 import com.banterlore.app.player.VideoPreloadManager
 import kotlinx.coroutines.launch
 
@@ -81,6 +83,9 @@ fun NativeFeedScreen(
 
     var posts by remember { mutableStateOf<List<FeedPost>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
+    var isLoadingMore by remember { mutableStateOf(false) }
+    var hasMore by remember { mutableStateOf(true) }
+    var loadError by remember { mutableStateOf<String?>(null) }
 
     var stories by remember { mutableStateOf<List<Story>>(emptyList()) }
     var activeStory by remember { mutableStateOf<Story?>(null) }
@@ -94,24 +99,90 @@ fun NativeFeedScreen(
         pageCount = { posts.size.coerceAtLeast(1) }
     )
 
-    LaunchedEffect(Unit) {
-        val loaded = repository.getFeedPosts()
-        posts = loaded
-        stories = repository.getStories()
-        isLoading = false
-        if (!initialPostId.isNullOrEmpty()) {
-            val idx = loaded.indexOfFirst { it.id == initialPostId }
-            if (idx >= 0) {
-                pagerState.scrollToPage(idx)
+    val reloadFeed: () -> Unit = {
+        coroutineScope.launch {
+            isLoading = true
+            loadError = null
+            val res = repository.getFeedPostsResult(limit = 20, offset = 0)
+            posts = res.posts
+            hasMore = res.hasMore
+            loadError = res.errorMessage
+            stories = repository.getStories()
+            isLoading = false
+            if (!initialPostId.isNullOrEmpty()) {
+                val idx = res.posts.indexOfFirst { it.id == initialPostId }
+                if (idx >= 0) {
+                    pagerState.scrollToPage(idx)
+                }
             }
         }
     }
 
+    LaunchedEffect(Unit) {
+        reloadFeed()
+    }
+
+    BackHandler(enabled = activeStory != null || activePhotoViewerPost != null || activeCommentsPost != null) {
+        when {
+            activeCommentsPost != null -> activeCommentsPost = null
+            activePhotoViewerPost != null -> activePhotoViewerPost = null
+            activeStory != null -> activeStory = null
+        }
+    }
+
+    // Pause background WebView/music audio whenever a video page becomes active,
+    // and play attached native audio seamlessly for photo/text posts carrying audioUrl.
+    LaunchedEffect(pagerState.currentPage, posts, isAppResumed, activeStory, activePhotoViewerPost, activeCommentsPost) {
+        val current = posts.getOrNull(pagerState.currentPage)
+        val isModalOpen = activeStory != null || activePhotoViewerPost != null || activeCommentsPost != null
+        if (!isAppResumed || isModalOpen || current == null) {
+            NativeAudioManager.pause()
+        } else if (current.isPhotoPost || current.postType == "text" || current.postType == "audio") {
+            val soundUrl = current.audioUrl?.takeIf { it.startsWith("http") }
+                ?: if (current.postType == "audio") current.mediaUrl.takeIf { it.startsWith("http") } else null
+            if (!soundUrl.isNullOrBlank()) {
+                NativeAudioManager.play(
+                    context = context,
+                    audioUrl = soundUrl,
+                    title = current.soundTitle,
+                    artist = current.displayName,
+                    artworkUrl = current.thumbnailUrl ?: current.userAvatar.orEmpty(),
+                    trackId = current.id,
+                    loop = true
+                )
+            } else {
+                NativeAudioManager.pause()
+            }
+        } else {
+            NativeAudioManager.pause()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            NativeAudioManager.pause()
+        }
+    }
+
     // Single coordinated preload pipeline (next 2 videos only, cancels out-of-window jobs)
+    // + automatic infinite pagination near the end of the feed.
     LaunchedEffect(pagerState.currentPage, posts) {
         if (posts.isNotEmpty()) {
-            val videoUrlByIndex = posts.map { if (!it.isPhotoPost) it.mediaUrl else "" }
+            val videoUrlByIndex = posts.map { if (!it.isPhotoPost && it.postType != "audio" && it.postType != "text") it.mediaUrl else "" }
             preloadManager.preloadUpcomingVideos(pagerState.currentPage, videoUrlByIndex)
+            if (hasMore && !isLoadingMore && pagerState.currentPage >= posts.size - 3) {
+                isLoadingMore = true
+                val next = repository.getFeedPostsResult(limit = 20, offset = posts.size)
+                if (next.posts.isNotEmpty()) {
+                    val existingIds = posts.mapTo(HashSet()) { it.id }
+                    val unique = next.posts.filter { it.id !in existingIds }
+                    if (unique.isNotEmpty()) {
+                        posts = posts + unique
+                    }
+                }
+                hasMore = next.hasMore
+                isLoadingMore = false
+            }
         }
     }
 
@@ -126,14 +197,42 @@ fun NativeFeedScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
-                CircularProgressIndicator(color = Color(0xFFEF3154))
+                CircularProgressIndicator(color = Color(0xFFFE2C55))
+            }
+        } else if (loadError != null && posts.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(32.dp)
+                    .testTag("native_feed_error_state"),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = loadError ?: "Couldn't load feed",
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 16.sp,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Button(
+                    onClick = reloadFeed,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFE2C55)),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("native_feed_retry_button")
+                ) {
+                    Text("Try again", color = Color.White, fontWeight = FontWeight.Bold)
+                }
             }
         } else if (posts.isEmpty()) {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(32.dp),
-                contentAlignment = Alignment.Center
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
                     text = "No posts yet",
@@ -141,6 +240,15 @@ fun NativeFeedScreen(
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp
                 )
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = reloadFeed,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("native_feed_empty_refresh_button")
+                ) {
+                    Text("Refresh", color = Color.White)
+                }
             }
         } else {
             val snapFlingBehavior = PagerDefaults.flingBehavior(
@@ -279,15 +387,22 @@ fun NativeFeedScreen(
             IconButton(
                 onClick = onBack,
                 modifier = Modifier
-                    .size(38.dp)
-                    .background(Color.Black.copy(alpha = 0.5f), androidx.compose.foundation.shape.CircleShape)
+                    .size(48.dp)
+                    .testTag("native_feed_back_button")
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .background(Color.Black.copy(alpha = 0.5f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
 
             // Top Stories horizontal preview chip row
@@ -346,24 +461,24 @@ fun NativeFeedScreen(
             }
 
             IconButton(
-                onClick = {
-                    coroutineScope.launch {
-                        isLoading = true
-                        posts = repository.getFeedPosts()
-                        stories = repository.getStories()
-                        isLoading = false
-                    }
-                },
+                onClick = reloadFeed,
                 modifier = Modifier
-                    .size(38.dp)
-                    .background(Color.Black.copy(alpha = 0.5f), androidx.compose.foundation.shape.CircleShape)
+                    .size(48.dp)
+                    .testTag("native_feed_refresh_button")
             ) {
-                Icon(
-                    imageVector = Icons.Default.Refresh,
-                    contentDescription = "Refresh",
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .background(Color.Black.copy(alpha = 0.5f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Refresh",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
 
@@ -430,15 +545,22 @@ fun NativeFeedScreen(
                             IconButton(
                                 onClick = { activeStory = null },
                                 modifier = Modifier
-                                    .size(36.dp)
-                                    .background(Color.Black.copy(alpha = 0.4f), androidx.compose.foundation.shape.CircleShape)
+                                    .size(48.dp)
+                                    .testTag("native_feed_close_story_button")
                             ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "Close story",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .background(Color.Black.copy(alpha = 0.4f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "Close story",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -567,6 +689,7 @@ private fun NativeVideoPlayerSurface(
     }
 
     var retriedOnce by remember(post.id, videoUrl) { mutableStateOf(false) }
+    var playbackFailed by remember(post.id, videoUrl) { mutableStateOf(false) }
 
     val exoPlayer = remember(videoUrl) {
         preloadManager.getOrCreatePlayer(pageIndex, videoUrl)
@@ -577,12 +700,14 @@ private fun NativeVideoPlayerSurface(
             override fun onRenderedFirstFrame() {
                 firstFrameRendered = true
                 isBuffering = false
+                playbackFailed = false
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY && exoPlayer.playWhenReady) {
                     firstFrameRendered = true
+                    playbackFailed = false
                 } else if (playbackState == Player.STATE_ENDED) {
                     exoPlayer.seekTo(0L)
                     if (isActive && !isUserPaused) exoPlayer.play()
@@ -593,6 +718,7 @@ private fun NativeVideoPlayerSurface(
                 if (!retriedOnce) {
                     retriedOnce = true
                     isBuffering = true
+                    playbackFailed = false
                     exoPlayer.prepare()
                     if (isActive && !isUserPaused) {
                         exoPlayer.playWhenReady = true
@@ -600,6 +726,7 @@ private fun NativeVideoPlayerSurface(
                     }
                 } else {
                     isBuffering = false
+                    playbackFailed = true
                 }
             }
         }
@@ -633,7 +760,15 @@ private fun NativeVideoPlayerSurface(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
             ) {
-                isUserPaused = !isUserPaused
+                if (playbackFailed) {
+                    playbackFailed = false
+                    isBuffering = true
+                    exoPlayer.prepare()
+                    exoPlayer.playWhenReady = true
+                    exoPlayer.play()
+                } else {
+                    isUserPaused = !isUserPaused
+                }
             }
     ) {
         AndroidView(
@@ -662,7 +797,7 @@ private fun NativeVideoPlayerSurface(
             )
         }
 
-        if (isBuffering && !firstFrameRendered && !isUserPaused) {
+        if (isBuffering && !firstFrameRendered && !isUserPaused && !playbackFailed) {
             CircularProgressIndicator(
                 color = Color.White.copy(alpha = 0.85f),
                 strokeWidth = 2.5.dp,
@@ -672,7 +807,30 @@ private fun NativeVideoPlayerSurface(
             )
         }
 
-        if (isUserPaused) {
+        if (playbackFailed) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 20.dp, vertical = 14.dp)
+                    .testTag("native_feed_video_retry")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = "Retry video",
+                    tint = Color.White,
+                    modifier = Modifier.size(28.dp)
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Tap to retry video",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        } else if (isUserPaused) {
             Box(
                 modifier = Modifier
                     .size(64.dp)

@@ -1,0 +1,475 @@
+package com.banterlore.app.profile
+
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.banterlore.app.utils.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NativeSettingsScreen(
+    initialProfile: ProfileSummary,
+    initialSubPage: SettingsSubPage,
+    repository: SupabaseProfileRepository,
+    onBack: () -> Unit,
+    onSaved: () -> Unit,
+    onOpenDashboard: () -> Unit,
+    onOpenAdmin: () -> Unit,
+    onSignedOut: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    var subPage by remember { mutableStateOf(initialSubPage) }
+    var displayName by remember { mutableStateOf(initialProfile.displayName) }
+    var username by remember { mutableStateOf(initialProfile.username) }
+    var bio by remember { mutableStateOf(initialProfile.bio) }
+    var country by remember { mutableStateOf(initialProfile.country) }
+    var avatarUrl by remember { mutableStateOf(initialProfile.avatarUrl) }
+    var coverUrl by remember { mutableStateOf(initialProfile.coverPhotoUrl) }
+    var isPublic by remember { mutableStateOf(initialProfile.isPublic) }
+    var showEmail by remember { mutableStateOf(initialProfile.showEmail) }
+    var showPhone by remember { mutableStateOf(initialProfile.showPhone) }
+    var showFavorites by remember { mutableStateOf(initialProfile.showFavorites) }
+
+    var usernameAvailable by remember { mutableStateOf(true) }
+    var checkingUsername by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var uploadingPhoto by remember { mutableStateOf(false) }
+    var showSignOutConfirm by remember { mutableStateOf(false) }
+
+    var blockedList by remember { mutableStateOf<List<BlockedUserItem>>(emptyList()) }
+    var txList by remember { mutableStateOf<List<CoinTransactionItem>>(emptyList()) }
+    var loadingSubList by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = subPage != SettingsSubPage.MAIN || showSignOutConfirm) {
+        if (showSignOutConfirm) showSignOutConfirm = false else subPage = SettingsSubPage.MAIN
+    }
+
+    LaunchedEffect(username) {
+        val clean = username.trim().lowercase().removePrefix("@")
+        if (clean.length < 3) {
+            usernameAvailable = false
+            return@LaunchedEffect
+        }
+        checkingUsername = true
+        delay(350)
+        usernameAvailable = repository.checkUsernameAvailable(clean, initialProfile.username)
+        checkingUsername = false
+    }
+
+    LaunchedEffect(subPage) {
+        when (subPage) {
+            SettingsSubPage.BLOCKED_USERS -> {
+                loadingSubList = true
+                repository.loadBlockedUsers().onSuccess { blockedList = it }
+                loadingSubList = false
+            }
+            SettingsSubPage.TRANSACTIONS -> {
+                loadingSubList = true
+                repository.loadCoinTransactions().onSuccess { txList = it }
+                loadingSubList = false
+            }
+            SettingsSubPage.MAIN -> {}
+        }
+    }
+
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                uploadingPhoto = true
+                repository.uploadProfilePhoto(uri, isCover = false).fold(
+                    onSuccess = { url ->
+                        avatarUrl = url
+                        snackbarHostState.showSnackbar("Avatar uploaded! Tap Save to keep changes.")
+                    },
+                    onFailure = { snackbarHostState.showSnackbar(it.message ?: "Upload failed") }
+                )
+                uploadingPhoto = false
+            }
+        }
+    }
+
+    val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                uploadingPhoto = true
+                repository.uploadProfilePhoto(uri, isCover = true).fold(
+                    onSuccess = { url ->
+                        coverUrl = url
+                        snackbarHostState.showSnackbar("Cover photo uploaded! Tap Save.")
+                    },
+                    onFailure = { snackbarHostState.showSnackbar(it.message ?: "Upload failed") }
+                )
+                uploadingPhoto = false
+            }
+        }
+    }
+
+    if (showSignOutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSignOutConfirm = false },
+            containerColor = BanterSurface,
+            title = { Text("Sign Out?", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = { Text("You can sign back in anytime to access your account.", color = BanterMuted) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSignOutConfirm = false
+                        repository.signOut()
+                        onSignedOut()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Sign Out") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSignOutConfirm = false }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Cancel", color = BanterMuted)
+                }
+            }
+        )
+    }
+
+    Scaffold(
+        containerColor = BanterBg,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = BanterBg),
+                navigationIcon = {
+                    IconButton(
+                        onClick = {
+                            if (subPage != SettingsSubPage.MAIN) subPage = SettingsSubPage.MAIN else onBack()
+                        },
+                        modifier = Modifier.testTag("settings_back_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                    }
+                },
+                title = {
+                    Text(
+                        text = when (subPage) {
+                            SettingsSubPage.MAIN -> "Edit Profile & Settings"
+                            SettingsSubPage.BLOCKED_USERS -> "Blocked Users"
+                            SettingsSubPage.TRANSACTIONS -> "Coin Transactions"
+                        },
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp
+                    )
+                },
+                actions = {
+                    if (subPage == SettingsSubPage.MAIN) {
+                        TextButton(
+                            enabled = !saving && !uploadingPhoto && usernameAvailable,
+                            onClick = {
+                                scope.launch {
+                                    saving = true
+                                    repository.saveProfileSettings(
+                                        displayName, username, bio, country,
+                                        avatarUrl, coverUrl, isPublic, showEmail, showPhone, showFavorites
+                                    ).fold(
+                                        onSuccess = {
+                                            snackbarHostState.showSnackbar("Profile saved")
+                                            onSaved()
+                                        },
+                                        onFailure = { snackbarHostState.showSnackbar(it.message ?: "Save failed") }
+                                    )
+                                    saving = false
+                                }
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("settings_save_button")
+                        ) {
+                            if (saving) {
+                                CircularProgressIndicator(color = BanterRed, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Filled.Check, contentDescription = null, tint = BanterCyan, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Save", color = BanterCyan, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        when (subPage) {
+            SettingsSubPage.BLOCKED_USERS -> {
+                if (loadingSubList) {
+                    Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = BanterRed)
+                    }
+                } else if (blockedList.isEmpty()) {
+                    Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                        EmptyStateBlock(Icons.Filled.Block, "No blocked users", "Accounts you block won't be able to message or interact with you.")
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize().padding(padding).navigationBarsPadding(),
+                        contentPadding = PaddingValues(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(blockedList, key = { it.blockedUserId }) { u ->
+                            Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    BanterLoreAvatar(u.avatarUrl, u.displayName, size = 44.dp)
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(u.displayName, color = Color.White, fontWeight = FontWeight.SemiBold)
+                                        Text("Blocked ${formatRelativeTime(u.createdAt)}", color = BanterMuted, fontSize = 12.sp)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            scope.launch {
+                                                repository.toggleBlock(u.blockedUserId, true).onSuccess {
+                                                    blockedList = blockedList.filterNot { it.blockedUserId == u.blockedUserId }
+                                                }
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = BanterSurfaceVariant),
+                                        modifier = Modifier.height(48.dp)
+                                    ) { Text("Unblock", color = Color.White, fontSize = 12.sp) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            SettingsSubPage.TRANSACTIONS -> {
+                if (loadingSubList) {
+                    Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = BanterRed)
+                    }
+                } else if (txList.isEmpty()) {
+                    Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                        EmptyStateBlock(Icons.Filled.ReceiptLong, "No coin transactions", "Coin top-ups, gifts, unlocks, and payouts appear here.")
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize().padding(padding).navigationBarsPadding(),
+                        contentPadding = PaddingValues(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(txList, key = { it.id }) { tx ->
+                            val isCredit = tx.amount >= 0
+                            Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = tx.description.ifBlank { tx.type.replace('_', ' ').replaceFirstChar { it.uppercase() } },
+                                            color = Color.White,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 14.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text("${formatRelativeTime(tx.createdAt)} • ${tx.status}", color = BanterMuted, fontSize = 12.sp)
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        text = "${if (isCredit) "+" else ""}${tx.amount} coins",
+                                        color = if (isCredit) Color(0xFF4ADE80) else BanterRed,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            SettingsSubPage.MAIN -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        BanterLoreAvatar(avatarUrl, displayName, size = 72.dp, showRing = true)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                enabled = !uploadingPhoto,
+                                onClick = { avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                colors = ButtonDefaults.buttonColors(containerColor = BanterSurfaceVariant),
+                                modifier = Modifier.fillMaxWidth().height(48.dp)
+                            ) {
+                                Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (uploadingPhoto) "Uploading..." else "Change Avatar", fontSize = 13.sp)
+                            }
+                            OutlinedButton(
+                                enabled = !uploadingPhoto,
+                                onClick = { coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                modifier = Modifier.fillMaxWidth().height(48.dp)
+                            ) {
+                                Text("Change Cover Photo", color = Color.White, fontSize = 13.sp)
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = displayName,
+                        onValueChange = { displayName = it },
+                        label = { Text("Display Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("settings_display_name")
+                    )
+
+                    OutlinedTextField(
+                        value = username,
+                        onValueChange = { username = it.lowercase().replace(" ", "") },
+                        label = { Text("Username (@handle)") },
+                        singleLine = true,
+                        isError = !usernameAvailable,
+                        supportingText = {
+                            Text(
+                                when {
+                                    checkingUsername -> "Checking availability..."
+                                    !usernameAvailable -> "Username unavailable or too short (min 3 chars)"
+                                    else -> "Username is available"
+                                },
+                                color = if (!usernameAvailable) BanterRed else Color(0xFF4ADE80)
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("settings_username")
+                    )
+
+                    OutlinedTextField(
+                        value = bio,
+                        onValueChange = { bio = it.take(240) },
+                        label = { Text("Bio") },
+                        minLines = 3,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = country,
+                        onValueChange = { country = it },
+                        label = { Text("Country / Region") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Text("Privacy", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                            PrivacyToggleRow("Public Profile", "Allow anyone to discover your profile", isPublic) { isPublic = it }
+                            HorizontalDivider(color = BanterBorder)
+                            PrivacyToggleRow("Show Favorites Tab", "Let followers see your liked posts", showFavorites) { showFavorites = it }
+                            HorizontalDivider(color = BanterBorder)
+                            PrivacyToggleRow("Show Email", "Display email on public profile", showEmail) { showEmail = it }
+                            HorizontalDivider(color = BanterBorder)
+                            PrivacyToggleRow("Show Phone", "Display phone number on profile", showPhone) { showPhone = it }
+                        }
+                    }
+
+                    Text("Tools & Account", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column {
+                            SettingsActionRow("Creator Dashboard", "Earnings, 90-day analytics & payouts", Icons.Filled.Analytics, onClick = onOpenDashboard)
+                            HorizontalDivider(color = BanterBorder)
+                            if (initialProfile.isAdmin) {
+                                SettingsActionRow("Admin Center & Gemini Co-Admin", "Moderation, reports, AI review", Icons.Filled.AdminPanelSettings, onClick = onOpenAdmin)
+                                HorizontalDivider(color = BanterBorder)
+                            }
+                            SettingsActionRow("Coin Transactions", "Purchase, gift & earning history", Icons.Filled.ReceiptLong) {
+                                subPage = SettingsSubPage.TRANSACTIONS
+                            }
+                            HorizontalDivider(color = BanterBorder)
+                            SettingsActionRow("Blocked Users", "Manage accounts you blocked", Icons.Filled.Block) {
+                                subPage = SettingsSubPage.BLOCKED_USERS
+                            }
+                            HorizontalDivider(color = BanterBorder)
+                            SettingsActionRow("Sign Out", "Sign out of your BanterLore session", Icons.AutoMirrored.Filled.Logout, tint = BanterRed) {
+                                showSignOutConfirm = true
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PrivacyToggleRow(title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Color.White, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+            Text(subtitle, color = BanterMuted, fontSize = 12.sp)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun SettingsActionRow(
+    title: String,
+    subtitle: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: Color = Color.White,
+    onClick: () -> Unit
+) {
+    Surface(onClick = onClick, color = Color.Transparent, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier.size(36.dp).background(BanterSurfaceVariant, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = title, tint = tint, modifier = Modifier.size(20.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, color = tint, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text(subtitle, color = BanterMuted, fontSize = 12.sp)
+            }
+        }
+    }
+}

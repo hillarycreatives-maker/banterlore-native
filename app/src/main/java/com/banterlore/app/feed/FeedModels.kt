@@ -16,6 +16,7 @@ data class FeedPost(
     val mediaUrl: String = "",
     val mediaUrls: List<String> = emptyList(),
     val thumbnailUrl: String? = null,
+    val audioUrl: String? = null,
     val postType: String = "video", // "video", "image", "photo", "audio", "text"
     val likesCount: Int = 0,
     val commentsCount: Int = 0,
@@ -102,4 +103,11 @@ data class PublishedSong(
     val coverUrl: String,
     val audioUrl: String? = null,
     val createdAt: String = ""
+)
+
+@Immutable
+data class FeedLoadResult(
+    val posts: List<FeedPost>,
+    val hasMore: Boolean = false,
+    val errorMessage: String? = null
 )

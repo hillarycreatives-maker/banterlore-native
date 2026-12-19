@@ -42,7 +42,7 @@ import com.banterlore.app.utils.FontScaleHelper
  * Supports:
  * - Host Setup Wizard (Solo, Rooms, Together) + Optional Feed Cover Photo via Android Photo Picker
  * - Direct hardware SurfaceView (Solo & Rooms) and rounded TextureView (Together)
- * - Viewer Fullscreen & Half-Mode Recommendations + Live Chat, Likes, Gifts, Polls, Q&A
+ * - Viewer Fullscreen & Half-Mode Recommendations + Live Chat, Likes, Gifts, Polls
  * - Material 3 native ModalBottomSheets & AlertDialogs (never blocked or overlapped)
  */
 class LiveStreamActivity : ComponentActivity() {

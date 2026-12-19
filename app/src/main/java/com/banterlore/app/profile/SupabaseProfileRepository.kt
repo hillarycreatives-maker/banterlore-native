@@ -1,0 +1,456 @@
+package com.banterlore.app.profile
+
+import android.content.Context
+import android.net.Uri
+import com.banterlore.app.network.NativeSupabaseApi
+import com.banterlore.app.upload.SupabaseClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+class SupabaseProfileRepository(private val context: Context) {
+
+    private val api = NativeSupabaseApi(context)
+
+    fun currentUserId(): String? = api.currentUserId()
+    fun isAuthenticated(): Boolean = api.isAuthenticated()
+
+    suspend fun loadProfile(targetIdOrUsername: String?): Result<ProfileBundle> = withContext(Dispatchers.IO) {
+        try {
+            val myUid = api.currentUserId()
+            val targetRaw = targetIdOrUsername?.trim().takeIf { !it.isNullOrBlank() } ?: myUid
+                ?: return@withContext Result.failure(IllegalStateException("Please sign in to view your profile."))
+
+            val isUuid = targetRaw.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))
+            val cols = NativeSupabaseApi.PUBLIC_PROFILE_COLUMNS
+            val query = if (isUuid) {
+                "profiles?select=$cols&or=(user_id.eq.$targetRaw,id.eq.$targetRaw)&limit=1"
+            } else {
+                "profiles?select=$cols&username=eq.${api.enc(targetRaw)}&limit=1"
+            }
+            var res = api.get(query)
+            var row = if (res.ok) NativeSupabaseApi.parseJsonArray(res.body).optJSONObject(0) else null
+            if (row == null) {
+                val fallbackQuery = if (isUuid) {
+                    "public_profiles?select=$cols&or=(user_id.eq.$targetRaw,id.eq.$targetRaw)&limit=1"
+                } else {
+                    "public_profiles?select=$cols&username=eq.${api.enc(targetRaw)}&limit=1"
+                }
+                res = api.get(fallbackQuery)
+                row = if (res.ok) NativeSupabaseApi.parseJsonArray(res.body).optJSONObject(0) else null
+            }
+
+            if (row == null) {
+                if (targetRaw == myUid && myUid.isNotBlank()) {
+                    return@withContext Result.success(
+                        ProfileBundle(
+                            profile = ProfileSummary(
+                                id = myUid,
+                                userId = myUid,
+                                username = SupabaseClient.currentUserHandle.orEmpty(),
+                                displayName = SupabaseClient.currentUserName ?: "BanterLore Creator",
+                                avatarUrl = null,
+                                coverPhotoUrl = null,
+                                bio = "",
+                                country = "",
+                                niche = "",
+                                isPublic = true,
+                                isVerified = false,
+                                isOnline = true,
+                                showEmail = false,
+                                showPhone = false,
+                                showFavorites = true,
+                                subscriptionPriceKsh = 0,
+                                subscribersFreeAllContent = false,
+                                followersCount = 0L,
+                                followingCount = 0L,
+                                totalViewsCount = 0L,
+                                isFollowing = false,
+                                isBlocked = false,
+                                isOwnProfile = true,
+                                isAdmin = checkIsAdmin(myUid)
+                            )
+                        )
+                    )
+                }
+                return@withContext Result.failure(IllegalStateException("Profile not found."))
+            }
+
+            val profileUserId = row.optString("user_id", "").ifBlank { targetRaw }
+            val profileAltId = row.optString("id", "").takeIf { it.isNotBlank() && it != profileUserId }
+            val allCandidateIds = listOfNotNull(profileUserId, profileAltId).distinct()
+            val isOwn = !myUid.isNullOrBlank() && (myUid == profileUserId || myUid == profileAltId)
+
+            coroutineScope {
+                val countsDef = async { fetchFollowCounts(profileUserId) }
+                val viewsDef = async { fetchTotalViews(profileUserId) }
+                val verifiedDef = async { fetchIsVerified(profileUserId, row.optBoolean("is_verified", false)) }
+                val onlineDef = async { fetchIsOnline(profileUserId) }
+                val followingDef = async { if (!isOwn && !myUid.isNullOrBlank() && api.isAuthenticated()) fetchIsFollowing(myUid, profileUserId) else false }
+                val blockedDef = async { if (!isOwn && !myUid.isNullOrBlank() && api.isAuthenticated()) fetchIsBlocked(myUid, profileUserId) else false }
+                val adminDef = async { if (isOwn && !myUid.isNullOrBlank() && api.isAuthenticated()) checkIsAdmin(myUid) else false }
+                val socialDef = async { fetchSocialLinks(profileUserId) }
+                val postsDef = async { fetchUserPosts(allCandidateIds) }
+                val songsDef = async { fetchUserSongs(allCandidateIds) }
+                val favsDef = async { fetchUserFavorites(profileUserId) }
+
+                val (followers, following) = countsDef.await()
+                val summary = ProfileSummary(
+                    id = row.optString("id", profileUserId),
+                    userId = profileUserId,
+                    username = row.optString("username", "").takeIf { it != "null" } ?: "",
+                    displayName = row.optString("display_name", "").takeIf { it.isNotBlank() && it != "null" }
+                        ?: row.optString("username", "").ifBlank { "Creator" },
+                    avatarUrl = row.optString("avatar_url", "").takeIf { it.isNotBlank() && it != "null" },
+                    coverPhotoUrl = row.optString("cover_photo_url", "").takeIf { it.isNotBlank() && it != "null" },
+                    bio = row.optString("bio", "").takeIf { it != "null" } ?: "",
+                    country = row.optString("country", "").takeIf { it != "null" } ?: "",
+                    niche = row.optString("niche", "").takeIf { it != "null" } ?: "",
+                    isPublic = row.optBoolean("is_public", true),
+                    isVerified = verifiedDef.await(),
+                    isOnline = onlineDef.await(),
+                    showEmail = row.optBoolean("show_email", false),
+                    showPhone = row.optBoolean("show_phone", false),
+                    showFavorites = row.optBoolean("show_favorites", true),
+                    subscriptionPriceKsh = row.optInt("subscription_price_ksh", 0),
+                    subscribersFreeAllContent = row.optBoolean("subscribers_free_all_content", false),
+                    followersCount = followers,
+                    followingCount = following,
+                    totalViewsCount = viewsDef.await(),
+                    isFollowing = followingDef.await(),
+                    isBlocked = blockedDef.await(),
+                    isOwnProfile = isOwn,
+                    isAdmin = adminDef.await(),
+                    socialLinks = socialDef.await()
+                )
+                Result.success(
+                    ProfileBundle(
+                        profile = summary,
+                        posts = postsDef.await(),
+                        songs = songsDef.await(),
+                        favorites = favsDef.await()
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun checkIsAdmin(userId: String): Boolean {
+        val res = api.get("user_roles?select=role&user_id=eq.$userId&limit=5")
+        if (!res.ok) return false
+        val arr = NativeSupabaseApi.parseJsonArray(res.body)
+        for (i in 0 until arr.length()) {
+            val role = arr.optJSONObject(i)?.optString("role", "")?.lowercase() ?: ""
+            if (role == "admin" || role == "super_admin") return true
+        }
+        return false
+    }
+
+    private suspend fun fetchFollowCounts(userId: String): Pair<Long, Long> {
+        val res = api.rpc("get_follow_counts", JSONObject().put("p_user_id", userId))
+        if (res.ok) {
+            val obj = when {
+                res.body.trim().startsWith("[") -> NativeSupabaseApi.parseJsonArray(res.body).optJSONObject(0)
+                res.body.trim().startsWith("{") -> JSONObject(res.body)
+                else -> null
+            }
+            if (obj != null) {
+                return obj.optLong("followers_count", 0L) to obj.optLong("following_count", 0L)
+            }
+        }
+        return 0L to 0L
+    }
+
+    private suspend fun fetchTotalViews(userId: String): Long {
+        val res = api.rpc("get_user_total_views", JSONObject().put("_user_id", userId))
+        if (res.ok) {
+            val raw = res.body.trim().removeSurrounding("\"")
+            raw.toLongOrNull()?.let { return it }
+        }
+        return 0L
+    }
+
+    private suspend fun fetchIsVerified(userId: String, profileVerified: Boolean): Boolean {
+        if (profileVerified) return true
+        val res = api.get("verification_badges?select=id&user_id=eq.$userId&limit=1")
+        return res.ok && NativeSupabaseApi.parseJsonArray(res.body).length() > 0
+    }
+
+    private suspend fun fetchIsOnline(userId: String): Boolean {
+        val res = api.get("online_presence?select=is_online&user_id=eq.$userId&limit=1")
+        if (!res.ok) return false
+        return NativeSupabaseApi.parseJsonArray(res.body).optJSONObject(0)?.optBoolean("is_online", false) ?: false
+    }
+
+    private suspend fun fetchIsFollowing(myUid: String, targetUid: String): Boolean {
+        val res = api.get("follows?select=id&follower_id=eq.$myUid&following_id=eq.$targetUid&limit=1")
+        return res.ok && NativeSupabaseApi.parseJsonArray(res.body).length() > 0
+    }
+
+    private suspend fun fetchIsBlocked(myUid: String, targetUid: String): Boolean {
+        val res = api.get("blocked_users?select=id&blocker_id=eq.$myUid&blocked_id=eq.$targetUid&limit=1")
+        return res.ok && NativeSupabaseApi.parseJsonArray(res.body).length() > 0
+    }
+
+    private suspend fun fetchSocialLinks(userId: String): List<SocialLinkItem> {
+        val res = api.get("social_links?select=platform,url&user_id=eq.$userId")
+        if (!res.ok) return emptyList()
+        val arr = NativeSupabaseApi.parseJsonArray(res.body)
+        val out = mutableListOf<SocialLinkItem>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val p = o.optString("platform", "").trim()
+            val u = o.optString("url", "").trim()
+            if (p.isNotBlank() && u.isNotBlank()) out.add(SocialLinkItem(p, u))
+        }
+        return out
+    }
+
+    private suspend fun fetchUserPosts(ids: List<String>): List<ProfilePostCard> {
+        if (ids.isEmpty()) return emptyList()
+        val inClause = ids.joinToString(",")
+        val res = api.get(
+            "user_posts?select=id,post_type,caption,thumbnail_url,media_url,media_urls,views_count,created_at,moderation_status" +
+                "&user_id=in.($inClause)&or=(moderation_status.neq.deleted,moderation_status.is.null)&order=created_at.desc&limit=40"
+        )
+        if (!res.ok) return emptyList()
+        return parsePostCards(NativeSupabaseApi.parseJsonArray(res.body))
+    }
+
+    private suspend fun fetchUserFavorites(userId: String): List<ProfilePostCard> {
+        val res = api.get("post_favorites?select=post_id&user_id=eq.$userId&order=created_at.desc&limit=30")
+        if (!res.ok) return emptyList()
+        val arr = NativeSupabaseApi.parseJsonArray(res.body)
+        val pids = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("post_id")?.takeIf { s -> s.isNotBlank() } }.distinct()
+        if (pids.isEmpty()) return emptyList()
+        val postsRes = api.get(
+            "user_posts?select=id,post_type,caption,thumbnail_url,media_url,media_urls,views_count,created_at" +
+                "&id=in.(${pids.joinToString(",")})&or=(moderation_status.neq.deleted,moderation_status.is.null)"
+        )
+        if (!postsRes.ok) return emptyList()
+        return parsePostCards(NativeSupabaseApi.parseJsonArray(postsRes.body))
+    }
+
+    private fun parsePostCards(arr: JSONArray): List<ProfilePostCard> {
+        val out = mutableListOf<ProfilePostCard>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id", "")
+            if (id.isBlank()) continue
+            val thumb = o.optString("thumbnail_url", "").takeIf { it.isNotBlank() && it != "null" }
+                ?: o.optJSONArray("media_urls")?.optString(0)?.takeIf { it.isNotBlank() && it != "null" }
+                ?: o.optString("media_url", "").takeIf { it.isNotBlank() && it != "null" }
+            out.add(
+                ProfilePostCard(
+                    id = id,
+                    postType = o.optString("post_type", "post"),
+                    caption = o.optString("caption", ""),
+                    thumbnailUrl = thumb,
+                    viewsCount = o.optLong("views_count", 0L),
+                    createdAt = o.optString("created_at", "")
+                )
+            )
+        }
+        return out
+    }
+
+    private suspend fun fetchUserSongs(ids: List<String>): List<ProfileSongCard> {
+        if (ids.isEmpty()) return emptyList()
+        val inClause = ids.joinToString(",")
+        val res = api.get(
+            "posted_songs?select=id,title,artist_name,cover_url,audio_url,play_count" +
+                "&user_id=in.($inClause)&is_active=eq.true&order=created_at.desc&limit=40"
+        )
+        if (!res.ok) return emptyList()
+        val arr = NativeSupabaseApi.parseJsonArray(res.body)
+        val out = mutableListOf<ProfileSongCard>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val audio = o.optString("audio_url", "").trim()
+            if (audio.isBlank() || audio == "null") continue
+            out.add(
+                ProfileSongCard(
+                    id = o.optString("id", ""),
+                    title = o.optString("title", "Untitled"),
+                    artistName = o.optString("artist_name", "Creator"),
+                    coverUrl = o.optString("cover_url", "").takeIf { it.isNotBlank() && it != "null" },
+                    audioUrl = audio,
+                    playCount = o.optLong("play_count", 0L)
+                )
+            )
+        }
+        return out
+    }
+
+    suspend fun toggleFollow(targetUserId: String, currentlyFollowing: Boolean): Result<Boolean> = withContext(Dispatchers.IO) {
+        val myUid = api.currentUserId()
+        if (myUid.isNullOrBlank() || !api.isAuthenticated()) return@withContext Result.failure(IllegalStateException("Sign in to follow"))
+        if (currentlyFollowing) {
+            val r = api.delete("follows?follower_id=eq.$myUid&following_id=eq.$targetUserId")
+            if (r.ok) Result.success(false) else Result.failure(IllegalStateException("Could not unfollow"))
+        } else {
+            val r = api.post(
+                "follows",
+                JSONObject().put("follower_id", myUid).put("following_id", targetUserId),
+                prefer = "resolution=ignore-duplicates,return=minimal"
+            )
+            if (r.ok) Result.success(true) else Result.failure(IllegalStateException("Could not follow"))
+        }
+    }
+
+    suspend fun toggleBlock(targetUserId: String, currentlyBlocked: Boolean): Result<Boolean> = withContext(Dispatchers.IO) {
+        val myUid = api.currentUserId()
+        if (myUid.isNullOrBlank() || !api.isAuthenticated()) return@withContext Result.failure(IllegalStateException("Sign in required"))
+        if (currentlyBlocked) {
+            val r = api.delete("blocked_users?blocker_id=eq.$myUid&blocked_id=eq.$targetUserId")
+            if (r.ok) Result.success(false) else Result.failure(IllegalStateException("Could not unblock user"))
+        } else {
+            val r = api.post(
+                "blocked_users",
+                JSONObject().put("blocker_id", myUid).put("blocked_id", targetUserId),
+                prefer = "resolution=ignore-duplicates,return=minimal"
+            )
+            if (r.ok) Result.success(true) else Result.failure(IllegalStateException("Could not block user"))
+        }
+    }
+
+    suspend fun reportUser(targetUserId: String, reason: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val myUid = api.currentUserId()
+        if (myUid.isNullOrBlank() || !api.isAuthenticated()) return@withContext Result.failure(IllegalStateException("Sign in required"))
+        val res = api.post(
+            "content_reports",
+            JSONObject()
+                .put("reporter_id", myUid)
+                .put("target_id", targetUserId)
+                .put("content_type", "user")
+                .put("reason", reason.ifBlank { "Inappropriate behavior" })
+                .put("status", "pending"),
+            prefer = "return=minimal"
+        )
+        if (res.ok) Result.success(Unit) else Result.failure(IllegalStateException("Could not submit report"))
+    }
+
+    suspend fun uploadProfilePhoto(uri: Uri, isCover: Boolean): Result<String> {
+        val prefix = if (isCover) "covers" else "avatars"
+        return api.uploadImageUri(uri, bucket = "media-uploads", prefix = prefix)
+    }
+
+    suspend fun checkUsernameAvailable(username: String, currentOwnUsername: String): Boolean {
+        val clean = username.trim().lowercase().removePrefix("@")
+        if (clean.length < 3) return false
+        if (clean == currentOwnUsername.lowercase()) return true
+        return SupabaseClient.isUsernameAvailable(clean)
+    }
+
+    suspend fun saveProfileSettings(
+        displayName: String,
+        username: String,
+        bio: String,
+        country: String,
+        avatarUrl: String?,
+        coverPhotoUrl: String?,
+        isPublic: Boolean,
+        showEmail: Boolean,
+        showPhone: Boolean,
+        showFavorites: Boolean
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val myUid = api.currentUserId()
+        if (myUid.isNullOrBlank() || !api.isAuthenticated()) return@withContext Result.failure(IllegalStateException("Sign in required"))
+
+        val cleanUsername = username.trim().lowercase().removePrefix("@").replace(Regex("[^a-z0-9._]"), "")
+        if (cleanUsername.length < 3) return@withContext Result.failure(IllegalStateException("Username must be at least 3 characters."))
+
+        val payload = JSONObject().apply {
+            put("display_name", displayName.trim().ifBlank { cleanUsername })
+            put("username", cleanUsername)
+            put("bio", bio.trim())
+            put("country", country.trim())
+            if (!avatarUrl.isNullOrBlank()) put("avatar_url", avatarUrl)
+            if (!coverPhotoUrl.isNullOrBlank()) put("cover_photo_url", coverPhotoUrl)
+            put("is_public", isPublic)
+            put("show_email", showEmail)
+            put("show_phone", showPhone)
+            put("show_favorites", showFavorites)
+        }
+        val res = api.patch("profiles?user_id=eq.$myUid", payload, prefer = "return=representation")
+        if (res.ok && NativeSupabaseApi.parseJsonArray(res.body).length() > 0) {
+            SupabaseClient.persistSession(context, myUid, null, displayName.trim(), cleanUsername)
+            return@withContext Result.success(Unit)
+        }
+        // Upsert fallback if profile row didn't exist yet
+        payload.put("user_id", myUid)
+        val upsert = api.post("profiles?on_conflict=user_id", payload, prefer = "resolution=merge-duplicates,return=minimal")
+        if (upsert.ok) {
+            SupabaseClient.persistSession(context, myUid, null, displayName.trim(), cleanUsername)
+            Result.success(Unit)
+        } else {
+            Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(upsert.body, "Could not update profile")))
+        }
+    }
+
+    suspend fun loadBlockedUsers(): Result<List<BlockedUserItem>> = withContext(Dispatchers.IO) {
+        val myUid = api.currentUserId()
+        if (myUid.isNullOrBlank() || !api.isAuthenticated()) return@withContext Result.failure(IllegalStateException("Sign in required"))
+        val res = api.get("blocked_users?select=id,blocked_id,created_at&blocker_id=eq.$myUid&order=created_at.desc")
+        if (!res.ok) return@withContext Result.failure(IllegalStateException("Could not load blocked users"))
+        val arr = NativeSupabaseApi.parseJsonArray(res.body)
+        val blockedIds = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("blocked_id")?.takeIf { id -> id.isNotBlank() } }.distinct()
+        val profMap = HashMap<String, Pair<String, String?>>()
+        if (blockedIds.isNotEmpty()) {
+            val pRes = api.get("profiles?select=user_id,display_name,username,avatar_url&user_id=in.(${blockedIds.joinToString(",")})")
+            if (pRes.ok) {
+                val pArr = NativeSupabaseApi.parseJsonArray(pRes.body)
+                for (i in 0 until pArr.length()) {
+                    val o = pArr.optJSONObject(i) ?: continue
+                    val uid = o.optString("user_id", "")
+                    val dn = o.optString("display_name", "").takeIf { it.isNotBlank() && it != "null" }
+                        ?: o.optString("username", "").ifBlank { "User" }
+                    val av = o.optString("avatar_url", "").takeIf { it.isNotBlank() && it != "null" }
+                    if (uid.isNotBlank()) profMap[uid] = dn to av
+                }
+            }
+        }
+        val out = (0 until arr.length()).mapNotNull { idx ->
+            val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+            val bid = o.optString("blocked_id", "")
+            val info = profMap[bid]
+            BlockedUserItem(
+                id = o.optString("id", bid),
+                blockedUserId = bid,
+                displayName = info?.first ?: "User",
+                avatarUrl = info?.second,
+                createdAt = o.optString("created_at", "")
+            )
+        }
+        Result.success(out)
+    }
+
+    suspend fun loadCoinTransactions(): Result<List<CoinTransactionItem>> = withContext(Dispatchers.IO) {
+        val myUid = api.currentUserId()
+        if (myUid.isNullOrBlank() || !api.isAuthenticated()) return@withContext Result.failure(IllegalStateException("Sign in required"))
+        val res = api.get("coin_transactions?select=id,amount,transaction_type,description,status,created_at&user_id=eq.$myUid&order=created_at.desc&limit=100")
+        if (!res.ok) return@withContext Result.failure(IllegalStateException("Could not load transactions"))
+        val arr = NativeSupabaseApi.parseJsonArray(res.body)
+        val out = (0 until arr.length()).mapNotNull { idx ->
+            val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+            CoinTransactionItem(
+                id = o.optString("id", idx.toString()),
+                amount = o.optLong("amount", 0L),
+                type = o.optString("transaction_type", "transaction"),
+                description = o.optString("description", "").takeIf { it != "null" } ?: "",
+                status = o.optString("status", "completed").takeIf { it != "null" } ?: "completed",
+                createdAt = o.optString("created_at", "")
+            )
+        }
+        Result.success(out)
+    }
+
+    fun signOut() {
+        SupabaseClient.clearSession(context)
+    }
+}

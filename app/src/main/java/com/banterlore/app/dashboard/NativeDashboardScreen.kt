@@ -1,0 +1,398 @@
+package com.banterlore.app.dashboard
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.AttachMoney
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.banterlore.app.utils.*
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NativeDashboardScreen(
+    repository: SupabaseDashboardRepository,
+    onBack: () -> Unit,
+    onOpenPost: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    var bundle by remember { mutableStateOf<DashboardBundle?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    var showWithdrawDialog by remember { mutableStateOf(false) }
+    var showPricingDialog by remember { mutableStateOf(false) }
+    var withdrawAmount by remember { mutableStateOf("") }
+    var withdrawMethod by remember { mutableStateOf("mpesa") }
+    var withdrawDest by remember { mutableStateOf("") }
+    var submitting by remember { mutableStateOf(false) }
+
+    var subPriceText by remember { mutableStateOf("0") }
+    var subFreeAll by remember { mutableStateOf(false) }
+
+    fun reload() {
+        scope.launch {
+            loading = true
+            errorMsg = null
+            repository.loadDashboard().fold(
+                onSuccess = {
+                    bundle = it
+                    subPriceText = it.subscriptionPriceKsh.toString()
+                    subFreeAll = it.subscribersFreeAllContent
+                },
+                onFailure = { errorMsg = it.message ?: "Unable to load Creator Dashboard" }
+            )
+            loading = false
+        }
+    }
+
+    LaunchedEffect(Unit) { reload() }
+
+    BackHandler(enabled = showWithdrawDialog || showPricingDialog) {
+        showWithdrawDialog = false
+        showPricingDialog = false
+    }
+
+    if (showWithdrawDialog && bundle != null) {
+        AlertDialog(
+            onDismissRequest = { if (!submitting) showWithdrawDialog = false },
+            containerColor = BanterSurface,
+            title = { Text("Withdraw Coins", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Available: ${bundle!!.walletCoins} coins (Min ${bundle!!.minWithdrawalCoins})",
+                        color = BanterMuted,
+                        fontSize = 12.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("mpesa" to "M-Pesa", "bank" to "Bank", "paypal" to "PayPal").forEach { (key, label) ->
+                            FilterChip(
+                                selected = withdrawMethod == key,
+                                onClick = { withdrawMethod = key },
+                                label = { Text(label) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = withdrawAmount,
+                        onValueChange = { withdrawAmount = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Coins to withdraw") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = withdrawDest,
+                        onValueChange = { withdrawDest = it },
+                        label = { Text("Payout phone / account") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !submitting,
+                    onClick = {
+                        val amt = withdrawAmount.toLongOrNull() ?: 0L
+                        scope.launch {
+                            submitting = true
+                            repository.requestWithdrawal(amt, withdrawMethod, withdrawDest).fold(
+                                onSuccess = {
+                                    showWithdrawDialog = false
+                                    withdrawAmount = ""
+                                    snackbarHostState.showSnackbar("Withdrawal request submitted!")
+                                    reload()
+                                },
+                                onFailure = { snackbarHostState.showSnackbar(it.message ?: "Request failed") }
+                            )
+                            submitting = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text(if (submitting) "Sending..." else "Request Payout") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWithdrawDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Cancel", color = BanterMuted)
+                }
+            }
+        )
+    }
+
+    if (showPricingDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!submitting) showPricingDialog = false },
+            containerColor = BanterSurface,
+            title = { Text("Subscription Pricing", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = subPriceText,
+                        onValueChange = { subPriceText = it.filter { c -> c.isDigit() } },
+                        label = { Text("Monthly price (KSH)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Unlock All Paid Content", color = Color.White, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                            Text("Subscribers access exclusive posts & music free", color = BanterMuted, fontSize = 12.sp)
+                        }
+                        Switch(checked = subFreeAll, onCheckedChange = { subFreeAll = it })
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !submitting,
+                    onClick = {
+                        val price = subPriceText.toIntOrNull() ?: 0
+                        scope.launch {
+                            submitting = true
+                            repository.updateSubscriptionPricing(price, subFreeAll).fold(
+                                onSuccess = {
+                                    showPricingDialog = false
+                                    snackbarHostState.showSnackbar("Subscription pricing saved")
+                                    reload()
+                                },
+                                onFailure = { snackbarHostState.showSnackbar(it.message ?: "Failed to save") }
+                            )
+                            submitting = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPricingDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Cancel", color = BanterMuted)
+                }
+            }
+        )
+    }
+
+    Scaffold(
+        containerColor = BanterBg,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = BanterBg),
+                navigationIcon = {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("dashboard_back_button")) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                    }
+                },
+                title = { Text("Creator Dashboard", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp) },
+                actions = {
+                    IconButton(onClick = { reload() }, modifier = Modifier.testTag("dashboard_refresh_button")) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh dashboard", tint = Color.White)
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        when {
+            loading -> {
+                Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = BanterRed)
+                }
+            }
+            errorMsg != null || bundle == null -> {
+                Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                    ErrorRetryBlock(message = errorMsg ?: "Could not load dashboard", onRetry = { reload() })
+                }
+            }
+            else -> {
+                val b = bundle!!
+                val estKsh = String.format(Locale.US, "%.0f", b.walletCoins * b.coinRateKsh)
+
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize().padding(padding).navigationBarsPadding(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item {
+                        Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null, tint = BanterCyan)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Creator Wallet", color = BanterMuted, fontSize = 13.sp)
+                                    Spacer(Modifier.weight(1f))
+                                    if (b.isVerified) {
+                                        VerifiedCheckIcon(size = 18.dp)
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Text("${b.walletCoins} Coins", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 28.sp)
+                                Text("Est. payout value: KES $estKsh", color = BanterCyan, fontSize = 13.sp)
+                                Spacer(Modifier.height(14.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(
+                                        onClick = { showWithdrawDialog = true },
+                                        colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.weight(1f).height(48.dp).testTag("dashboard_withdraw_button")
+                                    ) {
+                                        Icon(Icons.Filled.AttachMoney, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Withdraw", color = Color.White, fontWeight = FontWeight.Bold)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { showPricingDialog = true },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.weight(1f).height(48.dp).testTag("dashboard_pricing_button")
+                                    ) {
+                                        Icon(Icons.Filled.Star, contentDescription = null, tint = BanterCyan, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("KES ${b.subscriptionPriceKsh}/mo", color = Color.White, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            KpiCard("90d Views", formatCompactCount(b.views90d), Modifier.weight(1f))
+                            KpiCard("Watch Hrs", String.format(Locale.US, "%.1fh", b.watchHours90d), Modifier.weight(1f))
+                            KpiCard("Subscribers", formatCompactCount(b.subscribersCount), Modifier.weight(1f))
+                        }
+                    }
+
+                    item {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            KpiCard("Gift Coins", formatCompactCount(b.giftEarningsCoins), Modifier.weight(1f))
+                            KpiCard("Song Unlocks", formatCompactCount(b.songEarningsCoins), Modifier.weight(1f))
+                            KpiCard("Followers", formatCompactCount(b.followersCount), Modifier.weight(1f))
+                        }
+                    }
+
+                    item {
+                        Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Monetization Eligibility", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                GoalProgressBar("Followers", b.followersCount.toFloat(), b.minFollowers.toFloat())
+                                GoalProgressBar("Subscribers", b.subscribersCount.toFloat(), b.minSubscribers.toFloat())
+                                GoalProgressBar("90d Watch Hours", b.watchHours90d.toFloat(), b.minWatchHours.toFloat())
+                            }
+                        }
+                    }
+
+                    if (b.withdrawals.isNotEmpty()) {
+                        item {
+                            Text("Recent Withdrawals", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        }
+                        items(b.withdrawals.take(5), key = { it.id }) { w ->
+                            Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("${w.amountCoins} coins via ${w.payoutMethod.uppercase()}", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                        Text(formatRelativeTime(w.createdAt), color = BanterMuted, fontSize = 12.sp)
+                                    }
+                                    AssistChip(
+                                        onClick = {},
+                                        label = { Text(w.status.uppercase(), fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Text("Top Performing Posts", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    }
+                    if (b.topPosts.isEmpty()) {
+                        item {
+                            Text("Upload videos or posts to track views and earnings here.", color = BanterMuted, fontSize = 13.sp)
+                        }
+                    } else {
+                        items(b.topPosts, key = { it.id }) { post ->
+                            Surface(
+                                onClick = { onOpenPost(post.id) },
+                                color = BanterSurface,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = post.caption.ifBlank { "${post.postType} post" },
+                                            color = Color.White,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 14.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(formatRelativeTime(post.createdAt), color = BanterMuted, fontSize = 12.sp)
+                                    }
+                                    Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = BanterCyan, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("${formatCompactCount(post.viewsCount)} views", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KpiCard(title: String, value: String, modifier: Modifier = Modifier) {
+    Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = modifier) {
+        Column(Modifier.padding(12.dp)) {
+            Text(title, color = BanterMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(4.dp))
+            Text(value, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        }
+    }
+}
+
+@Composable
+private fun GoalProgressBar(label: String, current: Float, target: Float) {
+    val progress = (current / target.coerceAtLeast(1f)).coerceIn(0f, 1f)
+    Column {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, color = Color.White, fontSize = 13.sp)
+            Text("${current.toInt()} / ${target.toInt()}", color = BanterMuted, fontSize = 12.sp)
+        }
+        Spacer(Modifier.height(4.dp))
+        LinearProgressIndicator(
+            progress = { progress },
+            color = if (progress >= 1f) Color(0xFF4ADE80) else BanterRed,
+            trackColor = BanterSurfaceVariant,
+            modifier = Modifier.fillMaxWidth().height(7.dp)
+        )
+    }
+}

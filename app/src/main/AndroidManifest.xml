@@ -153,6 +153,47 @@
         </activity>
 
         <activity
+            android:name=".chat.NativeChatActivity"
+            android:exported="false"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.BanterLore" />
+
+        <activity
+            android:name=".search.NativeSearchActivity"
+            android:exported="false"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.BanterLore" />
+
+        <activity
+            android:name=".notifications.NativeNotificationsActivity"
+            android:exported="false"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:theme="@style/Theme.BanterLore" />
+
+        <activity
+            android:name=".profile.NativeProfileActivity"
+            android:exported="false"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.BanterLore" />
+
+        <activity
+            android:name=".dashboard.NativeDashboardActivity"
+            android:exported="false"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.BanterLore" />
+
+        <activity
+            android:name=".admin.NativeAdminActivity"
+            android:exported="false"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.BanterLore" />
+
+        <activity
             android:name=".camera.CameraActivity"
             android:exported="false"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"

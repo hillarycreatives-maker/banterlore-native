@@ -141,8 +141,14 @@ class VideoPreloadManager(private val context: Context) {
         cleanUpOutOfWindowPlayers(index)
 
         return playerPool.getOrPut(cleanUrl) {
+            val audioAttributes = androidx.media3.common.AudioAttributes.Builder()
+                .setUsage(androidx.media3.common.C.USAGE_MEDIA)
+                .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build()
             ExoPlayer.Builder(context)
                 .setLoadControl(buildLoadControl())
+                .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
+                .setHandleAudioBecomingNoisy(true)
                 .build()
                 .apply {
                     repeatMode = ExoPlayer.REPEAT_MODE_ONE

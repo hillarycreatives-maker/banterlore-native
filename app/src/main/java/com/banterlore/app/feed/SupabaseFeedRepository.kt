@@ -122,7 +122,43 @@ class SupabaseFeedRepository(private val context: Context) {
         }
     }
 
-    suspend fun getFeedPosts(): List<FeedPost> = withContext(Dispatchers.IO) {
+    private fun executeGet(url: String): Pair<Boolean, String> {
+        var token = authToken()
+        for (attempt in 0..1) {
+            var shouldRetry = false
+            var result: Pair<Boolean, String>? = null
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $token")
+                .build()
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string() ?: ""
+                if (response.isSuccessful) {
+                    result = true to body
+                } else if (attempt == 0 && (response.code == 401 || response.code == 403)) {
+                    val refreshed = SupabaseClient.refreshAccessTokenBlocking(context, force = false)
+                    if (!refreshed.isNullOrBlank() && refreshed != token) {
+                        token = refreshed
+                        shouldRetry = true
+                    } else {
+                        Log.w("SupabaseFeed", "GET failed (${response.code}) for $url")
+                        result = false to body
+                    }
+                } else {
+                    Log.w("SupabaseFeed", "GET failed (${response.code}) for $url")
+                    result = false to body
+                }
+            }
+            if (result != null) return result!!
+            if (!shouldRetry) break
+        }
+        return false to ""
+    }
+
+    suspend fun getFeedPosts(): List<FeedPost> = getFeedPostsResult(limit = 25, offset = 0).posts
+
+    suspend fun getFeedPostsResult(limit: Int = 20, offset: Int = 0): FeedLoadResult = withContext(Dispatchers.IO) {
         val posts = mutableListOf<FeedPost>()
         val purgedPostIds = setOf(
             "bd3f9065-9e4d-45cb-8cf7-e17c270c53f3",
@@ -133,239 +169,240 @@ class SupabaseFeedRepository(private val context: Context) {
         )
         try {
             val token = authToken()
-            val url = "$supabaseUrl/rest/v1/user_posts?id=not.in.(bd3f9065-9e4d-45cb-8cf7-e17c270c53f3,10c1a749-b7ee-4284-9a02-67812e0818df,20d23c9d-f03a-4b5c-8561-8cfcaf6c162b,dde6ae03-3ec9-4ef4-a257-7ace1ffef0b6,a60872e4-2a74-4792-be0d-d06bbee574d3)&select=id,user_id,caption,media_url,media_urls,thumbnail_url,post_type,created_at,likes_count,comments_count,views_count,audio_url&order=created_at.desc&limit=25"
-            val request = Request.Builder()
-                .url(url)
-                .addHeader("apikey", anonKey)
-                .addHeader("Authorization", "Bearer $token")
-                .build()
+            val url = "$supabaseUrl/rest/v1/user_posts?id=not.in.(bd3f9065-9e4d-45cb-8cf7-e17c270c53f3,10c1a749-b7ee-4284-9a02-67812e0818df,20d23c9d-f03a-4b5c-8561-8cfcaf6c162b,dde6ae03-3ec9-4ef4-a257-7ace1ffef0b6,a60872e4-2a74-4792-be0d-d06bbee574d3)&select=id,user_id,caption,media_url,media_urls,thumbnail_url,post_type,created_at,likes_count,comments_count,views_count,audio_url&order=created_at.desc&limit=$limit&offset=$offset"
+            val (ok, body) = executeGet(url)
+            if (!ok) {
+                return@withContext FeedLoadResult(emptyList(), hasMore = false, errorMessage = "Couldn't load feed. Check your connection.")
+            }
 
-            client.newCall(request).execute().use { response ->
-                if (response.isSuccessful) {
-                    val body = response.body?.string() ?: "[]"
-                    val jsonArray = JSONArray(body)
+            val jsonArray = JSONArray(body.ifBlank { "[]" })
+            val userIds = mutableSetOf<String>()
+            val fetchedPostIds = mutableListOf<String>()
+            for (i in 0 until jsonArray.length()) {
+                val obj = jsonArray.getJSONObject(i)
+                val uid = obj.optString("user_id", "")
+                if (uid.isNotEmpty()) userIds.add(uid)
+                val pid = obj.optString("id", "")
+                if (pid.isNotEmpty() && pid !in purgedPostIds) fetchedPostIds.add(pid)
+            }
 
-                    val userIds = mutableSetOf<String>()
-                    val fetchedPostIds = mutableListOf<String>()
-                    for (i in 0 until jsonArray.length()) {
-                        val obj = jsonArray.getJSONObject(i)
-                        val uid = obj.optString("user_id", "")
-                        if (uid.isNotEmpty()) userIds.add(uid)
-                        val pid = obj.optString("id", "")
-                        if (pid.isNotEmpty() && pid !in purgedPostIds) fetchedPostIds.add(pid)
-                    }
-
-                    val myIds = getAllUserIds(token)
-                    val likedIds = mutableSetOf<String>()
-                    val repostedIds = mutableSetOf<String>()
-                    if (fetchedPostIds.isNotEmpty() && myIds.isNotEmpty()) {
-                        val myIdsFilter = myIds.joinToString(",")
-                        val postIdsFilter = fetchedPostIds.joinToString(",")
-                        try {
-                            val reactUrl = "$supabaseUrl/rest/v1/reactions?user_id=in.($myIdsFilter)&content_id=in.($postIdsFilter)&reaction_type=eq.love&select=content_id"
-                            val reactReq = Request.Builder()
-                                .url(reactUrl)
-                                .addHeader("apikey", anonKey)
-                                .addHeader("Authorization", "Bearer $token")
-                                .build()
-                            client.newCall(reactReq).execute().use { reactResp ->
-                                if (reactResp.isSuccessful) {
-                                    val arr = JSONArray(reactResp.body?.string() ?: "[]")
-                                    for (r in 0 until arr.length()) {
-                                        val cid = arr.getJSONObject(r).optString("content_id", "")
-                                        if (cid.isNotEmpty()) likedIds.add(cid)
-                                    }
-                                }
-                            }
-                        } catch (e: Exception) {
-                            Log.w("SupabaseFeed", "Reactions hydration warning: ${e.message}")
-                        }
-                        try {
-                            val repUrl = "$supabaseUrl/rest/v1/reposts?user_id=in.($myIdsFilter)&post_id=in.($postIdsFilter)&select=post_id"
-                            val repReq = Request.Builder()
-                                .url(repUrl)
-                                .addHeader("apikey", anonKey)
-                                .addHeader("Authorization", "Bearer $token")
-                                .build()
-                            client.newCall(repReq).execute().use { repResp ->
-                                if (repResp.isSuccessful) {
-                                    val arr = JSONArray(repResp.body?.string() ?: "[]")
-                                    for (r in 0 until arr.length()) {
-                                        val pid = arr.getJSONObject(r).optString("post_id", "")
-                                        if (pid.isNotEmpty()) repostedIds.add(pid)
-                                    }
-                                }
-                            }
-                        } catch (e: Exception) {
-                            Log.w("SupabaseFeed", "Reposts hydration warning: ${e.message}")
-                        }
-                        try {
-                            val repReactUrl = "$supabaseUrl/rest/v1/reactions?user_id=in.($myIdsFilter)&content_id=in.($postIdsFilter)&reaction_type=eq.repost&select=content_id"
-                            val repReactReq = Request.Builder()
-                                .url(repReactUrl)
-                                .addHeader("apikey", anonKey)
-                                .addHeader("Authorization", "Bearer $token")
-                                .build()
-                            client.newCall(repReactReq).execute().use { rrResp ->
-                                if (rrResp.isSuccessful) {
-                                    val arr = JSONArray(rrResp.body?.string() ?: "[]")
-                                    for (r in 0 until arr.length()) {
-                                        val cid = arr.getJSONObject(r).optString("content_id", "")
-                                        if (cid.isNotEmpty()) repostedIds.add(cid)
-                                    }
-                                }
-                            }
-                        } catch (e: Exception) {
-                            Log.w("SupabaseFeed", "Repost reaction hydration warning: ${e.message}")
+            val myIds = getAllUserIds(token)
+            val likedIds = mutableSetOf<String>()
+            val repostedIds = mutableSetOf<String>()
+            if (fetchedPostIds.isNotEmpty() && myIds.isNotEmpty()) {
+                val myIdsFilter = myIds.joinToString(",")
+                val postIdsFilter = fetchedPostIds.joinToString(",")
+                try {
+                    val (rOk, rBody) = executeGet("$supabaseUrl/rest/v1/reactions?user_id=in.($myIdsFilter)&content_id=in.($postIdsFilter)&reaction_type=eq.love&select=content_id")
+                    if (rOk) {
+                        val arr = JSONArray(rBody.ifBlank { "[]" })
+                        for (r in 0 until arr.length()) {
+                            val cid = arr.getJSONObject(r).optString("content_id", "")
+                            if (cid.isNotEmpty()) likedIds.add(cid)
                         }
                     }
-
-                    val profilesMap = mutableMapOf<String, Triple<String, String, String?>>()
-                    profilesMap[currentUserId] = Triple(currentDisplayName, currentUsername, null)
-
-                    if (userIds.isNotEmpty()) {
-                        try {
-                            val idsFilter = userIds.joinToString(",")
-                            val profileUrl = "$supabaseUrl/rest/v1/profiles?or=(user_id.in.($idsFilter),id.in.($idsFilter))&select=id,user_id,username,display_name,avatar_url"
-                            val profReq = Request.Builder()
-                                .url(profileUrl)
-                                .addHeader("apikey", anonKey)
-                                .addHeader("Authorization", "Bearer $token")
-                                .build()
-                            client.newCall(profReq).execute().use { profResp ->
-                                if (profResp.isSuccessful) {
-                                    val profBody = profResp.body?.string() ?: "[]"
-                                    val profArr = JSONArray(profBody)
-                                    for (p in 0 until profArr.length()) {
-                                        val po = profArr.getJSONObject(p)
-                                        val pid = po.optString("id", "")
-                                        val puid = po.optString("user_id", "")
-                                        val pUser = po.optString("username", "")
-                                        val pName = po.optString("display_name", "")
-                                        val pAvatar = po.optString("avatar_url", "").ifBlank { null }
-                                        val info = Triple(pName, pUser, pAvatar)
-                                        if (pid.isNotEmpty()) profilesMap[pid] = info
-                                        if (puid.isNotEmpty()) profilesMap[puid] = info
-                                    }
-                                }
-                            }
-                        } catch (e: Exception) {
-                            Log.w("SupabaseFeed", "Profile lookup warning: ${e.message}")
+                } catch (e: Exception) {
+                    Log.w("SupabaseFeed", "Reactions hydration warning: ${e.message}")
+                }
+                try {
+                    val (repOk, repBody) = executeGet("$supabaseUrl/rest/v1/reposts?user_id=in.($myIdsFilter)&post_id=in.($postIdsFilter)&select=post_id")
+                    if (repOk) {
+                        val arr = JSONArray(repBody.ifBlank { "[]" })
+                        for (r in 0 until arr.length()) {
+                            val pid = arr.getJSONObject(r).optString("post_id", "")
+                            if (pid.isNotEmpty()) repostedIds.add(pid)
                         }
                     }
-
-                    for (i in 0 until jsonArray.length()) {
-                        val item = jsonArray.getJSONObject(i)
-                        val id = item.optString("id")
-                        if (id in purgedPostIds) continue
-                        val userId = item.optString("user_id")
-                        val caption = item.optString("caption", "")
-                        val mediaUrl = item.optString("media_url", "")
-                        val thumbUrl = item.optString("thumbnail_url", "").ifBlank { null }
-                        val postType = item.optString("post_type", "video")
-                        val likes = item.optInt("likes_count", 0)
-                        val comments = item.optInt("comments_count", 0)
-                        val reposts = item.optInt("reposts_count", 0)
-                        val views = item.optInt("views_count", 0)
-                        val createdAt = item.optString("created_at", "")
-
-                        val mediaUrlsList = mutableListOf<String>()
-                        val urlsArr = item.optJSONArray("media_urls")
-                        if (urlsArr != null) {
-                            for (u in 0 until urlsArr.length()) {
-                                val uStr = urlsArr.optString(u, "")
-                                if (uStr.isNotBlank()) mediaUrlsList.add(uStr)
-                            }
-                        } else if (mediaUrl.isNotBlank() && (postType == "image" || postType == "photo")) {
-                            mediaUrlsList.add(mediaUrl)
+                } catch (e: Exception) {
+                    Log.w("SupabaseFeed", "Reposts hydration warning: ${e.message}")
+                }
+                try {
+                    val (rrOk, rrBody) = executeGet("$supabaseUrl/rest/v1/reactions?user_id=in.($myIdsFilter)&content_id=in.($postIdsFilter)&reaction_type=eq.repost&select=content_id")
+                    if (rrOk) {
+                        val arr = JSONArray(rrBody.ifBlank { "[]" })
+                        for (r in 0 until arr.length()) {
+                            val cid = arr.getJSONObject(r).optString("content_id", "")
+                            if (cid.isNotEmpty()) repostedIds.add(cid)
                         }
-
-                        val prof = profilesMap[userId]
-                        val dName = when {
-                            prof != null && prof.first.isNotBlank() && !prof.first.equals("user", ignoreCase = true) && !prof.first.equals("creator", ignoreCase = true) -> prof.first
-                            prof != null && prof.second.isNotBlank() && !prof.second.equals("user", ignoreCase = true) && !prof.second.equals("creator", ignoreCase = true) -> prof.second
-                            userId == currentUserId -> currentDisplayName
-                            else -> "Loading..."
-                        }
-                        val uName = when {
-                            prof != null && prof.second.isNotBlank() && !prof.second.equals("user", ignoreCase = true) && !prof.second.equals("creator", ignoreCase = true) -> prof.second
-                            userId == currentUserId -> currentUsername
-                            else -> ""
-                        }
-
-                        posts.add(
-                            FeedPost(
-                                id = id,
-                                userId = userId,
-                                username = uName,
-                                displayName = dName,
-                                userAvatar = prof?.third,
-                                isVerified = true,
-                                caption = caption,
-                                soundTitle = "Original Sound",
-                                soundArtist = dName,
-                                mediaUrl = mediaUrl,
-                                mediaUrls = mediaUrlsList,
-                                thumbnailUrl = thumbUrl ?: if (postType == "photo" || postType == "image") mediaUrl else null,
-                                postType = postType,
-                                likesCount = likes.coerceAtLeast(0),
-                                commentsCount = comments.coerceAtLeast(0),
-                                repostsCount = reposts.coerceAtLeast(0),
-                                viewsCount = views.coerceAtLeast(0),
-                                isLiked = likedIds.contains(id),
-                                isReposted = repostedIds.contains(id),
-                                createdAt = createdAt
-                            )
-                        )
                     }
+                } catch (e: Exception) {
+                    Log.w("SupabaseFeed", "Repost reaction hydration warning: ${e.message}")
                 }
             }
+
+            val profilesMap = mutableMapOf<String, Triple<String, String, String?>>()
+            val verifiedIds = mutableSetOf<String>()
+            profilesMap[currentUserId] = Triple(currentDisplayName, currentUsername, null)
+
+            if (userIds.isNotEmpty()) {
+                val idsFilter = userIds.joinToString(",")
+                try {
+                    val (pOk, profBody) = executeGet("$supabaseUrl/rest/v1/profiles?or=(user_id.in.($idsFilter),id.in.($idsFilter))&select=id,user_id,username,display_name,avatar_url")
+                    if (pOk) {
+                        val profArr = JSONArray(profBody.ifBlank { "[]" })
+                        for (p in 0 until profArr.length()) {
+                            val po = profArr.getJSONObject(p)
+                            val pid = po.optString("id", "")
+                            val puid = po.optString("user_id", "")
+                            val pUser = po.optString("username", "")
+                            val pName = po.optString("display_name", "")
+                            val pAvatar = po.optString("avatar_url", "").ifBlank { null }
+                            val info = Triple(pName, pUser, pAvatar)
+                            if (pid.isNotEmpty()) profilesMap[pid] = info
+                            if (puid.isNotEmpty()) profilesMap[puid] = info
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w("SupabaseFeed", "Profile lookup warning: ${e.message}")
+                }
+                try {
+                    val (vOk, vBody) = executeGet("$supabaseUrl/rest/v1/verification_badges?user_id=in.($idsFilter)&select=user_id")
+                    if (vOk) {
+                        val vArr = JSONArray(vBody.ifBlank { "[]" })
+                        for (v in 0 until vArr.length()) {
+                            val vuid = vArr.getJSONObject(v).optString("user_id", "")
+                            if (vuid.isNotEmpty()) verifiedIds.add(vuid)
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w("SupabaseFeed", "Verification lookup warning: ${e.message}")
+                }
+            }
+
+            for (i in 0 until jsonArray.length()) {
+                val item = jsonArray.getJSONObject(i)
+                val id = item.optString("id")
+                if (id in purgedPostIds) continue
+                val userId = item.optString("user_id")
+                val caption = item.optString("caption", "")
+                val mediaUrl = item.optString("media_url", "")
+                val audioUrl = item.optString("audio_url", "").ifBlank { null }
+                val thumbUrl = item.optString("thumbnail_url", "").ifBlank { null }
+                val postType = item.optString("post_type", "video")
+                val likes = item.optInt("likes_count", 0)
+                val comments = item.optInt("comments_count", 0)
+                val reposts = item.optInt("reposts_count", 0)
+                val views = item.optInt("views_count", 0)
+                val createdAt = item.optString("created_at", "")
+
+                val mediaUrlsList = mutableListOf<String>()
+                val urlsArr = item.optJSONArray("media_urls")
+                if (urlsArr != null) {
+                    for (u in 0 until urlsArr.length()) {
+                        val uStr = urlsArr.optString(u, "")
+                        if (uStr.isNotBlank()) mediaUrlsList.add(uStr)
+                    }
+                } else if (mediaUrl.isNotBlank() && (postType == "image" || postType == "photo")) {
+                    mediaUrlsList.add(mediaUrl)
+                }
+
+                val prof = profilesMap[userId]
+                val dName = when {
+                    prof != null && prof.first.isNotBlank() && !prof.first.equals("user", ignoreCase = true) && !prof.first.equals("creator", ignoreCase = true) -> prof.first
+                    prof != null && prof.second.isNotBlank() && !prof.second.equals("user", ignoreCase = true) && !prof.second.equals("creator", ignoreCase = true) -> prof.second
+                    userId == currentUserId -> currentDisplayName
+                    else -> "Creator"
+                }
+                val uName = when {
+                    prof != null && prof.second.isNotBlank() && !prof.second.equals("user", ignoreCase = true) && !prof.second.equals("creator", ignoreCase = true) -> prof.second
+                    userId == currentUserId -> currentUsername
+                    else -> ""
+                }
+
+                posts.add(
+                    FeedPost(
+                        id = id,
+                        userId = userId,
+                        username = uName,
+                        displayName = dName,
+                        userAvatar = prof?.third,
+                        isVerified = verifiedIds.contains(userId),
+                        caption = caption,
+                        soundTitle = "Original Sound",
+                        soundArtist = dName,
+                        mediaUrl = mediaUrl,
+                        mediaUrls = mediaUrlsList,
+                        thumbnailUrl = thumbUrl ?: if (postType == "photo" || postType == "image") mediaUrl else null,
+                        audioUrl = audioUrl,
+                        postType = postType,
+                        likesCount = likes.coerceAtLeast(0),
+                        commentsCount = comments.coerceAtLeast(0),
+                        repostsCount = reposts.coerceAtLeast(0),
+                        viewsCount = views.coerceAtLeast(0),
+                        isLiked = likedIds.contains(id),
+                        isReposted = repostedIds.contains(id),
+                        createdAt = createdAt
+                    )
+                )
+            }
+            FeedLoadResult(posts = posts, hasMore = jsonArray.length() >= limit, errorMessage = null)
         } catch (e: Exception) {
             Log.w("SupabaseFeed", "Error fetching feed posts from Supabase: ${e.message}")
+            FeedLoadResult(emptyList(), hasMore = false, errorMessage = "Couldn't load feed. Please try again.")
         }
-
-        // Clean slate for Play Store launch: only real published posts from Supabase
-        posts
     }
 
     suspend fun getComments(postId: String): List<PostComment> = withContext(Dispatchers.IO) {
         val comments = mutableListOf<PostComment>()
         try {
-            val token = authToken()
             val url = "$supabaseUrl/rest/v1/comments?media_id=eq.$postId&select=id,media_id,user_id,content,created_at&order=created_at.desc&limit=50"
-            val request = Request.Builder()
-                .url(url)
-                .addHeader("apikey", anonKey)
-                .addHeader("Authorization", "Bearer $token")
-                .build()
+            val (ok, body) = executeGet(url)
+            if (!ok) return@withContext emptyList()
 
-            client.newCall(request).execute().use { response ->
-                if (response.isSuccessful) {
-                    val body = response.body?.string() ?: "[]"
-                    val jsonArray = JSONArray(body)
-                    for (i in 0 until jsonArray.length()) {
-                        val item = jsonArray.getJSONObject(i)
-                        val id = item.optString("id")
-                        val text = item.optString("content")
-                        val userId = item.optString("user_id")
-                        val createdAt = item.optString("created_at")
+            val jsonArray = JSONArray(body.ifBlank { "[]" })
+            val userIds = mutableSetOf<String>()
+            for (i in 0 until jsonArray.length()) {
+                val uid = jsonArray.getJSONObject(i).optString("user_id", "")
+                if (uid.isNotBlank()) userIds.add(uid)
+            }
 
-                        comments.add(
-                            PostComment(
-                                id = id,
-                                postId = postId,
-                                userId = userId,
-                                username = if (userId.length > 6) "user_${userId.take(6)}" else "fan_zone",
-                                displayName = "BanterLore Fan",
-                                text = text,
-                                timeAgo = formatTimeAgo(createdAt),
-                                likesCount = 0,
-                                isLiked = false,
-                                createdAt = createdAt
-                            )
+            val profileMap = mutableMapOf<String, Triple<String, String, String?>>()
+            if (userIds.isNotEmpty()) {
+                val filter = userIds.joinToString(",")
+                val (pOk, pBody) = executeGet("$supabaseUrl/rest/v1/profiles?or=(user_id.in.($filter),id.in.($filter))&select=id,user_id,username,display_name,avatar_url")
+                if (pOk) {
+                    val pArr = JSONArray(pBody.ifBlank { "[]" })
+                    for (p in 0 until pArr.length()) {
+                        val po = pArr.getJSONObject(p)
+                        val info = Triple(
+                            po.optString("display_name", ""),
+                            po.optString("username", ""),
+                            po.optString("avatar_url", "").ifBlank { null }
                         )
+                        val pid = po.optString("id", "")
+                        val puid = po.optString("user_id", "")
+                        if (pid.isNotBlank()) profileMap[pid] = info
+                        if (puid.isNotBlank()) profileMap[puid] = info
                     }
                 }
+            }
+
+            for (i in 0 until jsonArray.length()) {
+                val item = jsonArray.getJSONObject(i)
+                val id = item.optString("id")
+                val text = item.optString("content")
+                val userId = item.optString("user_id")
+                val createdAt = item.optString("created_at")
+                val prof = profileMap[userId]
+                val uName = prof?.second?.takeIf { it.isNotBlank() }
+                    ?: if (userId.length > 6) "user_${userId.take(6)}" else "member"
+                val dName = prof?.first?.takeIf { it.isNotBlank() } ?: uName
+
+                comments.add(
+                    PostComment(
+                        id = id,
+                        postId = postId,
+                        userId = userId,
+                        username = uName,
+                        displayName = dName,
+                        userAvatar = prof?.third,
+                        text = text,
+                        timeAgo = formatTimeAgo(createdAt),
+                        likesCount = 0,
+                        isLiked = false,
+                        createdAt = createdAt
+                    )
+                )
             }
         } catch (e: Exception) {
             Log.w("SupabaseFeed", "Error fetching comments: ${e.message}")
@@ -546,7 +583,20 @@ class SupabaseFeedRepository(private val context: Context) {
     }
 
     private fun formatTimeAgo(timestamp: String?): String {
-        return if (timestamp.isNullOrEmpty()) "just now" else "recently"
+        if (timestamp.isNullOrBlank()) return "just now"
+        return try {
+            val instant = java.time.OffsetDateTime.parse(timestamp).toInstant()
+            val diffSec = java.time.Duration.between(instant, java.time.Instant.now()).seconds.coerceAtLeast(0)
+            when {
+                diffSec < 60 -> "just now"
+                diffSec < 3600 -> "${diffSec / 60}m"
+                diffSec < 86400 -> "${diffSec / 3600}h"
+                diffSec < 604800 -> "${diffSec / 86400}d"
+                else -> "${diffSec / 604800}w"
+            }
+        } catch (_: Exception) {
+            "recently"
+        }
     }
 
     suspend fun getStories(): List<Story> = withContext(Dispatchers.IO) {

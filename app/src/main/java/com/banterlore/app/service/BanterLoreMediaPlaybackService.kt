@@ -78,13 +78,23 @@ class BanterLoreMediaPlaybackService : MediaSessionService() {
 
         @JvmStatic
         fun playSong(context: Context, audioUrl: String, title: String, artist: String, artworkUrl: String?) {
-            val intent = Intent(context, BanterLoreMediaPlaybackService::class.java).apply {
-                putExtra(EXTRA_AUDIO_URL, audioUrl)
-                putExtra(EXTRA_TITLE, title)
-                putExtra(EXTRA_ARTIST, artist)
-                putExtra(EXTRA_ARTWORK, artworkUrl)
-            }
-            context.startService(intent)
+            com.banterlore.app.player.NativeAudioManager.play(
+                context = context,
+                audioUrl = audioUrl,
+                title = title,
+                artist = artist,
+                artworkUrl = artworkUrl.orEmpty()
+            )
+        }
+
+        @JvmStatic
+        fun pauseSong() {
+            com.banterlore.app.player.NativeAudioManager.pause()
+        }
+
+        @JvmStatic
+        fun stopSong() {
+            com.banterlore.app.player.NativeAudioManager.stop()
         }
     }
 }

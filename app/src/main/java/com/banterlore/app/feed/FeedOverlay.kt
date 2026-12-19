@@ -350,12 +350,14 @@ fun FeedOverlay(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .scale(likeScale.value)
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
                         ) { triggerLike() }
+                        .padding(horizontal = 4.dp, vertical = 6.dp)
                         .testTag("like_button")
                 ) {
                     Icon(
@@ -379,8 +381,10 @@ fun FeedOverlay(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(8.dp))
                     .clickable { isCommentSheetOpen = true }
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
                     .testTag("comment_button")
             ) {
                 Icon(
@@ -402,8 +406,10 @@ fun FeedOverlay(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(8.dp))
                     .clickable { triggerRepost() }
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
                     .testTag("repost_button")
             ) {
                 Icon(
@@ -442,8 +448,10 @@ fun FeedOverlay(
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(8.dp))
                         .clickable { isGiftShopOpen = true }
+                        .padding(4.dp)
                         .testTag("gift_button")
                 ) {
                     Icon(
@@ -476,9 +484,10 @@ fun FeedOverlay(
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(8.dp))
                         .clickable { isMoreMenuOpen = true }
-                        .padding(2.dp)
+                        .padding(4.dp)
                         .testTag("more_menu_button")
                 ) {
                     Box(

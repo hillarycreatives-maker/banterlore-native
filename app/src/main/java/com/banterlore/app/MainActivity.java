@@ -136,6 +136,7 @@ public class MainActivity extends Activity {
     private BroadcastReceiver directReplySentReceiver;
     private android.window.OnBackInvokedCallback backInvokedCallback;
     private volatile boolean awaitingExternalOAuth = false;
+    private kotlin.jvm.functions.Function1<com.banterlore.app.player.NativeAudioState, kotlin.Unit> nativeAudioStateListener;
     private String pendingNativeCameraMode = "video";
     private String pendingNativeCameraTarget = "upload";
     private Uri pendingOemCameraUri;
@@ -552,6 +553,21 @@ public class MainActivity extends Activity {
         });
         SupabaseClient.init(this);
         com.banterlore.app.cache.BanterLoreMediaCache.warmUpAsync(this);
+        nativeAudioStateListener = audioState -> {
+            if (webView != null && !isFinishing() && !isDestroyed()) {
+                final String json = audioState.toJson();
+                runOnUiThread(() -> {
+                    if (webView != null) {
+                        webView.evaluateJavascript(
+                                "try{window.dispatchEvent(new CustomEvent('banterlore:native-audio-state',{detail:" + json + "}));}catch(e){}",
+                                null
+                        );
+                    }
+                });
+            }
+            return kotlin.Unit.INSTANCE;
+        };
+        com.banterlore.app.player.NativeAudioManager.addStateListener(nativeAudioStateListener);
         lastSyncedNativeRotationMs = SupabaseClient.getLastNativeTokenRotationMs(this);
         webView.loadUrl("https://appassets.androidplatform.net/");
         handleAuthIntent(getIntent());
@@ -879,6 +895,18 @@ public class MainActivity extends Activity {
         pendingNotificationTargetHandle = intent.getStringExtra("target_handle");
         pendingNotificationTargetDisplayName = intent.getStringExtra("target_display_name");
 
+        if (tryLaunchNativeDmFromRoute(route, intent)) {
+            intent.removeExtra("notification_route");
+            intent.removeExtra("route");
+            intent.removeExtra("url");
+            intent.removeExtra("target_user_id");
+            intent.removeExtra("target_email");
+            intent.removeExtra("target_handle");
+            intent.removeExtra("target_display_name");
+            intent.setData(null);
+            return;
+        }
+
         pendingNotificationRoute = route;
         executeRouteNavigation(route);
         intent.removeExtra("notification_route");
@@ -889,6 +917,92 @@ public class MainActivity extends Activity {
         intent.removeExtra("target_handle");
         intent.removeExtra("target_display_name");
         intent.setData(null);
+    }
+
+    private boolean tryLaunchNativeDmFromRoute(String route, @Nullable Intent sourceIntent) {
+        if (route == null) return false;
+        String clean = route.trim();
+        if (clean.contains("force_web=1")) return false;
+
+        if (clean.startsWith("/search")) {
+            String q = "";
+            try {
+                q = Uri.parse("https://banterlore.app" + clean).getQueryParameter("q");
+            } catch (Exception ignored) {}
+            startActivity(com.banterlore.app.search.NativeSearchActivity.createIntent(this, q != null ? q : ""));
+            return true;
+        }
+
+        SupabaseClient.init(this);
+        String tok = SupabaseClient.getCurrentUserToken();
+        boolean isAuthed = tok != null && !tok.isEmpty() && !tok.equals(SupabaseClient.ANON_KEY);
+
+        if (clean.startsWith("/user/")) {
+            String uid = clean.substring("/user/".length()).split("[?#/]")[0].trim();
+            if (!uid.isEmpty()) {
+                startActivity(com.banterlore.app.profile.NativeProfileActivity.createUserIntent(this, uid));
+                return true;
+            }
+        }
+        if (clean.equals("/profile") || clean.startsWith("/profile?")) {
+            if (!isAuthed) return false;
+            startActivity(com.banterlore.app.profile.NativeProfileActivity.createOwnIntent(this));
+            return true;
+        }
+        if (clean.equals("/notifications") || clean.startsWith("/notifications?")) {
+            if (!isAuthed) return false;
+            startActivity(com.banterlore.app.notifications.NativeNotificationsActivity.createIntent(this));
+            return true;
+        }
+        if (clean.equals("/dashboard") || clean.startsWith("/dashboard?")) {
+            if (!isAuthed) return false;
+            startActivity(com.banterlore.app.dashboard.NativeDashboardActivity.createIntent(this));
+            return true;
+        }
+        if (clean.equals("/admin") || clean.startsWith("/admin?")) {
+            if (!isAuthed) return false;
+            startActivity(com.banterlore.app.admin.NativeAdminActivity.createIntent(this));
+            return true;
+        }
+        if (clean.equals("/blocked-users") || clean.startsWith("/blocked-users?")) {
+            if (!isAuthed) return false;
+            startActivity(com.banterlore.app.profile.NativeProfileActivity.createBlockedUsersIntent(this));
+            return true;
+        }
+        if (clean.equals("/transactions") || clean.startsWith("/transactions?")) {
+            if (!isAuthed) return false;
+            startActivity(com.banterlore.app.profile.NativeProfileActivity.createTransactionsIntent(this));
+            return true;
+        }
+        if (clean.equals("/messages")) {
+            if (!isAuthed) return false;
+            startActivity(com.banterlore.app.chat.NativeChatActivity.createInboxIntent(this));
+            return true;
+        }
+
+        if (!clean.startsWith("/messages/")) return false;
+        String rest = clean.substring("/messages/".length());
+        String partnerId = rest.split("[?#/]")[0].trim();
+        if (partnerId.isEmpty()
+                || "settings".equalsIgnoreCase(partnerId)
+                || "group".equalsIgnoreCase(partnerId)
+                || "groups".equalsIgnoreCase(partnerId)
+                || clean.contains("group_invite=")
+                || clean.contains("tab=groups")) {
+            return false;
+        }
+        if (!isAuthed) {
+            return false;
+        }
+        String partnerName = sourceIntent != null ? sourceIntent.getStringExtra("target_display_name") : "";
+        Intent chatIntent = com.banterlore.app.chat.NativeChatActivity.createThreadIntent(
+                this,
+                partnerId,
+                partnerName != null ? partnerName : "",
+                ""
+        );
+        startActivity(chatIntent);
+        return true;
     }
 
     private String resolveDeepLinkRoute(@Nullable Intent intent) {
@@ -935,7 +1049,10 @@ public class MainActivity extends Activity {
                     return s;
                 }
             }
-            if ("auth-callback".equalsIgnoreCase(host) || "native-feed".equalsIgnoreCase(host)) {
+            if ("auth-callback".equalsIgnoreCase(host)
+                    || "native-feed".equalsIgnoreCase(host)
+                    || "native-messages".equalsIgnoreCase(host)
+                    || "native-chat".equalsIgnoreCase(host)) {
                 return null;
             }
             if ("home".equalsIgnoreCase(host)) {
@@ -2057,8 +2174,22 @@ public class MainActivity extends Activity {
         if (intent == null || intent.getData() == null) return;
         Uri data = intent.getData();
         if ("banterlore".equalsIgnoreCase(data.getScheme()) && "native-feed".equalsIgnoreCase(data.getHost())) {
+            com.banterlore.app.player.NativeAudioManager.pause();
             Intent feedIntent = new Intent(this, com.banterlore.app.feed.NativeFeedActivity.class);
             startActivity(feedIntent);
+            return;
+        }
+        if ("banterlore".equalsIgnoreCase(data.getScheme()) && "native-messages".equalsIgnoreCase(data.getHost())) {
+            startActivity(com.banterlore.app.chat.NativeChatActivity.createInboxIntent(this));
+            return;
+        }
+        if ("banterlore".equalsIgnoreCase(data.getScheme()) && "native-chat".equalsIgnoreCase(data.getHost())) {
+            String partnerId = data.getLastPathSegment();
+            if (partnerId != null && !partnerId.trim().isEmpty()) {
+                startActivity(com.banterlore.app.chat.NativeChatActivity.createThreadIntent(this, partnerId.trim(), "", ""));
+            } else {
+                startActivity(com.banterlore.app.chat.NativeChatActivity.createInboxIntent(this));
+            }
             return;
         }
         if (!isOAuthCallbackUri(data)) return;
@@ -2539,6 +2670,17 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {}
             backInvokedCallback = null;
         }
+        if (nativeAudioStateListener != null) {
+            try {
+                com.banterlore.app.player.NativeAudioManager.removeStateListener(nativeAudioStateListener);
+            } catch (Exception ignored) {}
+            nativeAudioStateListener = null;
+        }
+        if (isFinishing()) {
+            try {
+                com.banterlore.app.player.NativeAudioManager.release();
+            } catch (Exception ignored) {}
+        }
         PlayStoreUpdateManager.INSTANCE.unregister(this);
         PlayStoreRateManager.INSTANCE.cancelPendingPrompt();
         if (agoraLiveEngine != null) {
@@ -2675,7 +2817,10 @@ public class MainActivity extends Activity {
                 // should open in the user's browser or target app cleanly,
                 // while Paystack checkout flows stay smoothly inside the in-app WebView.
                 String lowerHost = host != null ? host.toLowerCase(java.util.Locale.US) : "";
-                boolean isPaystackHost = lowerHost.endsWith("paystack.com") || lowerHost.endsWith("paystack.co");
+                boolean isPaystackHost = lowerHost.equals("paystack.com")
+                        || lowerHost.endsWith(".paystack.com")
+                        || lowerHost.equals("paystack.co")
+                        || lowerHost.endsWith(".paystack.co");
                 if (request.isForMainFrame()
                         && ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
                         && host != null
@@ -3909,15 +4054,161 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void openNativeFeed() {
+            com.banterlore.app.player.NativeAudioManager.pause();
             Intent intent = new Intent(MainActivity.this, com.banterlore.app.feed.NativeFeedActivity.class);
             startActivity(intent);
         }
 
         @JavascriptInterface
         public void openNativeFeed(String postId) {
+            com.banterlore.app.player.NativeAudioManager.pause();
             Intent intent = new Intent(MainActivity.this, com.banterlore.app.feed.NativeFeedActivity.class);
             if (postId != null) intent.putExtra("initial_post_id", postId);
             startActivity(intent);
+        }
+
+        @JavascriptInterface
+        public void openNativeMessages() {
+            runOnUiThread(() -> {
+                Intent intent = com.banterlore.app.chat.NativeChatActivity.createInboxIntent(MainActivity.this);
+                startActivity(intent);
+            });
+        }
+
+        @JavascriptInterface
+        public void openNativeChat(String partnerId, String partnerName, String partnerAvatar) {
+            if (partnerId == null || partnerId.trim().isEmpty()) {
+                openNativeMessages();
+                return;
+            }
+            runOnUiThread(() -> {
+                Intent intent = com.banterlore.app.chat.NativeChatActivity.createThreadIntent(
+                        MainActivity.this,
+                        partnerId.trim(),
+                        partnerName != null ? partnerName : "",
+                        partnerAvatar != null ? partnerAvatar : ""
+                );
+                startActivity(intent);
+            });
+        }
+
+        @JavascriptInterface
+        public void openNativeSearch() {
+            openNativeSearch("");
+        }
+
+        @JavascriptInterface
+        public void openNativeSearch(String query) {
+            runOnUiThread(() -> startActivity(
+                    com.banterlore.app.search.NativeSearchActivity.createIntent(
+                            MainActivity.this, query != null ? query : ""
+                    )
+            ));
+        }
+
+        @JavascriptInterface
+        public void openNativeNotifications() {
+            runOnUiThread(() -> startActivity(
+                    com.banterlore.app.notifications.NativeNotificationsActivity.createIntent(MainActivity.this)
+            ));
+        }
+
+        @JavascriptInterface
+        public void openNativeProfile() {
+            openNativeProfile("");
+        }
+
+        @JavascriptInterface
+        public void openNativeProfile(String userIdOrUsername) {
+            runOnUiThread(() -> {
+                String clean = userIdOrUsername != null ? userIdOrUsername.trim() : "";
+                Intent i = clean.isEmpty()
+                        ? com.banterlore.app.profile.NativeProfileActivity.createOwnIntent(MainActivity.this)
+                        : com.banterlore.app.profile.NativeProfileActivity.createUserIntent(MainActivity.this, clean);
+                startActivity(i);
+            });
+        }
+
+        @JavascriptInterface
+        public void openNativeSettings() {
+            runOnUiThread(() -> startActivity(
+                    com.banterlore.app.profile.NativeProfileActivity.createSettingsIntent(MainActivity.this)
+            ));
+        }
+
+        @JavascriptInterface
+        public void openNativeBlockedUsers() {
+            runOnUiThread(() -> startActivity(
+                    com.banterlore.app.profile.NativeProfileActivity.createBlockedUsersIntent(MainActivity.this)
+            ));
+        }
+
+        @JavascriptInterface
+        public void openNativeTransactions() {
+            runOnUiThread(() -> startActivity(
+                    com.banterlore.app.profile.NativeProfileActivity.createTransactionsIntent(MainActivity.this)
+            ));
+        }
+
+        @JavascriptInterface
+        public void openNativeDashboard() {
+            runOnUiThread(() -> startActivity(
+                    com.banterlore.app.dashboard.NativeDashboardActivity.createIntent(MainActivity.this)
+            ));
+        }
+
+        @JavascriptInterface
+        public void openNativeAdmin() {
+            runOnUiThread(() -> startActivity(
+                    com.banterlore.app.admin.NativeAdminActivity.createIntent(MainActivity.this)
+            ));
+        }
+
+        @JavascriptInterface
+        public void playNativeAudio(String url, String title, String artist, String artworkUrl, String trackId, long clipStartMs, long clipEndMs, boolean loop, boolean muted) {
+            if (url == null || url.trim().isEmpty()) return;
+            com.banterlore.app.player.NativeAudioManager.play(
+                    MainActivity.this,
+                    url.trim(),
+                    title != null ? title : "",
+                    artist != null ? artist : "",
+                    artworkUrl != null ? artworkUrl : "",
+                    trackId != null ? trackId : "",
+                    clipStartMs,
+                    clipEndMs,
+                    loop,
+                    muted
+            );
+        }
+
+        @JavascriptInterface
+        public void pauseNativeAudio() {
+            com.banterlore.app.player.NativeAudioManager.pause();
+        }
+
+        @JavascriptInterface
+        public void resumeNativeAudio() {
+            com.banterlore.app.player.NativeAudioManager.resume();
+        }
+
+        @JavascriptInterface
+        public void seekNativeAudio(long positionMs) {
+            com.banterlore.app.player.NativeAudioManager.seekTo(positionMs);
+        }
+
+        @JavascriptInterface
+        public void setNativeAudioMuted(boolean muted) {
+            com.banterlore.app.player.NativeAudioManager.setMuted(muted);
+        }
+
+        @JavascriptInterface
+        public void stopNativeAudio() {
+            com.banterlore.app.player.NativeAudioManager.stop();
+        }
+
+        @JavascriptInterface
+        public String getNativeAudioState() {
+            return com.banterlore.app.player.NativeAudioManager.getStateJson();
         }
 
         @JavascriptInterface

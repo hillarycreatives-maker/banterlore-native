@@ -54,13 +54,22 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
         TOKEN_SYNC_EXECUTOR.execute(() -> syncTokenToSupabase(appCtx, cleanToken));
     }
 
+    private static final String TOKEN_SYNC_TS_KEY = "fcm_token_sync_ts";
+    private static final long TOKEN_REFRESH_INTERVAL_MS = 6L * 60L * 60L * 1000L;
+
     public static void syncStoredTokenAsync(Context context) {
         if (context == null) return;
         final Context appCtx = context.getApplicationContext();
-        String stored = getStoredToken(appCtx);
+        SharedPreferences prefs = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String stored = prefs.getString(TOKEN_KEY, null);
+        long lastSyncTs = prefs.getLong(TOKEN_SYNC_TS_KEY, 0L);
+        long now = System.currentTimeMillis();
+        boolean needsRefresh = TextUtils.isEmpty(stored) || (now - lastSyncTs) > TOKEN_REFRESH_INTERVAL_MS;
         if (!TextUtils.isEmpty(stored)) {
             final String clean = stored.trim();
             TOKEN_SYNC_EXECUTOR.execute(() -> syncTokenToSupabase(appCtx, clean));
+        }
+        if (!needsRefresh) {
             return;
         }
         try {
@@ -71,6 +80,7 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
                             appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                                     .edit()
                                     .putString(TOKEN_KEY, clean)
+                                    .putLong(TOKEN_SYNC_TS_KEY, System.currentTimeMillis())
                                     .apply();
                             TOKEN_SYNC_EXECUTOR.execute(() -> syncTokenToSupabase(appCtx, clean));
                         }

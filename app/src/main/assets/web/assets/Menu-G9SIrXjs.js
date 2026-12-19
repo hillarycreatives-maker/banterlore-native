@@ -136,7 +136,7 @@ const MenuInviteProgressCard = ({ userId, userEmail, isVerified, isFromMenu = fa
       const cid = String(myId || "member").replace(/[^a-zA-Z0-9]/g, "").slice(0, 18) || "member";
       const email = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(rawEm) ? rawEm : `pay_${cid}@banterlore.app`;
       const handler = PaystackPop.setup({
-        key: "pk_live_f89823f669e46a78ea330a113f3807530666060c",
+        key: "pk_live_c85ddb9b3427b3e4ab6a70b1d4e7fb289efd7c45",
         email,
         amount: cfg.a,
         currency: cfg.c,

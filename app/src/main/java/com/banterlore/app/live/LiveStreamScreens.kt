@@ -235,7 +235,7 @@ private fun SetupStep1ModePicker(
 
         ModeOptionCard(
             title = "Single Stream",
-            subtitle = "Go live solo fullscreen with real-time chat, polls, Q&A, and gift goals.",
+            subtitle = "Go live solo fullscreen with real-time chat, polls, and gift goals.",
             badge = "SOLO HD",
             icon = Icons.Filled.Videocam,
             tag = "mode_solo_card",

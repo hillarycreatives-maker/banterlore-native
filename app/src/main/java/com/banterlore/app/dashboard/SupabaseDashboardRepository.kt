@@ -1,0 +1,195 @@
+package com.banterlore.app.dashboard
+
+import android.content.Context
+import com.banterlore.app.network.NativeSupabaseApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+class SupabaseDashboardRepository(context: Context) {
+
+    private val api = NativeSupabaseApi(context)
+
+    fun isAuthenticated(): Boolean = api.isAuthenticated()
+
+    suspend fun loadDashboard(): Result<DashboardBundle> = withContext(Dispatchers.IO) {
+        val uid = api.currentUserId()
+        if (uid.isNullOrBlank() || !api.isAuthenticated()) {
+            return@withContext Result.failure(IllegalStateException("Please sign in to open your Creator Dashboard."))
+        }
+
+        try {
+            coroutineScope {
+                val walletDef = async { api.get("wallets?select=balance&user_id=eq.$uid&limit=1") }
+                val profDef = async { api.get("profiles?select=is_verified,subscription_price_ksh,subscribers_free_all_content&user_id=eq.$uid&limit=1") }
+                val statsDef = async { api.rpc("get_creator_90day_stats", JSONObject().put("_user_id", uid)) }
+                val criteriaDef = async { api.get("monetization_criteria?select=*&limit=1") }
+                val economyDef = async { api.get("platform_economy_settings?select=*&limit=1") }
+                val followDef = async { api.rpc("get_follow_counts", JSONObject().put("p_user_id", uid)) }
+                val subsDef = async { api.get("subscriptions?select=id&subscribed_to_id=eq.$uid") }
+                val verBadgeDef = async { api.get("verification_badges?select=id&user_id=eq.$uid&limit=1") }
+                val verReqDef = async { api.get("verification_requests?select=status&user_id=eq.$uid&order=created_at.desc&limit=1") }
+                val giftsDef = async { api.get("gift_transactions?select=receiver_share&receiver_id=eq.$uid&limit=200") }
+                val songTxDef = async { api.get("coin_transactions?select=amount&user_id=eq.$uid&transaction_type=eq.song_unlock_earning&limit=200") }
+                val postsDef = async {
+                    api.get(
+                        "user_posts?select=id,caption,post_type,views_count,created_at" +
+                            "&user_id=eq.$uid&or=(moderation_status.neq.deleted,moderation_status.is.null)&order=views_count.desc&limit=15"
+                    )
+                }
+                val withdrawDef = async {
+                    api.get("withdrawal_requests?select=id,amount_coins,payout_method,status,created_at&user_id=eq.$uid&order=created_at.desc&limit=20")
+                }
+
+                val walletRow = walletDef.await().let { if (it.ok) NativeSupabaseApi.parseJsonArray(it.body).optJSONObject(0) else null }
+                val profRow = profDef.await().let { if (it.ok) NativeSupabaseApi.parseJsonArray(it.body).optJSONObject(0) else null }
+                val statsObj = statsDef.await().let { r ->
+                    if (!r.ok) null
+                    else when {
+                        r.body.trim().startsWith("[") -> NativeSupabaseApi.parseJsonArray(r.body).optJSONObject(0)
+                        r.body.trim().startsWith("{") -> JSONObject(r.body)
+                        else -> null
+                    }
+                }
+                val criteriaRow = criteriaDef.await().let { if (it.ok) NativeSupabaseApi.parseJsonArray(it.body).optJSONObject(0) else null }
+                val economyRow = economyDef.await().let { if (it.ok) NativeSupabaseApi.parseJsonArray(it.body).optJSONObject(0) else null }
+                val followObj = followDef.await().let { r ->
+                    if (!r.ok) null
+                    else when {
+                        r.body.trim().startsWith("[") -> NativeSupabaseApi.parseJsonArray(r.body).optJSONObject(0)
+                        r.body.trim().startsWith("{") -> JSONObject(r.body)
+                        else -> null
+                    }
+                }
+                val subsArr = subsDef.await().let { if (it.ok) NativeSupabaseApi.parseJsonArray(it.body) else null }
+                val hasBadge = verBadgeDef.await().let { it.ok && NativeSupabaseApi.parseJsonArray(it.body).length() > 0 }
+                val verReqRow = verReqDef.await().let { if (it.ok) NativeSupabaseApi.parseJsonArray(it.body).optJSONObject(0) else null }
+
+                var giftCoins = 0L
+                giftsDef.await().let { r ->
+                    if (r.ok) {
+                        val a = NativeSupabaseApi.parseJsonArray(r.body)
+                        for (i in 0 until a.length()) giftCoins += a.optJSONObject(i)?.optLong("receiver_share", 0L) ?: 0L
+                    }
+                }
+                var songCoins = 0L
+                songTxDef.await().let { r ->
+                    if (r.ok) {
+                        val a = NativeSupabaseApi.parseJsonArray(r.body)
+                        for (i in 0 until a.length()) songCoins += a.optJSONObject(i)?.optLong("amount", 0L) ?: 0L
+                    }
+                }
+
+                val topPosts = mutableListOf<DashboardPostMetric>()
+                postsDef.await().let { r ->
+                    if (r.ok) {
+                        val a = NativeSupabaseApi.parseJsonArray(r.body)
+                        for (i in 0 until a.length()) {
+                            val o = a.optJSONObject(i) ?: continue
+                            topPosts.add(
+                                DashboardPostMetric(
+                                    id = o.optString("id", ""),
+                                    caption = o.optString("caption", ""),
+                                    postType = o.optString("post_type", "post"),
+                                    viewsCount = o.optLong("views_count", 0L),
+                                    createdAt = o.optString("created_at", "")
+                                )
+                            )
+                        }
+                    }
+                }
+
+                val withdrawals = mutableListOf<WithdrawalHistoryItem>()
+                withdrawDef.await().let { r ->
+                    if (r.ok) {
+                        val a = NativeSupabaseApi.parseJsonArray(r.body)
+                        for (i in 0 until a.length()) {
+                            val o = a.optJSONObject(i) ?: continue
+                            withdrawals.add(
+                                WithdrawalHistoryItem(
+                                    id = o.optString("id", i.toString()),
+                                    amountCoins = o.optLong("amount_coins", 0L),
+                                    payoutMethod = o.optString("payout_method", "mpesa"),
+                                    status = o.optString("status", "pending"),
+                                    createdAt = o.optString("created_at", "")
+                                )
+                            )
+                        }
+                    }
+                }
+
+                val rate = economyRow?.optDouble("payout_ksh_per_coin", 0.0)?.takeIf { it > 0.0 }
+                    ?: economyRow?.optDouble("coin_value_ksh", 0.0)?.takeIf { it > 0.0 }
+                    ?: 1.0
+
+                Result.success(
+                    DashboardBundle(
+                        walletCoins = walletRow?.optLong("balance", 0L) ?: 0L,
+                        coinRateKsh = rate,
+                        minWithdrawalCoins = economyRow?.optLong("min_withdrawal_coins", 100L)?.coerceAtLeast(10L) ?: 100L,
+                        followersCount = followObj?.optLong("followers_count", 0L) ?: 0L,
+                        subscribersCount = (subsArr?.length() ?: 0).toLong(),
+                        views90d = statsObj?.optLong("total_views", statsObj.optLong("views", 0L)) ?: 0L,
+                        watchHours90d = statsObj?.optDouble("watch_hours", statsObj.optDouble("total_watch_hours", 0.0)) ?: 0.0,
+                        giftEarningsCoins = giftCoins,
+                        songEarningsCoins = songCoins,
+                        minFollowers = criteriaRow?.optLong("min_followers", 500L)?.coerceAtLeast(1L) ?: 500L,
+                        minSubscribers = criteriaRow?.optLong("min_subscribers", 10L)?.coerceAtLeast(1L) ?: 10L,
+                        minWatchHours = criteriaRow?.optDouble("min_watch_hours", 100.0)?.coerceAtLeast(1.0) ?: 100.0,
+                        isVerified = hasBadge || (profRow?.optBoolean("is_verified", false) ?: false),
+                        verificationStatus = verReqRow?.optString("status", "none")?.takeIf { it.isNotBlank() && it != "null" } ?: "none",
+                        subscriptionPriceKsh = profRow?.optInt("subscription_price_ksh", 0) ?: 0,
+                        subscribersFreeAllContent = profRow?.optBoolean("subscribers_free_all_content", false) ?: false,
+                        topPosts = topPosts,
+                        withdrawals = withdrawals
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun requestWithdrawal(amountCoins: Long, payoutMethod: String, destination: String): Result<Unit> = withContext(Dispatchers.IO) {
+        if (amountCoins <= 0L) return@withContext Result.failure(IllegalArgumentException("Enter a valid coin amount."))
+        if (destination.isBlank()) return@withContext Result.failure(IllegalArgumentException("Enter your payout number or email."))
+        val body = JSONObject().apply {
+            put("amount_coins", amountCoins)
+            put("payout_method", payoutMethod)
+            put("payout_details", JSONObject().put("destination", destination.trim()))
+        }
+        val res = api.invokeEdgeFunction("request-withdrawal", body)
+        if (!res.ok) {
+            return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(res.body, "Withdrawal request failed")))
+        }
+        try {
+            val parsed = JSONObject(res.body)
+            if (parsed.has("error") && !parsed.isNull("error")) {
+                return@withContext Result.failure(IllegalStateException(parsed.optString("error")))
+            }
+        } catch (_: Exception) {}
+        Result.success(Unit)
+    }
+
+    suspend fun updateSubscriptionPricing(priceKsh: Int, subscribersFreeAll: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        val uid = api.currentUserId() ?: return@withContext Result.failure(IllegalStateException("Sign in required"))
+        val fnRes = api.invokeEdgeFunction(
+            "set-subscription-price",
+            JSONObject()
+                .put("subscription_price_ksh", priceKsh)
+                .put("subscribers_free_all_content", subscribersFreeAll)
+        )
+        if (fnRes.ok) return@withContext Result.success(Unit)
+
+        val patch = api.patch(
+            "profiles?user_id=eq.$uid",
+            JSONObject()
+                .put("subscription_price_ksh", priceKsh)
+                .put("subscribers_free_all_content", subscribersFreeAll),
+            prefer = "return=minimal"
+        )
+        if (patch.ok) Result.success(Unit) else Result.failure(IllegalStateException("Could not save pricing"))
+    }
+}

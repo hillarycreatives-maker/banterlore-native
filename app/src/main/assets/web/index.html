@@ -636,12 +636,148 @@
           } catch (e) {}
         }
 
-        // 1. Track all detached `new Audio(...)` instances (invisible to document.querySelectorAll)
+        // 1. Native Media3 ExoPlayer bridge for WebView `new Audio(...)` and programmatic <audio>
+        var nextAudioProxyId = 1;
+        var activeNativeAudioInst = null;
+        function isNativeExternalAudioUrl(url) {
+          if (!url || typeof url !== "string") return false;
+          var s = url.trim();
+          if (s.indexOf("http://") !== 0 && s.indexOf("https://") !== 0) return false;
+          if (s.indexOf("://appassets.androidplatform.net/") !== -1) return false;
+          return true;
+        }
+        function canUseNativeAudioBridge() {
+          return !!(window.AndroidBridge && typeof window.AndroidBridge.playNativeAudio === "function");
+        }
+        function dispatchNativeShimEvent(inst, type) {
+          if (!inst) return;
+          try {
+            inst.dispatchEvent(new Event(type));
+          } catch (e) {}
+          try {
+            var fn = inst["on" + type];
+            if (typeof fn === "function") fn.call(inst, { type: type, target: inst });
+          } catch (e) {}
+        }
+        function bindNativeAudioProps(inst) {
+          if (!inst || inst.__blNativePropsBound) return;
+          inst.__blNativePropsBound = true;
+          inst.__blId = "webaudio_" + (nextAudioProxyId++);
+          inst.__blNativeActive = false;
+          inst.__blNativePosSec = 0;
+          inst.__blNativeDurSec = 0;
+          inst.__blNativePaused = true;
+          inst.__blNativeEnded = false;
+          inst.__blNativeMetaFired = false;
+
+          var proto = (typeof HTMLMediaElement !== "undefined" && HTMLMediaElement.prototype) ? HTMLMediaElement.prototype : null;
+          var origCurDesc = proto ? Object.getOwnPropertyDescriptor(proto, "currentTime") : null;
+          var origDurDesc = proto ? Object.getOwnPropertyDescriptor(proto, "duration") : null;
+          var origPausedDesc = proto ? Object.getOwnPropertyDescriptor(proto, "paused") : null;
+          var origMutedDesc = proto ? Object.getOwnPropertyDescriptor(proto, "muted") : null;
+          var origLoopDesc = proto ? Object.getOwnPropertyDescriptor(proto, "loop") : null;
+
+          try {
+            Object.defineProperty(inst, "currentTime", {
+              configurable: true,
+              get: function() {
+                if (this.__blNativeActive) return this.__blNativePosSec || 0;
+                return origCurDesc && origCurDesc.get ? origCurDesc.get.call(this) : 0;
+              },
+              set: function(v) {
+                var sec = Number(v) || 0;
+                if (this.__blNativeActive && canUseNativeAudioBridge() && typeof window.AndroidBridge.seekNativeAudio === "function") {
+                  this.__blNativePosSec = sec;
+                  try { window.AndroidBridge.seekNativeAudio(Math.max(0, Math.round(sec * 1000))); } catch (e) {}
+                  return;
+                }
+                if (origCurDesc && origCurDesc.set) origCurDesc.set.call(this, sec);
+              }
+            });
+            Object.defineProperty(inst, "duration", {
+              configurable: true,
+              get: function() {
+                if (this.__blNativeActive && this.__blNativeDurSec > 0) return this.__blNativeDurSec;
+                return origDurDesc && origDurDesc.get ? origDurDesc.get.call(this) : NaN;
+              }
+            });
+            Object.defineProperty(inst, "paused", {
+              configurable: true,
+              get: function() {
+                if (this.__blNativeActive) return !!this.__blNativePaused;
+                return origPausedDesc && origPausedDesc.get ? origPausedDesc.get.call(this) : true;
+              }
+            });
+            Object.defineProperty(inst, "muted", {
+              configurable: true,
+              get: function() {
+                return origMutedDesc && origMutedDesc.get ? origMutedDesc.get.call(this) : false;
+              },
+              set: function(v) {
+                if (origMutedDesc && origMutedDesc.set) origMutedDesc.set.call(this, !!v);
+                if (this.__blNativeActive && window.AndroidBridge && typeof window.AndroidBridge.setNativeAudioMuted === "function") {
+                  try { window.AndroidBridge.setNativeAudioMuted(!!v); } catch (e) {}
+                }
+              }
+            });
+            Object.defineProperty(inst, "loop", {
+              configurable: true,
+              get: function() {
+                return origLoopDesc && origLoopDesc.get ? origLoopDesc.get.call(this) : false;
+              },
+              set: function(v) {
+                if (origLoopDesc && origLoopDesc.set) origLoopDesc.set.call(this, !!v);
+              }
+            });
+          } catch (e) {}
+        }
+
+        window.addEventListener("banterlore:native-audio-state", function(ev) {
+          var st = ev && ev.detail;
+          var inst = activeNativeAudioInst;
+          if (!st || !inst || !inst.__blNativeActive) return;
+          if (st.trackId && inst.__blId && st.trackId !== inst.__blId) return;
+
+          var posSec = Number(st.positionMs || 0) / 1000;
+          var durSec = Number(st.durationMs || 0) / 1000;
+          var wasPaused = inst.__blNativePaused;
+          var nowPaused = !st.isPlaying && !st.isBuffering;
+
+          if (durSec > 0 && !inst.__blNativeMetaFired) {
+            inst.__blNativeDurSec = durSec;
+            inst.__blNativeMetaFired = true;
+            dispatchNativeShimEvent(inst, "loadedmetadata");
+            dispatchNativeShimEvent(inst, "canplay");
+          } else if (durSec > 0) {
+            inst.__blNativeDurSec = durSec;
+          }
+
+          inst.__blNativePosSec = posSec;
+          inst.__blNativePaused = nowPaused;
+
+          if (st.isPlaying && wasPaused) {
+            dispatchNativeShimEvent(inst, "play");
+            dispatchNativeShimEvent(inst, "playing");
+          } else if (!st.isPlaying && !st.isBuffering && !wasPaused) {
+            dispatchNativeShimEvent(inst, "pause");
+            if (!inst.loop && durSec > 0 && posSec >= durSec - 0.35 && !inst.__blNativeEnded) {
+              inst.__blNativeEnded = true;
+              dispatchNativeShimEvent(inst, "ended");
+            }
+          }
+          if (st.isPlaying) {
+            inst.__blNativeEnded = false;
+            dispatchNativeShimEvent(inst, "timeupdate");
+          }
+        });
+
         try {
           var NativeAudio = window.Audio;
           if (typeof NativeAudio === "function") {
             var WrappedAudio = function Audio(src) {
               var inst = arguments.length > 0 ? new NativeAudio(src) : new NativeAudio();
+              inst.__blFromAudioCtor = true;
+              bindNativeAudioProps(inst);
               registerMedia(inst);
               return inst;
             };
@@ -651,14 +787,15 @@
           }
         } catch (e) {}
 
-        // 2. Track & guard every HTMLMediaElement.prototype.play() call
+        // 2. Track & guard every HTMLMediaElement.prototype.play() / pause() call
         try {
           if (typeof HTMLMediaElement !== "undefined" && HTMLMediaElement.prototype && typeof HTMLMediaElement.prototype.play === "function") {
             var nativePlay = HTMLMediaElement.prototype.play;
+            var nativePause = HTMLMediaElement.prototype.pause;
             HTMLMediaElement.prototype.play = function() {
               registerMedia(this);
               if (isAppBackgrounded()) {
-                try { this.pause(); } catch (e) {}
+                try { nativePause.call(this); } catch (e) {}
                 var err;
                 try {
                   err = new DOMException("Playback blocked while app is in background", "AbortError");
@@ -668,7 +805,52 @@
                 }
                 return Promise.reject(err);
               }
+              var isAudioTag = this.__blFromAudioCtor || (this.tagName === "AUDIO");
+              var mediaSrc = this.currentSrc || this.src || "";
+              if (isAudioTag && canUseNativeAudioBridge() && isNativeExternalAudioUrl(mediaSrc) && !this.hasAttribute("data-native-audio-bypass")) {
+                bindNativeAudioProps(this);
+                if (activeNativeAudioInst && activeNativeAudioInst !== this && activeNativeAudioInst.__blNativeActive) {
+                  activeNativeAudioInst.__blNativePaused = true;
+                  dispatchNativeShimEvent(activeNativeAudioInst, "pause");
+                  activeNativeAudioInst.__blNativeActive = false;
+                }
+                activeNativeAudioInst = this;
+                this.__blNativeActive = true;
+                this.__blNativePaused = false;
+                this.__blNativeEnded = false;
+                this.__blNativeMetaFired = false;
+                try { nativePause.call(this); } catch (e) {}
+                try {
+                  var titleAttr = (this.getAttribute && (this.getAttribute("data-title") || this.getAttribute("title"))) || "";
+                  var mutedFlag = !!(this.muted || this.volume === 0);
+                  window.AndroidBridge.playNativeAudio(
+                    mediaSrc,
+                    titleAttr,
+                    "",
+                    "",
+                    this.__blId,
+                    0,
+                    0,
+                    !!this.loop,
+                    mutedFlag
+                  );
+                } catch (e) {}
+                dispatchNativeShimEvent(this, "play");
+                return Promise.resolve();
+              }
               return nativePlay.apply(this, arguments);
+            };
+            HTMLMediaElement.prototype.pause = function() {
+              if (this.__blNativeActive && canUseNativeAudioBridge()) {
+                this.__blNativePaused = true;
+                try {
+                  if (activeNativeAudioInst === this && typeof window.AndroidBridge.pauseNativeAudio === "function") {
+                    window.AndroidBridge.pauseNativeAudio();
+                  }
+                } catch (e) {}
+                dispatchNativeShimEvent(this, "pause");
+              }
+              return nativePause.apply(this, arguments);
             };
           }
         } catch (e) {}
@@ -738,6 +920,16 @@
                 }
               } catch (e) {}
             });
+          } catch (e) {}
+
+          try {
+            if (activeNativeAudioInst && activeNativeAudioInst.__blNativeActive) {
+              activeNativeAudioInst.__blNativePaused = true;
+              dispatchNativeShimEvent(activeNativeAudioInst, "pause");
+            }
+            if (window.AndroidBridge && typeof window.AndroidBridge.pauseNativeAudio === "function") {
+              window.AndroidBridge.pauseNativeAudio();
+            }
           } catch (e) {}
 
           try {
@@ -1044,7 +1236,107 @@
     <!-- BanterLore Real-Time Push Notification & Deep-Link Router -->
     <script>
       (function() {
-        // 1. Deep Link Router for SPA
+        // 1. Deep Link Router & Native Screen Interceptor for SPA
+        function hasSignedInSession() {
+          try {
+            for (var i = 0; i < localStorage.length; i++) {
+              var k = localStorage.key(i);
+              if (k && k.indexOf("sb-") === 0 && k.indexOf("-auth-token") !== -1) {
+                var raw = localStorage.getItem(k);
+                if (raw && raw.indexOf("access_token") !== -1) return true;
+              }
+            }
+          } catch (e) {}
+          return false;
+        }
+
+        function tryOpenNativeScreenForUrl(rawUrl) {
+          try {
+            if (!window.AndroidBridge || !rawUrl || typeof rawUrl !== "string") return false;
+            if (window.__blSuppressNativeRouteTrap) return false;
+            if (rawUrl.indexOf("force_web=1") !== -1) return false;
+            var u = new URL(rawUrl, window.location.origin);
+            var p = u.pathname || "/";
+            var qs = u.search || "";
+            var bridge = window.AndroidBridge;
+
+            if (p === "/search" && typeof bridge.openNativeSearch === "function") {
+              bridge.openNativeSearch(u.searchParams.get("q") || "");
+              return true;
+            }
+            if (p.indexOf("/user/") === 0 && typeof bridge.openNativeProfile === "function") {
+              var uid = p.slice(6).split("/")[0];
+              if (uid) {
+                bridge.openNativeProfile(uid);
+                return true;
+              }
+            }
+            if (!hasSignedInSession()) return false;
+
+            if ((p === "/profile" || p === "/settings") && typeof bridge.openNativeProfile === "function") {
+              if (p === "/settings" && typeof bridge.openNativeSettings === "function") bridge.openNativeSettings();
+              else bridge.openNativeProfile("");
+              return true;
+            }
+            if (p === "/notifications" && typeof bridge.openNativeNotifications === "function") {
+              bridge.openNativeNotifications();
+              return true;
+            }
+            if (p === "/dashboard" && typeof bridge.openNativeDashboard === "function") {
+              bridge.openNativeDashboard();
+              return true;
+            }
+            if (p === "/admin" && typeof bridge.openNativeAdmin === "function") {
+              bridge.openNativeAdmin();
+              return true;
+            }
+            if (p === "/blocked-users" && typeof bridge.openNativeBlockedUsers === "function") {
+              bridge.openNativeBlockedUsers();
+              return true;
+            }
+            if (p === "/transactions" && typeof bridge.openNativeTransactions === "function") {
+              bridge.openNativeTransactions();
+              return true;
+            }
+            if (p === "/messages" && qs.indexOf("tab=groups") === -1 && qs.indexOf("group_invite=") === -1 && qs.indexOf("group_id=") === -1 && qs.indexOf("story_id=") === -1) {
+              if (typeof bridge.openNativeMessages === "function") {
+                bridge.openNativeMessages();
+                return true;
+              }
+            }
+            if (p.indexOf("/messages/") === 0 && qs.indexOf("group_invite=") === -1 && qs.indexOf("group_id=") === -1) {
+              var pid = p.slice(10).split("/")[0];
+              if (pid && pid !== "groups" && pid !== "group" && pid !== "settings" && typeof bridge.openNativeChat === "function") {
+                bridge.openNativeChat(pid, "", "");
+                return true;
+              }
+            }
+          } catch (e) {}
+          return false;
+        }
+
+        if (window.history && typeof window.history.pushState === "function" && !window.__blHistoryWrapped) {
+          window.__blHistoryWrapped = true;
+          var _origPushState = window.history.pushState;
+          var _origReplaceState = window.history.replaceState;
+          window.history.pushState = function(state, title, url) {
+            var prevRoute = (window.location.pathname || "/") + (window.location.search || "");
+            var ret = _origPushState.apply(this, arguments);
+            if (typeof url === "string" && tryOpenNativeScreenForUrl(url)) {
+              setTimeout(function() {
+                try {
+                  window.__blSuppressNativeRouteTrap = true;
+                  _origReplaceState.call(window.history, {}, "", prevRoute || "/");
+                  window.dispatchEvent(new PopStateEvent("popstate"));
+                } catch (e) {} finally {
+                  window.__blSuppressNativeRouteTrap = false;
+                }
+              }, 80);
+            }
+            return ret;
+          };
+        }
+
         window.__banterLoreNavigate = function(route) {
           if (!route) return;
           try {
@@ -1052,6 +1344,9 @@
             if (cleanRoute.startsWith('http://') || cleanRoute.startsWith('https://')) {
               var url = new URL(cleanRoute);
               cleanRoute = url.pathname + url.search + (url.hash || '');
+            }
+            if (tryOpenNativeScreenForUrl(cleanRoute)) {
+              return;
             }
             if (window.history && window.history.pushState) {
               window.history.pushState({}, '', cleanRoute);
