@@ -212,6 +212,7 @@ class NativeAgoraController(
                         newEngine.setDefaultAudioRoutetoSpeakerphone(true)
                         newEngine.setEnableSpeakerphone(true)
                         newEngine.enableDualStreamMode(true)
+                        newEngine.setRemoteDefaultVideoStreamType(Constants.VIDEO_STREAM_HIGH)
                         newEngine.setLocalPublishFallbackOption(Constants.STREAM_FALLBACK_OPTION_AUDIO_ONLY)
                         newEngine.setRemoteSubscribeFallbackOption(Constants.STREAM_FALLBACK_OPTION_AUDIO_ONLY)
                         newEngine.setVideoEncoderConfiguration(
@@ -367,7 +368,7 @@ class NativeAgoraController(
                     } else {
                         Constants.CLIENT_ROLE_AUDIENCE
                     }
-                    audienceLatencyLevel = Constants.AUDIENCE_LATENCY_LEVEL_LOW_LATENCY
+                    audienceLatencyLevel = Constants.AUDIENCE_LATENCY_LEVEL_ULTRA_LOW_LATENCY
                     publishCameraTrack = isBroadcaster && !cur.isCameraMuted
                     publishMicrophoneTrack = isBroadcaster && !cur.isMicMuted
                     autoSubscribeAudio = true
@@ -424,7 +425,7 @@ class NativeAgoraController(
                 val options = ChannelMediaOptions().apply {
                     channelProfile = Constants.CHANNEL_PROFILE_LIVE_BROADCASTING
                     clientRoleType = Constants.CLIENT_ROLE_AUDIENCE
-                    audienceLatencyLevel = Constants.AUDIENCE_LATENCY_LEVEL_LOW_LATENCY
+                    audienceLatencyLevel = Constants.AUDIENCE_LATENCY_LEVEL_ULTRA_LOW_LATENCY
                     publishCameraTrack = false
                     publishMicrophoneTrack = false
                     autoSubscribeAudio = true
@@ -506,7 +507,7 @@ class NativeAgoraController(
                     } else {
                         Constants.CLIENT_ROLE_AUDIENCE
                     }
-                    audienceLatencyLevel = Constants.AUDIENCE_LATENCY_LEVEL_LOW_LATENCY
+                    audienceLatencyLevel = Constants.AUDIENCE_LATENCY_LEVEL_ULTRA_LOW_LATENCY
                     publishCameraTrack = isBroadcaster && enableCamera
                     publishMicrophoneTrack = isBroadcaster && enableMic
                     autoSubscribeAudio = true

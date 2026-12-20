@@ -1,16 +1,28 @@
 package com.banterlore.app.utils
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
+import android.provider.Settings
 import android.util.Log
 import com.android.installreferrer.api.InstallReferrerClient
 import com.android.installreferrer.api.InstallReferrerStateListener
+import com.banterlore.app.upload.SupabaseClient
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import java.net.URLDecoder
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 /**
  * Reads the Google Play Install Referrer once after app installation so that
- * deferred deep links (shared posts, profiles, songs, and referral invites)
- * open directly to the exact intended screen on first launch.
+ * deferred deep links (shared posts, profiles, songs, and groups) open directly
+ * to the intended screen, while referral invite links are recorded silently in
+ * the background using a Play-policy-compliant SHA-256 hashed ANDROID_ID.
  */
 object InstallReferrerHelper {
     private const val TAG = "InstallReferrerHelper"
@@ -18,14 +30,33 @@ object InstallReferrerHelper {
     private const val KEY_CHECKED = "referrer_checked"
     private const val KEY_PENDING_ROUTE = "pending_referrer_route"
     private const val KEY_PENDING_INVITE_REF = "pending_invite_ref"
+    private const val KEY_INSTALL_RECORDED = "silent_invite_install_recorded"
+    private const val KEY_FALLBACK_DEVICE_ID = "fallback_device_uuid"
+    private val jsonMediaType = "application/json".toMediaType()
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(12, TimeUnit.SECONDS)
+            .build()
+    }
 
     fun checkOnce(context: Context, onDeferredRouteReady: ((String) -> Unit)? = null) {
         val appContext = context.applicationContext
         val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (prefs.getBoolean(KEY_CHECKED, false)) {
+            val savedRef = prefs.getString(KEY_PENDING_INVITE_REF, null)?.takeIf { it.isNotBlank() }
+            if (savedRef != null && !prefs.getBoolean(KEY_INSTALL_RECORDED, false)) {
+                recordSilentInviteInstall(appContext, savedRef)
+            }
             val unconsumed = prefs.getString(KEY_PENDING_ROUTE, null)?.takeIf { it.isNotBlank() }
             if (unconsumed != null) {
-                onDeferredRouteReady?.invoke(unconsumed)
+                if (unconsumed.startsWith("/join")) {
+                    // Never show /join invite popup screen on launch; process silently.
+                    prefs.edit().remove(KEY_PENDING_ROUTE).apply()
+                } else {
+                    onDeferredRouteReady?.invoke(unconsumed)
+                }
             }
             return
         }
@@ -43,17 +74,26 @@ object InstallReferrerHelper {
 
                             val parsedRoute = parseReferrerToRoute(rawReferrer)
                             val inviteRef = extractInviteRef(rawReferrer, parsedRoute)
+                            val isInviteOnlyRoute = parsedRoute.isNullOrBlank() || parsedRoute.startsWith("/join")
 
                             val editor = prefs.edit()
-                            if (!parsedRoute.isNullOrBlank()) {
+                            if (!parsedRoute.isNullOrBlank() && !isInviteOnlyRoute) {
                                 editor.putString(KEY_PENDING_ROUTE, parsedRoute)
+                            } else {
+                                editor.remove(KEY_PENDING_ROUTE)
                             }
                             if (!inviteRef.isNullOrBlank()) {
                                 editor.putString(KEY_PENDING_INVITE_REF, inviteRef)
                             }
                             editor.apply()
 
-                            if (!parsedRoute.isNullOrBlank()) {
+                            if (!inviteRef.isNullOrBlank()) {
+                                // Count +1 silently for unique new devices right away (before sign-up)
+                                // and notify the link owner, while opening the app normally for this user.
+                                recordSilentInviteInstall(appContext, inviteRef)
+                            }
+
+                            if (!parsedRoute.isNullOrBlank() && !isInviteOnlyRoute) {
                                 onDeferredRouteReady?.invoke(parsedRoute)
                             }
                         } else if (responseCode == InstallReferrerClient.InstallReferrerResponse.FEATURE_NOT_SUPPORTED ||
@@ -80,10 +120,108 @@ object InstallReferrerHelper {
     }
 
     @JvmStatic
+    @SuppressLint("HardwareIds")
+    fun getHashedDeviceId(context: Context): String {
+        val appContext = context.applicationContext
+        val rawId = try {
+            Settings.Secure.getString(appContext.contentResolver, Settings.Secure.ANDROID_ID)
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && it != "9774d56d682e549c" }
+        } catch (_: Exception) {
+            null
+        } ?: run {
+            val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            prefs.getString(KEY_FALLBACK_DEVICE_ID, null)?.takeIf { it.isNotBlank() } ?: run {
+                val generated = "fallback_${UUID.randomUUID()}"
+                prefs.edit().putString(KEY_FALLBACK_DEVICE_ID, generated).apply()
+                generated
+            }
+        }
+        return try {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest("banterlore:device:$rawId".toByteArray(Charsets.UTF_8))
+            digest.joinToString("") { "%02x".format(it) }
+        } catch (_: Exception) {
+            rawId
+        }
+    }
+
+    @JvmStatic
+    fun recordSilentInviteInstall(context: Context, inviterRef: String?) {
+        val cleanRef = inviterRef?.trim().orEmpty()
+        if (cleanRef.isBlank()) return
+        val appContext = context.applicationContext
+        val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_INSTALL_RECORDED, false)) return
+
+        // Persist pending ref as backup before network call
+        prefs.edit().putString(KEY_PENDING_INVITE_REF, cleanRef).apply()
+
+        Thread {
+            try {
+                val deviceHash = getHashedDeviceId(appContext)
+                val body = JSONObject()
+                    .put("p_inviter_id", cleanRef)
+                    .put("p_device_hash", deviceHash)
+                    .toString()
+                val req = Request.Builder()
+                    .url("${SupabaseClient.SUPABASE_URL}/rest/v1/rpc/record_device_invite_install")
+                    .addHeader("apikey", SupabaseClient.ANON_KEY)
+                    .addHeader("Authorization", "Bearer ${SupabaseClient.ANON_KEY}")
+                    .addHeader("Content-Type", "application/json")
+                    .post(body.toRequestBody(jsonMediaType))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val text = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) {
+                        val json = runCatching { JSONObject(text) }.getOrNull()
+                        val status = json?.optString("status").orEmpty()
+                        Log.d(TAG, "Silent invite install response: $status")
+                        prefs.edit().putBoolean(KEY_INSTALL_RECORDED, true).apply()
+                    } else {
+                        Log.w(TAG, "Silent invite install HTTP ${resp.code}: $text")
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Silent invite install failed: ${e.message}")
+            }
+        }.start()
+    }
+
+    @JvmStatic
+    fun linkDeviceHashToUserAsync(context: Context) {
+        val appContext = context.applicationContext
+        Thread {
+            try {
+                SupabaseClient.init(appContext)
+                val token = SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() && it != SupabaseClient.ANON_KEY }
+                    ?: return@Thread
+                val deviceHash = getHashedDeviceId(appContext)
+                val body = JSONObject()
+                    .put("p_device_hash", deviceHash)
+                    .toString()
+                val req = Request.Builder()
+                    .url("${SupabaseClient.SUPABASE_URL}/rest/v1/rpc/link_user_device_hash")
+                    .addHeader("apikey", SupabaseClient.ANON_KEY)
+                    .addHeader("Authorization", "Bearer $token")
+                    .addHeader("Content-Type", "application/json")
+                    .post(body.toRequestBody(jsonMediaType))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    Log.d(TAG, "Device hash link status: ${resp.code}")
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Device hash link failed: ${e.message}")
+            }
+        }.start()
+    }
+
+    @JvmStatic
     fun peekPendingRoute(context: Context): String? {
-        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val route = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_PENDING_ROUTE, null)
             ?.takeIf { it.isNotBlank() }
+        return if (route?.startsWith("/join") == true) null else route
     }
 
     @JvmStatic
@@ -93,7 +231,7 @@ object InstallReferrerHelper {
         if (route != null) {
             prefs.edit().remove(KEY_PENDING_ROUTE).apply()
         }
-        return route
+        return if (route?.startsWith("/join") == true) null else route
     }
 
     @JvmStatic

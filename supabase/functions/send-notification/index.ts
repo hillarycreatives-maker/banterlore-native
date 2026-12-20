@@ -23,18 +23,22 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const APPROVED_ROUTE_PREFIXES = [
   "/", "/notifications", "/messages", "/profile", "/artist-profile", "/post/", "/song/",
   "/comic/", "/user/", "/hashtag/", "/sound/", "/unavailable-song/", "/search", "/explore",
-  "/stories", "/story/", "/settings/", "/messages/settings", "/admin",
+  "/stories", "/story/", "/live", "/settings/", "/messages/settings", "/admin",
 ];
 
 const RATE_LIMITS: Record<string, { windowSeconds: number; maxRequests: number }> = {
   direct_message: { windowSeconds: 60, maxRequests: 30 },
+  group_message: { windowSeconds: 60, maxRequests: 40 },
   follow: { windowSeconds: 60, maxRequests: 60 },
+  friend_connection: { windowSeconds: 60, maxRequests: 60 },
   like: { windowSeconds: 60, maxRequests: 90 },
   comment: { windowSeconds: 60, maxRequests: 40 },
   comment_like: { windowSeconds: 60, maxRequests: 90 },
   comment_reply: { windowSeconds: 60, maxRequests: 40 },
   repost: { windowSeconds: 60, maxRequests: 40 },
   banter_share: { windowSeconds: 60, maxRequests: 40 },
+  live_started: { windowSeconds: 300, maxRequests: 10 },
+  gift: { windowSeconds: 60, maxRequests: 40 },
   song_request: { windowSeconds: 300, maxRequests: 10 },
   contact_match: { windowSeconds: 300, maxRequests: 30 },
   friend_post: { windowSeconds: 300, maxRequests: 30 },
@@ -258,7 +262,53 @@ async function verifyEventAuthorization(params: {
       return { ok: true, canonicalActionUrl: actionUrl || "/notifications", auditAction: null };
     }
 
-    case "follow": {
+    case "group_message": {
+      if (!eventId || !UUID_RE.test(eventId)) return { ok: false, status: 400, error: "Group message notification requires a valid group eventId" };
+      if (!recipients.length) return { ok: false, status: 400, error: "At least one group recipient is required" };
+      const { data: memberRow } = await supabaseAdmin
+        .from("group_members")
+        .select("id")
+        .eq("group_id", eventId)
+        .in("user_id", caller.callerIds)
+        .limit(1)
+        .maybeSingle();
+      if (!memberRow) {
+        const { data: msgRow } = await supabaseAdmin
+          .from("group_messages")
+          .select("id")
+          .eq("group_id", eventId)
+          .in("sender_id", caller.callerIds)
+          .limit(1)
+          .maybeSingle();
+        if (!msgRow) return { ok: false, status: 403, error: "Verified group membership or message not found" };
+      }
+      return { ok: true, canonicalActionUrl: actionUrl || `/messages/groups/${eventId}`, auditAction: null };
+    }
+
+    case "live_started": {
+      if (!recipients.length) return { ok: false, status: 400, error: "At least one live stream recipient is required" };
+      if (!eventId || !UUID_RE.test(eventId)) return { ok: false, status: 400, error: "Live alert requires a valid stream eventId" };
+      const { data: streamRow } = await supabaseAdmin
+        .from("streams")
+        .select("id, user_id, is_live")
+        .eq("id", eventId)
+        .maybeSingle();
+      if (!streamRow || !caller.callerIds.includes(String(streamRow.user_id || ""))) {
+        if (!caller.isPlatformAdmin) return { ok: false, status: 403, error: "Only the stream host may send live_started alerts" };
+      }
+      return { ok: true, canonicalActionUrl: actionUrl || `/live?stream=${eventId}&from=push`, auditAction: null };
+    }
+
+    case "gift": {
+      if (recipients.length !== 1) return { ok: false, status: 403, error: "Gift notifications must target exactly one recipient" };
+      const recipient = recipients[0];
+      if (caller.callerIds.includes(recipient.authUserId)) return { ok: false, status: 403, error: "Cannot notify yourself for a gift" };
+      if (await isBlockedPair(caller.callerIds, recipient.allIds)) return { ok: false, status: 403, error: "Notification blocked by user privacy rules" };
+      return { ok: true, canonicalActionUrl: actionUrl || "/notifications", auditAction: null };
+    }
+
+    case "follow":
+    case "friend_connection": {
       if (recipients.length !== 1) return { ok: false, status: 403, error: "Follow notification requires a single recipient" };
       const recipient = recipients[0];
       if (caller.callerIds.includes(recipient.authUserId)) return { ok: false, status: 403, error: "Cannot notify yourself for following" };
@@ -495,6 +545,8 @@ async function sendFcmBackgroundPushes(params: {
   notificationId?: string | null;
   dedupKey?: string | null;
   imageUrl?: string | null;
+  actorId?: string | null;
+  groupId?: string | null;
 }): Promise<void> {
   const rawSa = Deno.env.get("FCM_SERVICE_ACCOUNT_JSON");
   if (!rawSa?.trim() || !params.recipientAuthIds.length) return;
@@ -558,12 +610,16 @@ async function sendFcmBackgroundPushes(params: {
       if (params.notificationId) dataPayload.notification_id = String(params.notificationId);
       if (params.dedupKey) dataPayload.dedup_key = String(params.dedupKey);
       if (params.imageUrl) dataPayload.image_url = String(params.imageUrl);
+      if (params.actorId) dataPayload.actor_id = String(params.actorId);
+      if (params.groupId) dataPayload.group_id = String(params.groupId);
+
+      const androidTtl = params.eventType === "live_started" ? "300s" : "86400s";
 
       try {
         const resp = await fetch(endpoint, {
           method: "POST",
           headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ message: { token: row.fcm_token, android: { priority: "HIGH" }, data: dataPayload } }),
+          body: JSON.stringify({ message: { token: row.fcm_token, android: { priority: "HIGH", ttl: androidTtl }, data: dataPayload } }),
         });
         if (!resp.ok) {
           const errText = await resp.text();
@@ -826,6 +882,7 @@ serve(async (req: Request) => {
             notificationId: String(existingGroupNotif.id),
             dedupKey: `group_${groupSummaryKey}_${Date.now()}`,
             imageUrl: payload?.imageUrl ? String(payload.imageUrl) : null,
+            actorId: caller.callerAuthId,
           });
           return jsonResponse({ success: true, grouped: true, notificationId: existingGroupNotif.id, recipients: 1, sent: 1 });
         }
@@ -870,6 +927,7 @@ serve(async (req: Request) => {
           notificationId: String(recentTrg.id),
           dedupKey: `notif_${recentTrg.id}_${Date.now()}`,
           imageUrl: payload?.imageUrl ? String(payload.imageUrl) : null,
+          actorId: caller.callerAuthId,
         });
         return jsonResponse({ success: true, deduplicated: true, notificationId: recentTrg.id, recipients: 1, sent: 1 });
       }
@@ -899,6 +957,7 @@ serve(async (req: Request) => {
             notificationId: String(existingNotif.id),
             dedupKey: `notif_${existingNotif.id}_${Date.now()}`,
             imageUrl: payload?.imageUrl ? String(payload.imageUrl) : null,
+            actorId: caller.callerAuthId,
           });
         }
         return jsonResponse({ success: true, deduplicated: true, notificationId: existingNotif.id, recipients: recipientAuthIds.length, sent: recipientAuthIds.length });
@@ -940,6 +999,8 @@ serve(async (req: Request) => {
           notificationId: fcmNotificationId,
           dedupKey: effectiveEventType === "direct_message" && eventId ? `dm_${eventId}` : fcmNotificationId ? `notif_${fcmNotificationId}` : rawDedupe,
           imageUrl: payload?.imageUrl ? String(payload.imageUrl) : null,
+          actorId: caller.callerAuthId,
+          groupId: effectiveEventType === "group_message" ? eventId : null,
         });
       }
       return jsonResponse({ success: true, deduplicated: wasDedup, notificationId: rpcRes?.notification_id, recipients: Number(rpcRes?.inserted_count || recipientAuthIds.length), sent: Number(rpcRes?.inserted_count || recipientAuthIds.length) });

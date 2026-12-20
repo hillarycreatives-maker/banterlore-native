@@ -113,13 +113,13 @@ fun HostSetupWizard(
                     },
                     color = Color.White,
                     fontSize = 17.sp,
-                    fontWeight = FontWeight.Black
+                    fontWeight = FontWeight.Medium
                 )
                 Text(
                     "Step ${ui.setupStep} of ${if (ui.mode == LiveMode.ROOMS) 2 else 3}",
                     color = Color.White.copy(alpha = 0.55f),
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.Medium
                 )
             }
 
@@ -139,7 +139,7 @@ fun HostSetupWizard(
                         if (agora.isFrontCamera) "Front" else "Back",
                         color = Color.White,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Medium
                     )
                 }
             } else {
@@ -156,7 +156,7 @@ fun HostSetupWizard(
                     .padding(horizontal = 16.dp, vertical = 4.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(BrandRed.copy(alpha = 0.16f))
-                    .border(1.dp, BrandRed.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    .border(0.6.dp, BrandRed.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                     .padding(horizontal = 12.dp, vertical = 10.dp)
                     .testTag("setup_error_banner")
             ) {
@@ -229,7 +229,7 @@ private fun SetupStep1ModePicker(
             "Choose Your Livestream",
             color = Color.White,
             fontSize = 21.sp,
-            fontWeight = FontWeight.Black
+            fontWeight = FontWeight.Medium
         )
         Spacer(Modifier.height(2.dp))
 
@@ -278,7 +278,7 @@ private fun ModeOptionCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(CardDark)
-            .border(1.dp, BorderSubtle, RoundedCornerShape(16.dp))
+            .border(0.6.dp, BorderSubtle, RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 14.dp)
             .testTag(tag)
@@ -289,7 +289,7 @@ private fun ModeOptionCard(
                 .size(46.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(SurfaceElevated)
-                .border(1.dp, BorderSubtle, RoundedCornerShape(12.dp))
+                .border(0.6.dp, BorderSubtle, RoundedCornerShape(12.dp))
         ) {
             Icon(icon, contentDescription = title, tint = Color.White, modifier = Modifier.size(22.dp))
         }
@@ -298,7 +298,7 @@ private fun ModeOptionCard(
                 badge,
                 color = TextSoft,
                 fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 softWrap = false,
                 modifier = Modifier
@@ -310,7 +310,7 @@ private fun ModeOptionCard(
                 title,
                 color = Color.White,
                 fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -352,22 +352,22 @@ private fun SetupStep2Details(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(18.dp))
                 .background(CardDark)
-                .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(18.dp))
+                .border(0.6.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(18.dp))
                 .padding(14.dp)
         ) {
             HostAvatarCircle(ui.hostAvatarUrl, ui.hostDisplayName, 44.dp)
             Column(modifier = Modifier.weight(1f)) {
-                Text(ui.hostDisplayName, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text(ui.hostDisplayName, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 Text("@${ui.hostUsername} • ${ui.mode.label}", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
             }
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
                     .background(SurfaceElevated)
-                    .border(1.dp, BorderSubtle, RoundedCornerShape(999.dp))
+                    .border(0.6.dp, BorderSubtle, RoundedCornerShape(999.dp))
                     .padding(horizontal = 10.dp, vertical = 4.dp)
             ) {
-                Text("HD CAMERA", color = TextSoft, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Text("HD CAMERA", color = TextSoft, fontSize = 10.sp, fontWeight = FontWeight.Medium)
             }
         }
 
@@ -377,7 +377,7 @@ private fun SetupStep2Details(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(18.dp))
                 .background(CardDark)
-                .border(1.dp, BorderSubtle, RoundedCornerShape(18.dp))
+                .border(0.6.dp, BorderSubtle, RoundedCornerShape(18.dp))
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -387,7 +387,7 @@ private fun SetupStep2Details(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Feed Cover Photo (Optional)", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text("Feed Cover Photo (Optional)", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     Text(
                         "Shown only on Recommendations & Live feed. Never covers your camera.",
                         color = TextSecondary,
@@ -398,7 +398,7 @@ private fun SetupStep2Details(
                 Spacer(Modifier.width(10.dp))
                 if (ui.coverUri != null) {
                     TextButton(onClick = onClearCoverPhoto) {
-                        Text("Remove", color = TextSoft, fontWeight = FontWeight.SemiBold)
+                        Text("Remove", color = TextSoft, fontWeight = FontWeight.Medium)
                     }
                 }
             }
@@ -425,7 +425,7 @@ private fun SetupStep2Details(
                             .background(Color.Black.copy(alpha = 0.72f))
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
-                        Text("Tap to change", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Tap to change", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             } else {
@@ -439,7 +439,7 @@ private fun SetupStep2Details(
                 ) {
                     Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Add Feed Cover Photo", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text("Add Feed Cover Photo", color = Color.White, fontWeight = FontWeight.Medium)
                 }
             }
         }
@@ -506,7 +506,7 @@ private fun SetupStep2Details(
             if (ui.isStarting) {
                 CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(10.dp))
-                Text("Starting Camera...", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("Starting Camera...", fontWeight = FontWeight.Medium, fontSize = 15.sp)
             } else {
                 Text(
                     when (ui.mode) {
@@ -514,7 +514,7 @@ private fun SetupStep2Details(
                         LiveMode.TOGETHER -> "Next: Choose Guest Spots"
                         LiveMode.SOLO -> "Next: Gift Targets"
                     },
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Medium,
                     fontSize = 15.sp
                 )
             }
@@ -528,7 +528,7 @@ private fun SetupStep2Details(
                     .height(48.dp)
                     .testTag("setup_quick_golive_button")
             ) {
-                Text("Skip Gift Targets & Go Live Now", color = Color.White.copy(alpha = 0.78f), fontWeight = FontWeight.Bold)
+                Text("Skip Gift Targets & Go Live Now", color = Color.White.copy(alpha = 0.78f), fontWeight = FontWeight.Medium)
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -547,7 +547,7 @@ private fun SetupStep3TogetherSpots(
             .padding(horizontal = 18.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("Choose Guest Spots (3–10)", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
+        Text("Choose Guest Spots (3–10)", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Medium)
         Text(
             "You appear in the top rounded box as Host. Viewers can request to join any open guest box.",
             color = Color.White.copy(alpha = 0.65f),
@@ -566,8 +566,7 @@ private fun SetupStep3TogetherSpots(
                     color = if (selected) Color.White else CardDark,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
-                        .border(
-                            1.dp,
+                        .border(0.6.dp,
                             if (selected) Color.White else BorderSubtle,
                             RoundedCornerShape(12.dp)
                         )
@@ -578,7 +577,7 @@ private fun SetupStep3TogetherSpots(
                         "$count Spots",
                         color = if (selected) Color.Black else Color.White,
                         fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                     )
                 }
@@ -592,7 +591,7 @@ private fun SetupStep3TogetherSpots(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(20.dp))
                 .background(CardDark)
-                .border(1.dp, BorderSubtle, RoundedCornerShape(20.dp))
+                .border(0.6.dp, BorderSubtle, RoundedCornerShape(20.dp))
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -603,9 +602,9 @@ private fun SetupStep3TogetherSpots(
                     .height(110.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(SurfaceElevated)
-                    .border(1.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                    .border(0.6.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
             ) {
-                Text("You (Host)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text("You (Host)", color = Color.White, fontWeight = FontWeight.Medium, fontSize = 14.sp)
             }
             LazyVerticalGrid(
                 columns = GridCells.Fixed(if (ui.togetherSlots <= 4) 2 else 3),
@@ -620,9 +619,9 @@ private fun SetupStep3TogetherSpots(
                             .height(64.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(Color.White.copy(alpha = 0.04f))
-                            .border(1.dp, BorderSubtle, RoundedCornerShape(12.dp))
+                            .border(0.6.dp, BorderSubtle, RoundedCornerShape(12.dp))
                     ) {
-                        Text("+ Spot $idx", color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        Text("+ Spot $idx", color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }
@@ -641,9 +640,9 @@ private fun SetupStep3TogetherSpots(
             if (ui.isStarting) {
                 CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(10.dp))
-                Text("Launching Together...", fontWeight = FontWeight.Bold)
+                Text("Launching Together...", fontWeight = FontWeight.Medium)
             } else {
-                Text("Go Live Together (${ui.togetherSlots} Spots)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("Go Live Together (${ui.togetherSlots} Spots)", fontWeight = FontWeight.Medium, fontSize = 15.sp)
             }
         }
     }
@@ -669,7 +668,7 @@ private fun SetupStep3GiftGoals(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("Set Up to 3 Gift Goals (Optional)", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Black)
+        Text("Set Up to 3 Gift Goals (Optional)", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Medium)
 
         if (ui.giftGoals.isNotEmpty()) {
             Row(
@@ -685,10 +684,10 @@ private fun SetupStep3GiftGoals(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .background(SurfaceElevated)
-                            .border(1.dp, Color.White.copy(alpha = 0.4f), RoundedCornerShape(999.dp))
+                            .border(0.6.dp, Color.White.copy(alpha = 0.4f), RoundedCornerShape(999.dp))
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
-                        Text("${g.gift.emoji} ${g.gift.name} x${g.target}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("${g.gift.emoji} ${g.gift.name} x${g.target}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                         Icon(
                             Icons.Filled.Close,
                             contentDescription = "Remove goal",
@@ -714,14 +713,14 @@ private fun SetupStep3GiftGoals(
                     color = if (active) Color.White else CardDark,
                     shape = RoundedCornerShape(999.dp),
                     modifier = Modifier
-                        .border(1.dp, if (active) Color.White else BorderSubtle, RoundedCornerShape(999.dp))
+                        .border(0.6.dp, if (active) Color.White else BorderSubtle, RoundedCornerShape(999.dp))
                         .clickable { onSetCategory(cat) }
                 ) {
                     Text(
                         cat,
                         color = if (active) Color.Black else Color.White,
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
                     )
                 }
@@ -741,8 +740,7 @@ private fun SetupStep3GiftGoals(
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
                         .background(if (goal != null) SurfaceElevated else CardDark)
-                        .border(
-                            1.dp,
+                        .border(0.6.dp,
                             if (goal != null) Color.White else BorderSubtle,
                             RoundedCornerShape(14.dp)
                         )
@@ -751,7 +749,7 @@ private fun SetupStep3GiftGoals(
                 ) {
                     Text(gift.emoji, fontSize = 26.sp)
                     Spacer(Modifier.height(3.dp))
-                    Text(gift.name, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(gift.name, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         if (goal != null) "Target: ${goal.target}" else "${gift.coins} coins",
                         color = if (goal != null) Color.White else TextSecondary,
@@ -772,7 +770,7 @@ private fun SetupStep3GiftGoals(
                     .height(52.dp)
                     .testTag("skip_goals_golive_button")
             ) {
-                Text("Skip", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text("Skip", color = Color.White, fontWeight = FontWeight.Medium)
             }
             Button(
                 onClick = { onGoLive(false) },
@@ -787,7 +785,7 @@ private fun SetupStep3GiftGoals(
                 if (ui.isStarting) {
                     CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(20.dp))
                 } else {
-                    Text("Go Live Now", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Go Live Now", fontWeight = FontWeight.Medium, fontSize = 15.sp)
                 }
             }
         }
@@ -813,7 +811,7 @@ fun PermissionRequiredOverlay(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(20.dp))
                 .background(CardDark)
-                .border(1.dp, BorderSubtle, RoundedCornerShape(20.dp))
+                .border(0.6.dp, BorderSubtle, RoundedCornerShape(20.dp))
                 .padding(24.dp)
         ) {
             Box(
@@ -825,7 +823,7 @@ fun PermissionRequiredOverlay(
             ) {
                 Icon(Icons.Filled.Videocam, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
             }
-            Text("Camera & Mic Needed", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            Text("Camera & Mic Needed", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Medium)
             Text(
                 "Allow Camera and Microphone access so BanterLore can open your phone's camera and stream live video.",
                 color = TextSecondary,
@@ -842,7 +840,7 @@ fun PermissionRequiredOverlay(
                     .height(50.dp)
                     .testTag("grant_live_permissions_button")
             ) {
-                Text("Grant Camera & Mic", fontWeight = FontWeight.Bold)
+                Text("Grant Camera & Mic", fontWeight = FontWeight.Medium)
             }
             TextButton(onClick = onClose) {
                 Text("Not Now", color = TextSecondary)
@@ -985,7 +983,7 @@ private fun RoomsAgoraStage(
                     Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().background(Color(0xAA0A0A0D))) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
-                            Text("Loading...", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("Loading...", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
@@ -997,7 +995,7 @@ private fun RoomsAgoraStage(
                         .background(Color.Black.copy(alpha = 0.68f))
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
-                    Text(partner.displayName, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(partner.displayName, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             } else {
                 Box(
@@ -1012,7 +1010,7 @@ private fun RoomsAgoraStage(
                             if (isHalfMode) "Waiting for partner" else "Searching for a Rooms partner...",
                             color = Color.White,
                             fontSize = if (isHalfMode) 11.sp else 13.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Medium,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(horizontal = 10.dp)
                         )
@@ -1071,7 +1069,7 @@ private fun RoomsAgoraStage(
                     .background(Color.Black.copy(alpha = 0.68f))
                     .padding(horizontal = 8.dp, vertical = 3.dp)
             ) {
-                Text(if (isHost) "You" else ui.hostDisplayName, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (isHost) "You" else ui.hostDisplayName, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -1141,7 +1139,7 @@ private fun TogetherAgoraStage(
                     .weight(hostFraction)
                     .clip(RoundedCornerShape(16.dp))
                     .background(CardDark)
-                    .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
+                    .border(0.6.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
             ) {
                 if (isHost && agora.isCameraMuted) {
                     CameraMutedPlaceholder("You (Host)", ui.hostAvatarUrl)
@@ -1185,7 +1183,7 @@ private fun TogetherAgoraStage(
                         if (isHost) "You (Host)" else "${ui.hostDisplayName} (Host)",
                         color = Color.White,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Medium
                     )
                 }
             }
@@ -1208,8 +1206,7 @@ private fun TogetherAgoraStage(
                             .height(cellHeight)
                             .clip(RoundedCornerShape(14.dp))
                             .background(CardDark)
-                            .border(
-                                1.dp,
+                            .border(0.6.dp,
                                 if (guest != null) Color.White.copy(alpha = 0.36f) else BorderSubtle,
                                 RoundedCornerShape(14.dp)
                             )
@@ -1258,7 +1255,7 @@ private fun TogetherAgoraStage(
                                     if (isMeInSeat) "You" else guest.displayName,
                                     color = Color.White,
                                     fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1270,7 +1267,7 @@ private fun TogetherAgoraStage(
                                     if (isHost) "Spot ${idx + 1}" else "Tap to Join",
                                     color = Color.White.copy(alpha = 0.6f),
                                     fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
                         }
@@ -1291,7 +1288,7 @@ private fun CameraMutedPlaceholder(name: String, avatarUrl: String?) {
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             HostAvatarCircle(avatarUrl, name, 76.dp)
-            Text("Camera Off", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Black)
+            Text("Camera Off", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             Text("Audio is still broadcasting live", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
         }
     }
@@ -1312,11 +1309,11 @@ private fun ViewerWaitingOverlay(
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             HostAvatarCircle(hostAvatarUrl, hostName, 76.dp)
             if (endedNotice) {
-                Text("$hostName ended the livestream", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Black)
+                Text("$hostName ended the livestream", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Medium)
                 Text("Tap Leave or switch to another live stream.", color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp)
             } else {
                 CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
-                Text("Loading...", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text("Loading...", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             }
         }
     }
@@ -1362,7 +1359,7 @@ fun ViewerHalfModeStreamDetailsBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(barBg)
-            .border(width = 1.dp, color = barBorder)
+            .border(width = 0.6.dp, color = barBorder)
             .padding(horizontal = 12.dp)
             .padding(bottom = 6.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -1396,7 +1393,7 @@ fun ViewerHalfModeStreamDetailsBar(
                     if (dragProgress > 0.5f) "Release for full screen" else "Drag down for full screen",
                     color = if (dragProgress > 0.35f) Color.White else Color(0xFFB4B9D2),
                     fontSize = 9.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.Medium
                 )
             }
         }
@@ -1412,7 +1409,7 @@ fun ViewerHalfModeStreamDetailsBar(
                 ui.hostDisplayName,
                 color = Color.White,
                 fontSize = 13.sp,
-                fontWeight = FontWeight.Black,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
@@ -1430,7 +1427,7 @@ fun ViewerHalfModeStreamDetailsBar(
                         if (ui.isFollowingHost) "Following" else "Follow",
                         color = Color.White,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.Black,
+                        fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
@@ -1440,8 +1437,7 @@ fun ViewerHalfModeStreamDetailsBar(
                 color = if (ui.viewerHalfCommentsOpen) BrandRed else Color.White.copy(alpha = 0.12f),
                 shape = RoundedCornerShape(999.dp),
                 modifier = Modifier
-                    .border(
-                        1.dp,
+                    .border(0.6.dp,
                         if (ui.viewerHalfCommentsOpen) BrandRed else Color.White.copy(alpha = 0.2f),
                         RoundedCornerShape(999.dp)
                     )
@@ -1463,7 +1459,7 @@ fun ViewerHalfModeStreamDetailsBar(
                         if (ui.viewerHalfCommentsOpen) "Close Chat" else "Comments",
                         color = Color.White,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Medium
                     )
                 }
             }
@@ -1493,7 +1489,7 @@ fun ViewerHalfModeStreamDetailsBar(
                         ui.title,
                         color = Color.White.copy(alpha = 0.9f),
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1504,15 +1500,15 @@ fun ViewerHalfModeStreamDetailsBar(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         Icon(Icons.Filled.Visibility, contentDescription = "Viewers", tint = TextSecondary, modifier = Modifier.size(12.dp))
-                        Text("${ui.viewerCount}", color = TextSoft, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("${ui.viewerCount}", color = TextSoft, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         Icon(Icons.Filled.Favorite, contentDescription = "Likes", tint = BrandRed, modifier = Modifier.size(12.dp))
-                        Text("${ui.likesCount}", color = TextSoft, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("${ui.likesCount}", color = TextSoft, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         Icon(Icons.Filled.MonetizationOn, contentDescription = "Coins", tint = Color(0xFFFBBF24), modifier = Modifier.size(12.dp))
-                        Text("${ui.coinsReceived}", color = TextSoft, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("${ui.coinsReceived}", color = TextSoft, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }
@@ -1572,7 +1568,7 @@ fun ViewerStreamEndedStage(
                 text = ui.hostDisplayName,
                 color = Color.White,
                 fontSize = 15.sp,
-                fontWeight = FontWeight.Black,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1584,7 +1580,7 @@ fun ViewerStreamEndedStage(
                     text = "Livestream has ended",
                     color = Color.White,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Medium,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
                 )
             }
@@ -1633,14 +1629,14 @@ fun ViewerHalfModeCommentsPanel(
                     "Live Comments (${ui.chatMessages.size})",
                     color = Color.White,
                     fontSize = 14.sp,
-                    fontWeight = FontWeight.Black
+                    fontWeight = FontWeight.Medium
                 )
             }
             TextButton(
                 onClick = onCloseComments,
                 modifier = Modifier.testTag("half_mode_back_to_cubes_button")
             ) {
-                Text("More Streams", color = Color(0xFFF43F5E), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("More Streams", color = Color(0xFFF43F5E), fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
         }
 
@@ -1658,7 +1654,7 @@ fun ViewerHalfModeCommentsPanel(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(CardDark)
-                        .border(1.dp, BorderSubtle, RoundedCornerShape(12.dp))
+                        .border(0.6.dp, BorderSubtle, RoundedCornerShape(12.dp))
                         .padding(horizontal = 10.dp, vertical = 8.dp)
                 ) {
                     Box(
@@ -1668,10 +1664,10 @@ fun ViewerHalfModeCommentsPanel(
                             .clip(CircleShape)
                             .background(BrandRed)
                     ) {
-                        Text("B", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                        Text("B", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     }
                     Column {
-                        Text("BanterLore Live", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("BanterLore Live", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                         Text(
                             ui.welcomeMessage.ifBlank { "Welcome! Say hello and join the conversation." },
                             color = TextSoft,
@@ -1699,14 +1695,13 @@ fun ViewerHalfModeCommentsPanel(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(if (isGift) BrandRed.copy(alpha = 0.2f) else CardDark)
-                        .border(
-                            1.dp,
+                        .border(0.6.dp,
                             if (isGift) BrandRed.copy(alpha = 0.5f) else BorderSubtle,
                             RoundedCornerShape(12.dp)
                         )
                         .padding(horizontal = 10.dp, vertical = 7.dp)
                 ) {
-                    Text("${msg.displayName}:", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("${msg.displayName}:", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     Text(
                         if (isGift) "${msg.text} ${msg.giftEmoji.orEmpty()}" else msg.text,
                         color = TextSoft,
@@ -1821,9 +1816,9 @@ fun ViewerHalfModeRecommendations(
                         .clip(CircleShape)
                         .background(BrandRed)
                 )
-                Text("More Live Right Now", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black)
+                Text("More Live Right Now", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             }
-            Text("${recommended.size} live", color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Text("${recommended.size} live", color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
         }
 
         if (recommended.isEmpty()) {
@@ -1837,7 +1832,7 @@ fun ViewerHalfModeRecommendations(
                         "No other active livestreams right now.",
                         color = Color.White.copy(alpha = 0.72f),
                         fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                         textAlign = TextAlign.Center
                     )
                     if (isStreamEnded && onBackToFeeds != null) {
@@ -1847,7 +1842,7 @@ fun ViewerHalfModeRecommendations(
                             shape = RoundedCornerShape(999.dp),
                             modifier = Modifier.testTag("ended_back_to_feeds_button")
                         ) {
-                            Text("Back to Feeds", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("Back to Feeds", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
@@ -1916,7 +1911,7 @@ fun ViewerHalfModeRecommendations(
                                     .clip(CircleShape)
                                     .background(BrandRed)
                             )
-                            Text("${stream.viewerCount}", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text("${stream.viewerCount}", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Medium)
                         }
 
                         // Top-right LIVE / mode badge (shows accurate stream type & participant count)
@@ -1945,7 +1940,7 @@ fun ViewerHalfModeRecommendations(
                                         badgeLabel,
                                         color = if (stream.roomType == LiveMode.ROOMS) Color.Black else Color.White,
                                         fontSize = 8.sp,
-                                        fontWeight = FontWeight.Black
+                                        fontWeight = FontWeight.Medium
                                     )
                                 }
                             }
@@ -1955,7 +1950,7 @@ fun ViewerHalfModeRecommendations(
                                     .background(BrandRed)
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                             ) {
-                                Text("LIVE", color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Black)
+                                Text("LIVE", color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Medium)
                             }
                         }
 
@@ -2048,7 +2043,7 @@ fun ViewerHalfModeRecommendations(
                                 stream.hostDisplayName,
                                 color = Color.White,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.Black,
+                                fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -2104,14 +2099,14 @@ fun FloatingHeartsLayer(
                     .padding(end = 16.dp)
                     .clip(RoundedCornerShape(999.dp))
                     .background(Brush.horizontalGradient(listOf(BrandRed, Color(0xFFF97316))))
-                    .border(1.5.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(999.dp))
+                    .border(0.6.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(999.dp))
                     .padding(horizontal = 14.dp, vertical = 6.dp)
             ) {
                 Text(
                     "+$likeComboCount ❤️",
                     color = Color.White,
                     fontSize = 16.sp,
-                    fontWeight = FontWeight.Black
+                    fontWeight = FontWeight.Medium
                 )
             }
         }
@@ -2128,7 +2123,7 @@ private fun HostAvatarCircle(avatarUrl: String?, displayName: String, size: andr
             modifier = Modifier
                 .size(size)
                 .clip(CircleShape)
-                .border(1.5.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                .border(0.6.dp, Color.White.copy(alpha = 0.25f), CircleShape)
         )
     } else {
         Box(
@@ -2137,13 +2132,13 @@ private fun HostAvatarCircle(avatarUrl: String?, displayName: String, size: andr
                 .size(size)
                 .clip(CircleShape)
                 .background(SurfaceElevated)
-                .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                .border(0.6.dp, Color.White.copy(alpha = 0.25f), CircleShape)
         ) {
             Text(
                 displayName.take(1).uppercase(),
                 color = Color.White,
                 fontSize = (size.value * 0.4f).sp,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Medium
             )
         }
     }

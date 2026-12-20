@@ -1,5 +1,8 @@
 package com.banterlore.app.feed
 
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
+import android.view.TextureView
 import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.compose.foundation.BorderStroke
@@ -48,8 +51,6 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.activity.compose.BackHandler
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.banterlore.app.player.NativeAudioManager
 import com.banterlore.app.player.VideoPreloadManager
@@ -91,6 +92,7 @@ fun NativeFeedScreen(
                     isAppResumed = false
                     stoppedOnce = true
                     preloadManager.releaseAll()
+                    FeedRotationManager.flushSyncAsync(context)
                 }
                 else -> Unit
             }
@@ -104,6 +106,7 @@ fun NativeFeedScreen(
     DisposableEffect(Unit) {
         onDispose {
             preloadManager.releaseAll()
+            FeedRotationManager.flushSyncAsync(context)
         }
     }
 
@@ -132,6 +135,7 @@ fun NativeFeedScreen(
     val reloadFeed: () -> Unit = {
         coroutineScope.launch {
             if (posts.isEmpty()) isLoading = true
+            else FeedRotationManager.rotateSessionSeed()
             loadError = null
             val targetDeferred = if (!initialPostId.isNullOrBlank()) {
                 async { repository.getPostByIdFast(initialPostId) }
@@ -141,7 +145,18 @@ fun NativeFeedScreen(
             val feedDeferred = async { repository.getFeedPostsResult(limit = 15, offset = 0) }
             val storiesDeferred = async { repository.getStories() }
 
-            val targetPost = targetDeferred?.await()
+            val rawTargetPost = targetDeferred?.await()
+            val targetPost = if (rawTargetPost != null && initialPreviewPost != null && rawTargetPost.id == initialPreviewPost.id) {
+                rawTargetPost.copy(
+                    caption = rawTargetPost.caption.takeUnless { it.equals("null", true) || it.equals("undefined", true) }.orEmpty().ifBlank { initialPreviewPost.caption },
+                    mediaUrl = rawTargetPost.mediaUrl.ifBlank { initialPreviewPost.mediaUrl },
+                    thumbnailUrl = rawTargetPost.thumbnailUrl ?: initialPreviewPost.thumbnailUrl,
+                    likesCount = maxOf(rawTargetPost.likesCount, initialPreviewPost.likesCount),
+                    commentsCount = maxOf(rawTargetPost.commentsCount, initialPreviewPost.commentsCount),
+                    repostsCount = maxOf(rawTargetPost.repostsCount, initialPreviewPost.repostsCount),
+                    viewsCount = maxOf(rawTargetPost.viewsCount, initialPreviewPost.viewsCount)
+                )
+            } else rawTargetPost
             if (targetPost != null) {
                 val existingRest = posts.filterNot { it.id == targetPost.id }
                 posts = listOf(targetPost) + existingRest
@@ -188,22 +203,13 @@ fun NativeFeedScreen(
         }
     }
 
-    // Instantly pause and mute previous video player and audio manager on page change or exit
+    // Instantly pause and mute previous video if page changed away from the active video URL
     LaunchedEffect(pagerState.currentPage, posts) {
-        val currentIdx = pagerState.currentPage
-        posts.forEachIndexed { idx, post ->
-            if (idx != currentIdx) {
-                val url = post.mediaUrl
-                if (url.isNotBlank()) {
-                    val p = preloadManager.getPlayerOrNull(url)
-                    if (p != null) {
-                        p.volume = 0f
-                        p.playWhenReady = false
-                        p.pause()
-                    }
-                }
-            }
-        }
+        val currentPost = posts.getOrNull(pagerState.currentPage)
+        val activeVideoUrl = if (currentPost != null && !currentPost.isPhotoPost &&
+            currentPost.postType != "audio" && currentPost.postType != "song" && currentPost.postType != "text"
+        ) currentPost.mediaUrl else null
+        preloadManager.pauseIfNotActive(activeVideoUrl)
     }
 
     // Pause background WebView/music audio whenever a video page becomes active,
@@ -244,10 +250,16 @@ fun NativeFeedScreen(
     LaunchedEffect(pagerState.settledPage, posts, isAppResumed) {
         if (isAppResumed && posts.isNotEmpty()) {
             preloadManager.releaseInactivePlayers(pagerState.settledPage)
+            val settledPost = posts.getOrNull(pagerState.settledPage)
+            if (settledPost != null && settledPost.id.isNotBlank()) {
+                delay(400L)
+                FeedRotationManager.markSeen(context, settledPost.postType, settledPost.id)
+                repository.recordPostView(settledPost.id, settledPost.postType)
+            }
         }
     }
 
-    // Single coordinated preload pipeline (next 2 videos only, cancels out-of-window jobs)
+    // Single coordinated preload pipeline (next 3 videos x 2 MB, cancels out-of-window jobs)
     // + automatic infinite pagination near the end of the feed.
     LaunchedEffect(pagerState.currentPage, posts) {
         if (posts.isNotEmpty()) {
@@ -311,7 +323,7 @@ fun NativeFeedScreen(
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .background(palette.surface)
-                                .border(1.dp, palette.border, CircleShape)
+                                .border(0.6.dp, palette.border, CircleShape)
                                 .padding(horizontal = 12.dp, vertical = 7.dp)
                         ) {
                             Icon(
@@ -325,7 +337,7 @@ fun NativeFeedScreen(
                                 text = "BACK",
                                 color = palette.text,
                                 fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.Medium,
                                 letterSpacing = 0.8.sp
                             )
                         }
@@ -336,7 +348,7 @@ fun NativeFeedScreen(
                         text = "Explore",
                         color = palette.text,
                         fontSize = 16.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
@@ -387,7 +399,7 @@ fun NativeFeedScreen(
                                         text = "DELETE",
                                         color = Color.White,
                                         fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = FontWeight.Medium,
                                         letterSpacing = 0.6.sp
                                     )
                                 }
@@ -405,7 +417,7 @@ fun NativeFeedScreen(
                                     .size(36.dp)
                                     .clip(CircleShape)
                                     .background(palette.surface)
-                                    .border(1.dp, palette.border, CircleShape),
+                                    .border(0.6.dp, palette.border, CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -444,7 +456,7 @@ fun NativeFeedScreen(
                             text = "LOADING POST...",
                             color = palette.muted,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Medium,
                             letterSpacing = 1.2.sp
                         )
                     }
@@ -461,7 +473,7 @@ fun NativeFeedScreen(
                         Text(
                             text = loadError ?: "Couldn't load feed",
                             color = palette.text,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Medium,
                             fontSize = 16.sp,
                             textAlign = TextAlign.Center
                         )
@@ -473,7 +485,7 @@ fun NativeFeedScreen(
                                 .heightIn(min = 48.dp)
                                 .testTag("native_feed_retry_button")
                         ) {
-                            Text("Try again", color = Color.White, fontWeight = FontWeight.Bold)
+                            Text("Try again", color = Color.White, fontWeight = FontWeight.Medium)
                         }
                     }
                 } else if (posts.isEmpty()) {
@@ -488,13 +500,13 @@ fun NativeFeedScreen(
                         Text(
                             text = "No posts yet",
                             color = palette.text,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Medium,
                             fontSize = 18.sp
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         OutlinedButton(
                             onClick = reloadFeed,
-                            border = BorderStroke(1.dp, palette.border),
+                            border = BorderStroke(0.6.dp, palette.border),
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .testTag("native_feed_empty_refresh_button")
@@ -630,7 +642,7 @@ fun NativeFeedScreen(
                                                 text = post.caption.ifBlank { post.soundTitle },
                                                 color = Color.White,
                                                 fontSize = 18.sp,
-                                                fontWeight = FontWeight.Bold,
+                                                fontWeight = FontWeight.Medium,
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis,
                                                 textAlign = TextAlign.Center
@@ -653,7 +665,7 @@ fun NativeFeedScreen(
                                             text = post.caption.ifBlank { "BanterLore" },
                                             color = Color.White,
                                             fontSize = 22.sp,
-                                            fontWeight = FontWeight.Bold,
+                                            fontWeight = FontWeight.Medium,
                                             lineHeight = 30.sp,
                                             textAlign = TextAlign.Center
                                         )
@@ -812,7 +824,7 @@ fun NativeFeedScreen(
                                     text = story.creator,
                                     color = Color.White,
                                     fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Medium
                                 )
                                 Text(
                                     text = story.tag,
@@ -851,7 +863,7 @@ fun NativeFeedScreen(
                             text = "A BANTERLORE MOMENT",
                             color = Color(0xFFF4AE53),
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Medium,
                             letterSpacing = 1.2.sp
                         )
                         Spacer(modifier = Modifier.height(6.dp))
@@ -859,14 +871,14 @@ fun NativeFeedScreen(
                             text = story.title,
                             color = Color.White,
                             fontSize = 28.sp,
-                            fontWeight = FontWeight.Black,
+                            fontWeight = FontWeight.Medium,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center
                         )
                         Spacer(modifier = Modifier.height(24.dp))
                         Button(
                             onClick = { activeStory = null },
                             colors = ButtonDefaults.buttonColors(containerColor = Color.Black.copy(alpha = 0.4f)),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.4f)),
+                            border = androidx.compose.foundation.BorderStroke(0.6.dp, Color.White.copy(alpha = 0.4f)),
                             shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
                         ) {
                             Text("Back to the feed", color = Color.White, fontSize = 13.sp)
@@ -954,8 +966,8 @@ private fun NativeVideoPlayerSurface(
     var isUserPaused by remember(post.id) { mutableStateOf(false) }
     var isMuted by remember(post.id) { mutableStateOf(false) }
     var isLandscapeVideo by remember(post.id, videoUrl) { mutableStateOf(false) }
-    var firstFrameRendered by remember(post.id, resumeEpoch, isActive) { mutableStateOf(false) }
-    var isBuffering by remember(post.id, resumeEpoch, isActive) { mutableStateOf(false) }
+    var firstFrameRendered by remember(post.id, videoUrl, resumeEpoch, isActive) { mutableStateOf(false) }
+    var isBuffering by remember(post.id, videoUrl, resumeEpoch, isActive) { mutableStateOf(true) }
 
     if (videoUrl.isBlank() || !isAppResumed || !isActive) {
         Box(
@@ -988,7 +1000,9 @@ private fun NativeVideoPlayerSurface(
         preloadManager.getOrCreatePlayer(pageIndex, videoUrl)
     }
 
-    DisposableEffect(exoPlayer, post.id) {
+    var videoSizeState by remember(post.id, videoUrl) { mutableStateOf(VideoSize.UNKNOWN) }
+
+    DisposableEffect(exoPlayer, post.id, videoUrl) {
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
                 firstFrameRendered = true
@@ -998,15 +1012,19 @@ private fun NativeVideoPlayerSurface(
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
+                    videoSizeState = videoSize
                     isLandscapeVideo = videoSize.width > videoSize.height
                 }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
-                if (playbackState == Player.STATE_READY && exoPlayer.playWhenReady) {
-                    firstFrameRendered = true
+                if (playbackState == Player.STATE_READY) {
                     playbackFailed = false
+                    if (exoPlayer.videoSize.width > 0 && exoPlayer.videoSize.height > 0) {
+                        videoSizeState = exoPlayer.videoSize
+                        isLandscapeVideo = exoPlayer.videoSize.width > exoPlayer.videoSize.height
+                    }
                 } else if (playbackState == Player.STATE_ENDED) {
                     exoPlayer.seekTo(0L)
                     if (currentIsActive && !currentIsUserPaused) exoPlayer.play()
@@ -1054,14 +1072,15 @@ private fun NativeVideoPlayerSurface(
         exoPlayer.volume = if (isMuted) 0f else 1f
     }
 
-    LaunchedEffect(isActive, isUserPaused, exoPlayer) {
+    LaunchedEffect(isActive, isUserPaused, exoPlayer, videoUrl) {
         if (isActive && !isUserPaused) {
             if (exoPlayer.playbackState == Player.STATE_IDLE) {
                 exoPlayer.prepare()
             }
+            exoPlayer.playbackParameters = androidx.media3.common.PlaybackParameters.DEFAULT
             exoPlayer.playWhenReady = true
             exoPlayer.play()
-        } else {
+        } else if (preloadManager.getPlayerOrNull(videoUrl) === exoPlayer) {
             exoPlayer.playWhenReady = false
             exoPlayer.pause()
         }
@@ -1089,29 +1108,50 @@ private fun NativeVideoPlayerSurface(
                 }
             }
     ) {
-        val targetResizeMode = if (isLandscapeVideo) {
-            AspectRatioFrameLayout.RESIZE_MODE_FIT
-        } else {
-            AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-        }
         AndroidView(
             factory = { ctx ->
-                PlayerView(ctx).apply {
-                    useController = false
-                    resizeMode = targetResizeMode
-                    player = exoPlayer
+                TextureView(ctx).apply {
+                    isOpaque = false
+                    tag = exoPlayer
+                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+                            (tag as? Player)?.let { p ->
+                                p.setVideoTextureView(this@apply)
+                                applyFeedVideoMatrix(this@apply, p.videoSize, p.videoSize.width > p.videoSize.height)
+                            }
+                        }
+                        override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                            (tag as? Player)?.let { p ->
+                                applyFeedVideoMatrix(this@apply, p.videoSize, p.videoSize.width > p.videoSize.height)
+                            }
+                        }
+                        override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                            runCatching { (tag as? Player)?.clearVideoTextureView(this@apply) }
+                            return true
+                        }
+                        override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                            if (!firstFrameRendered) firstFrameRendered = true
+                        }
+                    }
                 }
             },
-            update = { playerView ->
-                if (playerView.resizeMode != targetResizeMode) {
-                    playerView.resizeMode = targetResizeMode
+            update = { tv ->
+                val prev = tv.tag as? Player
+                if (prev !== exoPlayer) {
+                    runCatching { prev?.clearVideoTextureView(tv) }
+                    tv.tag = exoPlayer
                 }
-                if (playerView.player !== exoPlayer) {
-                    playerView.player = exoPlayer
+                if (tv.isAvailable) {
+                    exoPlayer.setVideoTextureView(tv)
                 }
+                val sizeToUse = if (videoSizeState.width > 0) videoSizeState else exoPlayer.videoSize
+                applyFeedVideoMatrix(tv, sizeToUse, isLandscapeVideo)
             },
-            onRelease = { playerView ->
-                playerView.player = null
+            onRelease = { tv ->
+                if (!currentIsActive) {
+                    runCatching { (tv.tag as? Player)?.clearVideoTextureView(tv) }
+                }
+                tv.tag = null
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -1156,7 +1196,7 @@ private fun NativeVideoPlayerSurface(
                     text = "Tap to retry video",
                     color = Color.White,
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.Medium
                 )
             }
         } else if (isUserPaused) {
@@ -1201,4 +1241,23 @@ private fun NativeVideoPlayerSurface(
             }
         }
     }
+}
+
+private fun applyFeedVideoMatrix(textureView: TextureView, videoSize: VideoSize, fitLandscape: Boolean) {
+    val viewW = textureView.width.toFloat()
+    val viewH = textureView.height.toFloat()
+    val vidW = videoSize.width.toFloat()
+    val vidH = videoSize.height.toFloat()
+    if (viewW <= 0f || viewH <= 0f || vidW <= 0f || vidH <= 0f) return
+    val scaleX = vidW / viewW
+    val scaleY = vidH / viewH
+    val matrix = Matrix()
+    if (fitLandscape) {
+        val ratio = maxOf(scaleX, scaleY)
+        matrix.setScale(scaleX / ratio, scaleY / ratio, viewW / 2f, viewH / 2f)
+    } else {
+        val ratio = minOf(scaleX, scaleY)
+        matrix.setScale(scaleX / ratio, scaleY / ratio, viewW / 2f, viewH / 2f)
+    }
+    textureView.setTransform(matrix)
 }

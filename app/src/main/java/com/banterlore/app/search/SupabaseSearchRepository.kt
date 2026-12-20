@@ -54,6 +54,24 @@ class SupabaseSearchRepository(private val context: Context) {
             "can", "out", "now", "new", "one", "get", "our", "has", "was", "who", "how", "why",
             "when", "where", "what", "will", "too", "yes", "nah", "lol", "omg", "ok", "okay"
         )
+        private const val CACHE_TTL_MS = 3 * 60_000L
+        @Volatile private var cachedDiscovery: SearchDiscoveryBundle? = null
+        @Volatile private var cachedDiscoveryPosts: List<SearchPostItem> = emptyList()
+        @Volatile private var cachedDiscoveryPool: List<SearchPostItem> = emptyList()
+        @Volatile private var cachedDiscoverySeed: Long = 0L
+        @Volatile private var cachedAtMs: Long = 0L
+    }
+
+    fun getCachedDiscovery(): SearchDiscoveryBundle? =
+        cachedDiscovery?.takeIf { System.currentTimeMillis() - cachedAtMs < CACHE_TTL_MS }
+
+    fun getCachedDiscoveryPosts(): List<SearchPostItem> {
+        val seed = com.banterlore.app.feed.FeedRotationManager.getSessionSeed()
+        return if (cachedDiscoverySeed == seed && System.currentTimeMillis() - cachedAtMs < CACHE_TTL_MS) {
+            cachedDiscoveryPosts
+        } else {
+            emptyList()
+        }
     }
 
     fun currentUserId(): String? = api.currentUserId()
@@ -91,6 +109,7 @@ class SupabaseSearchRepository(private val context: Context) {
         return when {
             clean.startsWith("http://") || clean.startsWith("https://") -> clean
             clean.startsWith("/") -> "${api.supabaseUrl.trimEnd('/')}$clean"
+            clean.contains("/") -> "${api.supabaseUrl.trimEnd('/')}/storage/v1/object/public/$clean"
             else -> null
         }
     }
@@ -145,13 +164,16 @@ class SupabaseSearchRepository(private val context: Context) {
                     ?: api.countExact("profiles?select=id")
                     ?: 0L
             }
-            SearchDiscoveryBundle(
+            val bundle = SearchDiscoveryBundle(
                 trendingWords = trendingDef.await(),
                 groups = groupsDef.await(),
                 liveStreams = liveDef.await(),
                 recentSearches = getRecentSearches(),
                 totalMemberCount = membersDef.await()
             )
+            cachedDiscovery = bundle
+            cachedAtMs = System.currentTimeMillis()
+            bundle
         }
     }
 
@@ -232,8 +254,13 @@ class SupabaseSearchRepository(private val context: Context) {
 
     private suspend fun loadTrendingGroups(): List<SearchGroupItem> {
         var res = api.get(
-            "groups?select=id,name,description,avatar_url&or=(is_private.eq.false,is_private.is.null)&limit=12"
+            "groups?select=id,name,description,avatar_url,image_url&or=(is_private.eq.false,is_private.is.null)&limit=12"
         )
+        if (!res.ok) {
+            res = api.get(
+                "groups?select=id,name,description,avatar_url&or=(is_private.eq.false,is_private.is.null)&limit=12"
+            )
+        }
         if (!res.ok) {
             res = api.get("groups?select=id,name,description,avatar_url&limit=12")
         }
@@ -260,60 +287,91 @@ class SupabaseSearchRepository(private val context: Context) {
 
     suspend fun loadDiscoveryFeedPage(offset: Int, limit: Int = 10): List<SearchPostItem> = withContext(Dispatchers.IO) {
         val safeOffset = offset.coerceAtLeast(0)
-        val rawPosts = if (safeOffset == 0) {
-            coroutineScope {
+        val safeLimit = limit.coerceAtLeast(1)
+        val seed = com.banterlore.app.feed.FeedRotationManager.getSessionSeed()
+
+        // Smooth in-session pagination directly from the fair-ranked discovery pool
+        if (safeOffset > 0 && cachedDiscoverySeed == seed && cachedDiscoveryPool.isNotEmpty() && safeOffset < cachedDiscoveryPool.size) {
+            val slice = cachedDiscoveryPool.subList(safeOffset, minOf(safeOffset + safeLimit, cachedDiscoveryPool.size)).toList()
+            return@withContext hydratePostsFull(slice)
+        }
+
+        val rawPosts = if (safeOffset == 0 || cachedDiscoverySeed != seed) {
+            val pool = coroutineScope {
                 val trendDef = async {
                     api.get(
                         "user_posts?select=$POST_SELECT" +
                             "&or=(moderation_status.neq.deleted,moderation_status.is.null)" +
-                            "&order=views_count.desc,created_at.desc&limit=6"
+                            "&order=views_count.desc,created_at.desc&limit=25"
                     )
                 }
                 val newDef = async {
                     api.get(
                         "user_posts?select=$POST_SELECT" +
                             "&or=(moderation_status.neq.deleted,moderation_status.is.null)" +
-                            "&order=created_at.desc&limit=$limit"
+                            "&order=created_at.desc&limit=45"
+                    )
+                }
+                val fairDef = async {
+                    api.get(
+                        "user_posts?select=$POST_SELECT" +
+                            "&or=(moderation_status.neq.deleted,moderation_status.is.null)" +
+                            "&order=views_count.asc,created_at.desc&limit=25"
                     )
                 }
                 val merged = LinkedHashMap<String, SearchPostItem>()
                 val tList = trendDef.await().takeIf { it.ok }?.let { parsePosts(NativeSupabaseApi.parseJsonArray(it.body)) }.orEmpty()
                 val nList = newDef.await().takeIf { it.ok }?.let { parsePosts(NativeSupabaseApi.parseJsonArray(it.body)) }.orEmpty()
-                val maxLen = maxOf(tList.size, nList.size)
-                for (i in 0 until maxLen) {
-                    tList.getOrNull(i)?.let {
-                        merged.putIfAbsent(it.id, it.copy(discoveryBadge = "TRENDING"))
-                    }
-                    nList.getOrNull(i)?.let {
-                        val badge = if (isFreshPost(it.createdAt)) "NEW" else "TRENDING"
-                        merged.putIfAbsent(it.id, it.copy(discoveryBadge = badge))
-                    }
+                val fList = fairDef.await().takeIf { it.ok }?.let { parsePosts(NativeSupabaseApi.parseJsonArray(it.body)) }.orEmpty()
+                tList.forEach { merged.putIfAbsent(it.id, it.copy(discoveryBadge = "TRENDING")) }
+                nList.forEach {
+                    val badge = if (isFreshPost(it.createdAt)) "NEW" else "TRENDING"
+                    merged.putIfAbsent(it.id, it.copy(discoveryBadge = badge))
+                }
+                fList.forEach {
+                    val badge = if (isFreshPost(it.createdAt)) "NEW" else null
+                    merged.putIfAbsent(it.id, it.copy(discoveryBadge = badge))
                 }
                 merged.values.toList()
             }
+
+            val rankedPool = com.banterlore.app.feed.FeedRotationManager.rankAndSpace(
+                context = context,
+                items = pool,
+                itemType = "post",
+                getId = { it.id },
+                getCreatorId = { it.userId },
+                getCreatedAtIso = { it.createdAt },
+                getViewsCount = { it.viewsCount },
+                getLikesCount = { it.likesCount },
+                seedOverride = seed
+            )
+            cachedDiscoveryPool = rankedPool
+            cachedDiscoverySeed = seed
+            rankedPool.take(safeLimit)
         } else {
             val res = api.get(
                 "user_posts?select=$POST_SELECT" +
                     "&or=(moderation_status.neq.deleted,moderation_status.is.null)" +
-                    "&order=created_at.desc&limit=$limit&offset=$safeOffset"
+                    "&order=created_at.desc&limit=${safeLimit * 2}&offset=$safeOffset"
             )
             var list = if (res.ok) parsePosts(NativeSupabaseApi.parseJsonArray(res.body)) else emptyList()
             if (list.isEmpty()) {
                 val count = api.countExact("user_posts?select=id&or=(moderation_status.neq.deleted,moderation_status.is.null)") ?: 0L
                 if (count > 0L) {
                     val wrappedOffset = (safeOffset % count.toInt().coerceAtLeast(1)).coerceAtLeast(0)
-                    val wrapOrder = if ((safeOffset / limit) % 2 == 0) "views_count.desc,created_at.desc" else "created_at.asc"
+                    val wrapOrder = if ((safeOffset / safeLimit) % 2 == 0) "views_count.desc,created_at.desc" else "views_count.asc,created_at.desc"
                     val wrapRes = api.get(
                         "user_posts?select=$POST_SELECT" +
                             "&or=(moderation_status.neq.deleted,moderation_status.is.null)" +
-                            "&order=$wrapOrder&limit=$limit&offset=$wrappedOffset"
+                            "&order=$wrapOrder&limit=${safeLimit * 2}&offset=$wrappedOffset"
                     )
                     if (wrapRes.ok) {
                         list = parsePosts(NativeSupabaseApi.parseJsonArray(wrapRes.body))
                     }
                 }
             }
-            list.map { item ->
+            val badged = list.map { item ->
                 val badge = when {
                     isFreshPost(item.createdAt) -> "NEW"
                     item.viewsCount >= 5L -> "TRENDING"
@@ -321,8 +379,24 @@ class SupabaseSearchRepository(private val context: Context) {
                 }
                 item.copy(discoveryBadge = badge)
             }
+            com.banterlore.app.feed.FeedRotationManager.rankAndSpace(
+                context = context,
+                items = badged,
+                itemType = "post",
+                getId = { it.id },
+                getCreatorId = { it.userId },
+                getCreatedAtIso = { it.createdAt },
+                getViewsCount = { it.viewsCount },
+                getLikesCount = { it.likesCount },
+                seedOverride = seed
+            ).take(safeLimit)
         }
-        hydratePostsFull(rawPosts)
+        val hydrated = hydratePostsFull(rawPosts)
+        if (safeOffset == 0 && hydrated.isNotEmpty()) {
+            cachedDiscoveryPosts = hydrated
+            cachedAtMs = System.currentTimeMillis()
+        }
+        hydrated
     }
     // endregion
 
@@ -1444,12 +1518,16 @@ class SupabaseSearchRepository(private val context: Context) {
             val o = arr.optJSONObject(i) ?: continue
             val id = cleanJsonStr(o, "id")
             if (id.isBlank()) continue
+            val rawAvatar = cleanJsonStr(o, "avatar_url")
+                .ifBlank { cleanJsonStr(o, "image_url") }
+                .ifBlank { cleanJsonStr(o, "icon_url") }
+                .ifBlank { cleanJsonStr(o, "cover_url") }
             out.add(
                 SearchGroupItem(
                     id = id,
                     name = cleanJsonStr(o, "name").ifBlank { "Community Group" },
                     description = cleanJsonStr(o, "description").takeIf { it.isNotBlank() },
-                    avatarUrl = resolveMediaUrl(cleanJsonStr(o, "avatar_url"))
+                    avatarUrl = resolveMediaUrl(rawAvatar)
                 )
             )
         }
@@ -1487,13 +1565,15 @@ class SupabaseSearchRepository(private val context: Context) {
             if (del.ok) Result.success(false) else Result.failure(IllegalStateException("Could not remove like"))
         } else {
             val cType = if (postType.equals("song", true)) "song" else "post"
+            val payload = JSONObject()
+                .put("user_id", uid)
+                .put("content_id", postId)
+                .put("content_type", cType)
+                .put("reaction_type", "love")
+                .apply { if (cType == "post") put("post_id", postId) }
             val r = api.post(
                 "reactions",
-                JSONObject()
-                    .put("user_id", uid)
-                    .put("content_id", postId)
-                    .put("content_type", cType)
-                    .put("reaction_type", "love"),
+                payload,
                 prefer = "resolution=ignore-duplicates,return=minimal"
             )
             if (r.ok) Result.success(true) else Result.failure(IllegalStateException("Could not like post"))

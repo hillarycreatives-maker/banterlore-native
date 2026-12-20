@@ -187,7 +187,8 @@ class MediaPickerActivity : ComponentActivity() {
                         surfaceVariant = LightChipBg,
                         onSurfaceVariant = InkSecondary,
                         outline = HairlineBorder
-                    )
+                    ),
+                    typography = com.banterlore.app.utils.BanterLoreTypography
                 ) {
                     MediaPickerScreen(
                         initialTabIndex = initialTabIndex,
@@ -415,7 +416,7 @@ internal fun MediaPickerScreen(
                     text = selectedAlbumName,
                     color = InkPrimary,
                     fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -452,7 +453,7 @@ internal fun MediaPickerScreen(
                             text = "More",
                             color = InkPrimary,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
@@ -587,7 +588,7 @@ internal fun MediaPickerScreen(
                             text = if (currentTabIsPhotos) "Preparing photos..." else "Preparing video...",
                             color = InkPrimary,
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
@@ -657,7 +658,7 @@ internal fun MediaPickerScreen(
                             },
                             color = InkPrimary,
                             fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -687,7 +688,7 @@ internal fun MediaPickerScreen(
                                 text = "Preview",
                                 color = InkPrimary,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Medium
                             )
                         }
 
@@ -712,7 +713,7 @@ internal fun MediaPickerScreen(
                         Text(
                             text = if (selectionCount > 0) "Add ($selectionCount)" else "Add",
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
@@ -738,7 +739,7 @@ internal fun MediaPickerScreen(
                     text = "Select Album",
                     color = InkPrimary,
                     fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Medium,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
                 )
                 HorizontalDivider(color = HairlineBorder)
@@ -800,7 +801,7 @@ private fun PickerTabButton(
             text = label,
             color = if (selected) InkPrimary else InkSecondary,
             fontSize = 15.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+            fontWeight = if (selected) FontWeight.Medium else FontWeight.Medium
         )
         Box(
             modifier = Modifier
@@ -885,7 +886,7 @@ private fun MediaGridTile(
                 .size(24.dp)
                 .clip(CircleShape)
                 .background(if (isSelected) BanterRed else Color.Black.copy(alpha = 0.38f))
-                .border(1.5.dp, Color.White, CircleShape),
+                .border(0.6.dp, Color.White, CircleShape),
             contentAlignment = Alignment.Center
         ) {
             if (isSelected) {
@@ -894,7 +895,7 @@ private fun MediaGridTile(
                         text = selectionOrder.toString(),
                         color = Color.White,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Medium
                     )
                 } else {
                     Icon(
@@ -931,7 +932,7 @@ private fun MediaGridTile(
                         text = formatPickerDuration(item.durationMs),
                         color = Color.White,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.Medium
                     )
                 }
             }
@@ -961,7 +962,7 @@ private fun SelectedMiniThumb(
             .size(52.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(LightChipBg)
-            .border(1.dp, HairlineBorder, RoundedCornerShape(8.dp))
+            .border(0.6.dp, HairlineBorder, RoundedCornerShape(8.dp))
             .clickable(onClick = onPreview)
     ) {
         if (bitmap != null) {
@@ -1048,7 +1049,7 @@ private fun AlbumSheetRow(
                 text = album.name,
                 color = InkPrimary,
                 fontSize = 15.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1101,7 +1102,7 @@ private fun PermissionDeniedEmptyState(
             text = "Permission Denied",
             color = InkPrimary,
             fontSize = 18.sp,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.Medium
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
@@ -1125,7 +1126,7 @@ private fun PermissionDeniedEmptyState(
                 .height(48.dp)
                 .testTag("media_picker_allow_access_btn")
         ) {
-            Text("Allow Access", fontWeight = FontWeight.Bold)
+            Text("Allow Access", fontWeight = FontWeight.Medium)
         }
     }
 }
@@ -1159,7 +1160,7 @@ private fun EmptyMediaTabView(
             },
             color = InkPrimary,
             fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Medium,
             textAlign = TextAlign.Center
         )
         if (isLimitedOnly) {
@@ -1174,7 +1175,7 @@ private fun EmptyMediaTabView(
             ) {
                 Text(
                     text = if (isPhotoTab) "Allow More Photos" else "Allow More Videos",
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Medium
                 )
             }
         }

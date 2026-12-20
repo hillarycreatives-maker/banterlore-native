@@ -139,7 +139,7 @@ fun NativeSettingsScreen(
         AlertDialog(
             onDismissRequest = { showSignOutConfirm = false },
             containerColor = BanterSurface,
-            title = { Text("Sign Out?", color = BanterText, fontWeight = FontWeight.Bold) },
+            title = { Text("Sign Out?", color = BanterText, fontWeight = FontWeight.Medium) },
             text = { Text("You can sign back in anytime to access your account.", color = BanterMuted) },
             confirmButton = {
                 Button(
@@ -184,7 +184,7 @@ fun NativeSettingsScreen(
                             SettingsSubPage.TRANSACTIONS -> "Coin Transactions"
                         },
                         color = BanterText,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.Medium,
                         fontSize = 17.sp
                     )
                 },
@@ -215,7 +215,7 @@ fun NativeSettingsScreen(
                             } else {
                                 Icon(Icons.Filled.Check, contentDescription = null, tint = BanterRed, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Save", color = BanterRed, fontWeight = FontWeight.Bold)
+                                Text("Save", color = BanterRed, fontWeight = FontWeight.Medium)
                             }
                         }
                     }
@@ -245,7 +245,7 @@ fun NativeSettingsScreen(
                                     BanterLoreAvatar(u.avatarUrl, u.displayName, size = 44.dp)
                                     Spacer(Modifier.width(12.dp))
                                     Column(Modifier.weight(1f)) {
-                                        Text(u.displayName, color = BanterText, fontWeight = FontWeight.SemiBold)
+                                        Text(u.displayName, color = BanterText, fontWeight = FontWeight.Medium)
                                         Text("Blocked ${formatRelativeTime(u.createdAt)}", color = BanterMuted, fontSize = 12.sp)
                                     }
                                     Button(
@@ -288,7 +288,7 @@ fun NativeSettingsScreen(
                                         Text(
                                             text = tx.description.ifBlank { tx.type.replace('_', ' ').replaceFirstChar { it.uppercase() } },
                                             color = BanterText,
-                                            fontWeight = FontWeight.SemiBold,
+                                            fontWeight = FontWeight.Medium,
                                             fontSize = 14.sp,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
@@ -299,7 +299,7 @@ fun NativeSettingsScreen(
                                     Text(
                                         text = "${if (isCredit) "+" else ""}${tx.amount} coins",
                                         color = if (isCredit) Color(0xFF16A34A) else BanterRed,
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = FontWeight.Medium,
                                         fontSize = 14.sp
                                     )
                                 }
@@ -390,7 +390,7 @@ fun NativeSettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    Text("Privacy", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Privacy", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
                     Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
                             PrivacyToggleRow("Public Profile", "Allow anyone to discover your profile", isPublic) { isPublic = it }
@@ -403,7 +403,7 @@ fun NativeSettingsScreen(
                         }
                     }
 
-                    Text("Tools & Account", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Tools & Account", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
                     Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                         Column {
                             SettingsActionRow("Creator Dashboard", "Earnings, 90-day analytics & payouts", Icons.Filled.Analytics, onClick = onOpenDashboard)
@@ -467,7 +467,7 @@ private fun SettingsActionRow(
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(title, color = tint, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text(title, color = tint, fontWeight = FontWeight.Medium, fontSize = 14.sp)
                 Text(subtitle, color = BanterMuted, fontSize = 12.sp)
             }
         }

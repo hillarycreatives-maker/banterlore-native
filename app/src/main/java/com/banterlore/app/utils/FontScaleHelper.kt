@@ -2,6 +2,7 @@ package com.banterlore.app.utils
 
 import android.content.Context
 import android.content.res.Configuration
+import android.os.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
@@ -10,7 +11,8 @@ import androidx.compose.ui.unit.Density
 /**
  * Locks typography to a fixed +10% (1.10f) font scale across both
  * native View/WebView contexts and Jetpack Compose screens so system Small/Large/Huge
- * font-size settings cannot distort layouts while giving readable 60% sizing.
+ * font-size settings keep readable sizing while resetting system fontWeightAdjustment
+ * to prevent bloated stems and double-bolding.
  */
 object FontScaleHelper {
 
@@ -21,11 +23,17 @@ object FontScaleHelper {
     fun lockMediumFontScale(base: Context?): Context? {
         if (base == null) return null
         val currentConfig = base.resources?.configuration ?: return base
-        if (currentConfig.fontScale == FIXED_MEDIUM_FONT_SCALE) {
+        val needsScaleFix = currentConfig.fontScale != FIXED_MEDIUM_FONT_SCALE
+        val needsWeightFix = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            currentConfig.fontWeightAdjustment != 0
+        if (!needsScaleFix && !needsWeightFix) {
             return base
         }
         val fixedConfig = Configuration(currentConfig).apply {
             fontScale = FIXED_MEDIUM_FONT_SCALE
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                fontWeightAdjustment = 0
+            }
         }
         return base.createConfigurationContext(fixedConfig)
     }

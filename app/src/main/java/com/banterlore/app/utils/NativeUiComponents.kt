@@ -24,6 +24,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -42,6 +43,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -50,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.AsyncImage
 import com.banterlore.app.MainActivity
+import com.banterlore.app.R
 import java.time.Duration
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -64,6 +69,116 @@ val BanterRed = Color(0xFFE11D48)
 val BanterRedSoftLight = Color(0xFFFFF1F2)
 val BanterRedSoftDark = Color(0xFF2A1217)
 val BanterCyan = BanterRed // Deprecated alias redirected to brand red so no screen shows off-brand cyan
+val BanterHairlineBorderWidth: Dp = 0.6.dp
+
+val PlusJakartaFontFamily = FontFamily(
+    Font(R.font.plus_jakarta_sans, FontWeight.Normal),
+    Font(R.font.plus_jakarta_sans, FontWeight.Medium)
+)
+
+val InterFontFamily = FontFamily(
+    Font(R.font.inter, FontWeight.Normal),
+    Font(R.font.inter, FontWeight.Medium)
+)
+
+val BanterLoreTypography = Typography(
+    displayLarge = TextStyle(
+        fontFamily = PlusJakartaFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 36.sp,
+        lineHeight = 44.sp,
+        letterSpacing = (-0.25).sp
+    ),
+    displayMedium = TextStyle(
+        fontFamily = PlusJakartaFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 28.sp,
+        lineHeight = 36.sp
+    ),
+    displaySmall = TextStyle(
+        fontFamily = PlusJakartaFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 24.sp,
+        lineHeight = 30.sp
+    ),
+    headlineLarge = TextStyle(
+        fontFamily = PlusJakartaFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 22.sp,
+        lineHeight = 28.sp
+    ),
+    headlineMedium = TextStyle(
+        fontFamily = PlusJakartaFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 20.sp,
+        lineHeight = 26.sp
+    ),
+    headlineSmall = TextStyle(
+        fontFamily = PlusJakartaFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 18.sp,
+        lineHeight = 24.sp
+    ),
+    titleLarge = TextStyle(
+        fontFamily = PlusJakartaFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 18.sp,
+        lineHeight = 24.sp
+    ),
+    titleMedium = TextStyle(
+        fontFamily = PlusJakartaFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 15.sp,
+        lineHeight = 20.sp,
+        letterSpacing = 0.1.sp
+    ),
+    titleSmall = TextStyle(
+        fontFamily = PlusJakartaFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        letterSpacing = 0.1.sp
+    ),
+    bodyLarge = TextStyle(
+        fontFamily = InterFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 16.sp,
+        lineHeight = 22.sp
+    ),
+    bodyMedium = TextStyle(
+        fontFamily = InterFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 14.sp,
+        lineHeight = 20.sp
+    ),
+    bodySmall = TextStyle(
+        fontFamily = InterFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 16.sp
+    ),
+    labelLarge = TextStyle(
+        fontFamily = InterFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 14.sp,
+        lineHeight = 18.sp,
+        letterSpacing = 0.1.sp
+    ),
+    labelMedium = TextStyle(
+        fontFamily = InterFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.2.sp
+    ),
+    labelSmall = TextStyle(
+        fontFamily = InterFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 11.sp,
+        lineHeight = 14.sp,
+        letterSpacing = 0.3.sp
+    )
+)
 
 data class BanterPalette(
     val isDark: Boolean,
@@ -206,6 +321,7 @@ fun BanterLoreTheme(
         CompositionLocalProvider(LocalBanterPalette provides palette) {
             MaterialTheme(
                 colorScheme = colorScheme,
+                typography = BanterLoreTypography,
                 content = content
             )
         }
@@ -232,15 +348,15 @@ fun BanterLoreAvatar(
             .clip(CircleShape)
             .background(palette.surfaceVariant)
             .then(
-                if (showRing) Modifier.border(2.dp, BanterRed, CircleShape)
-                else Modifier.border(1.dp, palette.border, CircleShape)
+                if (showRing) Modifier.border(1.5.dp, BanterRed, CircleShape)
+                else Modifier.border(BanterHairlineBorderWidth, palette.border, CircleShape)
             ),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = initial,
             color = palette.text,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.Medium,
             fontSize = (size.value * 0.38f).sp
         )
         if (cleanUrl != null) {
@@ -303,7 +419,8 @@ fun EmptyStateBlock(
         Text(
             text = title,
             color = palette.text,
-            fontWeight = FontWeight.Bold,
+            fontFamily = PlusJakartaFontFamily,
+            fontWeight = FontWeight.SemiBold,
             fontSize = 17.sp,
             textAlign = TextAlign.Center
         )
@@ -325,7 +442,7 @@ fun EmptyStateBlock(
                     .height(48.dp)
                     .testTag("empty_state_action")
             ) {
-                Text(actionLabel, color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text(actionLabel, color = Color.White, fontWeight = FontWeight.Medium)
             }
         }
     }

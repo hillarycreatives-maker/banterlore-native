@@ -21,6 +21,7 @@ class BanterLoreApp : Application() {
         try { cleanStaleWebViewVariationsSeed() } catch (_: Throwable) {}
         try { NotificationHelper.createNotificationChannels(this) } catch (t: Throwable) { Log.w(TAG, "createNotificationChannels: ${t.message}") }
         try { SupabaseClient.init(this) } catch (t: Throwable) { Log.w(TAG, "SupabaseClient.init: ${t.message}") }
+        try { com.banterlore.app.feed.FeedRotationManager.init(this) } catch (t: Throwable) { Log.w(TAG, "FeedRotationManager.init: ${t.message}") }
         try { WorkUploadScheduler.schedulePeriodicMaintenance(this) } catch (t: Throwable) { Log.w(TAG, "schedulePeriodicMaintenance: ${t.message}") }
         try { com.banterlore.app.work.CacheCleanupWorker.runStartupStorageGuard(this) } catch (t: Throwable) { Log.w(TAG, "runStartupStorageGuard: ${t.message}") }
         try { WorkUploadScheduler.scheduleNotificationPolling(this) } catch (t: Throwable) { Log.w(TAG, "scheduleNotificationPolling: ${t.message}") }

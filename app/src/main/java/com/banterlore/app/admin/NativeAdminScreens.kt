@@ -75,7 +75,7 @@ fun NativeAdminScreen(
         AlertDialog(
             onDismissRequest = { replyTicket = null },
             containerColor = BanterSurface,
-            title = { Text(ticket.subject, color = BanterText, fontWeight = FontWeight.Bold) },
+            title = { Text(ticket.subject, color = BanterText, fontWeight = FontWeight.Medium) },
             text = {
                 OutlinedTextField(
                     value = replyText,
@@ -128,7 +128,7 @@ fun NativeAdminScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, tint = BanterRed, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Admin Center", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Text("Admin Center", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 18.sp)
                     }
                 },
                 actions = {
@@ -154,7 +154,7 @@ fun NativeAdminScreen(
                     FilterChip(
                         selected = tab == activeTab,
                         onClick = { activeTab = tab },
-                        label = { Text(tab.label, fontWeight = FontWeight.SemiBold) },
+                        label = { Text(tab.label, fontWeight = FontWeight.Medium) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = BanterRed,
                             selectedLabelColor = Color.White,
@@ -212,11 +212,11 @@ fun NativeAdminScreen(
                                     ) {
                                         Icon(Icons.Filled.AutoAwesome, contentDescription = null)
                                         Spacer(Modifier.width(8.dp))
-                                        Text("Open Gemini AI Co-Admin", fontWeight = FontWeight.Bold)
+                                        Text("Open Gemini AI Co-Admin", fontWeight = FontWeight.Medium)
                                     }
                                 }
                                 if (s.tickets.isNotEmpty()) {
-                                    item { Text("Support Tickets", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+                                    item { Text("Support Tickets", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp) }
                                     items(s.tickets.take(10), key = { it.id }) { ticket ->
                                         Surface(
                                             onClick = { replyTicket = ticket },
@@ -228,7 +228,7 @@ fun NativeAdminScreen(
                                                 Icon(Icons.Filled.SupportAgent, contentDescription = null, tint = BanterRed)
                                                 Spacer(Modifier.width(10.dp))
                                                 Column(Modifier.weight(1f)) {
-                                                    Text(ticket.subject, color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text(ticket.subject, color = BanterText, fontWeight = FontWeight.Medium, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                     Text("${ticket.status.uppercase()} • ${formatRelativeTime(ticket.createdAt)}", color = BanterMuted, fontSize = 12.sp)
                                                 }
                                             }
@@ -265,8 +265,8 @@ fun NativeAdminScreen(
                                     items(s.reports, key = { it.id }) { rep ->
                                         Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                Text("${rep.contentType.uppercase()} • ${rep.status.uppercase()}", color = BanterRed, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                                Text(rep.reason, color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                                Text("${rep.contentType.uppercase()} • ${rep.status.uppercase()}", color = BanterRed, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                                Text(rep.reason, color = BanterText, fontWeight = FontWeight.Medium, fontSize = 14.sp)
                                                 if (rep.previewCaption.isNotBlank()) {
                                                     Text(rep.previewCaption, color = BanterMuted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                                 }
@@ -342,7 +342,7 @@ fun NativeAdminScreen(
                                     )
                                 }
                                 if (s.appeals.any { it.status == "pending" }) {
-                                    item { Text("Pending Burn Appeals", color = BanterRed, fontWeight = FontWeight.Bold, fontSize = 14.sp) }
+                                    item { Text("Pending Burn Appeals", color = BanterRed, fontWeight = FontWeight.Medium, fontSize = 14.sp) }
                                     items(s.appeals.filter { it.status == "pending" }, key = { "app_${it.id}" }) { app ->
                                         Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -374,7 +374,7 @@ fun NativeAdminScreen(
                                             Spacer(Modifier.width(10.dp))
                                             Column(Modifier.weight(1f)) {
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Text(u.displayName, color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text(u.displayName, color = BanterText, fontWeight = FontWeight.Medium, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                     if (u.isVerified) {
                                                         Spacer(Modifier.width(4.dp))
                                                         VerifiedCheckIcon(size = 14.dp)
@@ -395,7 +395,7 @@ fun NativeAdminScreen(
                                                 },
                                                 modifier = Modifier.heightIn(min = 48.dp)
                                             ) {
-                                                Text(if (u.isVerified) "Unverify" else "Verify", color = BanterText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                                Text(if (u.isVerified) "Unverify" else "Verify", color = BanterText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                             }
                                             TextButton(
                                                 onClick = {
@@ -419,7 +419,7 @@ fun NativeAdminScreen(
                                 contentPadding = PaddingValues(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                item { Text("Verification Requests", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+                                item { Text("Verification Requests", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp) }
                                 val pendingVer = s.verifications.filter { it.status == "pending" }
                                 if (pendingVer.isEmpty()) {
                                     item { Text("No pending verification requests.", color = BanterMuted, fontSize = 13.sp) }
@@ -428,7 +428,7 @@ fun NativeAdminScreen(
                                         Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                                             Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                                 Column(Modifier.weight(1f)) {
-                                                    Text(vr.displayName, color = BanterText, fontWeight = FontWeight.SemiBold)
+                                                    Text(vr.displayName, color = BanterText, fontWeight = FontWeight.Medium)
                                                     if (vr.reason.isNotBlank()) Text(vr.reason, color = BanterMuted, fontSize = 12.sp)
                                                 }
                                                 IconButton(onClick = { scope.launch { repository.setVerificationBadge(vr.userId, true, vr.id).onSuccess { reload() } } }) {
@@ -444,7 +444,7 @@ fun NativeAdminScreen(
 
                                 item {
                                     Spacer(Modifier.height(6.dp))
-                                    Text("Creator Withdrawals", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                    Text("Creator Withdrawals", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
                                 }
                                 if (s.withdrawals.isEmpty()) {
                                     item { Text("No withdrawal requests yet.", color = BanterMuted, fontSize = 13.sp) }
@@ -453,7 +453,7 @@ fun NativeAdminScreen(
                                         Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                                             Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                                 Column(Modifier.weight(1f)) {
-                                                    Text("${w.amountCoins} coins • ${w.payoutMethod.uppercase()}", color = BanterText, fontWeight = FontWeight.Bold)
+                                                    Text("${w.amountCoins} coins • ${w.payoutMethod.uppercase()}", color = BanterText, fontWeight = FontWeight.Medium)
                                                     Text("${w.destination.ifBlank { w.userId.take(8) }} • ${w.status.uppercase()}", color = BanterMuted, fontSize = 12.sp)
                                                 }
                                                 if (w.status == "pending") {
@@ -480,7 +480,7 @@ fun NativeAdminScreen(
                                 if (s.lives.any { it.status == "live" }) {
                                     item {
                                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                            Text("Live Streams", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                                            Text("Live Streams", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp, modifier = Modifier.weight(1f))
                                             TextButton(
                                                 onClick = { scope.launch { repository.endAllStaleStreams().onSuccess { reload() } } },
                                                 modifier = Modifier.heightIn(min = 48.dp)
@@ -491,7 +491,7 @@ fun NativeAdminScreen(
                                         Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                                             Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                                 Column(Modifier.weight(1f)) {
-                                                    Text(live.title, color = BanterText, fontWeight = FontWeight.SemiBold)
+                                                    Text(live.title, color = BanterText, fontWeight = FontWeight.Medium)
                                                     Text("${live.viewerCount} viewers", color = BanterRed, fontSize = 12.sp)
                                                 }
                                                 Button(
@@ -504,7 +504,7 @@ fun NativeAdminScreen(
                                     }
                                 }
 
-                                item { Text("Recent Music & Sounds", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+                                item { Text("Recent Music & Sounds", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp) }
                                 items(s.songs.take(15), key = { "m_${it.id}" }) { song ->
                                     val isPlaying = audioState.trackId == song.id && audioState.isPlaying
                                     Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
@@ -518,7 +518,7 @@ fun NativeAdminScreen(
                                                 Icon(if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, contentDescription = "Preview", tint = BanterRed)
                                             }
                                             Column(Modifier.weight(1f)) {
-                                                Text(song.title, color = BanterText, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(song.title, color = BanterText, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 Text("${song.artistName} • ${if (song.isActive) "Active" else "On Hold"}", color = BanterMuted, fontSize = 12.sp)
                                             }
                                             TextButton(
@@ -536,12 +536,12 @@ fun NativeAdminScreen(
                                     }
                                 }
 
-                                item { Text("Recent Posts", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+                                item { Text("Recent Posts", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp) }
                                 items(s.posts.take(15), key = { "p_${it.id}" }) { post ->
                                     Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                                         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Column(Modifier.weight(1f)) {
-                                                Text(post.caption.ifBlank { "${post.postType} post" }, color = BanterText, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(post.caption.ifBlank { "${post.postType} post" }, color = BanterText, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 Text("${post.moderationStatus.uppercase()} • ${formatCompactCount(post.viewsCount)} views", color = BanterMuted, fontSize = 12.sp)
                                             }
                                             TextButton(
@@ -572,7 +572,7 @@ private fun AdminStatTile(label: String, value: String, modifier: Modifier = Mod
         Column(Modifier.padding(14.dp)) {
             Text(label, color = BanterMuted, fontSize = 12.sp)
             Spacer(Modifier.height(4.dp))
-            Text(value, color = BanterText, fontWeight = FontWeight.ExtraBold, fontSize = 22.sp)
+            Text(value, color = BanterText, fontWeight = FontWeight.Medium, fontSize = 22.sp)
         }
     }
 }

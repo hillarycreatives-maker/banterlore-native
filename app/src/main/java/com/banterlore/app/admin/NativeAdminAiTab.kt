@@ -186,7 +186,7 @@ fun NativeAdminAiCoAdminTab(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = BanterRed)
                             Spacer(Modifier.width(8.dp))
-                            Text("AI Operations Audit", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                            Text("AI Operations Audit", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp, modifier = Modifier.weight(1f))
                             Button(
                                 enabled = !loadingReport,
                                 onClick = {
@@ -202,7 +202,7 @@ fun NativeAdminAiCoAdminTab(
                                 colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
                                 modifier = Modifier.height(48.dp).testTag("admin_run_ai_audit")
                             ) {
-                                Text(if (loadingReport) "Analyzing..." else "Run Audit", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(if (loadingReport) "Analyzing..." else "Run Audit", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                             }
                         }
                         val rep = aiReport
@@ -212,7 +212,7 @@ fun NativeAdminAiCoAdminTab(
                                 "attention" -> Color(0xFFD97706)
                                 else -> Color(0xFF16A34A)
                             }
-                            Text(rep.headline, color = badgeColor, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text(rep.headline, color = badgeColor, fontWeight = FontWeight.Medium, fontSize = 14.sp)
                             Text(rep.summary, color = BanterText, fontSize = 13.sp, lineHeight = 18.sp)
                             rep.keyFindings.forEach { finding ->
                                 Text("• $finding", color = BanterMuted, fontSize = 12.sp)
@@ -337,7 +337,7 @@ private fun AiActionCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
-                Text(action.label, color = BanterText, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text(action.label, color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
                 if (action.reason.isNotBlank()) {
                     Text(action.reason, color = BanterMuted, fontSize = 11.sp)
                 }

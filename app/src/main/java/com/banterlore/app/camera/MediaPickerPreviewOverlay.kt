@@ -114,7 +114,7 @@ internal fun MediaPickerPreviewOverlay(
                             text = if (isPhotoMode) "Preparing photos..." else "Preparing video...",
                             color = Color.White,
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
@@ -218,7 +218,7 @@ private fun VideoPreviewContent(
                     text = "Video Preview",
                     color = Color.White,
                     fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Medium
                 )
                 Text(
                     text = video.displayName,
@@ -289,7 +289,7 @@ private fun VideoPreviewContent(
                         .size(64.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.65f))
-                        .border(1.5.dp, Color.White.copy(alpha = 0.45f), CircleShape),
+                        .border(0.6.dp, Color.White.copy(alpha = 0.45f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -372,7 +372,7 @@ private fun VideoPreviewContent(
                         .weight(1f)
                         .height(48.dp)
                 ) {
-                    Text("Change Video", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text("Change Video", color = Color.White, fontWeight = FontWeight.Medium)
                 }
                 Button(
                     onClick = {
@@ -390,7 +390,7 @@ private fun VideoPreviewContent(
                         .height(48.dp)
                         .testTag("media_preview_add_button")
                 ) {
-                    Text("Add (1)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text("Add (1)", fontWeight = FontWeight.Medium, fontSize = 14.sp)
                 }
             }
         }
@@ -452,7 +452,7 @@ private fun PhotoPreviewContent(
                     text = "${safeIndex + 1} / ${photos.size}",
                     color = Color.White,
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Medium,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                 )
             }
@@ -517,7 +517,7 @@ private fun PhotoPreviewContent(
                     .weight(1f)
                     .height(48.dp)
             ) {
-                Text("Select More", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text("Select More", color = Color.White, fontWeight = FontWeight.Medium)
             }
             Button(
                 onClick = onConfirmAdd,
@@ -532,7 +532,7 @@ private fun PhotoPreviewContent(
                     .height(48.dp)
                     .testTag("media_preview_add_button")
             ) {
-                Text("Add (${photos.size})", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text("Add (${photos.size})", fontWeight = FontWeight.Medium, fontSize = 14.sp)
             }
         }
     }

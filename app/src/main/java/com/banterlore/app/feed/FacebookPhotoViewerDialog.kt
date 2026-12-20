@@ -219,7 +219,7 @@ fun FacebookPhotoViewerDialog(
                         Text(
                             text = post.displayName,
                             color = Color.White,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Medium,
                             fontSize = 14.sp
                         )
                         if (post.isVerified) {
@@ -243,12 +243,12 @@ fun FacebookPhotoViewerDialog(
                 Surface(
                     color = Color.Black.copy(alpha = 0.55f),
                     shape = RoundedCornerShape(12.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.2f))
+                    border = androidx.compose.foundation.BorderStroke(0.6.dp, Color.White.copy(alpha = 0.2f))
                 ) {
                     Text(
                         text = "${pagerState.currentPage + 1} / ${photos.size}",
                         color = Color.White,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
@@ -317,7 +317,7 @@ fun FacebookPhotoViewerDialog(
                                 text = likesCount.toString(),
                                 color = Color.White,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Medium
                             )
                         }
 
@@ -345,7 +345,7 @@ fun FacebookPhotoViewerDialog(
                                 text = post.commentsCount.toString(),
                                 color = Color.White,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Medium
                             )
                         }
 
@@ -375,7 +375,7 @@ fun FacebookPhotoViewerDialog(
                                 text = repostsCount.toString(),
                                 color = if (isReposted) Color(0xFF00BA7C) else Color.White,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     }

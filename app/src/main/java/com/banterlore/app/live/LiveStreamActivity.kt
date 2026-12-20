@@ -145,7 +145,8 @@ class LiveStreamActivity : ComponentActivity() {
                         tertiary = Color(0xFF9CA3AF),
                         background = Color(0xFF0A0A0D),
                         surface = Color(0xFF141418)
-                    )
+                    ),
+                    typography = com.banterlore.app.utils.BanterLoreTypography
                 ) {
                     LiveStreamRootScreen()
                 }

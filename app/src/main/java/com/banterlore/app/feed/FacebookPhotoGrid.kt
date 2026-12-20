@@ -276,7 +276,7 @@ fun FacebookPhotoGrid(
                                     text = "+$extraCount",
                                     color = Color.White,
                                     fontSize = 22.sp,
-                                    fontWeight = FontWeight.ExtraBold,
+                                    fontWeight = FontWeight.Medium,
                                     letterSpacing = 0.5.sp
                                 )
                             }

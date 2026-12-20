@@ -62,30 +62,22 @@ class NativeProfileActivity : ComponentActivity() {
                 }
 
                 val currentProfile = bundle?.profile
-                if (inSettings && currentProfile != null && currentProfile.isOwnProfile) {
-                    val sub = when (startMode) {
-                        MODE_BLOCKED -> SettingsSubPage.BLOCKED_USERS
-                        MODE_TRANSACTIONS -> SettingsSubPage.TRANSACTIONS
-                        else -> SettingsSubPage.MAIN
+                LaunchedEffect(inSettings, currentProfile?.isOwnProfile) {
+                    if (inSettings && (startMode == MODE_SETTINGS || currentProfile?.isOwnProfile == true)) {
+                        openWebRouteFallback(this@NativeProfileActivity, "/profile?force_web=1")
+                        finish()
                     }
-                    NativeSettingsScreen(
-                        initialProfile = currentProfile,
-                        initialSubPage = sub,
-                        repository = repository,
-                        onBack = {
-                            if (startMode.isNotEmpty()) finish() else inSettings = false
-                        },
-                        onSaved = {
-                            reload()
-                            if (startMode.isNotEmpty()) finish() else inSettings = false
-                        },
-                        onOpenDashboard = { startActivity(NativeDashboardActivity.createIntent(this)) },
-                        onOpenAdmin = { startActivity(NativeAdminActivity.createIntent(this)) },
-                        onSignedOut = {
-                            openWebRouteFallback(this, "/auth")
-                            finish()
-                        }
-                    )
+                }
+                if (startMode == MODE_BLOCKED) {
+                    LaunchedEffect(Unit) {
+                        openWebRouteFallback(this@NativeProfileActivity, "/blocked-users?force_web=1")
+                        finish()
+                    }
+                } else if (startMode == MODE_TRANSACTIONS) {
+                    LaunchedEffect(Unit) {
+                        openWebRouteFallback(this@NativeProfileActivity, "/transactions?force_web=1")
+                        finish()
+                    }
                 } else {
                     NativeProfileScreen(
                         bundle = bundle,
@@ -94,8 +86,14 @@ class NativeProfileActivity : ComponentActivity() {
                         repository = repository,
                         onRetry = { reload() },
                         onBack = { finish() },
-                        onOpenSettings = { inSettings = true },
-                        onOpenDashboard = { startActivity(NativeDashboardActivity.createIntent(this)) },
+                        onOpenSettings = {
+                            openWebRouteFallback(this, "/profile?force_web=1")
+                            finish()
+                        },
+                        onOpenDashboard = {
+                            openWebRouteFallback(this, "/dashboard?force_web=1")
+                            finish()
+                        },
                         onOpenAdmin = { startActivity(NativeAdminActivity.createIntent(this)) },
                         onOpenMessage = { uid, name, avatar ->
                             startActivity(NativeChatActivity.createThreadIntent(this, uid, name, avatar ?: ""))

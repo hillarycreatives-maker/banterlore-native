@@ -95,7 +95,7 @@ fun LiveTopHud(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .background(Color.Black.copy(alpha = 0.62f))
-                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
+                        .border(0.6.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                     Box(
@@ -104,14 +104,14 @@ fun LiveTopHud(
                             .background(BrandRed)
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
-                        Text("LIVE", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Black)
+                        Text("LIVE", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Medium)
                     }
                     if (ui.role == LiveRole.HOST) {
                         Text(
                             formatDuration(ui.elapsedSeconds),
                             color = Color.White,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
@@ -123,7 +123,7 @@ fun LiveTopHud(
                         .weight(1f, fill = false)
                         .clip(RoundedCornerShape(999.dp))
                         .background(Color.Black.copy(alpha = 0.56f))
-                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(999.dp))
+                        .border(0.6.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(999.dp))
                         .padding(start = 4.dp, end = 10.dp, top = 3.dp, bottom = 3.dp)
                 ) {
                     if (!ui.hostAvatarUrl.isNullOrBlank()) {
@@ -147,7 +147,7 @@ fun LiveTopHud(
                                 ui.hostDisplayName.take(1).uppercase(),
                                 color = Color.White,
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     }
@@ -155,7 +155,7 @@ fun LiveTopHud(
                         ui.hostDisplayName,
                         color = Color.White,
                         fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -179,7 +179,7 @@ fun LiveTopHud(
                             "Next >",
                             color = Color.Black,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Medium,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
                     }
@@ -195,7 +195,7 @@ fun LiveTopHud(
                         if (ui.role == LiveRole.HOST) "End" else "Leave",
                         color = Color.White,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
                 }
@@ -223,20 +223,20 @@ fun LiveTopHud(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
                     .background(Color.Black.copy(alpha = 0.54f))
-                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(999.dp))
+                    .border(0.6.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(999.dp))
                     .padding(horizontal = 12.dp, vertical = 4.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     Icon(Icons.Filled.Visibility, contentDescription = "Viewers", tint = Color.White, modifier = Modifier.size(13.dp))
-                    Text("${ui.viewerCount}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("${ui.viewerCount}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     Icon(Icons.Filled.Favorite, contentDescription = "Likes", tint = Color.White, modifier = Modifier.size(13.dp))
-                    Text("${ui.likesCount}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("${ui.likesCount}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     Icon(Icons.Filled.MonetizationOn, contentDescription = "Coins", tint = Color.White, modifier = Modifier.size(13.dp))
-                    Text("${ui.coinsReceived}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("${ui.coinsReceived}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                 }
                 Box(
                     modifier = Modifier
@@ -252,7 +252,7 @@ fun LiveTopHud(
                 text = ui.title,
                 color = Color.White.copy(alpha = 0.92f),
                 fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
@@ -273,7 +273,7 @@ fun LiveTopHud(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color(0xEB1C1418))
-                    .border(1.dp, BrandRed.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                    .border(0.6.dp, BrandRed.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 Text(
@@ -288,7 +288,7 @@ fun LiveTopHud(
                     "Retry",
                     color = Color.White,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Medium,
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .background(BrandRed)
@@ -338,17 +338,17 @@ fun LiveBottomChatAndControls(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, BorderSubtle, RoundedCornerShape(14.dp))
+                    .border(0.6.dp, BorderSubtle, RoundedCornerShape(14.dp))
             ) {
                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("POLL: ${poll.question}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Text("POLL: ${poll.question}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                         if (ui.role == LiveRole.HOST) {
                             Text(
                                 "Close",
                                 color = TextSecondary,
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Medium,
                                 modifier = Modifier.clickable(onClick = onClosePoll).padding(4.dp)
                             )
                         }
@@ -370,7 +370,7 @@ fun LiveBottomChatAndControls(
                         ) {
                             Text(opt, color = if (chosen) Color.Black else Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                             if (poll.myVoteIndex != null || ui.role == LiveRole.HOST) {
-                                Text("$pct% ($count)", color = if (chosen) Color.Black else TextSoft, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text("$pct% ($count)", color = if (chosen) Color.Black else TextSoft, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                             }
                         }
                     }
@@ -392,7 +392,7 @@ fun LiveBottomChatAndControls(
                     modifier = Modifier
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color.Black.copy(alpha = 0.62f))
-                        .border(1.dp, BorderSubtle, RoundedCornerShape(12.dp))
+                        .border(0.6.dp, BorderSubtle, RoundedCornerShape(12.dp))
                         .padding(horizontal = 10.dp, vertical = 7.dp)
                 ) {
                     Box(
@@ -402,10 +402,10 @@ fun LiveBottomChatAndControls(
                             .clip(CircleShape)
                             .background(Color.White)
                     ) {
-                        Text("B", color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Black)
+                        Text("B", color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Medium)
                     }
                     Column {
-                        Text("BanterLore Live", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("BanterLore Live", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                         Text(
                             ui.welcomeMessage.ifBlank { "Welcome! Keep live fun, respectful, and interactive." },
                             color = TextSoft,
@@ -424,8 +424,7 @@ fun LiveBottomChatAndControls(
                         .background(
                             if (isGift) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.56f)
                         )
-                        .border(
-                            1.dp,
+                        .border(0.6.dp,
                             if (isGift) Color.White.copy(alpha = 0.35f) else BorderSubtle,
                             RoundedCornerShape(12.dp)
                         )
@@ -435,7 +434,7 @@ fun LiveBottomChatAndControls(
                         "${msg.displayName}:",
                         color = Color.White,
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Medium
                     )
                     Text(
                         if (isGift) "${msg.text} ${msg.giftEmoji.orEmpty()}" else msg.text,
@@ -547,12 +546,12 @@ private fun QuickControlPill(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
             .background(if (activeAlert) BrandRed else Color.Black.copy(alpha = 0.64f))
-            .border(1.dp, BorderSubtle, RoundedCornerShape(999.dp))
+            .border(0.6.dp, BorderSubtle, RoundedCornerShape(999.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 7.dp)
     ) {
         Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(15.dp))
-        Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -590,7 +589,7 @@ fun LiveOptionsSheet(
             Text(
                 if (ui.role == LiveRole.HOST) "Broadcast Controls" else "Stream Options",
                 fontSize = 16.sp,
-                fontWeight = FontWeight.Black,
+                fontWeight = FontWeight.Medium,
                 color = Color.White
             )
             Spacer(Modifier.height(4.dp))
@@ -670,7 +669,7 @@ private fun SheetRowItem(
             .padding(horizontal = 14.dp, vertical = 14.dp)
     ) {
         Icon(icon, contentDescription = title, tint = Color.White, modifier = Modifier.size(20.dp))
-        Text(title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Text(title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -684,7 +683,7 @@ fun EndStreamConfirmDialog(
         containerColor = SurfaceDark,
         titleContentColor = Color.White,
         textContentColor = Color.White.copy(alpha = 0.8f),
-        title = { Text("End Livestream?", fontWeight = FontWeight.Black) },
+        title = { Text("End Livestream?", fontWeight = FontWeight.Medium) },
         text = { Text("Are you sure you want to end your live broadcast?") },
         dismissButton = {
             OutlinedButton(onClick = onDismiss) { Text("No", color = Color.White) }
@@ -695,7 +694,7 @@ fun EndStreamConfirmDialog(
                 colors = ButtonDefaults.buttonColors(containerColor = BrandRed, contentColor = Color.White),
                 modifier = Modifier.testTag("confirm_end_stream_button")
             ) {
-                Text("Yes, End", fontWeight = FontWeight.Bold)
+                Text("Yes, End", fontWeight = FontWeight.Medium)
             }
         }
     )
@@ -711,7 +710,7 @@ fun LeaveStreamConfirmDialog(
         containerColor = SurfaceDark,
         titleContentColor = Color.White,
         textContentColor = Color.White.copy(alpha = 0.8f),
-        title = { Text("Exit Livestream?", fontWeight = FontWeight.Black) },
+        title = { Text("Exit Livestream?", fontWeight = FontWeight.Medium) },
         text = { Text("Are you sure you want to exit this livestream?") },
         dismissButton = {
             OutlinedButton(onClick = onDismiss) { Text("No", color = Color.White) }
@@ -722,7 +721,7 @@ fun LeaveStreamConfirmDialog(
                 colors = ButtonDefaults.buttonColors(containerColor = BrandRed, contentColor = Color.White),
                 modifier = Modifier.testTag("confirm_leave_stream_button")
             ) {
-                Text("Yes, Exit", fontWeight = FontWeight.Bold)
+                Text("Yes, Exit", fontWeight = FontWeight.Medium)
             }
         }
     )
@@ -741,7 +740,7 @@ fun EditDetailsDialog(
         onDismissRequest = onDismiss,
         containerColor = SurfaceDark,
         titleContentColor = Color.White,
-        title = { Text("Edit Stream Details", fontWeight = FontWeight.Bold) },
+        title = { Text("Edit Stream Details", fontWeight = FontWeight.Medium) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
@@ -763,7 +762,7 @@ fun EditDetailsDialog(
             Button(
                 onClick = { onSave(title, welcome); onDismiss() },
                 colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
-            ) { Text("Save", fontWeight = FontWeight.Bold) }
+            ) { Text("Save", fontWeight = FontWeight.Medium) }
         }
     )
 }
@@ -781,7 +780,7 @@ fun CreatePollDialog(
         onDismissRequest = onDismiss,
         containerColor = SurfaceDark,
         titleContentColor = Color.White,
-        title = { Text("Create Live Poll", fontWeight = FontWeight.Bold) },
+        title = { Text("Create Live Poll", fontWeight = FontWeight.Medium) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = question, onValueChange = { question = it }, label = { Text("Question") }, singleLine = true)
@@ -801,7 +800,7 @@ fun CreatePollDialog(
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
-            ) { Text("Launch Poll", fontWeight = FontWeight.Bold) }
+            ) { Text("Launch Poll", fontWeight = FontWeight.Medium) }
         }
     )
 }
@@ -822,7 +821,7 @@ fun QaBottomSheet(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("Questions & Answers", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text("Questions & Answers", fontSize = 16.sp, fontWeight = FontWeight.Medium)
             LazyColumn(modifier = Modifier.heightIn(max = 240.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (ui.questions.isEmpty()) {
                     item { Text("No questions yet. Ask something below!", color = TextSecondary, fontSize = 13.sp) }
@@ -835,7 +834,7 @@ fun QaBottomSheet(
                             .background(SurfaceElevated)
                             .padding(10.dp)
                     ) {
-                        Text(q.displayName, color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        Text(q.displayName, color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                         Text(q.question, color = Color.White, fontSize = 13.sp)
                     }
                 }
@@ -856,7 +855,7 @@ fun QaBottomSheet(
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
-                ) { Text("Ask", fontWeight = FontWeight.Bold) }
+                ) { Text("Ask", fontWeight = FontWeight.Medium) }
             }
         }
     }
@@ -878,7 +877,7 @@ fun TogetherGuestsSheet(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("Together Guests (${ui.togetherGuests.size}/${ui.togetherSlots})", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text("Together Guests (${ui.togetherGuests.size}/${ui.togetherSlots})", fontSize = 16.sp, fontWeight = FontWeight.Medium)
             if (ui.togetherRequests.isEmpty()) {
                 Text("No pending join requests right now. Viewers can tap 'Join Seat' to request a spot.", color = TextSecondary, fontSize = 13.sp)
             } else {
@@ -892,13 +891,13 @@ fun TogetherGuestsSheet(
                             .background(SurfaceElevated)
                             .padding(12.dp)
                     ) {
-                        Text(req.displayName, color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Text(req.displayName, color = Color.White, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = { onDecline(req.userId) }) { Text("Decline", color = Color.White, fontSize = 12.sp) }
                             Button(
                                 onClick = { onAccept(req) },
                                 colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
-                            ) { Text("Accept", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                            ) { Text("Accept", fontSize = 12.sp, fontWeight = FontWeight.Medium) }
                         }
                     }
                 }
@@ -937,7 +936,7 @@ fun GiftPickerSheet(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column {
-                    Text("Send a BanterLore Gift", fontSize = 16.sp, fontWeight = FontWeight.Black)
+                    Text("Send a BanterLore Gift", fontSize = 16.sp, fontWeight = FontWeight.Medium)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Icon(
                             Icons.Filled.MonetizationOn,
@@ -949,7 +948,7 @@ fun GiftPickerSheet(
                             if (walletLoaded) "Balance: $balDisplay coins" else "Checking balance...",
                             color = if (walletLoaded && walletBalance <= 0.0) Color(0xFFF87171) else Color(0xFFFDE68A),
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
@@ -963,7 +962,7 @@ fun GiftPickerSheet(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                     modifier = Modifier.testTag("gift_sheet_topup_button")
                 ) {
-                    Text("Top Up", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("Top Up", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
             }
 
@@ -975,7 +974,7 @@ fun GiftPickerSheet(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(BrandRed.copy(alpha = 0.16f))
-                        .border(1.dp, BrandRed.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        .border(0.6.dp, BrandRed.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Icon(Icons.Filled.Info, contentDescription = null, tint = Color(0xFFFCA5A5), modifier = Modifier.size(16.dp))
@@ -1001,8 +1000,7 @@ fun GiftPickerSheet(
                         modifier = Modifier
                             .clip(RoundedCornerShape(14.dp))
                             .background(if (canAfford) SurfaceElevated else Color(0xFF121216))
-                            .border(
-                                1.dp,
+                            .border(0.6.dp,
                                 if (canAfford) Color.White.copy(alpha = 0.16f) else BorderSubtle,
                                 RoundedCornerShape(14.dp)
                             )
@@ -1019,7 +1017,7 @@ fun GiftPickerSheet(
                             gift.name,
                             color = if (canAfford) Color.White else TextSecondary,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1027,7 +1025,7 @@ fun GiftPickerSheet(
                             "${gift.coins} coins",
                             color = if (canAfford) Color(0xFFFBBF24) else Color(0xFFF87171),
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
@@ -1053,7 +1051,7 @@ fun InsufficientCoinsDialog(
         containerColor = SurfaceDark,
         titleContentColor = Color.White,
         textContentColor = Color.White.copy(alpha = 0.85f),
-        title = { Text("Insufficient Coins", fontWeight = FontWeight.Black) },
+        title = { Text("Insufficient Coins", fontWeight = FontWeight.Medium) },
         text = {
             Text(
                 "You currently have $balText coins, but this gift requires $requiredCoins coins. Top up your wallet to send gifts."
@@ -1071,7 +1069,7 @@ fun InsufficientCoinsDialog(
                 colors = ButtonDefaults.buttonColors(containerColor = BrandRed, contentColor = Color.White),
                 modifier = Modifier.testTag("insufficient_coins_topup_button")
             ) {
-                Text("Top Up Coins", fontWeight = FontWeight.Bold)
+                Text("Top Up Coins", fontWeight = FontWeight.Medium)
             }
         }
     )
@@ -1096,10 +1094,10 @@ fun StreamEndedSummaryScreen(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(20.dp))
                 .background(SurfaceDark)
-                .border(1.dp, BorderSubtle, RoundedCornerShape(20.dp))
+                .border(0.6.dp, BorderSubtle, RoundedCornerShape(20.dp))
                 .padding(24.dp)
         ) {
-            Text("Livestream Ended", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            Text("Livestream Ended", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Medium)
             Text(ui.title.ifBlank { "${ui.hostDisplayName}'s Live" }, color = TextSecondary, fontSize = 14.sp)
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1118,7 +1116,7 @@ fun StreamEndedSummaryScreen(
                     .height(50.dp)
                     .testTag("stream_summary_done_button")
             ) {
-                Text("Back to BanterLore", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("Back to BanterLore", fontWeight = FontWeight.Medium, fontSize = 15.sp)
             }
         }
     }
@@ -1127,7 +1125,7 @@ fun StreamEndedSummaryScreen(
 @Composable
 private fun SummaryStat(label: String, value: String) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
+        Text(value, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Medium)
         Text(label, color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
     }
 }

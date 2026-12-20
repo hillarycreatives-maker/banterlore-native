@@ -74,7 +74,7 @@ fun SearchSuggestionDropdown(
         color = BanterBg,
         shadowElevation = 10.dp,
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, BanterBorder)
+        border = BorderStroke(0.6.dp, BanterBorder)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -89,7 +89,7 @@ fun SearchSuggestionDropdown(
                     text = "SUGGESTIONS",
                     color = BanterMuted,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Medium,
                     letterSpacing = 0.6.sp
                 )
                 Text(
@@ -156,7 +156,7 @@ fun SearchSuggestionDropdown(
                             text = item.title,
                             color = BanterText,
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -221,7 +221,7 @@ fun FacebookPersonCard(
                         Text(
                             text = person.displayName,
                             color = BanterText,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Medium,
                             fontSize = 15.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -270,7 +270,7 @@ fun FacebookPersonCard(
                         Text(
                             text = if (person.isFollowing) "Following" else "Follow",
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
@@ -293,7 +293,7 @@ fun FacebookPersonCard(
                         Text(
                             text = "Subscribe",
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
@@ -303,7 +303,7 @@ fun FacebookPersonCard(
                     OutlinedButton(
                         onClick = onMessage,
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, BanterBorder),
+                        border = BorderStroke(0.6.dp, BanterBorder),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = BanterText),
                         contentPadding = PaddingValues(horizontal = 8.dp),
                         modifier = Modifier
@@ -314,7 +314,7 @@ fun FacebookPersonCard(
                         Text(
                             text = "Message",
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
@@ -345,7 +345,7 @@ private fun CountStatInline(count: Long, label: String) {
             text = formatCompactCount(count),
             color = BanterText,
             fontSize = 13.sp,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.Medium
         )
         Spacer(Modifier.width(4.dp))
         Text(
@@ -368,7 +368,7 @@ fun TrendingGroupCard(
             .testTag("group_card_${group.id}"),
         color = BanterBg,
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.5.dp, BanterBorder),
+        border = BorderStroke(0.6.dp, BanterBorder),
         shadowElevation = 2.dp
     ) {
         Column(modifier = Modifier.padding(8.dp)) {
@@ -394,7 +394,7 @@ fun TrendingGroupCard(
             Text(
                 text = group.name,
                 color = BanterText,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.Medium,
                 fontSize = 13.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -423,7 +423,7 @@ fun TrendingGroupCard(
                     text = "Join Group",
                     color = BanterRed,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1
                 )
             }
@@ -444,7 +444,7 @@ fun SearchSongCard(
         onClick = onPlayToggle,
         color = palette.bg,
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, BanterRed.copy(alpha = 0.28f)),
+        border = BorderStroke(0.6.dp, BanterRed.copy(alpha = 0.28f)),
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 5.dp)
@@ -461,7 +461,7 @@ fun SearchSongCard(
                     .size(56.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(BanterRed.copy(alpha = 0.12f))
-                    .border(1.dp, BanterRed.copy(alpha = 0.30f), RoundedCornerShape(12.dp)),
+                    .border(0.6.dp, BanterRed.copy(alpha = 0.30f), RoundedCornerShape(12.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(Icons.Filled.MusicNote, contentDescription = song.title, tint = BanterRed)
@@ -496,7 +496,7 @@ fun SearchSongCard(
                     Surface(
                         color = emerald.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(20.dp),
-                        border = BorderStroke(1.dp, emerald.copy(alpha = 0.35f))
+                        border = BorderStroke(0.6.dp, emerald.copy(alpha = 0.35f))
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
@@ -513,7 +513,7 @@ fun SearchSongCard(
                                 text = "AVAILABLE",
                                 color = emerald,
                                 fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.Medium,
                                 letterSpacing = 0.5.sp
                             )
                         }
@@ -533,7 +533,7 @@ fun SearchSongCard(
                 Text(
                     text = song.title,
                     color = palette.text,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Medium,
                     fontSize = 14.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -627,7 +627,7 @@ fun FacebookPostCard(
                 Surface(
                     color = badgeColor.copy(alpha = 0.14f),
                     shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.35f))
+                    border = BorderStroke(0.6.dp, badgeColor.copy(alpha = 0.35f))
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
@@ -644,7 +644,7 @@ fun FacebookPostCard(
                             text = if (isNewBadge) "NEW" else "TRENDING",
                             color = badgeColor,
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Medium,
                             letterSpacing = 0.6.sp
                         )
                     }
@@ -671,7 +671,7 @@ fun FacebookPostCard(
                         Text(
                             text = post.authorName,
                             color = palette.text,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Medium,
                             fontSize = 14.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -718,7 +718,7 @@ fun FacebookPostCard(
                         text = if (post.isAuthorFollowing) "Following" else "Follow",
                         color = if (post.isAuthorFollowing) palette.text else Color.White,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         softWrap = false
                     )
@@ -728,7 +728,7 @@ fun FacebookPostCard(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(18.dp))
-                        .border(1.dp, palette.border, RoundedCornerShape(18.dp))
+                        .border(0.6.dp, palette.border, RoundedCornerShape(18.dp))
                         .clickable(onClick = onSubscribe)
                         .padding(horizontal = 10.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -737,7 +737,7 @@ fun FacebookPostCard(
                         text = "Subscribe",
                         color = palette.text,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         softWrap = false
                     )
@@ -885,7 +885,7 @@ private fun PostActionItem(
             text = formatCompactCount(count.coerceAtLeast(0L)),
             color = tint,
             fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Medium,
             lineHeight = 12.sp,
             maxLines = 1,
             softWrap = false
@@ -1026,7 +1026,7 @@ private fun InlineVideoPostMedia(
                     text = "Couldn't load video",
                     color = Color.White,
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.Medium
                 )
                 Text(
                     text = "Tap to retry",
@@ -1048,7 +1048,7 @@ private fun InlineVideoPostMedia(
                     .size(48.dp)
                     .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.60f))
-                    .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                    .border(0.6.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                     .clickable { videoPool.togglePlayPause(post.id, videoUrl) }
                     .testTag("video_play_center_${post.id}"),
                 contentAlignment = Alignment.Center
@@ -1075,7 +1075,7 @@ private fun InlineVideoPostMedia(
                     .size(34.dp)
                     .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.62f))
-                    .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape),
+                    .border(0.6.dp, Color.White.copy(alpha = 0.24f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -1162,7 +1162,7 @@ private fun PhotoCarouselMedia(
                 text = "${pagerState.currentPage + 1}/${images.size}",
                 color = Color.White,
                 fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.Medium
             )
         }
 
@@ -1206,7 +1206,7 @@ private fun ColoredTextPostCard(
             text = text,
             color = Color.White,
             fontSize = 22.sp,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.Medium,
             textAlign = TextAlign.Center,
             lineHeight = 29.sp,
             maxLines = 8,
@@ -1282,7 +1282,7 @@ private fun SongPostMedia(
                     text = post.caption.ifBlank { "Untitled Song" },
                     color = palette.text,
                     fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1303,7 +1303,7 @@ private fun SongPostMedia(
                         text = if (isPlaying) "NOW PLAYING" else "SONG",
                         color = BanterRed,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
@@ -1360,7 +1360,7 @@ fun LiveStreamCarouselSection(
                     text = title,
                     color = palette.muted,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Medium,
                     letterSpacing = 0.5.sp
                 )
             }
@@ -1374,7 +1374,7 @@ fun LiveStreamCarouselSection(
                         text = "View all",
                         color = BanterRed,
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.Medium
                     )
                 }
             }
@@ -1388,7 +1388,7 @@ fun LiveStreamCarouselSection(
                     onClick = { onOpenLive(stream) },
                     shape = RoundedCornerShape(14.dp),
                     color = Color.Black,
-                    border = BorderStroke(1.dp, palette.border),
+                    border = BorderStroke(0.6.dp, palette.border),
                     modifier = Modifier
                         .width(168.dp)
                         .height(220.dp)
@@ -1434,7 +1434,7 @@ fun LiveStreamCarouselSection(
                                     text = "LIVE",
                                     color = Color.White,
                                     fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
                             Box(
@@ -1447,7 +1447,7 @@ fun LiveStreamCarouselSection(
                                     text = formatCompactCount(stream.viewerCount),
                                     color = Color.White,
                                     fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
                         }
@@ -1481,7 +1481,7 @@ fun LiveStreamCarouselSection(
                                     text = stream.displayName,
                                     color = Color.White,
                                     fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1514,7 +1514,7 @@ fun CompactCatalogSongCard(
         onClick = onClick,
         color = palette.bg,
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, palette.border),
+        border = BorderStroke(0.6.dp, palette.border),
         modifier = modifier
             .width(236.dp)
             .defaultMinSize(minHeight = 76.dp)
@@ -1548,7 +1548,7 @@ fun CompactCatalogSongCard(
                 Surface(
                     color = BanterRed.copy(alpha = 0.14f),
                     shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(1.dp, BanterRed.copy(alpha = 0.30f))
+                    border = BorderStroke(0.6.dp, BanterRed.copy(alpha = 0.30f))
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -1565,7 +1565,7 @@ fun CompactCatalogSongCard(
                             text = "NOT AVAILABLE",
                             color = BanterRed,
                             fontSize = 8.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Medium,
                             letterSpacing = 0.4.sp
                         )
                     }
@@ -1574,7 +1574,7 @@ fun CompactCatalogSongCard(
                 Text(
                     text = song.title,
                     color = palette.text,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Medium,
                     fontSize = 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1609,7 +1609,7 @@ fun CatalogSongCard(
         onClick = onClick,
         color = palette.bg,
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, palette.border),
+        border = BorderStroke(0.6.dp, palette.border),
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 5.dp)
@@ -1644,7 +1644,7 @@ fun CatalogSongCard(
                 Text(
                     text = song.title,
                     color = palette.text,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Medium,
                     fontSize = 14.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1669,7 +1669,7 @@ fun CatalogSongCard(
                     Surface(
                         color = BanterRed.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(20.dp),
-                        border = BorderStroke(1.dp, BanterRed.copy(alpha = 0.30f))
+                        border = BorderStroke(0.6.dp, BanterRed.copy(alpha = 0.30f))
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
@@ -1681,7 +1681,7 @@ fun CatalogSongCard(
                                 text = "NOT AVAILABLE",
                                 color = BanterRed,
                                 fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     }
@@ -1690,7 +1690,7 @@ fun CatalogSongCard(
                             text = "Artist on BanterLore",
                             color = BanterRed,
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1
                         )
                     }
@@ -1741,7 +1741,7 @@ fun HashtagResultCard(
                     text = "#${hashtag.name.removePrefix("#")}",
                     color = palette.text,
                     fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1799,7 +1799,7 @@ fun SoundResultCard(
                     text = sound.title.ifBlank { "Original Sound" },
                     color = palette.text,
                     fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

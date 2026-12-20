@@ -13,13 +13,13 @@ const corsHeaders = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
-// Approximate 1 KES subunit minimums across Paystack-supported currencies
+// Approximate 2 KES subunit minimums across Paystack-supported currencies
 const MIN_SUBUNIT_BY_CURRENCY: Record<string, number> = {
-  KES: 100,   // KSh 1.00 = 100 cents
-  NGN: 1000,  // ~₦10-13 = 1000+ kobo
-  GHS: 10,    // ~0.12 GHS = 10+ pesewas
-  ZAR: 10,    // ~0.14 ZAR = 10+ cents
-  USD: 1,     // $0.01+ (1+ cents; Paystack min may be higher on some accounts)
+  KES: 200,   // KSh 2.00 = 200 cents
+  NGN: 2000,  // ~₦20-26 = 2000+ kobo
+  GHS: 20,    // ~0.20-0.24 GHS = 20+ pesewas
+  ZAR: 20,    // ~0.20-0.28 ZAR = 20+ cents
+  USD: 2,     // $0.02+
 };
 
 async function verifyPaystackSignature(bodyText: string, signature: string | null): Promise<boolean> {
@@ -52,9 +52,9 @@ async function finalizeVerifiedIdentity(
 ) {
   const amountInSubunit = Number(txData?.amount || 0);
   const currency = String(txData?.currency || "KES").toUpperCase();
-  const minSubunit = MIN_SUBUNIT_BY_CURRENCY[currency] ?? 1;
+  const minSubunit = MIN_SUBUNIT_BY_CURRENCY[currency] ?? 2;
   if (amountInSubunit < minSubunit) {
-    console.warn("Transaction amount below 1 KES equivalent:", amountInSubunit, currency);
+    throw new Error(`Payment amount (${amountInSubunit} ${currency}) is below the required KSh 2 identity verification fee.`);
   }
 
   const customer = txData?.customer || {};
@@ -84,17 +84,25 @@ async function finalizeVerifiedIdentity(
     p_paystack_reference: paystackRef,
     p_customer_code: customerCode,
     p_raw_payload: txData,
+    p_amount: Number((amountInSubunit / 100).toFixed(2)),
+    p_currency: currency,
   });
 
   if (rpcError) {
     throw new Error(rpcError.message);
+  }
+  if (rpcResult && rpcResult.success === false) {
+    throw new Error(String(rpcResult.error || "Identity verification rejected"));
   }
 
   return {
     success: true,
     user_id: userId,
     verified_name: rpcResult?.display_name || legalName,
+    verified_legal_name: rpcResult?.verified_legal_name || legalName,
     is_verified: true,
+    coins_awarded: Number(rpcResult?.coins_awarded ?? 0),
+    balance: rpcResult?.balance ?? null,
     currency,
     amount: amountInSubunit,
   };

@@ -19,8 +19,8 @@ const MenuInviteProgressCard = ({ userId, userEmail, isVerified, isFromMenu = fa
     const handleStop = (ev) => {
       setSystemStopped(Boolean(ev?.detail?.stopped ?? (localStorage.getItem("banterlore_invites_system_stopped") === "true")));
     };
-    window.addEventListener("banterlore:invites_system_stopped", handleStop);
-    return () => window.removeEventListener("banterlore:invites_system_stopped", handleStop);
+    const handleProfUpd = (ev) => { if (ev?.detail?.profile?.is_verified && (!ev?.detail?.profile?.user_id || ev?.detail?.profile?.user_id === userId)) { setStatus(prev => ({ ...prev, is_verified: true })); try { localStorage.setItem("banterlore_invite_completed_" + userId, "true"); } catch (_) {} } }; window.addEventListener("banterlore-profile-cache-updated", handleProfUpd); window.addEventListener("banterlore:invites_system_stopped", handleStop);
+    return () => { window.removeEventListener("banterlore-profile-cache-updated", handleProfUpd); window.removeEventListener("banterlore:invites_system_stopped", handleStop); };
   }, []);
   l.useEffect(() => {
     if (!isFromMenu && typeof window !== "undefined") {
@@ -37,9 +37,7 @@ const MenuInviteProgressCard = ({ userId, userEmail, isVerified, isFromMenu = fa
       const cached = localStorage.getItem(`banterlore_invite_status_${userId}`);
       if (cached) setStatus(JSON.parse(cached));
     } catch (_) {}
-    const fetchStatus = async () => {
-      try {
-        let { data, error } = await V.rpc("get_invite_status", { p_user_id: userId });
+    const fetchStatus = async () => { try { try { const [{ data: pRow }, { data: bRow }] = await Promise.all([V.from("profiles").select("is_verified").eq("user_id", userId).maybeSingle(), V.from("verification_badges").select("id").eq("user_id", userId).limit(1)]); if (Boolean(pRow?.is_verified) || (Array.isArray(bRow) && bRow.length > 0)) { setStatus(prev => ({ ...prev, is_verified: true })); try { localStorage.setItem("banterlore_invite_completed_" + userId, "true"); } catch (_) {} return; } } catch (_) {} let { data, error } = await V.rpc("get_invite_status", { p_user_id: userId });
         if (error) {
           const alt = await V.rpc("get_user_invite_progress", { p_user_id: userId });
           if (!alt.error) { data = alt.data; error = null; }
@@ -54,9 +52,7 @@ const MenuInviteProgressCard = ({ userId, userEmail, isVerified, isFromMenu = fa
           };
           setStatus(s);
           try { localStorage.setItem(`banterlore_invite_status_${userId}`, JSON.stringify(s)); } catch (_) {}
-          if (s.is_verified && s.valid_invites_count >= s.target_invites) {
-            try { localStorage.setItem("banterlore_invite_completed", "true"); } catch (_) {}
-          }
+          if (s.is_verified) { try { localStorage.setItem("banterlore_invite_completed_" + userId, "true"); } catch (_) {} }
         }
       } catch (_) {}
     };
@@ -66,9 +62,7 @@ const MenuInviteProgressCard = ({ userId, userEmail, isVerified, isFromMenu = fa
   }, [userId, isVerified]);
   if (systemStopped) return null;
   try {
-    if (localStorage.getItem("banterlore_invite_completed") === "true" || (status.is_verified && status.valid_invites_count >= 10)) {
-      return null;
-    }
+    if (Boolean(isVerified) || Boolean(status.is_verified) || localStorage.getItem("banterlore_invite_completed_" + userId) === "true") { return null; }
   } catch (_) {}
   if (!isFromMenu && dismissed) return null;
 
@@ -125,7 +119,7 @@ const MenuInviteProgressCard = ({ userId, userEmail, isVerified, isFromMenu = fa
     sc.onerror = () => rej(new Error("Paystack checkout unavailable"));
     document.head.appendChild(sc);
   });
-  const C_MAP = { GLOBAL: { c: "KES", a: 100 }, KE: { c: "KES", a: 100 }, NG: { c: "NGN", a: 1300 }, GH: { c: "GHS", a: 12 }, ZA: { c: "ZAR", a: 14 } };
+  const C_MAP = { GLOBAL: { c: "KES", a: 200 }, KE: { c: "KES", a: 200 }, NG: { c: "NGN", a: 2600 }, GH: { c: "GHS", a: 24 }, ZA: { c: "ZAR", a: 28 } };
   const handleClaim = async () => {
     if (paying) return;
     setPaying(true);
@@ -140,7 +134,7 @@ const MenuInviteProgressCard = ({ userId, userEmail, isVerified, isFromMenu = fa
         email,
         amount: cfg.a,
         currency: cfg.c,
-        metadata: { user_id: myId, type: "badge_verification", source: "invite_progress_bar", legal_name: legalNameInput.trim() || undefined, expected_ksh: 1 },
+        metadata: { user_id: myId, type: "badge_verification", source: "invite_progress_bar", legal_name: legalNameInput.trim() || undefined, expected_ksh: 2 },
         callback: async (response) => {
           try {
             const vRes = await V.functions.invoke("paystack-badge-webhook", { body: { action: "verify_reference", reference: response.reference, user_id: myId, full_name: legalNameInput.trim() || undefined } });
@@ -194,7 +188,7 @@ const MenuInviteProgressCard = ({ userId, userEmail, isVerified, isFromMenu = fa
             }, void 0, false),
             pending > 0 && e.jsxDEV("p", {
               style: { marginTop: "6px", fontSize: "11px", color: "#F4AE53", fontWeight: 500 },
-              children: `⏳ ${pending} friend(s) joined — awaiting their first post.`
+              children: `⏳ ${pending} unique new install(s) counted.`
             }, void 0, false),
             e.jsxDEV("div", {
               style: { marginTop: "10px", padding: "8px", background: "#121214", border: "1px solid #2D2D35", borderRadius: "10px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" },
@@ -225,13 +219,13 @@ const MenuInviteProgressCard = ({ userId, userEmail, isVerified, isFromMenu = fa
               children: [
                 e.jsxDEV("input", { type: "text", value: legalNameInput, onChange: ev => setLegalNameInput(ev.target.value), placeholder: "Legal Full Name (for Verification Badge)", style: { width: "100%", padding: "7px 10px", background: "#141418", border: "1px solid #3A3A42", color: "#FFFFFF", fontSize: "11px", borderRadius: "8px" } }, void 0, false),
                 e.jsxDEV("select", { value: payCountry, onChange: ev => setPayCountry(ev.target.value), style: { width: "100%", padding: "7px 10px", background: "#141418", border: "1px solid #3A3A42", color: "#FFFFFF", fontSize: "11px", borderRadius: "8px" }, children: [
-                  e.jsxDEV("option", { value: "GLOBAL", children: "All Countries — Global Card (≈ KSh 1)" }, void 0, false),
-                  e.jsxDEV("option", { value: "KE", children: "Kenya — M-Pesa / Card (KSh 1)" }, void 0, false),
-                  e.jsxDEV("option", { value: "NG", children: "Nigeria — NGN (≈ ₦13 / KSh 1)" }, void 0, false),
-                  e.jsxDEV("option", { value: "GH", children: "Ghana — GHS (≈ GH₵0.12 / KSh 1)" }, void 0, false),
-                  e.jsxDEV("option", { value: "ZA", children: "South Africa — ZAR (≈ R0.14 / KSh 1)" }, void 0, false)
+                  e.jsxDEV("option", { value: "GLOBAL", children: "All Countries — Global Card (≈ KSh 2)" }, void 0, false),
+                  e.jsxDEV("option", { value: "KE", children: "Kenya — M-Pesa / Card (KSh 2)" }, void 0, false),
+                  e.jsxDEV("option", { value: "NG", children: "Nigeria — NGN (≈ ₦26 / KSh 2)" }, void 0, false),
+                  e.jsxDEV("option", { value: "GH", children: "Ghana — GHS (≈ GH₵0.24 / KSh 2)" }, void 0, false),
+                  e.jsxDEV("option", { value: "ZA", children: "South Africa — ZAR (≈ R0.28 / KSh 2)" }, void 0, false)
                 ] }, void 0, true),
-                e.jsxDEV("button", { type: "button", onClick: handleClaim, disabled: paying, style: { width: "100%", padding: "8px 12px", background: "linear-gradient(90deg, #EF3154, #F4AE53)", border: "none", color: "#FFFFFF", fontWeight: 700, fontSize: "12px", borderRadius: "10px", cursor: "pointer" }, children: paying ? "Connecting Paystack..." : "Claim Verification Badge (KSh 1 Worldwide)" }, void 0, false)
+                e.jsxDEV("button", { type: "button", onClick: handleClaim, disabled: paying, style: { width: "100%", padding: "8px 12px", background: "linear-gradient(90deg, #EF3154, #F4AE53)", border: "none", color: "#FFFFFF", fontWeight: 700, fontSize: "12px", borderRadius: "10px", cursor: "pointer" }, children: paying ? "Connecting Paystack..." : "Claim Verification Badge (KSh 2 Worldwide)" }, void 0, false)
               ]
             }, void 0, true),
             dismissed && e.jsxDEV("button", {

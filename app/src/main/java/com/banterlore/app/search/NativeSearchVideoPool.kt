@@ -1,19 +1,17 @@
 package com.banterlore.app.search
 
 import android.content.Context
-import android.net.Uri
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
-import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -42,7 +40,7 @@ class NativeSearchVideoPool(private val context: Context) {
 
     companion object {
         private const val TAG = "NativeSearchVideoPool"
-        private const val PRELOAD_BYTES = 400_000L
+        private const val PRELOAD_BYTES = BanterLoreMediaCache.DEFAULT_PRECACHE_BYTES
     }
 
     private val appContext = context.applicationContext
@@ -117,12 +115,12 @@ class NativeSearchVideoPool(private val context: Context) {
         playerInstance?.let { return it }
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 1_500,
-                /* maxBufferMs = */ 12_000,
+                /* minBufferMs = */ 8_000,
+                /* maxBufferMs = */ 20_000,
                 /* bufferForPlaybackMs = */ 200,
-                /* bufferForPlaybackAfterRebufferMs = */ 400
+                /* bufferForPlaybackAfterRebufferMs = */ 1_500
             )
-            .setBackBuffer(1_500, true)
+            .setBackBuffer(3_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
@@ -246,8 +244,9 @@ class NativeSearchVideoPool(private val context: Context) {
             }
         }
 
-        // Cancel any active CacheWriter job for this exact URL so there is zero span-lock conflict!
+        // Cancel any active CacheWriter/BanterLoreMediaCache job for this exact URL so there is zero lock contention
         preloadJobs.remove(cleanUrl)?.cancel()
+        BanterLoreMediaCache.prioritizeActiveUrl(appContext, cleanUrl)
         prepareJob?.cancel()
         retryJob?.cancel()
 
@@ -303,7 +302,8 @@ class NativeSearchVideoPool(private val context: Context) {
         try {
             activeUsingCache = usingCache
             val p = ensurePlayer()
-            p.setMediaSource(factory.createMediaSource(mediaItem))
+            p.playbackParameters = PlaybackParameters.DEFAULT
+            p.setMediaSource(factory.createMediaSource(mediaItem), /* resetPosition = */ true)
             p.volume = if (_isMuted.value) 0f else 1f
             p.prepare()
             p.playWhenReady = true
@@ -405,53 +405,27 @@ class NativeSearchVideoPool(private val context: Context) {
     }
 
     /**
-     * Pre-caches head bytes for up to 2 upcoming video posts so they start quickly without
-     * contending with the active video or blocking the UI thread.
+     * Pre-caches 2 MB heads for up to 3 upcoming video posts through BanterLoreMediaCache
+     * so Search shares the exact same fast L1 RAM + L2 disk cache as the main Feed.
      */
     fun preloadUpcoming(videoUrls: List<String>) {
         if (released || videoUrls.isEmpty()) return
-        val factory = cacheFactoryInstance ?: return
-        if (!BanterLoreMediaCache.isReady()) return
 
-        val wanted = LinkedHashSet<String>()
-        videoUrls.asSequence()
-            .map { it.trim() }
-            .filter {
-                it.startsWith("http") &&
-                    !it.contains(".m3u8", ignoreCase = true) &&
-                    it != activeUrl &&
-                    !cacheBypassedUrls.contains(it)
-            }
-            .take(2)
-            .forEach { wanted.add(it) }
-
-        val it = preloadJobs.entries.iterator()
-        while (it.hasNext()) {
-            val e = it.next()
-            if (e.key !in wanted) {
-                try { e.value.cancel() } catch (_: Exception) {}
-                it.remove()
+        val wanted = ArrayList<String>(3)
+        for (raw in videoUrls) {
+            val url = raw.trim()
+            if (url.startsWith("http") &&
+                !url.contains(".m3u8", ignoreCase = true) &&
+                url != activeUrl &&
+                !cacheBypassedUrls.contains(url) &&
+                !wanted.contains(url)
+            ) {
+                wanted.add(url)
+                if (wanted.size >= 3) break
             }
         }
-
-        for (url in wanted) {
-            if (preloadJobs.containsKey(url)) continue
-            val job = scope.launch {
-                try {
-                    val cache = BanterLoreMediaCache.getSimpleCache(appContext)
-                    if (cache.isCached(url, 0L, 350_000L)) return@launch
-                    val spec = DataSpec.Builder()
-                        .setUri(Uri.parse(url))
-                        .setKey(url)
-                        .setLength(PRELOAD_BYTES)
-                        .build()
-                    CacheWriter(factory.createDataSource(), spec, null) { _, _, _ -> }.cache()
-                } catch (_: Exception) {
-                } finally {
-                    preloadJobs.remove(url)
-                }
-            }
-            preloadJobs[url] = job
+        if (wanted.isNotEmpty()) {
+            BanterLoreMediaCache.preCacheMedia(appContext, wanted, PRELOAD_BYTES)
         }
     }
 

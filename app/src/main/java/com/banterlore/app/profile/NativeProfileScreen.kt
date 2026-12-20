@@ -78,7 +78,7 @@ fun NativeProfileScreen(
         AlertDialog(
             onDismissRequest = { showReportDialog = false },
             containerColor = BanterSurface,
-            title = { Text("Report ${bundle.profile.displayName}", color = BanterText, fontWeight = FontWeight.Bold) },
+            title = { Text("Report ${bundle.profile.displayName}", color = BanterText, fontWeight = FontWeight.Medium) },
             text = {
                 OutlinedTextField(
                     value = reportReason,
@@ -130,7 +130,7 @@ fun NativeProfileScreen(
                             if (it.username.isNotBlank()) "@${it.username}" else it.displayName
                         } ?: "Profile",
                         color = BanterText,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.Medium,
                         fontSize = 17.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -253,7 +253,7 @@ fun NativeProfileScreen(
                                 FilterChip(
                                     selected = tab == activeTab,
                                     onClick = { activeTab = tab },
-                                    label = { Text("${tab.label} ($count)", fontWeight = FontWeight.SemiBold) },
+                                    label = { Text("${tab.label} ($count)", fontWeight = FontWeight.Medium) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = BanterRed,
                                         selectedLabelColor = Color.White,
@@ -302,7 +302,7 @@ fun NativeProfileScreen(
                                         }
                                         Spacer(Modifier.width(12.dp))
                                         Column(Modifier.weight(1f)) {
-                                            Text(song.title, color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(song.title, color = BanterText, fontWeight = FontWeight.Medium, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             Text("${formatCompactCount(song.playCount)} plays", color = BanterMuted, fontSize = 12.sp)
                                         }
                                         IconButton(onClick = {
@@ -361,7 +361,7 @@ fun NativeProfileScreen(
                                     ) {
                                         Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
                                         Spacer(Modifier.width(2.dp))
-                                        Text(formatCompactCount(post.viewsCount), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(formatCompactCount(post.viewsCount), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                                     }
                                 }
                             }
@@ -432,7 +432,7 @@ private fun ProfileHeaderSection(
                         ) {
                             Icon(Icons.Filled.Edit, contentDescription = null, tint = BanterText, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Edit & Settings", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text("Edit & Settings", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
                         }
                     } else {
                         Button(
@@ -444,7 +444,7 @@ private fun ProfileHeaderSection(
                             Text(
                                 if (p.isFollowing) "Following" else "Follow",
                                 color = if (p.isFollowing) BanterText else Color.White,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Medium
                             )
                         }
                         FilledTonalButton(
@@ -461,7 +461,7 @@ private fun ProfileHeaderSection(
 
             Column(Modifier.offset(y = (-14).dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(p.displayName, color = BanterText, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                    Text(p.displayName, color = BanterText, fontWeight = FontWeight.Medium, fontSize = 20.sp)
                     if (p.isVerified) {
                         Spacer(Modifier.width(6.dp))
                         VerifiedCheckIcon(size = 18.dp)
@@ -496,7 +496,7 @@ private fun ProfileHeaderSection(
                         ) {
                             Icon(Icons.Filled.Analytics, contentDescription = null, tint = BanterRed, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Dashboard", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text("Dashboard", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
                         }
                         if (p.isAdmin) {
                             Button(
@@ -507,7 +507,7 @@ private fun ProfileHeaderSection(
                             ) {
                                 Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, tint = BanterRed, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Admin Center", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text("Admin Center", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
                             }
                         }
                     }
@@ -520,7 +520,7 @@ private fun ProfileHeaderSection(
 @Composable
 private fun StatCell(label: String, value: String) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, color = BanterText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Text(value, color = BanterText, fontWeight = FontWeight.Medium, fontSize = 16.sp)
         Text(label, color = BanterMuted, fontSize = 11.sp)
     }
 }

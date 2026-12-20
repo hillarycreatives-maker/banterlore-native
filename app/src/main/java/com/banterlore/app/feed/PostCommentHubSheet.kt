@@ -155,7 +155,7 @@ fun PostCommentHubSheet(
                             text = "${post.likesCount}",
                             color = Color(0xFF0F172A),
                             fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Medium
                         )
                     }
 
@@ -180,7 +180,7 @@ fun PostCommentHubSheet(
                             text = "${comments.size.coerceAtLeast(post.commentsCount)}",
                             color = Color(0xFF0F172A),
                             fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Medium
                         )
                     }
 
@@ -205,7 +205,7 @@ fun PostCommentHubSheet(
                             text = "${post.repostsCount}",
                             color = Color(0xFF0F172A),
                             fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Medium
                         )
                     }
 
@@ -229,7 +229,7 @@ fun PostCommentHubSheet(
                             text = formatCompactStat(post.viewsCount),
                             color = Color(0xFF0F172A),
                             fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
@@ -307,7 +307,7 @@ fun PostCommentHubSheet(
                             Text(
                                 text = "Comments",
                                 fontSize = 13.5.sp,
-                                fontWeight = if (selectedTab == 0) FontWeight.Bold else FontWeight.Medium,
+                                fontWeight = if (selectedTab == 0) FontWeight.Medium else FontWeight.Medium,
                                 color = if (selectedTab == 0) Color(0xFF0F172A) else Color(0xFF64748B)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
@@ -319,7 +319,7 @@ fun PostCommentHubSheet(
                                 Text(
                                     text = "${comments.size.coerceAtLeast(post.commentsCount)}",
                                     fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.Medium,
                                     color = Color(0xFF64748B)
                                 )
                             }
@@ -343,7 +343,7 @@ fun PostCommentHubSheet(
                             Text(
                                 text = "Recent Posts",
                                 fontSize = 13.5.sp,
-                                fontWeight = if (selectedTab == 1) FontWeight.Bold else FontWeight.Medium,
+                                fontWeight = if (selectedTab == 1) FontWeight.Medium else FontWeight.Medium,
                                 color = if (selectedTab == 1) Color(0xFF0F172A) else Color(0xFF64748B)
                             )
                         }
@@ -384,7 +384,7 @@ fun PostCommentHubSheet(
                                 Text(
                                     text = "Top comments",
                                     fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.Medium,
                                     color = Color(0xFF334155)
                                 )
                             }
@@ -419,7 +419,7 @@ fun PostCommentHubSheet(
                                 Text(
                                     text = userInitials,
                                     color = Color.White,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.Medium,
                                     fontSize = 13.sp
                                 )
                             }
@@ -498,7 +498,7 @@ fun PostCommentHubSheet(
                                         text = actionLabel,
                                         color = Color(0xFFE11D48),
                                         fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Medium
                                     )
                                 }
                             }
@@ -540,7 +540,7 @@ fun PostCommentHubSheet(
                                     Text(
                                         text = "No comments yet",
                                         fontSize = 16.sp,
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = FontWeight.Medium,
                                         color = Color(0xFF0F172A)
                                     )
 
@@ -610,7 +610,7 @@ fun PostCommentHubSheet(
                                 Text(
                                     text = "Recent uploads (${recentPosts.size})",
                                     fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.Medium,
                                     color = Color(0xFF0F172A)
                                 )
                             }
@@ -676,7 +676,7 @@ private fun CommentItemRow(
                 Text(
                     text = comment.username.take(1).uppercase(),
                     color = Color.White,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Medium,
                     fontSize = 13.sp
                 )
             }
@@ -695,7 +695,7 @@ private fun CommentItemRow(
                     text = authorLabel,
                     color = Color(0xFF0F172A),
                     fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Medium
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
@@ -784,7 +784,7 @@ private fun RecentPostGridCard(
                 text = "VIDEO",
                 color = Color.White,
                 fontSize = 9.5.sp,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Medium
             )
         }
 
@@ -831,7 +831,7 @@ private fun RecentPostGridCard(
                     text = "${item.likesCount}",
                     color = Color.White,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Medium
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Icon(
@@ -845,7 +845,7 @@ private fun RecentPostGridCard(
                     text = "0",
                     color = Color.White,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Medium
                 )
             }
 

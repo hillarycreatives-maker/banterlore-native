@@ -7,7 +7,12 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import com.banterlore.app.MainActivity
 import com.banterlore.app.NotificationHelper
 import com.banterlore.app.utils.BanterLoreTheme
@@ -29,22 +34,55 @@ class NativeChatActivity : ComponentActivity() {
         val initialPartnerId = intent.getStringExtra(EXTRA_PARTNER_ID)?.takeIf { it.isNotBlank() }
         val initialPartnerName = intent.getStringExtra(EXTRA_PARTNER_NAME)?.takeIf { it.isNotBlank() } ?: "BanterLore User"
         val initialPartnerAvatar = intent.getStringExtra(EXTRA_PARTNER_AVATAR)?.takeIf { it.isNotBlank() }
-
+        val initialGroupId = intent.getStringExtra(EXTRA_GROUP_ID)?.takeIf { it.isNotBlank() }
+        val initialGroupName = intent.getStringExtra(EXTRA_GROUP_NAME)?.takeIf { it.isNotBlank() } ?: "Community Group"
+        val initialGroupAvatar = intent.getStringExtra(EXTRA_GROUP_AVATAR)?.takeIf { it.isNotBlank() }
+        val initialGroupDesc = intent.getStringExtra(EXTRA_GROUP_DESC)?.takeIf { it.isNotBlank() } ?: ""
+        val initialGroupIsMember = intent.getBooleanExtra(EXTRA_GROUP_IS_MEMBER, false)
         val startedWithThread = initialPartnerId != null
-        val initialPartner = initialPartnerId?.let {
-            ChatPartner(
-                userId = it,
-                displayName = initialPartnerName,
-                avatarUrl = initialPartnerAvatar
+        val startedWithGroup = initialGroupId != null
+
+        val initialRoute: ChatRoute = when {
+            initialGroupId != null -> ChatRoute.GroupThread(
+                GroupItem(
+                    id = initialGroupId,
+                    name = initialGroupName,
+                    description = initialGroupDesc,
+                    avatarUrl = initialGroupAvatar,
+                    isMember = initialGroupIsMember
+                )
             )
+            initialPartnerId != null -> ChatRoute.DmThread(
+                ChatPartner(
+                    userId = initialPartnerId,
+                    displayName = initialPartnerName,
+                    avatarUrl = initialPartnerAvatar
+                )
+            )
+            else -> ChatRoute.Inbox
         }
 
         setContent {
             BanterLoreTheme {
-                var currentPartner by remember { mutableStateOf(initialPartner) }
+                var backStack by remember { mutableStateOf(listOf(initialRoute)) }
+                var showLinkedDevicesDialog by remember { mutableStateOf(false) }
 
-                LaunchedEffect(currentPartner?.userId) {
-                    val pid = currentPartner?.userId
+                val currentRoute = backStack.last()
+
+                fun push(route: ChatRoute) {
+                    backStack = backStack + route
+                }
+
+                fun pop() {
+                    if (backStack.size > 1) {
+                        backStack = backStack.dropLast(1)
+                    } else {
+                        finish()
+                    }
+                }
+
+                LaunchedEffect(currentRoute) {
+                    val pid = (currentRoute as? ChatRoute.DmThread)?.partner?.userId
                     activePartnerId = pid
                     NotificationHelper.setActiveChatPartner(this@NativeChatActivity, pid.orEmpty())
                     if (!pid.isNullOrBlank()) {
@@ -52,23 +90,94 @@ class NativeChatActivity : ComponentActivity() {
                     }
                 }
 
-                val p = currentPartner
-                if (p != null) {
-                    NativeChatThreadScreen(
-                        repository = repository,
-                        initialPartner = p,
-                        onBack = {
-                            if (startedWithThread) finish() else currentPartner = null
-                        },
-                        onOpenProfile = { uid -> openInMainApp("banterlore://profile/$uid") }
-                    )
-                } else {
-                    NativeChatInboxScreen(
-                        repository = repository,
-                        onBack = { finish() },
-                        onOpenThread = { selected -> currentPartner = selected },
-                        onOpenGroupsWeb = { openInMainApp("banterlore://messages?tab=groups") },
-                        onOpenLive = { streamId -> openInMainApp("banterlore://live/$streamId") }
+                when (val route = currentRoute) {
+                    is ChatRoute.Inbox -> {
+                        NativeChatInboxScreen(
+                            repository = repository,
+                            onBack = { finish() },
+                            onOpenDmThread = { p -> push(ChatRoute.DmThread(p)) },
+                            onOpenGroupThread = { g -> push(ChatRoute.GroupThread(g)) },
+                            onOpenNewGroup = { push(ChatRoute.NewGroup) },
+                            onOpenMessagingSettings = { push(ChatRoute.MessagingSettings) },
+                            onOpenStorySettings = { push(ChatRoute.StorySettings) },
+                            onOpenGroupSettings = { push(ChatRoute.GroupSettings) },
+                            onOpenStarredMessages = { push(ChatRoute.StarredMessages) },
+                            onOpenLinkedDevices = { showLinkedDevicesDialog = true },
+                            onOpenProfile = { uid ->
+                                if (uid.isNullOrBlank()) openInMainApp("banterlore://profile")
+                                else openInMainApp("banterlore://profile/$uid")
+                            },
+                            onOpenLive = { streamId -> openInMainApp("banterlore://live/$streamId") }
+                        )
+                    }
+                    is ChatRoute.DmThread -> {
+                        NativeChatThreadScreen(
+                            repository = repository,
+                            initialPartner = route.partner,
+                            onBack = {
+                                if (startedWithThread && backStack.size == 1) finish() else pop()
+                            },
+                            onOpenProfile = { uid -> openInMainApp("banterlore://profile/$uid") },
+                            onOpenStarred = { push(ChatRoute.StarredMessages) }
+                        )
+                    }
+                    is ChatRoute.GroupThread -> {
+                        NativeGroupThreadScreen(
+                            repository = repository,
+                            initialGroup = route.group,
+                            onBack = {
+                                if (startedWithGroup && backStack.size == 1) finish() else pop()
+                            }
+                        )
+                    }
+                    is ChatRoute.NewGroup -> {
+                        NativeNewGroupScreen(
+                            repository = repository,
+                            onBack = { pop() },
+                            onGroupCreated = { grp ->
+                                backStack = backStack.dropLast(1) + ChatRoute.GroupThread(grp)
+                            }
+                        )
+                    }
+                    is ChatRoute.MessagingSettings -> {
+                        NativeMessagingSettingsScreen(
+                            repository = repository,
+                            onBack = { pop() },
+                            onOpenGroupSettings = { push(ChatRoute.GroupSettings) },
+                            onOpenStorySettings = { push(ChatRoute.StorySettings) }
+                        )
+                    }
+                    is ChatRoute.StorySettings -> {
+                        NativeStorySettingsScreen(
+                            repository = repository,
+                            onBack = { pop() }
+                        )
+                    }
+                    is ChatRoute.GroupSettings -> {
+                        NativeGroupSettingsScreen(
+                            repository = repository,
+                            onBack = { pop() }
+                        )
+                    }
+                    is ChatRoute.StarredMessages -> {
+                        NativeStarredMessagesScreen(
+                            repository = repository,
+                            onBack = { pop() }
+                        )
+                    }
+                }
+
+                if (showLinkedDevicesDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showLinkedDevicesDialog = false },
+                        containerColor = Color.White,
+                        title = { Text("Linked Devices", fontWeight = FontWeight.Medium, color = ChatPalette.TextPrimary) },
+                        text = { Text("Linked devices are available on desktop web at banterlore.app. Your native messages stay synced automatically.", color = ChatPalette.TextSecondary) },
+                        confirmButton = {
+                            TextButton(onClick = { showLinkedDevicesDialog = false }) {
+                                Text("Got it", color = ChatPalette.Emerald, fontWeight = FontWeight.Medium)
+                            }
+                        }
                     )
                 }
             }
@@ -105,6 +214,11 @@ class NativeChatActivity : ComponentActivity() {
         const val EXTRA_PARTNER_ID = "partner_id"
         const val EXTRA_PARTNER_NAME = "partner_name"
         const val EXTRA_PARTNER_AVATAR = "partner_avatar"
+        const val EXTRA_GROUP_ID = "group_id"
+        const val EXTRA_GROUP_NAME = "group_name"
+        const val EXTRA_GROUP_AVATAR = "group_avatar"
+        const val EXTRA_GROUP_DESC = "group_desc"
+        const val EXTRA_GROUP_IS_MEMBER = "group_is_member"
 
         @JvmStatic
         fun createInboxIntent(context: Context): Intent =
@@ -120,6 +234,23 @@ class NativeChatActivity : ComponentActivity() {
             putExtra(EXTRA_PARTNER_ID, partnerId)
             putExtra(EXTRA_PARTNER_NAME, partnerName)
             putExtra(EXTRA_PARTNER_AVATAR, partnerAvatar)
+        }
+
+        @JvmStatic
+        @JvmOverloads
+        fun createGroupThreadIntent(
+            context: Context,
+            groupId: String,
+            groupName: String = "",
+            groupAvatar: String = "",
+            groupDescription: String = "",
+            isMember: Boolean = false
+        ): Intent = Intent(context, NativeChatActivity::class.java).apply {
+            putExtra(EXTRA_GROUP_ID, groupId)
+            putExtra(EXTRA_GROUP_NAME, groupName)
+            putExtra(EXTRA_GROUP_AVATAR, groupAvatar)
+            putExtra(EXTRA_GROUP_DESC, groupDescription)
+            putExtra(EXTRA_GROUP_IS_MEMBER, isMember)
         }
     }
 }

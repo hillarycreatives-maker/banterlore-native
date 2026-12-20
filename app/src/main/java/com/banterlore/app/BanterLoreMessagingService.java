@@ -258,6 +258,7 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
         String actorId = data.get("actor_id");
 
         // If route is still empty, construct from IDs
+        String groupId = data.get("group_id");
         if (TextUtils.isEmpty(route)) {
             String postId = data.get("post_id");
             String songId = data.get("song_id");
@@ -275,6 +276,8 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
                 route = "/song/" + songId;
             } else if (!TextUtils.isEmpty(streamId)) {
                 route = "/live?stream=" + android.net.Uri.encode(streamId.trim()) + "&from=push";
+            } else if (!TextUtils.isEmpty(groupId)) {
+                route = "/messages/groups/" + android.net.Uri.encode(groupId.trim());
             } else if (!TextUtils.isEmpty(senderId)) {
                 route = "/messages/" + senderId;
             } else if (!TextUtils.isEmpty(chatId)) {
@@ -300,6 +303,15 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
         }
         if (TextUtils.isEmpty(imageUrl) && message.getNotification() != null && message.getNotification().getImageUrl() != null) {
             imageUrl = message.getNotification().getImageUrl().toString();
+        }
+
+        // Ensure follow/friend_connection routes carry actor=<id> so Follow Back notification action works cleanly
+        if (!TextUtils.isEmpty(actorId) && !TextUtils.isEmpty(route)) {
+            String tLowerFollow = (type != null ? type : "").toLowerCase(Locale.ROOT);
+            if ((tLowerFollow.contains("follow") || tLowerFollow.contains("friend_connection"))
+                    && !route.contains("actor=")) {
+                route += (route.contains("?") ? "&" : "?") + "actor=" + android.net.Uri.encode(actorId.trim());
+            }
         }
 
         // Ensure comment/reply routes carry comment=<id>&actor=<id>&openComments=1 so tapping opens & highlights the exact comment

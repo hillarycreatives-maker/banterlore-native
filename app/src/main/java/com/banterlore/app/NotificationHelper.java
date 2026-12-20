@@ -366,7 +366,23 @@ public class NotificationHelper {
         if (hIdx >= 0) partnerId = partnerId.substring(0, hIdx);
         int sIdx = partnerId.indexOf('/');
         if (sIdx >= 0) partnerId = partnerId.substring(0, sIdx);
-        return partnerId.trim();
+        partnerId = partnerId.trim();
+        if ("groups".equalsIgnoreCase(partnerId) || "group".equalsIgnoreCase(partnerId) || "settings".equalsIgnoreCase(partnerId)) {
+            return "";
+        }
+        return partnerId;
+    }
+
+    private static String extractGroupIdFromRoute(String route) {
+        if (TextUtils.isEmpty(route) || !route.startsWith("/messages/groups/")) return "";
+        String rest = route.substring("/messages/groups/".length());
+        int qIdx = rest.indexOf('?');
+        if (qIdx >= 0) rest = rest.substring(0, qIdx);
+        int hIdx = rest.indexOf('#');
+        if (hIdx >= 0) rest = rest.substring(0, hIdx);
+        int sIdx = rest.indexOf('/');
+        if (sIdx >= 0) rest = rest.substring(0, sIdx);
+        return rest.trim();
     }
 
     private static synchronized org.json.JSONArray appendDmNotificationMessage(
@@ -1317,6 +1333,106 @@ public class NotificationHelper {
                 }
             } catch (Throwable ignored) {}
         }
+
+        // Attach inline RemoteInput "Reply" action on group messages
+        String groupId = CHANNEL_MESSAGES.equals(channelId) ? extractGroupIdFromRoute(effectiveRoute) : "";
+        if (!TextUtils.isEmpty(groupId)) {
+            try {
+                com.banterlore.app.upload.SupabaseClient.init(context);
+                String currentUid = getCurrentAccountId(context);
+                if (TextUtils.isEmpty(currentUid)) {
+                    currentUid = com.banterlore.app.upload.SupabaseClient.getCurrentUserId();
+                }
+                String currentToken = com.banterlore.app.upload.SupabaseClient.getCurrentUserToken();
+                String currentRefreshToken = com.banterlore.app.upload.SupabaseClient.getCurrentRefreshToken();
+                boolean hasAuth = !TextUtils.isEmpty(currentToken) || !TextUtils.isEmpty(currentRefreshToken);
+                boolean isTargetLoggedIn = !TextUtils.isEmpty(currentUid)
+                        && hasAuth
+                        && (TextUtils.isEmpty(targetUserId) || targetUserId.equals(currentUid));
+
+                if (isTargetLoggedIn) {
+                    androidx.core.app.RemoteInput grpRemoteInput = new androidx.core.app.RemoteInput.Builder(DirectReplyReceiver.KEY_TEXT_REPLY)
+                            .setLabel("Reply to group...")
+                            .build();
+
+                    Intent grpReplyIntent = new Intent(context, DirectReplyReceiver.class);
+                    grpReplyIntent.setAction(DirectReplyReceiver.ACTION_GROUP_REPLY);
+                    grpReplyIntent.putExtra(DirectReplyReceiver.EXTRA_GROUP_ID, groupId);
+                    grpReplyIntent.putExtra(DirectReplyReceiver.EXTRA_PARTNER_NAME, title);
+                    grpReplyIntent.putExtra(DirectReplyReceiver.EXTRA_NOTIFICATION_ID, notificationId);
+                    grpReplyIntent.putExtra(DirectReplyReceiver.EXTRA_TARGET_USER_ID, !TextUtils.isEmpty(targetUserId) ? targetUserId : currentUid);
+                    grpReplyIntent.putExtra(DirectReplyReceiver.EXTRA_ROUTE, effectiveRoute);
+
+                    int grpFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        grpFlags |= PendingIntent.FLAG_MUTABLE;
+                    }
+                    PendingIntent grpPending = PendingIntent.getBroadcast(
+                            context,
+                            Math.abs(("grp_reply_" + notificationId + "_" + groupId).hashCode()),
+                            grpReplyIntent,
+                            grpFlags
+                    );
+                    NotificationCompat.Action grpAction = new NotificationCompat.Action.Builder(
+                            R.drawable.ic_stat_banter_message,
+                            "Reply",
+                            grpPending
+                    )
+                            .addRemoteInput(grpRemoteInput)
+                            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+                            .setAllowGeneratedReplies(true)
+                            .setShowsUserInterface(false)
+                            .build();
+                    builder.addAction(grpAction);
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        // Attach "Follow Back" action on follower / friend_connection push notifications
+        try {
+            String lowerFollowCheck = ((rawType != null ? rawType : "") + " " + title + " " + message).toLowerCase(java.util.Locale.ROOT);
+            boolean isFollowPush = !isOfficialBanterLore
+                    && (lowerFollowCheck.contains("follow") || lowerFollowCheck.contains("friend_connection"))
+                    && (lowerFollowCheck.contains("started following") || lowerFollowCheck.contains("new follower") || "follow".equalsIgnoreCase(rawType) || "friend_connection".equalsIgnoreCase(rawType));
+            if (isFollowPush && !TextUtils.isEmpty(effectiveRoute)) {
+                Uri parsedFollow = Uri.parse("https://banterlore.app" + effectiveRoute);
+                String actorId = parsedFollow.getQueryParameter("actor");
+                if (TextUtils.isEmpty(actorId) && effectiveRoute.startsWith("/user/")) {
+                    String pathOnly = parsedFollow.getPath();
+                    if (!TextUtils.isEmpty(pathOnly) && pathOnly.startsWith("/user/")) {
+                        actorId = pathOnly.substring("/user/".length()).split("/")[0].trim();
+                    }
+                }
+                com.banterlore.app.upload.SupabaseClient.init(context);
+                String currentUid = getCurrentAccountId(context);
+                if (TextUtils.isEmpty(currentUid)) {
+                    currentUid = com.banterlore.app.upload.SupabaseClient.getCurrentUserId();
+                }
+                boolean hasAuth = !TextUtils.isEmpty(com.banterlore.app.upload.SupabaseClient.getCurrentUserToken())
+                        || !TextUtils.isEmpty(com.banterlore.app.upload.SupabaseClient.getCurrentRefreshToken());
+                if (!TextUtils.isEmpty(actorId) && !TextUtils.isEmpty(currentUid) && hasAuth && !actorId.equals(currentUid)) {
+                    Intent followIntent = new Intent(context, DirectReplyReceiver.class);
+                    followIntent.setAction(DirectReplyReceiver.ACTION_FOLLOW_BACK);
+                    followIntent.putExtra(DirectReplyReceiver.EXTRA_ACTOR_ID, actorId);
+                    followIntent.putExtra(DirectReplyReceiver.EXTRA_PARTNER_NAME, title);
+                    followIntent.putExtra(DirectReplyReceiver.EXTRA_NOTIFICATION_ID, notificationId);
+                    followIntent.putExtra(DirectReplyReceiver.EXTRA_TARGET_USER_ID, !TextUtils.isEmpty(targetUserId) ? targetUserId : currentUid);
+                    followIntent.putExtra(DirectReplyReceiver.EXTRA_ROUTE, effectiveRoute);
+
+                    PendingIntent followPending = PendingIntent.getBroadcast(
+                            context,
+                            Math.abs(("follow_back_" + notificationId + "_" + actorId).hashCode()),
+                            followIntent,
+                            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                    );
+                    builder.addAction(new NotificationCompat.Action.Builder(
+                            R.drawable.ic_stat_banterlore,
+                            "Follow Back",
+                            followPending
+                    ).setShowsUserInterface(false).build());
+                }
+            }
+        } catch (Throwable ignored) {}
 
         if (Build.VERSION.SDK_INT < 33 ||
                 androidx.core.content.ContextCompat.checkSelfPermission(

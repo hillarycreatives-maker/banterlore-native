@@ -274,6 +274,7 @@ class AgoraLiveEngine(
             engine.setDefaultAudioRoutetoSpeakerphone(true)
             engine.setEnableSpeakerphone(true)
             engine.enableDualStreamMode(true)
+            engine.setRemoteDefaultVideoStreamType(Constants.VIDEO_STREAM_HIGH)
             engine.setLocalPublishFallbackOption(Constants.STREAM_FALLBACK_OPTION_AUDIO_ONLY)
             engine.setRemoteSubscribeFallbackOption(Constants.STREAM_FALLBACK_OPTION_AUDIO_ONLY)
             engine.setVideoEncoderConfiguration(

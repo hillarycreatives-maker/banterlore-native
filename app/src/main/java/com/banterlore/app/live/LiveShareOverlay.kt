@@ -200,7 +200,7 @@ fun LiveShareOverlay(
                         "Share Livestream",
                         color = Color.White,
                         fontSize = 18.sp,
-                        fontWeight = FontWeight.Black
+                        fontWeight = FontWeight.Medium
                     )
                     Text(
                         "Stream continues live in the background",
@@ -214,7 +214,7 @@ fun LiveShareOverlay(
                         .background(ShareRed)
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
-                    Text("LIVE", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                    Text("LIVE", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                 }
             }
 
@@ -236,7 +236,7 @@ fun LiveShareOverlay(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
                             .background(ShareCard)
-                            .border(1.dp, ShareBorder, RoundedCornerShape(16.dp))
+                            .border(0.6.dp, ShareBorder, RoundedCornerShape(16.dp))
                             .padding(12.dp)
                     ) {
                         if (!ui.hostAvatarUrl.isNullOrBlank()) {
@@ -247,7 +247,7 @@ fun LiveShareOverlay(
                                 modifier = Modifier
                                     .size(48.dp)
                                     .clip(CircleShape)
-                                    .border(1.5.dp, ShareRed, CircleShape)
+                                    .border(0.6.dp, ShareRed, CircleShape)
                             )
                         } else {
                             Box(
@@ -256,13 +256,13 @@ fun LiveShareOverlay(
                                     .size(48.dp)
                                     .clip(CircleShape)
                                     .background(ShareElevated)
-                                    .border(1.5.dp, ShareRed, CircleShape)
+                                    .border(0.6.dp, ShareRed, CircleShape)
                             ) {
                                 Text(
                                     hostName.take(1).uppercase(),
                                     color = Color.White,
                                     fontSize = 18.sp,
-                                    fontWeight = FontWeight.Black
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
                         }
@@ -272,7 +272,7 @@ fun LiveShareOverlay(
                                 streamTitle,
                                 color = Color.White,
                                 fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -314,7 +314,7 @@ fun LiveShareOverlay(
                             Text(
                                 if (copiedLink) "Copied" else "Copy Link",
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     }
@@ -327,7 +327,7 @@ fun LiveShareOverlay(
                             "SHARE TO APPS",
                             color = ShareMuted,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Medium,
                             letterSpacing = 0.8.sp
                         )
                         if (loadingApps) {
@@ -380,7 +380,7 @@ fun LiveShareOverlay(
                                                 .size(50.dp)
                                                 .clip(RoundedCornerShape(14.dp))
                                                 .background(ShareCard)
-                                                .border(1.dp, ShareBorder, RoundedCornerShape(14.dp))
+                                                .border(0.6.dp, ShareBorder, RoundedCornerShape(14.dp))
                                         ) {
                                             if (app.icon != null) {
                                                 Image(
@@ -396,7 +396,7 @@ fun LiveShareOverlay(
                                                     app.name.take(1).uppercase(),
                                                     color = Color.White,
                                                     fontSize = 18.sp,
-                                                    fontWeight = FontWeight.Black
+                                                    fontWeight = FontWeight.Medium
                                                 )
                                             }
                                         }
@@ -432,7 +432,7 @@ fun LiveShareOverlay(
                                                 .size(50.dp)
                                                 .clip(RoundedCornerShape(14.dp))
                                                 .background(ShareElevated)
-                                                .border(1.dp, ShareBorder, RoundedCornerShape(14.dp))
+                                                .border(0.6.dp, ShareBorder, RoundedCornerShape(14.dp))
                                         ) {
                                             Icon(
                                                 Icons.Filled.MoreHoriz,
@@ -463,7 +463,7 @@ fun LiveShareOverlay(
                             "SEND IN BANTERLORE",
                             color = ShareMuted,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Medium,
                             letterSpacing = 0.8.sp
                         )
                         if (myUserId.isBlank()) {
@@ -472,7 +472,7 @@ fun LiveShareOverlay(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(ShareCard)
-                                    .border(1.dp, ShareBorder, RoundedCornerShape(14.dp))
+                                    .border(0.6.dp, ShareBorder, RoundedCornerShape(14.dp))
                                     .padding(14.dp)
                             ) {
                                 Text(
@@ -557,7 +557,7 @@ fun LiveShareOverlay(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(ShareCard)
-                                    .border(1.dp, ShareBorder, RoundedCornerShape(14.dp))
+                                    .border(0.6.dp, ShareBorder, RoundedCornerShape(14.dp))
                                     .padding(horizontal = 12.dp, vertical = 10.dp)
                             ) {
                                 if (!user.avatarUrl.isNullOrBlank()) {
@@ -581,7 +581,7 @@ fun LiveShareOverlay(
                                             user.displayName.take(1).uppercase(),
                                             color = Color.White,
                                             fontSize = 15.sp,
-                                            fontWeight = FontWeight.Bold
+                                            fontWeight = FontWeight.Medium
                                         )
                                     }
                                 }
@@ -591,7 +591,7 @@ fun LiveShareOverlay(
                                         user.displayName,
                                         color = Color.White,
                                         fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -660,7 +660,7 @@ fun LiveShareOverlay(
                                             else -> "Banter"
                                         },
                                         fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Medium
                                     )
                                 }
                             }
@@ -693,7 +693,7 @@ fun LiveShareOverlay(
                         Text(
                             "Share to ${multiApp.name}",
                             fontSize = 17.sp,
-                            fontWeight = FontWeight.Black
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 },
@@ -708,7 +708,7 @@ fun LiveShareOverlay(
                                     .heightIn(min = 52.dp)
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(ShareElevated)
-                                    .border(1.dp, ShareBorder, RoundedCornerShape(14.dp))
+                                    .border(0.6.dp, ShareBorder, RoundedCornerShape(14.dp))
                                     .clickable {
                                         selectedMultiApp = null
                                         launchExternalShareTarget(
@@ -725,7 +725,7 @@ fun LiveShareOverlay(
                                         target.label,
                                         color = Color.White,
                                         fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Medium
                                     )
                                     Text(
                                         target.subtitle,
@@ -744,7 +744,7 @@ fun LiveShareOverlay(
                 },
                 confirmButton = {
                     TextButton(onClick = { selectedMultiApp = null }) {
-                        Text("Cancel", color = ShareMuted, fontWeight = FontWeight.Bold)
+                        Text("Cancel", color = ShareMuted, fontWeight = FontWeight.Medium)
                     }
                 }
             )

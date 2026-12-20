@@ -264,6 +264,8 @@
             <intent-filter>
                 <action android:name="com.banterlore.app.ACTION_DIRECT_REPLY" />
                 <action android:name="com.banterlore.app.ACTION_COMMENT_REPLY" />
+                <action android:name="com.banterlore.app.ACTION_GROUP_REPLY" />
+                <action android:name="com.banterlore.app.ACTION_FOLLOW_BACK" />
             </intent-filter>
         </receiver>
 

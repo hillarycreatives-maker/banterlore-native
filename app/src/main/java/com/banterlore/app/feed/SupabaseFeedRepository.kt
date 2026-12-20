@@ -30,6 +30,10 @@ class SupabaseFeedRepository(private val context: Context) {
             "dde6ae03-3ec9-4ef4-a257-7ace1ffef0b6",
             "a60872e4-2a74-4792-be0d-d06bbee574d3"
         )
+        @Volatile private var cachedRankedPool: List<FeedPost> = emptyList()
+        @Volatile private var cachedPoolSeed: Long = 0L
+        @Volatile private var cachedPoolAtMs: Long = 0L
+        private const val RANKED_POOL_TTL_MS = 5L * 60_000L
     }
 
     private val client = OkHttpClient.Builder()
@@ -101,6 +105,7 @@ class SupabaseFeedRepository(private val context: Context) {
 
     suspend fun recordPostView(postId: String, postType: String = "post") = withContext(Dispatchers.IO) {
         if (postId.isBlank()) return@withContext
+        FeedRotationManager.markSeen(context, postType, postId, immediateFlush = false)
         try {
             val token = authToken()
             val viewerId = currentUserId.takeIf { it.isNotBlank() }
@@ -193,7 +198,80 @@ class SupabaseFeedRepository(private val context: Context) {
     suspend fun getFeedPostsResult(limit: Int = 20, offset: Int = 0): FeedLoadResult = withContext(Dispatchers.IO) {
         try {
             val token = authToken()
-            val url = "$supabaseUrl/rest/v1/user_posts?id=not.in.($PURGED_IDS_FILTER)&select=$FEED_POST_SELECT&order=created_at.desc&limit=$limit&offset=$offset"
+            val safeLimit = limit.coerceAtLeast(1)
+            val safeOffset = offset.coerceAtLeast(0)
+            val seed = FeedRotationManager.getSessionSeed()
+            val now = System.currentTimeMillis()
+
+            // Reuse the ranked pool for smooth in-session pagination with zero repeat jumps
+            if (safeOffset > 0 && cachedPoolSeed == seed && now - cachedPoolAtMs < RANKED_POOL_TTL_MS && safeOffset < cachedRankedPool.size) {
+                val slice = cachedRankedPool.subList(safeOffset, minOf(safeOffset + safeLimit, cachedRankedPool.size)).toList()
+                return@withContext FeedLoadResult(
+                    posts = slice,
+                    hasMore = (safeOffset + safeLimit) < cachedRankedPool.size || cachedRankedPool.size >= 60,
+                    errorMessage = null
+                )
+            }
+
+            if (safeOffset == 0) {
+                val rawPool = coroutineScope {
+                    val fetchNewest = maxOf(safeLimit * 4, 60)
+                    val newestDef = async {
+                        executeGet("$supabaseUrl/rest/v1/user_posts?id=not.in.($PURGED_IDS_FILTER)&select=$FEED_POST_SELECT&order=created_at.desc&limit=$fetchNewest")
+                    }
+                    val lowViewDef = async {
+                        executeGet("$supabaseUrl/rest/v1/user_posts?id=not.in.($PURGED_IDS_FILTER)&select=$FEED_POST_SELECT&order=views_count.asc,created_at.desc&limit=25")
+                    }
+                    val (nOk, nBody) = newestDef.await()
+                    val (lOk, lBody) = lowViewDef.await()
+                    if (!nOk && !lOk) return@coroutineScope null
+
+                    val mergedMap = LinkedHashMap<String, JSONObject>()
+                    fun addAll(raw: String) {
+                        val arr = JSONArray(raw.ifBlank { "[]" })
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val id = obj.optString("id", "").trim()
+                            if (id.isNotBlank() && id !in PURGED_POST_IDS && !mergedMap.containsKey(id)) {
+                                mergedMap[id] = obj
+                            }
+                        }
+                    }
+                    if (nOk) addAll(nBody)
+                    if (lOk) addAll(lBody)
+                    mergedMap.values.toList()
+                }
+                if (rawPool == null) {
+                    return@withContext FeedLoadResult(emptyList(), hasMore = false, errorMessage = "Couldn't load feed. Check your connection.")
+                }
+
+                val mergedArr = JSONArray()
+                rawPool.forEach { mergedArr.put(it) }
+                val allPosts = hydratePosts(mergedArr, token)
+                val ranked = FeedRotationManager.rankAndSpace(
+                    context = context,
+                    items = allPosts,
+                    itemType = "post",
+                    getId = { it.id },
+                    getCreatorId = { it.userId },
+                    getCreatedAtIso = { it.createdAt },
+                    getViewsCount = { it.viewsCount.toLong() },
+                    getLikesCount = { it.likesCount.toLong() },
+                    seedOverride = seed
+                )
+                cachedRankedPool = ranked
+                cachedPoolSeed = seed
+                cachedPoolAtMs = now
+                val page = ranked.take(safeLimit)
+                return@withContext FeedLoadResult(
+                    posts = page,
+                    hasMore = ranked.size > safeLimit || rawPool.size >= 60,
+                    errorMessage = null
+                )
+            }
+
+            // Deep pagination beyond initial pool
+            val url = "$supabaseUrl/rest/v1/user_posts?id=not.in.($PURGED_IDS_FILTER)&select=$FEED_POST_SELECT&order=created_at.desc&limit=$safeLimit&offset=$safeOffset"
             val (ok, body) = executeGet(url)
             if (!ok) {
                 return@withContext FeedLoadResult(emptyList(), hasMore = false, errorMessage = "Couldn't load feed. Check your connection.")
@@ -201,7 +279,18 @@ class SupabaseFeedRepository(private val context: Context) {
 
             val jsonArray = JSONArray(body.ifBlank { "[]" })
             val posts = hydratePosts(jsonArray, token)
-            FeedLoadResult(posts = posts, hasMore = jsonArray.length() >= limit, errorMessage = null)
+            val ranked = FeedRotationManager.rankAndSpace(
+                context = context,
+                items = posts,
+                itemType = "post",
+                getId = { it.id },
+                getCreatorId = { it.userId },
+                getCreatedAtIso = { it.createdAt },
+                getViewsCount = { it.viewsCount.toLong() },
+                getLikesCount = { it.likesCount.toLong() },
+                seedOverride = seed
+            )
+            FeedLoadResult(posts = ranked, hasMore = jsonArray.length() >= safeLimit, errorMessage = null)
         } catch (e: Exception) {
             Log.w("SupabaseFeed", "Error fetching feed posts from Supabase: ${e.message}")
             FeedLoadResult(emptyList(), hasMore = false, errorMessage = "Couldn't load feed. Please try again.")
@@ -383,8 +472,27 @@ class SupabaseFeedRepository(private val context: Context) {
             set
         }
 
+        val repostCountsDeferred = async {
+            val map = mutableMapOf<String, Int>()
+            if (fetchedPostIds.isEmpty()) return@async map
+            try {
+                val (rcOk, rcBody) = executeGet("$supabaseUrl/rest/v1/reposts?post_id=in.($postIdsFilter)&select=post_id&limit=1000")
+                if (rcOk) {
+                    val arr = JSONArray(rcBody.ifBlank { "[]" })
+                    for (r in 0 until arr.length()) {
+                        val pid = arr.getJSONObject(r).optCleanString("post_id", "")
+                        if (pid.isNotEmpty()) map[pid] = (map[pid] ?: 0) + 1
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("SupabaseFeed", "Repost count hydration warning: ${e.message}")
+            }
+            map
+        }
+
         val likedIds = likesDeferred.await()
         val repostedIds = repostsDeferred.await() + repostReactionsDeferred.await()
+        val repostCountsMap = repostCountsDeferred.await()
         val profilesMap = profilesDeferred.await()
         val publicProfilesMap = publicProfilesDeferred.await()
         val verifiedIds = verifiedDeferred.await()
@@ -393,27 +501,29 @@ class SupabaseFeedRepository(private val context: Context) {
 
         for (i in 0 until jsonArray.length()) {
             val item = jsonArray.getJSONObject(i)
-            val id = item.optString("id")
+            val id = item.optCleanString("id")
             if (id in PURGED_POST_IDS) continue
-            val userId = item.optString("user_id")
-            val caption = item.optString("caption", "")
-            val videoUrlRaw = item.optString("video_url", "").ifBlank { null }
-            val mediaUrlRaw = item.optString("media_url", "")
-            val audioUrl = item.optString("audio_url", "").ifBlank { null }
-            val thumbUrl = item.optString("thumbnail_url", "").ifBlank { null }
-            val postType = item.optString("post_type", "video")
+            val userId = item.optCleanString("user_id")
+            val caption = item.optCleanString("caption", "")
+            val videoUrlRaw = item.optCleanString("video_url", "").ifBlank { null }
+            val mediaUrlRaw = item.optCleanString("media_url", "")
+            val audioUrl = item.optCleanString("audio_url", "").ifBlank { null }
+            val thumbUrl = item.optCleanString("thumbnail_url", "").ifBlank { null }
+            val postType = item.optCleanString("post_type", "video")
             val likes = item.optInt("likes_count", 0)
             val comments = item.optInt("comments_count", 0)
-            val shares = item.optInt("shares_count", 0)
+            val shares = maxOf(item.optInt("shares_count", 0), repostCountsMap[id] ?: 0)
             val views = item.optInt("views_count", 0)
-            val createdAt = item.optString("created_at", "")
+            val createdAt = item.optCleanString("created_at", "")
 
             val mediaUrlsList = mutableListOf<String>()
             val urlsArr = item.optJSONArray("media_urls")
             if (urlsArr != null) {
                 for (u in 0 until urlsArr.length()) {
-                    val uStr = urlsArr.optString(u, "")
-                    if (uStr.isNotBlank()) mediaUrlsList.add(uStr)
+                    val uStr = urlsArr.optString(u, "").trim()
+                    if (uStr.isNotBlank() && !uStr.equals("null", true) && !uStr.equals("undefined", true)) {
+                        mediaUrlsList.add(uStr)
+                    }
                 }
             } else if (mediaUrlRaw.isNotBlank() && (postType == "image" || postType == "photo")) {
                 mediaUrlsList.add(mediaUrlRaw)
@@ -448,14 +558,14 @@ class SupabaseFeedRepository(private val context: Context) {
                     userId = userId,
                     username = uName,
                     displayName = dName,
-                    userAvatar = prof?.third,
+                    userAvatar = prof?.third?.takeIf { it.isNotBlank() && !it.equals("null", true) },
                     isVerified = verifiedIds.contains(userId),
                     caption = caption,
                     soundTitle = "Original Sound",
                     soundArtist = dName,
                     mediaUrl = resolvedMediaUrl,
                     mediaUrls = mediaUrlsList,
-                    thumbnailUrl = thumbUrl ?: if (postType == "photo" || postType == "image") mediaUrlRaw else null,
+                    thumbnailUrl = thumbUrl ?: if (postType == "photo" || postType == "image") mediaUrlRaw.ifBlank { null } else null,
                     audioUrl = audioUrl,
                     postType = postType,
                     likesCount = likes.coerceAtLeast(0),
@@ -628,6 +738,7 @@ class SupabaseFeedRepository(private val context: Context) {
                             put("content_id", postId)
                             put("content_type", ct)
                             put("reaction_type", "love")
+                            if (!isSong) put("post_id", postId)
                         }
                         val req = Request.Builder()
                             .url("$supabaseUrl/rest/v1/reactions")
@@ -884,12 +995,12 @@ class SupabaseFeedRepository(private val context: Context) {
                             PublishedSong(
                                 id = o.optString("id"),
                                 title = o.optString("title", "Untitled Track"),
-                                artist = o.optString("artist_name").takeIf { it.isNotBlank() && !it.equals("creator", ignoreCase = true) } ?: "Loading...",
-                                handle = o.optString("handle").takeIf { it.isNotBlank() && !it.equals("creator", ignoreCase = true) } ?: "",
+                                artist = o.optCleanString("artist_name").takeIf { it.isNotBlank() && !it.equals("creator", ignoreCase = true) } ?: "Artist",
+                                handle = o.optCleanString("handle").takeIf { it.isNotBlank() && !it.equals("creator", ignoreCase = true) } ?: "",
                                 isVerified = o.optBoolean("is_verified", false),
-                                style = o.optString("genre", "Original"),
-                                coverUrl = o.optString("cover_url", ""),
-                                createdAt = o.optString("created_at", "")
+                                style = o.optCleanString("genre", "Original"),
+                                coverUrl = o.optCleanString("cover_url", ""),
+                                createdAt = o.optCleanString("created_at", "")
                             )
                         )
                     }
@@ -1065,5 +1176,11 @@ class SupabaseFeedRepository(private val context: Context) {
 
     private fun getFallbackRecentPosts(creatorId: String): List<CreatorRecentPost> {
         return emptyList()
+    }
+
+    private fun JSONObject.optCleanString(key: String, fallback: String = ""): String {
+        if (isNull(key)) return fallback
+        val v = optString(key, fallback).trim()
+        return if (v.isEmpty() || v.equals("null", ignoreCase = true) || v.equals("undefined", ignoreCase = true)) fallback else v
     }
 }

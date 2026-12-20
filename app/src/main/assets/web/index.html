@@ -31,6 +31,36 @@
         color-scheme: light;
         background-color: #ffffff;
         color: #0a0a0a;
+        font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+        font-synthesis: none;
+        -webkit-font-smoothing: antialiased;
+        -moz-osx-font-smoothing: grayscale;
+      }
+      html, body, #root, #root * {
+        -webkit-text-stroke: 0 !important;
+        font-synthesis: none;
+      }
+      #root h1, #root h2, #root h3, #root h4, #root .font-heading {
+        font-family: "Plus Jakarta Sans", "Inter", sans-serif;
+      }
+      #root .font-black,
+      #root .font-extrabold {
+        font-weight: 600 !important;
+      }
+      #root .font-bold,
+      #root .font-semibold,
+      #root strong,
+      #root b {
+        font-weight: 500 !important;
+      }
+      #root .border-2:not(.animate-spin):not([class*="border-b"]):not([class*="border-t"]) {
+        border-width: 1px !important;
+      }
+      #root .border.rounded-full,
+      #root .border.rounded-lg,
+      #root .border.rounded-xl,
+      #root .border.rounded-2xl {
+        border-width: 0.75px;
       }
       html.banterlore-android-native,
       html.banterlore-android-native body,
@@ -798,6 +828,12 @@
             var nativePause = HTMLMediaElement.prototype.pause;
             HTMLMediaElement.prototype.play = function() {
               registerMedia(this);
+              try {
+                if (this.dataset && this.dataset.blSuspendedSrc && !this.getAttribute("src")) {
+                  this.src = this.dataset.blSuspendedSrc;
+                  delete this.dataset.blSuspendedSrc;
+                }
+              } catch (e) {}
               if (isAppBackgrounded()) {
                 try { nativePause.call(this); } catch (e) {}
                 var err;
@@ -1010,6 +1046,174 @@
             window.__banterLoreAppInBackground = false;
           }
         }, true);
+
+        // 5. Purge legacy ServiceWorker / shell caches on every native web bundle change
+        try {
+          if (window.AndroidBridge && typeof window.AndroidBridge.getWebBundleSignature === "function") {
+            var currentSig = String(window.AndroidBridge.getWebBundleSignature() || "");
+            var prevSig = "";
+            try { prevSig = String(localStorage.getItem("banterlore_web_bundle_sig") || ""); } catch (e) {}
+            if (currentSig && currentSig !== prevSig) {
+              try { localStorage.setItem("banterlore_web_bundle_sig", currentSig); } catch (e) {}
+              if ("serviceWorker" in navigator) {
+                navigator.serviceWorker.getRegistrations().then(function(regs) {
+                  regs.forEach(function(r) { try { r.unregister(); } catch (e) {} });
+                }).catch(function() {});
+              }
+              if ("caches" in window && typeof caches.keys === "function") {
+                caches.keys().then(function(keys) {
+                  keys.forEach(function(k) {
+                    var lk = String(k || "").toLowerCase();
+                    if (lk.indexOf("shell") !== -1 || lk.indexOf("workbox") !== -1 || lk.indexOf("vite") !== -1 || lk.indexOf("assets") !== -1 || lk.indexOf("bl-") !== -1) {
+                      caches.delete(k).catch(function() {});
+                    }
+                  });
+                }).catch(function() {});
+              }
+            }
+          }
+        } catch (e) {}
+
+        // 6. Viewport & Tab-Switch Offscreen Video Memory Governor (prevents renderer OOM crash code -1)
+        function restoreVideoSrcIfNeeded(el) {
+          try {
+            if (!el || !el.dataset || !el.dataset.blSuspendedSrc) return;
+            if (!el.getAttribute("src")) {
+              el.preload = "metadata";
+              el.src = el.dataset.blSuspendedSrc;
+            }
+            delete el.dataset.blSuspendedSrc;
+          } catch (e) {}
+        }
+
+        function isMediaElementNearViewport(el) {
+          if (!el || el.offsetParent === null) return false;
+          try {
+            var st = window.getComputedStyle(el);
+            if (st && (st.display === "none" || st.visibility === "hidden")) return false;
+            var r = el.getBoundingClientRect();
+            if (r.width === 0 && r.height === 0) return false;
+            var vw = window.innerWidth || 400;
+            var vh = window.innerHeight || 800;
+            return r.bottom >= -vh * 0.45 && r.top <= vh * 1.45 && r.right >= -vw * 0.45 && r.left <= vw * 1.45;
+          } catch (e) {
+            return true;
+          }
+        }
+
+        function suspendOffscreenVideoDecoder(el, aggressive) {
+          if (!el || el.tagName !== "VIDEO") return;
+          try {
+            if (!el.paused) el.pause();
+            if (el.preload === "auto") el.preload = "metadata";
+            var rawSrc = el.getAttribute("src") || "";
+            if (!rawSrc || rawSrc.indexOf("blob:") === 0 || el.srcObject) return;
+            var r = el.getBoundingClientRect();
+            // Keep tiny 1x1 canvas capture helpers untouched unless aggressive memory trim
+            if (!aggressive && r.width > 0 && r.width <= 2 && r.height > 0 && r.height <= 2) return;
+            var vw = window.innerWidth || 400;
+            var vh = window.innerHeight || 800;
+            var farOffscreen = el.offsetParent === null ||
+              r.bottom < -vh * 0.9 || r.top > vh * 1.9 ||
+              r.right < -vw * 0.9 || r.left > vw * 1.9;
+            if (aggressive || farOffscreen) {
+              el.dataset.blSuspendedSrc = rawSrc;
+              el.preload = "none";
+              el.removeAttribute("src");
+              el.load();
+            }
+          } catch (e) {}
+        }
+
+        window.__banterLoreOptimizeMediaMemory = function(aggressive) {
+          try {
+            var videos = document.querySelectorAll("video");
+            for (var i = 0; i < videos.length; i++) {
+              var v = videos[i];
+              registerMedia(v);
+              if (!isMediaElementNearViewport(v)) {
+                suspendOffscreenVideoDecoder(v, !!aggressive);
+              } else {
+                restoreVideoSrcIfNeeded(v);
+              }
+            }
+          } catch (e) {}
+        };
+
+        try {
+          if (typeof IntersectionObserver === "function") {
+            var mediaVisObserver = new IntersectionObserver(function(entries) {
+              for (var i = 0; i < entries.length; i++) {
+                var entry = entries[i];
+                var target = entry.target;
+                if (!target) continue;
+                if (entry.isIntersecting) {
+                  restoreVideoSrcIfNeeded(target);
+                } else if (!isMediaElementNearViewport(target)) {
+                  suspendOffscreenVideoDecoder(target, false);
+                }
+              }
+            }, { rootMargin: "45% 0px 45% 0px", threshold: [0, 0.05] });
+
+            var observedSet = typeof WeakSet === "function" ? new WeakSet() : null;
+            var scanVideosForObserver = function() {
+              try {
+                var list = document.querySelectorAll("video");
+                for (var i = 0; i < list.length; i++) {
+                  var v = list[i];
+                  if (observedSet) {
+                    if (!observedSet.has(v)) {
+                      observedSet.add(v);
+                      mediaVisObserver.observe(v);
+                    }
+                  } else if (!v.__blVisObserved) {
+                    v.__blVisObserved = true;
+                    mediaVisObserver.observe(v);
+                  }
+                }
+              } catch (e) {}
+            };
+            if (typeof MutationObserver === "function" && document.documentElement) {
+              var domTrimScheduled = false;
+              var domMediaObs = new MutationObserver(function() {
+                if (domTrimScheduled) return;
+                domTrimScheduled = true;
+                setTimeout(function() {
+                  domTrimScheduled = false;
+                  scanVideosForObserver();
+                  if (document.querySelectorAll("video").length > 3) {
+                    window.__banterLoreOptimizeMediaMemory(false);
+                  }
+                }, 250);
+              });
+              domMediaObs.observe(document.documentElement, { childList: true, subtree: true });
+            }
+            setTimeout(scanVideosForObserver, 400);
+          }
+
+          var wrapHistoryMethod = function(fnName) {
+            var orig = history[fnName];
+            if (typeof orig !== "function") return;
+            history[fnName] = function() {
+              var ret = orig.apply(this, arguments);
+              setTimeout(function() {
+                if (typeof window.__banterLoreOptimizeMediaMemory === "function") {
+                  window.__banterLoreOptimizeMediaMemory(false);
+                }
+              }, 160);
+              return ret;
+            };
+          };
+          wrapHistoryMethod("pushState");
+          wrapHistoryMethod("replaceState");
+          window.addEventListener("popstate", function() {
+            setTimeout(function() {
+              if (typeof window.__banterLoreOptimizeMediaMemory === "function") {
+                window.__banterLoreOptimizeMediaMemory(false);
+              }
+            }, 160);
+          });
+        } catch (e) {}
       })();
     </script>
   <script type="module" src="/assets/index-BlZXKlh4.js"></script>

@@ -64,8 +64,11 @@ public class DirectReplyReceiver extends BroadcastReceiver {
     public static final String EXTRA_POST_ID = "extra_post_id";
     public static final String EXTRA_COMMENT_ID = "extra_comment_id";
     public static final String EXTRA_ACTOR_ID = "extra_actor_id";
+    public static final String EXTRA_GROUP_ID = "extra_group_id";
     public static final String ACTION_DIRECT_REPLY_SENT = "com.banterlore.app.DIRECT_REPLY_SENT";
     public static final String ACTION_COMMENT_REPLY = "com.banterlore.app.ACTION_COMMENT_REPLY";
+    public static final String ACTION_GROUP_REPLY = "com.banterlore.app.ACTION_GROUP_REPLY";
+    public static final String ACTION_FOLLOW_BACK = "com.banterlore.app.ACTION_FOLLOW_BACK";
 
     private static final ExecutorService REPLY_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
@@ -91,6 +94,29 @@ public class DirectReplyReceiver extends BroadcastReceiver {
     public void onReceive(Context context, Intent intent) {
         if (context == null || intent == null) return;
 
+        final int notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, 0);
+        final String targetUserId = intent.getStringExtra(EXTRA_TARGET_USER_ID);
+        final String route = intent.getStringExtra(EXTRA_ROUTE);
+        final String partnerName = intent.getStringExtra(EXTRA_PARTNER_NAME);
+
+        // Handle Follow Back button (no RemoteInput required)
+        if (ACTION_FOLLOW_BACK.equals(intent.getAction())) {
+            final String actorId = intent.getStringExtra(EXTRA_ACTOR_ID);
+            if (TextUtils.isEmpty(actorId)) return;
+            final Context appContext = context.getApplicationContext();
+            final PendingResult pendingResult = goAsync();
+            REPLY_EXECUTOR.execute(() -> {
+                try {
+                    handleFollowBack(appContext, notificationId, actorId, partnerName, targetUserId, route);
+                } catch (Exception e) {
+                    Log.e(TAG, "Follow Back action error", e);
+                } finally {
+                    pendingResult.finish();
+                }
+            });
+            return;
+        }
+
         Bundle remoteInput = RemoteInput.getResultsFromIntent(intent);
         if (remoteInput == null) return;
 
@@ -98,10 +124,23 @@ public class DirectReplyReceiver extends BroadcastReceiver {
         final String replyText = rawReply != null ? rawReply.toString().trim() : "";
         if (TextUtils.isEmpty(replyText)) return;
 
-        final int notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, 0);
-        final String targetUserId = intent.getStringExtra(EXTRA_TARGET_USER_ID);
-        final String route = intent.getStringExtra(EXTRA_ROUTE);
-        final String partnerName = intent.getStringExtra(EXTRA_PARTNER_NAME);
+        boolean isGroupReply = ACTION_GROUP_REPLY.equals(intent.getAction());
+        if (isGroupReply) {
+            final String groupId = intent.getStringExtra(EXTRA_GROUP_ID);
+            if (TextUtils.isEmpty(groupId)) return;
+            final Context appContext = context.getApplicationContext();
+            final PendingResult pendingResult = goAsync();
+            REPLY_EXECUTOR.execute(() -> {
+                try {
+                    handleGroupReply(appContext, notificationId, groupId, partnerName, targetUserId, route, replyText);
+                } catch (Exception e) {
+                    Log.e(TAG, "Group inline reply error", e);
+                } finally {
+                    pendingResult.finish();
+                }
+            });
+            return;
+        }
 
         boolean isCommentReply = ACTION_COMMENT_REPLY.equals(intent.getAction())
                 || "comment".equals(intent.getStringExtra(EXTRA_REPLY_MODE));
@@ -924,7 +963,7 @@ public class DirectReplyReceiver extends BroadcastReceiver {
         if (autoDismiss) {
             if (!TextUtils.isEmpty(route) && route.startsWith("/messages/")) {
                 String pId = route.substring("/messages/".length()).split("[?#/]")[0].trim();
-                if (!TextUtils.isEmpty(pId)) {
+                if (!TextUtils.isEmpty(pId) && !"groups".equalsIgnoreCase(pId)) {
                     NotificationHelper.clearDmNotificationHistory(context, pId);
                 }
             }
@@ -933,6 +972,235 @@ public class DirectReplyReceiver extends BroadcastReceiver {
                     NotificationManagerCompat.from(context).cancel(notificationId);
                 } catch (Exception ignored) {}
             }, 2500L);
+        }
+    }
+
+    private void handleGroupReply(
+            Context appContext,
+            int notificationId,
+            String groupId,
+            String groupTitle,
+            String targetUserId,
+            String route,
+            String replyText
+    ) {
+        SupabaseClient.init(appContext);
+        String currentUid = NotificationHelper.getCurrentAccountId(appContext);
+        if (TextUtils.isEmpty(currentUid)) {
+            currentUid = SupabaseClient.getCurrentUserId();
+        }
+        OkHttpClient httpClient = new OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .writeTimeout(20, TimeUnit.SECONDS)
+                .build();
+
+        String token = SupabaseClient.getCurrentUserToken();
+        if (TextUtils.isEmpty(token)) token = refreshTokenSync(appContext, httpClient);
+        String effectiveRoute = !TextUtils.isEmpty(route) ? route : ("/messages/groups/" + groupId);
+        if (TextUtils.isEmpty(currentUid) || TextUtils.isEmpty(token)
+                || (!TextUtils.isEmpty(targetUserId) && !targetUserId.equals(currentUid))) {
+            updateReplyNotification(appContext, notificationId,
+                    groupTitle != null ? groupTitle : "Group Chat",
+                    "Tap to sign in and send your reply.",
+                    "BanterLore • Login Required",
+                    effectiveRoute, targetUserId, null, false, NotificationHelper.CHANNEL_MESSAGES);
+            return;
+        }
+
+        boolean inserted = false;
+        String[] cols = new String[]{"content", "message"};
+        for (String col : cols) {
+            try {
+                JSONObject payload = new JSONObject();
+                payload.put("group_id", groupId);
+                payload.put("sender_id", currentUid);
+                payload.put(col, replyText);
+                Request req = new Request.Builder()
+                        .url(SupabaseClient.SUPABASE_URL + "/rest/v1/group_messages")
+                        .addHeader("apikey", SupabaseClient.ANON_KEY)
+                        .addHeader("Authorization", "Bearer " + token)
+                        .addHeader("Content-Type", "application/json")
+                        .addHeader("Prefer", "return=minimal")
+                        .post(RequestBody.create(payload.toString(), JSON_MEDIA_TYPE))
+                        .build();
+                try (Response resp = httpClient.newCall(req).execute()) {
+                    if (resp.isSuccessful()) {
+                        inserted = true;
+                        break;
+                    } else if (resp.code() == 401 || resp.code() == 403) {
+                        String refreshed = refreshTokenSync(appContext, httpClient);
+                        if (!TextUtils.isEmpty(refreshed)) {
+                            token = refreshed;
+                            Request retry = req.newBuilder().header("Authorization", "Bearer " + token).build();
+                            try (Response rr = httpClient.newCall(retry).execute()) {
+                                if (rr.isSuccessful()) {
+                                    inserted = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Group reply insert notice: " + e.getMessage());
+            }
+        }
+
+        if (!inserted) {
+            updateReplyNotification(appContext, notificationId,
+                    groupTitle != null ? groupTitle : "Group Chat",
+                    "Could not send reply. Tap to open chat.",
+                    "BanterLore • Reply Failed",
+                    effectiveRoute, targetUserId, null, false, NotificationHelper.CHANNEL_MESSAGES);
+            return;
+        }
+
+        updateReplyNotification(appContext, notificationId,
+                groupTitle != null ? groupTitle : "Group Chat",
+                "Sent: " + replyText,
+                "BanterLore • Messages",
+                effectiveRoute, targetUserId, replyText, true, NotificationHelper.CHANNEL_MESSAGES);
+
+        // Notify other group members via send-notification
+        try {
+            Request membersReq = new Request.Builder()
+                    .url(SupabaseClient.SUPABASE_URL + "/rest/v1/group_members?select=user_id&group_id=eq." + Uri.encode(groupId))
+                    .addHeader("apikey", SupabaseClient.ANON_KEY)
+                    .addHeader("Authorization", "Bearer " + token)
+                    .build();
+            JSONArray recipients = new JSONArray();
+            try (Response mr = httpClient.newCall(membersReq).execute()) {
+                if (mr.isSuccessful() && mr.body() != null) {
+                    JSONArray arr = new JSONArray(mr.body().string());
+                    for (int i = 0; i < arr.length() && recipients.length() < 49; i++) {
+                        JSONObject row = arr.optJSONObject(i);
+                        String uid = row != null ? row.optString("user_id", "") : "";
+                        if (!TextUtils.isEmpty(uid) && !uid.equals(currentUid)) {
+                            recipients.put(uid);
+                        }
+                    }
+                }
+            }
+            if (recipients.length() > 0) {
+                JSONObject push = new JSONObject();
+                push.put("title", groupTitle != null ? groupTitle : "New group message");
+                push.put("message", replyText.length() > 180 ? replyText.substring(0, 180) : replyText);
+                push.put("targetType", "specific");
+                push.put("targetUserIds", recipients);
+                push.put("actionUrl", "/messages/groups/" + groupId);
+                push.put("eventType", "group_message");
+                push.put("eventId", groupId);
+                push.put("dispatchFcm", true);
+                Request pushReq = new Request.Builder()
+                        .url(SupabaseClient.SUPABASE_URL + "/functions/v1/send-notification")
+                        .addHeader("apikey", SupabaseClient.ANON_KEY)
+                        .addHeader("Authorization", "Bearer " + token)
+                        .addHeader("Content-Type", "application/json")
+                        .post(RequestBody.create(push.toString(), JSON_MEDIA_TYPE))
+                        .build();
+                try (Response pr = httpClient.newCall(pushReq).execute()) {
+                    Log.d(TAG, "Group reply push HTTP " + pr.code());
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Group reply push notice: " + e.getMessage());
+        }
+    }
+
+    private void handleFollowBack(
+            Context appContext,
+            int notificationId,
+            String actorId,
+            String actorTitle,
+            String targetUserId,
+            String route
+    ) {
+        SupabaseClient.init(appContext);
+        String currentUid = NotificationHelper.getCurrentAccountId(appContext);
+        if (TextUtils.isEmpty(currentUid)) {
+            currentUid = SupabaseClient.getCurrentUserId();
+        }
+        OkHttpClient httpClient = new OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .writeTimeout(20, TimeUnit.SECONDS)
+                .build();
+        String token = SupabaseClient.getCurrentUserToken();
+        if (TextUtils.isEmpty(token)) token = refreshTokenSync(appContext, httpClient);
+        String effectiveRoute = !TextUtils.isEmpty(route) ? route : ("/user/" + actorId);
+        if (TextUtils.isEmpty(currentUid) || TextUtils.isEmpty(token) || actorId.equals(currentUid)
+                || (!TextUtils.isEmpty(targetUserId) && !targetUserId.equals(currentUid))) {
+            updateReplyNotification(appContext, notificationId,
+                    actorTitle != null ? actorTitle : "Follower",
+                    "Tap to sign in and follow back.",
+                    "BanterLore • Login Required",
+                    effectiveRoute, targetUserId, null, false, NotificationHelper.CHANNEL_SOCIAL);
+            return;
+        }
+
+        boolean ok = false;
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("follower_id", currentUid);
+            payload.put("following_id", actorId);
+            Request req = new Request.Builder()
+                    .url(SupabaseClient.SUPABASE_URL + "/rest/v1/follows?on_conflict=follower_id,following_id")
+                    .addHeader("apikey", SupabaseClient.ANON_KEY)
+                    .addHeader("Authorization", "Bearer " + token)
+                    .addHeader("Content-Type", "application/json")
+                    .addHeader("Prefer", "resolution=ignore-duplicates,return=minimal")
+                    .post(RequestBody.create(payload.toString(), JSON_MEDIA_TYPE))
+                    .build();
+            try (Response resp = httpClient.newCall(req).execute()) {
+                ok = resp.isSuccessful() || resp.code() == 409;
+                if (!ok && (resp.code() == 401 || resp.code() == 403)) {
+                    String refreshed = refreshTokenSync(appContext, httpClient);
+                    if (!TextUtils.isEmpty(refreshed)) {
+                        token = refreshed;
+                        Request retry = req.newBuilder().header("Authorization", "Bearer " + token).build();
+                        try (Response rr = httpClient.newCall(retry).execute()) {
+                            ok = rr.isSuccessful() || rr.code() == 409;
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Follow back insert notice: " + e.getMessage());
+        }
+
+        if (ok) {
+            updateReplyNotification(appContext, notificationId,
+                    actorTitle != null ? actorTitle : "Follower",
+                    "Following — you're now connected!",
+                    "BanterLore • Followers",
+                    effectiveRoute, targetUserId, null, true, NotificationHelper.CHANNEL_SOCIAL);
+            try {
+                JSONObject push = new JSONObject();
+                push.put("title", "New Follower");
+                push.put("message", "followed you back");
+                push.put("targetType", "specific");
+                push.put("targetUserIds", new JSONArray().put(actorId));
+                push.put("actionUrl", "/user/" + currentUid);
+                push.put("eventType", "follow");
+                push.put("dispatchFcm", true);
+                Request pushReq = new Request.Builder()
+                        .url(SupabaseClient.SUPABASE_URL + "/functions/v1/send-notification")
+                        .addHeader("apikey", SupabaseClient.ANON_KEY)
+                        .addHeader("Authorization", "Bearer " + token)
+                        .addHeader("Content-Type", "application/json")
+                        .post(RequestBody.create(push.toString(), JSON_MEDIA_TYPE))
+                        .build();
+                try (Response pr = httpClient.newCall(pushReq).execute()) {
+                    Log.d(TAG, "Follow back push HTTP " + pr.code());
+                }
+            } catch (Exception ignored) {}
+        } else {
+            updateReplyNotification(appContext, notificationId,
+                    actorTitle != null ? actorTitle : "Follower",
+                    "Could not follow back. Tap to open profile.",
+                    "BanterLore • Followers",
+                    effectiveRoute, targetUserId, null, false, NotificationHelper.CHANNEL_SOCIAL);
         }
     }
 }

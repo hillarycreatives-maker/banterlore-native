@@ -59,9 +59,9 @@ object BanterLoreWebMediaProxy {
     private const val MAX_IMG_RAM_ITEM_BYTES = 2 * 1024 * 1024  // Keep up to 2 MB images in RAM L1
     private const val MAX_IMG_DISK_ITEM_BYTES = 8 * 1024 * 1024 // Cap single cached image at 8 MB
     private const val MAX_RAM_BYTES = 20 * 1024 * 1024          // 20 MB RAM L1 image cache
-    private const val MAX_VIDEO_HEAD_RAM_BYTES = 6 * 1024 * 1024 // 6 MB RAM L1 video-head cache (~12 videos x 512 KB)
-    private const val VIDEO_HEAD_SLICE_BYTES = 512 * 1024       // First 512 KB (moov + Frame 1..60) served in <0.1ms
-    private const val MAX_LOCAL_VIDEO_CHUNK_BYTES = 3072L * 1024L // Serve up to 3 MB per local 206 slice
+    private const val MAX_VIDEO_HEAD_RAM_BYTES = 18 * 1024 * 1024 // 18 MB RAM L1 video-head cache (~18 videos x 1 MB)
+    private const val VIDEO_HEAD_SLICE_BYTES = 1024 * 1024       // First 1 MB (moov + opening seconds) served in <0.1ms
+    private const val MAX_LOCAL_VIDEO_CHUNK_BYTES = 4096L * 1024L // Serve up to 4 MB per local 206 slice
 
     private data class CachedImage(
         val bytes: ByteArray,
@@ -504,7 +504,11 @@ object BanterLoreWebMediaProxy {
             return null
         }
         if (BanterLoreMediaCache.isActivelyCaching(url)) {
-            return null
+            // Cancel competing background prefetch immediately so the active stream gets 100% bandwidth
+            BanterLoreMediaCache.cancelPreCache(url)
+            if (BanterLoreMediaCache.isActivelyCaching(url)) {
+                return null
+            }
         }
 
         var readOnlyDataSource: CacheDataSource? = null

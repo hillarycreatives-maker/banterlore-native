@@ -1,23 +1,22 @@
 package com.banterlore.app.player
 
 import android.content.Context
-import android.net.Uri
 import android.util.Log
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
-import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.banterlore.app.cache.BanterLoreMediaCache
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
@@ -27,14 +26,14 @@ class VideoPreloadManager(private val context: Context) {
 
     companion object {
         private const val TAG = "VideoPreloadManager"
-        // Pre-download first 400 KB (moov header + initial GOP frames) without starving active playback
-        const val PRELOAD_BYTES = 400_000L
+        // Pre-download 2 MB per upcoming post (~5-8s continuous cushion) without starving active playback
+        const val PRELOAD_BYTES = BanterLoreMediaCache.DEFAULT_PRECACHE_BYTES
         // Cap to 1 active hardware decoder at a time so devices/emulators never evict codecs via ResourceManager.
         const val MAX_ACTIVE_DECODERS = 1
     }
 
-    private val preloadScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val mediaCache: SimpleCache by lazy { BanterLoreMediaCache.getSimpleCache(context.applicationContext) }
+    private val appContext = context.applicationContext
+    private val mediaCache: SimpleCache by lazy { BanterLoreMediaCache.getSimpleCache(appContext) }
 
     private val httpDataSourceFactory = DefaultHttpDataSource.Factory()
         .setAllowCrossProtocolRedirects(true)
@@ -57,83 +56,66 @@ class VideoPreloadManager(private val context: Context) {
         DefaultMediaSourceFactory(httpDataSourceFactory)
     }
 
-    private val activePreloadJobs = ConcurrentHashMap<String, Job>()
     private val cacheBypassedUrls = ConcurrentHashMap.newKeySet<String>()
-    // Key players by URL (plus track last-used page index) so list shifts never bind the wrong video
-    private val playerPool = ConcurrentHashMap<String, ExoPlayer>()
-    private val playerLastIndex = ConcurrentHashMap<String, Int>()
+
+    // Single warm pooled ExoPlayer reused across swipes to eliminate per-post MediaCodec init stalls & drift.
+    private var pooledPlayer: ExoPlayer? = null
+    private var activeUrl: String? = null
+    private var activePageIndex: Int = -1
+    private var activeBypassCache: Boolean = false
 
     private fun buildLoadControl(): DefaultLoadControl {
         return DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 10_000,
-                /* maxBufferMs = */ 25_000,
-                /* bufferForPlaybackMs = */ 250,
-                /* bufferForPlaybackAfterRebufferMs = */ 500
+                /* minBufferMs = */ 12_000,
+                /* maxBufferMs = */ 30_000,
+                /* bufferForPlaybackMs = */ 200,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_500
             )
             .setBackBuffer(5_000, /* retainBackBufferFromKeyframe = */ true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
     }
 
+    private fun ensurePooledPlayer(): ExoPlayer {
+        pooledPlayer?.let { return it }
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+        val renderersFactory = DefaultRenderersFactory(appContext)
+            .setEnableDecoderFallback(true)
+        return ExoPlayer.Builder(appContext, renderersFactory)
+            .setLoadControl(buildLoadControl())
+            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+            .apply {
+                repeatMode = Player.REPEAT_MODE_ONE
+                playbackParameters = PlaybackParameters.DEFAULT
+            }
+            .also { pooledPlayer = it }
+    }
+
     /**
-     * Windowed Preload Strategy: Preload the first 400 KB for the next 2 videos only,
-     * and cancel any out-of-window preload jobs so the active video keeps full bandwidth.
+     * Windowed Preload Strategy: Pre-caches 2 MB heads for the next 3 upcoming videos through the
+     * unified BanterLoreMediaCache queue, automatically cancelling stale out-of-window jobs.
      */
     fun preloadUpcomingVideos(currentIndex: Int, videoUrls: List<String>) {
         if (videoUrls.isEmpty()) return
         val windowStart = currentIndex + 1
-        val windowEnd = minOf(currentIndex + 2, videoUrls.lastIndex)
-        val wantedUrls = LinkedHashSet<String>()
-        if (windowStart <= windowEnd) {
-            for (idx in windowStart..windowEnd) {
-                val url = videoUrls.getOrNull(idx)?.trim().orEmpty()
-                if (url.startsWith("http")) wantedUrls.add(url)
+        val windowEnd = minOf(currentIndex + 3, videoUrls.lastIndex)
+        if (windowStart > windowEnd) return
+
+        val wantedUrls = ArrayList<String>(3)
+        for (idx in windowStart..windowEnd) {
+            val url = videoUrls.getOrNull(idx)?.trim().orEmpty()
+            if (url.startsWith("http") && url != activeUrl && !cacheBypassedUrls.contains(url)) {
+                wantedUrls.add(url)
             }
         }
-
-        // Actually cancel out-of-window jobs so they never compete with the currently playing video
-        val iterator = activePreloadJobs.entries.iterator()
-        while (iterator.hasNext()) {
-            val entry = iterator.next()
-            if (!wantedUrls.contains(entry.key)) {
-                try { entry.value.cancel() } catch (_: Exception) {}
-                iterator.remove()
-            }
-        }
-
-        for (url in wantedUrls) {
-            if (activePreloadJobs.containsKey(url) || cacheBypassedUrls.contains(url)) continue
-            if (url.contains(".m3u8", ignoreCase = true)) continue
-
-            val job = preloadScope.launch {
-                try {
-                    // Skip if the head segment is already cached in SimpleCache under the exact URL key
-                    if (mediaCache.isCached(url, 0, PRELOAD_BYTES.coerceAtMost(256_000L))) {
-                        return@launch
-                    }
-                    val dataSpec = DataSpec.Builder()
-                        .setUri(Uri.parse(url))
-                        .setKey(url)
-                        .setLength(PRELOAD_BYTES)
-                        .build()
-
-                    val cacheWriter = CacheWriter(
-                        cacheDataSourceFactory.createDataSource(),
-                        dataSpec,
-                        null
-                    ) { _, _, _ -> }
-                    cacheWriter.cache()
-                    Log.d(TAG, "Preloaded head bytes for upcoming video: $url")
-                } catch (e: Exception) {
-                    if (e !is kotlinx.coroutines.CancellationException) {
-                        Log.w(TAG, "Preload failed for $url: ${e.message}")
-                    }
-                } finally {
-                    activePreloadJobs.remove(url)
-                }
-            }
-            activePreloadJobs[url] = job
+        if (wantedUrls.isNotEmpty()) {
+            BanterLoreMediaCache.preCacheMedia(appContext, wantedUrls, PRELOAD_BYTES)
         }
     }
 
@@ -145,121 +127,100 @@ class VideoPreloadManager(private val context: Context) {
     }
 
     /**
-     * Obtains or creates a fast-start ExoPlayer keyed by video URL,
-     * keeping at most [MAX_ACTIVE_DECODERS] hardware decoders alive around [index].
+     * Reuses the warm pooled ExoPlayer across page swipes while keeping hardware decoder count at 1.
      */
     fun getOrCreatePlayer(index: Int, videoUrl: String): ExoPlayer {
         val cleanUrl = videoUrl.trim()
-        // Cancel any in-flight CacheWriter preload for this exact URL so SimpleCache locks don't stall playback
-        activePreloadJobs.remove(cleanUrl)?.let { job ->
-            try { job.cancel() } catch (_: Exception) {}
-        }
-        playerLastIndex[cleanUrl] = index
-        cleanUpOutOfWindowPlayers(index)
+        // Immediately yield any background pre-cache for this active URL & warm RAM head
+        BanterLoreMediaCache.prioritizeActiveUrl(appContext, cleanUrl)
 
-        return playerPool.getOrPut(cleanUrl) {
-            val audioAttributes = androidx.media3.common.AudioAttributes.Builder()
-                .setUsage(androidx.media3.common.C.USAGE_MEDIA)
-                .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
-                .build()
-            val renderersFactory = androidx.media3.exoplayer.DefaultRenderersFactory(context)
-                .setEnableDecoderFallback(true)
-            val useDirectHttp = cacheBypassedUrls.contains(cleanUrl) || cleanUrl.contains(".m3u8", ignoreCase = true)
-            ExoPlayer.Builder(context, renderersFactory)
-                .setLoadControl(buildLoadControl())
-                .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
-                .setHandleAudioBecomingNoisy(true)
-                .build()
-                .apply {
-                    repeatMode = ExoPlayer.REPEAT_MODE_ONE
-                    val mediaItem = MediaItem.Builder()
-                        .setUri(cleanUrl)
-                        .apply {
-                            if (!useDirectHttp) setCustomCacheKey(cleanUrl)
-                        }
-                        .build()
-                    val sourceFactory = if (useDirectHttp) httpMediaSourceFactory else mediaSourceFactory
-                    setMediaSource(sourceFactory.createMediaSource(mediaItem))
-                    prepare()
-                }
+        val player = ensurePooledPlayer()
+        val shouldBypass = cacheBypassedUrls.contains(cleanUrl) || cleanUrl.contains(".m3u8", ignoreCase = true)
+
+        val needsReload = activeUrl != cleanUrl ||
+            activeBypassCache != shouldBypass ||
+            player.playbackState == Player.STATE_IDLE ||
+            player.playerError != null
+
+        activePageIndex = index
+        activeUrl = cleanUrl
+        activeBypassCache = shouldBypass
+
+        if (needsReload) {
+            try {
+                player.playbackParameters = PlaybackParameters.DEFAULT
+                val mediaItem = MediaItem.Builder()
+                    .setUri(cleanUrl)
+                    .apply {
+                        if (!shouldBypass) setCustomCacheKey(cleanUrl)
+                    }
+                    .build()
+                val sourceFactory = if (shouldBypass) httpMediaSourceFactory else mediaSourceFactory
+                player.setMediaSource(sourceFactory.createMediaSource(mediaItem), /* resetPosition = */ true)
+                player.prepare()
+            } catch (e: Throwable) {
+                Log.w(TAG, "Failed preparing pooled player for $cleanUrl: ${e.message}")
+            }
         }
+        return player
     }
 
     fun getPlayerOrNull(videoUrl: String): ExoPlayer? {
-        return playerPool[videoUrl.trim()]
+        val cleanUrl = videoUrl.trim()
+        return if (activeUrl == cleanUrl) pooledPlayer else null
+    }
+
+    fun pauseIfNotActive(currentActiveUrl: String?) {
+        val clean = currentActiveUrl?.trim().orEmpty()
+        if (clean.isEmpty() || activeUrl != clean) {
+            try {
+                pooledPlayer?.let {
+                    it.volume = 0f
+                    it.playWhenReady = false
+                    it.pause()
+                }
+            } catch (_: Throwable) {}
+        }
     }
 
     fun releasePlayer(videoUrl: String) {
         val cleanUrl = videoUrl.trim()
-        playerLastIndex.remove(cleanUrl)
-        playerPool.remove(cleanUrl)?.let { player ->
-            try {
-                player.stop()
-                player.release()
-            } catch (_: Throwable) {}
-            Log.d(TAG, "Released decoder for $cleanUrl")
-        }
-    }
-
-    /**
-     * Releases all players except the one for [activeIndex] once scrolling settles,
-     * preventing MediaCodec resource manager eviction on devices/emulators with limited decoders.
-     */
-    fun releaseInactivePlayers(activeIndex: Int) {
-        val keysToRemove = playerPool.keys.filter { url ->
-            val idx = playerLastIndex[url] ?: return@filter true
-            idx != activeIndex
-        }
-        for (key in keysToRemove) {
-            playerLastIndex.remove(key)
-            playerPool.remove(key)?.let { player ->
+        if (activeUrl == cleanUrl) {
+            activeUrl = null
+            activePageIndex = -1
+            pooledPlayer?.let { player ->
                 try {
                     player.stop()
                     player.release()
                 } catch (_: Throwable) {}
-                Log.d(TAG, "Released inactive decoder for $key (settled at $activeIndex)")
+                Log.d(TAG, "Released decoder for $cleanUrl")
             }
+            pooledPlayer = null
+        }
+    }
+
+    /**
+     * Keeps the single warm pooled decoder alive when settled on a page,
+     * pausing playback only if it belongs to a different index.
+     */
+    fun releaseInactivePlayers(activeIndex: Int) {
+        if (activePageIndex != activeIndex) {
+            try {
+                pooledPlayer?.let {
+                    it.playWhenReady = false
+                    it.pause()
+                }
+            } catch (_: Throwable) {}
         }
     }
 
     fun pauseAll() {
-        for (player in playerPool.values) {
-            try {
+        try {
+            pooledPlayer?.let { player ->
                 player.playWhenReady = false
                 player.pause()
-            } catch (_: Throwable) {}
-        }
-    }
-
-    /**
-     * Enforces the decoder limit to prevent Android MediaCodec resource exhaustion.
-     */
-    private fun cleanUpOutOfWindowPlayers(currentIndex: Int) {
-        val keysToRemove = playerPool.keys.filter { url ->
-            val idx = playerLastIndex[url] ?: return@filter true
-            kotlin.math.abs(idx - currentIndex) > 1
-        }.toMutableList()
-
-        // Hard cap so rapid jumping never holds more than MAX_ACTIVE_DECODERS decoders
-        val remainingCount = playerPool.size - keysToRemove.size
-        if (remainingCount >= MAX_ACTIVE_DECODERS) {
-            val extra = playerPool.keys
-                .filterNot { keysToRemove.contains(it) }
-                .sortedByDescending { kotlin.math.abs((playerLastIndex[it] ?: 0) - currentIndex) }
-                .take((remainingCount - MAX_ACTIVE_DECODERS) + 1)
-            keysToRemove.addAll(extra)
-        }
-
-        for (key in keysToRemove) {
-            playerLastIndex.remove(key)
-            playerPool.remove(key)?.let { player ->
-                try {
-                    player.stop()
-                    player.release()
-                } catch (_: Throwable) {}
-                Log.d(TAG, "Released decoder for $key (max $MAX_ACTIVE_DECODERS limit)")
             }
-        }
+        } catch (_: Throwable) {}
     }
 
     /**
@@ -274,12 +235,12 @@ class VideoPreloadManager(private val context: Context) {
         scope.launch {
             val steps = 8
             val stepTime = durationMs / steps
-            oldPlayer?.let { op ->
+            if (oldPlayer != null && oldPlayer !== newPlayer) {
                 for (i in steps downTo 0) {
-                    op.volume = (i.toFloat() / steps)
+                    oldPlayer.volume = (i.toFloat() / steps)
                     delay(stepTime)
                 }
-                op.pause()
+                oldPlayer.pause()
             }
             newPlayer?.let { np ->
                 np.volume = 0f
@@ -294,18 +255,15 @@ class VideoPreloadManager(private val context: Context) {
     }
 
     fun releaseAll() {
-        for (job in activePreloadJobs.values) {
-            try { job.cancel() } catch (_: Throwable) {}
-        }
-        activePreloadJobs.clear()
-
-        for (player in playerPool.values) {
+        activeUrl?.let { BanterLoreMediaCache.cancelPreCache(it) }
+        activeUrl = null
+        activePageIndex = -1
+        pooledPlayer?.let { player ->
             try {
                 player.stop()
                 player.release()
             } catch (_: Throwable) {}
         }
-        playerPool.clear()
-        playerLastIndex.clear()
+        pooledPlayer = null
     }
 }

@@ -29,13 +29,13 @@ import java.util.concurrent.ConcurrentHashMap
 object BanterLoreMediaCache {
     private const val TAG = "BanterLoreMediaCache"
     private const val MAX_CACHE_BYTES = 250 * 1024 * 1024L // 250 MB persistent LRU disk budget
-    const val DEFAULT_PRECACHE_BYTES = 2560 * 1024L        // 2.5 MB per video (~7-10s ready immediately)
+    const val DEFAULT_PRECACHE_BYTES = 2 * 1024 * 1024L    // 2 MB per video head (~5-8s continuous cushion)
 
     @Volatile
     private var simpleCacheInstance: SimpleCache? = null
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val preCacheSemaphore = Semaphore(2) // 2 fast parallel prefetch lanes (Next #1 & #2)
+    private val preCacheSemaphore = Semaphore(2) // 2 fast parallel prefetch lanes (Next #1, #2, #3)
     private val activePreCacheJobs = ConcurrentHashMap<String, Job>()
     private val preCachedUrls = Collections.synchronizedSet(mutableSetOf<String>())
 
@@ -43,7 +43,31 @@ object BanterLoreMediaCache {
     fun isReady(): Boolean = simpleCacheInstance != null
 
     @JvmStatic
-    fun isActivelyCaching(url: String): Boolean = activePreCacheJobs.containsKey(url)
+    fun isActivelyCaching(url: String): Boolean = activePreCacheJobs.containsKey(url.trim())
+
+    @JvmStatic
+    fun cancelPreCache(url: String) {
+        val clean = url.trim()
+        if (clean.isEmpty()) return
+        activePreCacheJobs.remove(clean)?.let { job ->
+            try { job.cancel() } catch (_: Exception) {}
+        }
+    }
+
+    @JvmStatic
+    fun prioritizeActiveUrl(context: Context, url: String) {
+        val clean = url.trim()
+        if (clean.isEmpty() || !clean.startsWith("http")) return
+        cancelPreCache(clean)
+        val cache = simpleCacheInstance ?: return
+        if (!clean.contains(".m3u8", ignoreCase = true) && !BanterLoreWebMediaProxy.hasRamVideoHead(clean)) {
+            scope.launch {
+                try {
+                    BanterLoreWebMediaProxy.warmRamVideoHeadFromCache(cache, clean)
+                } catch (_: Exception) {}
+            }
+        }
+    }
 
     @JvmStatic
     fun warmUpAsync(context: Context) {
@@ -143,20 +167,21 @@ object BanterLoreMediaCache {
                             return@withPermit
                         }
 
-                        // Skip network download if already in disk cache, but still promote first 512 KB into L1 RAM
-                        if (cache.isCached(url, 0, bytesToPrecache.coerceAtMost(512 * 1024L))) {
+                        // Skip network download only if full target head window is already cached on disk
+                        val verifyBytes = bytesToPrecache.coerceAtMost(1536 * 1024L)
+                        if (cache.isCached(url, 0, verifyBytes)) {
                             BanterLoreWebMediaProxy.warmRamVideoHeadFromCache(cache, url)
                             preCachedUrls.add(url)
                             return@withPermit
                         }
 
                         Log.d(TAG, "Starting background pre-cache ($bytesToPrecache bytes) for: $url")
-                        // Phase 1: fast 512 KB head first so L1 RAM hit is ready in ~150ms even before tail finishes!
-                        val headBytes = bytesToPrecache.coerceAtMost(512 * 1024L)
+                        // Phase 1: fast 768 KB head first so L1 RAM hit + moov/frames are ready almost immediately
+                        val headBytes = bytesToPrecache.coerceAtMost(768 * 1024L)
                         cacheByteRange(cache, url, headBytes)
                         BanterLoreWebMediaProxy.warmRamVideoHeadFromCache(cache, url)
 
-                        // Phase 2: continue caching the remaining head window up to 2.5 MB on disk
+                        // Phase 2: continue caching the remaining head window up to 2 MB on disk
                         if (bytesToPrecache > headBytes) {
                             cacheByteRange(cache, url, bytesToPrecache)
                         }

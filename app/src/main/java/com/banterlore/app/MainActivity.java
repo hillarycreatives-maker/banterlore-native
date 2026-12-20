@@ -151,6 +151,10 @@ public class MainActivity extends Activity {
     private boolean pendingNativePickerAppend = false;
     private String pendingLivePreviewFacing = "user";
     private long lastSyncedNativeRotationMs = 0L;
+    private String activeWebBundleSignature = "";
+    private long lastRendererCrashElapsedMs = 0L;
+    private int recentRendererCrashCount = 0;
+    private String lastActiveWebUrl = "https://appassets.androidplatform.net/";
     private static final int FILE_PICKER_REQUEST = 4101;
     private static final int NOTIFICATION_PERMISSION_REQUEST = 4102;
     private static final int MEDIA_PERMISSION_REQUEST = 4103;
@@ -233,30 +237,26 @@ public class MainActivity extends Activity {
 
         agoraVideoStage = findViewById(R.id.agoraVideoStage);
 
+        boolean webBundleChanged = refreshAndDetectWebBundleChange();
+        int initialBgColor = "dark".equalsIgnoreCase(currentSystemTheme) ? Color.parseColor("#0A0A0A") : Color.WHITE;
+        if (mainRoot != null) {
+            mainRoot.setBackgroundColor(initialBgColor);
+        }
+        if (webViewContainer != null) {
+            webViewContainer.setBackgroundColor(initialBgColor);
+        }
+
         webView = findViewById(R.id.webView);
         if (webView == null) {
             webView = new WebView(this);
+            if (webViewContainer != null) {
+                webViewContainer.addView(webView, new FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                ));
+            }
         }
-        webView.setBackgroundColor(Color.WHITE);
-        webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            webView.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-                int w = right - left;
-                int h = bottom - top;
-                if (w <= 0 || h <= 0) return;
-                float density = getResources().getDisplayMetrics().density;
-                int edgePx = Math.round(40f * density);
-                int maxBandPx = Math.min(h, Math.round(200f * density));
-                int bandTop = Math.max(0, (h - maxBandPx) / 2);
-                int bandBottom = Math.min(h, bandTop + maxBandPx);
-                List<android.graphics.Rect> rects = new ArrayList<>(2);
-                rects.add(new android.graphics.Rect(0, bandTop, edgePx, bandBottom));
-                rects.add(new android.graphics.Rect(Math.max(0, w - edgePx), bandTop, w, bandBottom));
-                try {
-                    v.setSystemGestureExclusionRects(rects);
-                } catch (Throwable ignored) {}
-            });
-        }
+        attachWebViewGestureExclusion(webView);
         if (agoraVideoStage != null) {
             try {
                 agoraLiveEngine = new AgoraLiveEngine(
@@ -323,7 +323,161 @@ public class MainActivity extends Activity {
         if (insetHost.isAttachedToWindow()) {
             ViewCompat.requestApplyInsets(insetHost);
         }
-        webView.setWebChromeClient(new WebChromeClient() {
+        configureWebViewInstance(webView, webBundleChanged);
+        NotificationHelper.createNotificationChannels(this);
+        NotificationHelper.setOnNotificationSavedListener(() -> runOnUiThread(() -> {
+            if (webView != null) {
+                try {
+                    webView.evaluateJavascript(
+                            "(function(){try{window.dispatchEvent(new CustomEvent('banterlore-notifications-updated'));window.dispatchEvent(new CustomEvent('banterlore-alerts-refresh'));}catch(e){}})()",
+                            null
+                    );
+                } catch (Exception ignored) {}
+            }
+        }));
+        initFcmTokenRegistration();
+        splashHandler.postDelayed(this::requestNativePermissions, 3200L);
+        registerUploadCompletionReceiver();
+        registerBackNavigationCallback();
+        WorkUploadScheduler.scheduleNotificationPolling(this);
+        InstallReferrerHelper.INSTANCE.checkOnce(this, deferredRoute -> {
+            runOnUiThread(() -> {
+                if (deferredRoute != null && !deferredRoute.trim().isEmpty() && !deferredRoute.trim().startsWith("/join")) {
+                    if (pendingNotificationRoute == null || pendingNotificationRoute.trim().isEmpty()) {
+                        pendingNotificationRoute = deferredRoute;
+                        executeRouteNavigation(deferredRoute);
+                        if (webView != null) {
+                            webView.postDelayed(() -> {
+                                if (deferredRoute.equals(pendingNotificationRoute)) executeRouteNavigation(deferredRoute);
+                            }, 150);
+                            webView.postDelayed(() -> {
+                                if (deferredRoute.equals(pendingNotificationRoute)) executeRouteNavigation(deferredRoute);
+                            }, 600);
+                            webView.postDelayed(() -> {
+                                if (deferredRoute.equals(pendingNotificationRoute)) executeRouteNavigation(deferredRoute);
+                            }, 1400);
+                        }
+                    }
+                }
+            });
+            return kotlin.Unit.INSTANCE;
+        });
+        SupabaseClient.init(this);
+        com.banterlore.app.cache.BanterLoreMediaCache.warmUpAsync(this);
+        nativeAudioStateListener = audioState -> {
+            if (webView != null && !isFinishing() && !isDestroyed()) {
+                final String json = audioState.toJson();
+                runOnUiThread(() -> {
+                    if (webView != null) {
+                        webView.evaluateJavascript(
+                                "try{window.dispatchEvent(new CustomEvent('banterlore:native-audio-state',{detail:" + json + "}));}catch(e){}",
+                                null
+                        );
+                    }
+                });
+            }
+            return kotlin.Unit.INSTANCE;
+        };
+        com.banterlore.app.player.NativeAudioManager.addStateListener(nativeAudioStateListener);
+        lastSyncedNativeRotationMs = SupabaseClient.getLastNativeTokenRotationMs(this);
+        webView.loadUrl("https://appassets.androidplatform.net/");
+        handleAuthIntent(getIntent());
+        deliverNotificationRoute(getIntent());
+        if (pendingNotificationRoute == null) {
+            String savedDeferred = InstallReferrerHelper.peekPendingRoute(this);
+            if (savedDeferred != null && !savedDeferred.trim().isEmpty()) {
+                pendingNotificationRoute = savedDeferred;
+            }
+        }
+        PlayStoreUpdateManager.INSTANCE.checkForUpdates(this);
+        PlayStoreRateManager.INSTANCE.onAppLaunched(this, () -> agoraVideoStage != null && agoraVideoStage.getVisibility() == View.VISIBLE);
+    }
+
+    private String computeWebBundleSignature() {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            md.update(String.valueOf(BuildConfig.VERSION_CODE).getBytes(StandardCharsets.UTF_8));
+            md.update(String.valueOf(BuildConfig.VERSION_NAME).getBytes(StandardCharsets.UTF_8));
+            try {
+                android.content.pm.PackageInfo pInfo = getPackageManager().getPackageInfo(getPackageName(), 0);
+                if (pInfo != null) {
+                    md.update(String.valueOf(pInfo.lastUpdateTime).getBytes(StandardCharsets.UTF_8));
+                }
+            } catch (Exception ignored) {}
+            String[] fingerprintedAssets = new String[] {
+                    "web/index.html",
+                    "web/assets/index-BlZXKlh4.js",
+                    "web/assets/index-C3n_mMuA.css"
+            };
+            byte[] buf = new byte[8192];
+            for (String asset : fingerprintedAssets) {
+                try (InputStream is = getAssets().open(asset)) {
+                    int n;
+                    while ((n = is.read(buf)) > 0) {
+                        md.update(buf, 0, n);
+                    }
+                } catch (Exception ignored) {}
+            }
+            byte[] digest = md.digest();
+            StringBuilder sb = new StringBuilder(16);
+            for (int i = 0; i < 8 && i < digest.length; i++) {
+                sb.append(String.format(java.util.Locale.US, "%02x", digest[i] & 0xff));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return BuildConfig.VERSION_CODE + "_" + System.currentTimeMillis();
+        }
+    }
+
+    private boolean refreshAndDetectWebBundleChange() {
+        String sig = computeWebBundleSignature();
+        activeWebBundleSignature = sig;
+        SharedPreferences prefs = getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE);
+        String prevSig = prefs.getString("web_bundle_signature", "");
+        boolean changed = !sig.equals(prevSig);
+        if (changed) {
+            prefs.edit().putString("web_bundle_signature", sig).apply();
+            Log.i("BanterLoreWeb", "Detected new web bundle signature (" + sig + "); clearing stale WebView caches.");
+        }
+        return changed;
+    }
+
+    private void attachWebViewGestureExclusion(WebView target) {
+        if (target == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            target.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                int w = right - left;
+                int h = bottom - top;
+                if (w <= 0 || h <= 0) return;
+                float density = getResources().getDisplayMetrics().density;
+                int edgePx = Math.round(40f * density);
+                int maxBandPx = Math.min(h, Math.round(200f * density));
+                int bandTop = Math.max(0, (h - maxBandPx) / 2);
+                int bandBottom = Math.min(h, bandTop + maxBandPx);
+                List<android.graphics.Rect> rects = new ArrayList<>(2);
+                rects.add(new android.graphics.Rect(0, bandTop, edgePx, bandBottom));
+                rects.add(new android.graphics.Rect(Math.max(0, w - edgePx), bandTop, w, bandBottom));
+                try {
+                    v.setSystemGestureExclusionRects(rects);
+                } catch (Throwable ignored) {}
+            });
+        }
+    }
+
+    @SuppressLint({"SetJavaScriptEnabled", "JavascriptInterface"})
+    private void configureWebViewInstance(WebView targetWebView, boolean forceClearCache) {
+        if (targetWebView == null) return;
+        boolean liveStageVisible = agoraVideoStage != null && agoraVideoStage.getVisibility() == View.VISIBLE;
+        int bgColor = "dark".equalsIgnoreCase(currentSystemTheme) ? Color.parseColor("#0A0A0A") : Color.WHITE;
+        targetWebView.setBackgroundColor(liveStageVisible ? Color.TRANSPARENT : bgColor);
+        targetWebView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                targetWebView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true);
+            } catch (Throwable ignored) {}
+        }
+
+        targetWebView.setWebChromeClient(new WebChromeClient() {
             @Nullable
             @Override
             public android.graphics.Bitmap getDefaultVideoPoster() {
@@ -501,10 +655,10 @@ public class MainActivity extends Activity {
                 }
             }
         });
-        webView.setWebViewClient(new LocalBundleClient(assetLoader));
-        webView.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
+        targetWebView.setWebViewClient(new LocalBundleClient(assetLoader));
+        targetWebView.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
 
-        WebSettings settings = webView.getSettings();
+        WebSettings settings = targetWebView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
@@ -522,10 +676,10 @@ public class MainActivity extends Activity {
         settings.setTextZoom(FontScaleHelper.WEBVIEW_TEXT_ZOOM_PERCENT);
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
-        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        settings.setCacheMode(forceClearCache ? WebSettings.LOAD_NO_CACHE : WebSettings.LOAD_DEFAULT);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         settings.setUserAgentString(settings.getUserAgentString() + " BanterLoreAndroid/1.0");
-        webView.setLayerType(View.LAYER_TYPE_NONE, null);
+        targetWebView.setLayerType(View.LAYER_TYPE_NONE, null);
 
         if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.FORCE_DARK)) {
             androidx.webkit.WebSettingsCompat.setForceDark(settings, androidx.webkit.WebSettingsCompat.FORCE_DARK_OFF);
@@ -535,74 +689,123 @@ public class MainActivity extends Activity {
         }
 
         CookieManager.getInstance().setAcceptCookie(true);
-        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
-        NotificationHelper.createNotificationChannels(this);
-        NotificationHelper.setOnNotificationSavedListener(() -> runOnUiThread(() -> {
-            if (webView != null) {
-                try {
-                    webView.evaluateJavascript(
-                            "(function(){try{window.dispatchEvent(new CustomEvent('banterlore-notifications-updated'));window.dispatchEvent(new CustomEvent('banterlore-alerts-refresh'));}catch(e){}})()",
-                            null
-                    );
-                } catch (Exception ignored) {}
+        CookieManager.getInstance().setAcceptThirdPartyCookies(targetWebView, true);
+        boolean appUpdated = false;
+        try {
+            android.content.SharedPreferences cachePrefs = getSharedPreferences("banterlore_webview_cache", MODE_PRIVATE);
+            String stamp = "web_v20261220_3";
+            try {
+                long lut = getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime;
+                stamp = stamp + "_" + lut;
+            } catch (Exception ignored) {}
+            String prev = cachePrefs.getString("bundle_stamp", "");
+            if (!stamp.equals(prev)) {
+                appUpdated = true;
+                cachePrefs.edit().putString("bundle_stamp", stamp).apply();
             }
-        }));
-        initFcmTokenRegistration();
-        splashHandler.postDelayed(this::requestNativePermissions, 3200L);
-        registerUploadCompletionReceiver();
-        registerBackNavigationCallback();
-        WorkUploadScheduler.scheduleNotificationPolling(this);
-        InstallReferrerHelper.INSTANCE.checkOnce(this, deferredRoute -> {
-            runOnUiThread(() -> {
-                if (deferredRoute != null && !deferredRoute.trim().isEmpty()) {
-                    if (pendingNotificationRoute == null || pendingNotificationRoute.trim().isEmpty()) {
-                        pendingNotificationRoute = deferredRoute;
-                        executeRouteNavigation(deferredRoute);
-                        if (webView != null) {
-                            webView.postDelayed(() -> {
-                                if (deferredRoute.equals(pendingNotificationRoute)) executeRouteNavigation(deferredRoute);
-                            }, 150);
-                            webView.postDelayed(() -> {
-                                if (deferredRoute.equals(pendingNotificationRoute)) executeRouteNavigation(deferredRoute);
-                            }, 600);
-                            webView.postDelayed(() -> {
-                                if (deferredRoute.equals(pendingNotificationRoute)) executeRouteNavigation(deferredRoute);
-                            }, 1400);
-                        }
+        } catch (Exception ignored) {}
+        if (forceClearCache || appUpdated) {
+            try {
+                targetWebView.clearCache(true);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private void handleWebViewRenderProcessGone(WebView deadView, android.webkit.RenderProcessGoneDetail detail) {
+        boolean crashed = true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && detail != null) {
+            crashed = detail.didCrash();
+        }
+        Log.w("BanterLoreWeb", "WebView renderer exited (didCrash=" + crashed + "); recovering silently in place.");
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            long nowMs = SystemClock.elapsedRealtime();
+            if (nowMs - lastRendererCrashElapsedMs < 15000L) {
+                recentRendererCrashCount++;
+            } else {
+                recentRendererCrashCount = 1;
+            }
+            lastRendererCrashElapsedMs = nowMs;
+
+            String restoreUrl = lastActiveWebUrl;
+            try {
+                if (deadView != null) {
+                    String u = deadView.getUrl();
+                    if (u != null && !u.trim().isEmpty() && !"about:blank".equalsIgnoreCase(u.trim())) {
+                        restoreUrl = u;
                     }
                 }
-            });
-            return kotlin.Unit.INSTANCE;
-        });
-        SupabaseClient.init(this);
-        com.banterlore.app.cache.BanterLoreMediaCache.warmUpAsync(this);
-        nativeAudioStateListener = audioState -> {
-            if (webView != null && !isFinishing() && !isDestroyed()) {
-                final String json = audioState.toJson();
-                runOnUiThread(() -> {
-                    if (webView != null) {
-                        webView.evaluateJavascript(
-                                "try{window.dispatchEvent(new CustomEvent('banterlore:native-audio-state',{detail:" + json + "}));}catch(e){}",
-                                null
-                        );
+            } catch (Exception ignored) {}
+            if (restoreUrl == null || !restoreUrl.startsWith("https://appassets.androidplatform.net/")) {
+                restoreUrl = "https://appassets.androidplatform.net/";
+            }
+            if (recentRendererCrashCount >= 3) {
+                restoreUrl = "https://appassets.androidplatform.net/";
+            }
+
+            if (deadView != null) {
+                try { deadView.stopLoading(); } catch (Exception ignored) {}
+                try {
+                    if (webViewContainer != null) {
+                        webViewContainer.removeView(deadView);
+                    } else if (deadView.getParent() instanceof android.view.ViewGroup) {
+                        ((android.view.ViewGroup) deadView.getParent()).removeView(deadView);
                     }
-                });
+                } catch (Exception ignored) {}
+                try { deadView.removeAllViews(); } catch (Exception ignored) {}
+                try { deadView.destroy(); } catch (Exception ignored) {}
             }
-            return kotlin.Unit.INSTANCE;
-        };
-        com.banterlore.app.player.NativeAudioManager.addStateListener(nativeAudioStateListener);
-        lastSyncedNativeRotationMs = SupabaseClient.getLastNativeTokenRotationMs(this);
-        webView.loadUrl("https://appassets.androidplatform.net/");
-        handleAuthIntent(getIntent());
-        deliverNotificationRoute(getIntent());
-        if (pendingNotificationRoute == null) {
-            String savedDeferred = InstallReferrerHelper.peekPendingRoute(this);
-            if (savedDeferred != null && !savedDeferred.trim().isEmpty()) {
-                pendingNotificationRoute = savedDeferred;
+            if (webView == deadView) {
+                webView = null;
             }
+
+            int bgColor = "dark".equalsIgnoreCase(currentSystemTheme) ? Color.parseColor("#0A0A0A") : Color.WHITE;
+            if (mainRoot != null) mainRoot.setBackgroundColor(bgColor);
+            if (webViewContainer != null) webViewContainer.setBackgroundColor(bgColor);
+
+            final String finalUrl = restoreUrl;
+            if (!isActivityResumed) {
+                lastActiveWebUrl = finalUrl;
+                needsReloadOnResume = true;
+                return;
+            }
+
+            long delayMs = recentRendererCrashCount >= 3 ? 900L : 50L;
+            splashHandler.postDelayed(() -> rebuildWebViewInPlace(finalUrl, recentRendererCrashCount >= 3), delayMs);
+        });
+    }
+
+    private void rebuildWebViewInPlace(String targetUrl, boolean clearCache) {
+        if (isFinishing() || isDestroyed()) return;
+        String safeUrl = (targetUrl != null && targetUrl.startsWith("https://appassets.androidplatform.net/"))
+                ? targetUrl
+                : "https://appassets.androidplatform.net/";
+        try {
+            if (webView != null) {
+                try { webView.stopLoading(); } catch (Exception ignored) {}
+                try {
+                    if (webViewContainer != null) webViewContainer.removeView(webView);
+                } catch (Exception ignored) {}
+                try { webView.removeAllViews(); } catch (Exception ignored) {}
+                try { webView.destroy(); } catch (Exception ignored) {}
+                webView = null;
+            }
+            WebView freshWebView = new WebView(this);
+            freshWebView.setId(R.id.webView);
+            if (webViewContainer != null) {
+                webViewContainer.addView(freshWebView, new FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                ));
+            }
+            attachWebViewGestureExclusion(freshWebView);
+            configureWebViewInstance(freshWebView, clearCache);
+            webView = freshWebView;
+            lastActiveWebUrl = safeUrl;
+            freshWebView.loadUrl(safeUrl);
+        } catch (Exception e) {
+            Log.e("BanterLoreWeb", "rebuildWebViewInPlace failed: " + e.getMessage());
         }
-        PlayStoreUpdateManager.INSTANCE.checkForUpdates(this);
-        PlayStoreRateManager.INSTANCE.onAppLaunched(this, () -> agoraVideoStage != null && agoraVideoStage.getVisibility() == View.VISIBLE);
     }
 
     private void initFcmTokenRegistration() {
@@ -955,34 +1158,35 @@ public class MainActivity extends Activity {
             startActivity(com.banterlore.app.search.NativeSearchActivity.createIntent(this, q != null ? q : ""));
             return true;
         }
+        if (clean.startsWith("/post/")
+                && !clean.contains("type=song")
+                && !clean.contains("openComments=1")
+                && !clean.contains("comments=true")
+                && !clean.contains("comment=")) {
+            String restPost = clean.substring("/post/".length()).split("[?#/]")[0].trim();
+            if (!restPost.isEmpty()) {
+                com.banterlore.app.player.NativeAudioManager.pause();
+                Intent postIntent = new Intent(this, com.banterlore.app.feed.NativeFeedActivity.class);
+                postIntent.putExtra("initial_post_id", restPost);
+                startActivity(postIntent);
+                return true;
+            }
+        }
 
         SupabaseClient.init(this);
         String tok = SupabaseClient.getCurrentUserToken();
         boolean isAuthed = tok != null && !tok.isEmpty() && !tok.equals(SupabaseClient.ANON_KEY);
 
-        if (clean.equals("/notifications") || clean.startsWith("/notifications?")) {
+        if (clean.equals("/notifications") || clean.startsWith("/notifications?") || clean.startsWith("/notifications#")) {
             if (!isAuthed) return false;
-            startActivity(com.banterlore.app.notifications.NativeNotificationsActivity.createIntent(this));
+            startActivity(com.banterlore.app.notifications.NativeNotificationsActivity.createIntent(this, clean));
             return true;
         }
-        if (clean.equals("/dashboard") || clean.startsWith("/dashboard?")) {
-            if (!isAuthed) return false;
-            startActivity(com.banterlore.app.dashboard.NativeDashboardActivity.createIntent(this));
-            return true;
-        }
+        // Keep /dashboard, /blocked-users, /transactions, and /profile on the original web views
+        // so Settings and Dashboard always match the original app and stay connected to live account data.
         if (clean.equals("/admin") || clean.startsWith("/admin?")) {
             if (!isAuthed) return false;
             startActivity(com.banterlore.app.admin.NativeAdminActivity.createIntent(this));
-            return true;
-        }
-        if (clean.equals("/blocked-users") || clean.startsWith("/blocked-users?")) {
-            if (!isAuthed) return false;
-            startActivity(com.banterlore.app.profile.NativeProfileActivity.createBlockedUsersIntent(this));
-            return true;
-        }
-        if (clean.equals("/transactions") || clean.startsWith("/transactions?")) {
-            if (!isAuthed) return false;
-            startActivity(com.banterlore.app.profile.NativeProfileActivity.createTransactionsIntent(this));
             return true;
         }
         if (clean.equals("/messages")) {
@@ -990,15 +1194,31 @@ public class MainActivity extends Activity {
             startActivity(com.banterlore.app.chat.NativeChatActivity.createInboxIntent(this));
             return true;
         }
+        if (clean.startsWith("/messages?") && (clean.contains("group_id=") || clean.contains("group_invite="))) {
+            try {
+                Uri u = Uri.parse("https://banterlore.app" + clean);
+                String gid = u.getQueryParameter("group_id");
+                if (gid == null || gid.trim().isEmpty()) gid = u.getQueryParameter("group_invite");
+                if (gid != null && !gid.trim().isEmpty()) {
+                    startActivity(com.banterlore.app.chat.NativeChatActivity.createGroupThreadIntent(this, gid.trim()));
+                    return true;
+                }
+            } catch (Exception ignored) {}
+        }
 
         if (!clean.startsWith("/messages/")) return false;
         String rest = clean.substring("/messages/".length());
         String partnerId = rest.split("[?#/]")[0].trim();
+        if ("groups".equalsIgnoreCase(partnerId) || "group".equalsIgnoreCase(partnerId)) {
+            String[] segs = rest.split("[?#]")[0].split("/");
+            if (segs.length >= 2 && segs[1] != null && !segs[1].trim().isEmpty()) {
+                startActivity(com.banterlore.app.chat.NativeChatActivity.createGroupThreadIntent(this, segs[1].trim()));
+                return true;
+            }
+            return false;
+        }
         if (partnerId.isEmpty()
                 || "settings".equalsIgnoreCase(partnerId)
-                || "group".equalsIgnoreCase(partnerId)
-                || "groups".equalsIgnoreCase(partnerId)
-                || clean.contains("group_invite=")
                 || clean.contains("tab=groups")) {
             return false;
         }
@@ -1051,7 +1271,7 @@ public class MainActivity extends Activity {
             if ("open".equalsIgnoreCase(host)) {
                 String refQ = data.getQueryParameter("ref");
                 if (refQ != null && !refQ.trim().isEmpty()) {
-                    InstallReferrerHelper.setPendingInviteRef(this, refQ.trim());
+                    InstallReferrerHelper.recordSilentInviteInstall(this, refQ.trim());
                 }
                 String r = data.getQueryParameter("route");
                 if (r != null && !r.trim().isEmpty()) {
@@ -1090,7 +1310,7 @@ public class MainActivity extends Activity {
                 refParam = data.getQueryParameter("invite");
             }
             if (refParam != null && !refParam.trim().isEmpty()) {
-                InstallReferrerHelper.setPendingInviteRef(this, refParam.trim());
+                InstallReferrerHelper.recordSilentInviteInstall(this, refParam.trim());
             }
             if (path == null || path.isEmpty() || "/".equals(path)) {
                 String routeParam = data.getQueryParameter("route");
@@ -1153,8 +1373,12 @@ public class MainActivity extends Activity {
                     return "/messages?group_invite=" + Uri.encode(groupParam.trim()) + codeSuffix;
                 }
                 if (refParam != null && !refParam.trim().isEmpty()) {
-                    return "/join?ref=" + Uri.encode(refParam.trim());
+                    // Process invite silently in background; open app normally.
+                    return "/";
                 }
+                return "/";
+            }
+            if ("/join".equalsIgnoreCase(path)) {
                 return "/";
             }
             String raw = (query != null && !query.trim().isEmpty()) ? (path + "?" + query) : path;
@@ -1175,7 +1399,7 @@ public class MainActivity extends Activity {
                 ref = parsed.getQueryParameter("invite");
             }
             if (ref != null && !ref.trim().isEmpty()) {
-                InstallReferrerHelper.setPendingInviteRef(this, ref.trim());
+                InstallReferrerHelper.recordSilentInviteInstall(this, ref.trim());
             }
         } catch (Exception ignored) {}
     }
@@ -2717,6 +2941,9 @@ public class MainActivity extends Activity {
         isActivityResumed = false;
         pauseWebViewMediaForBackground();
         try {
+            com.banterlore.app.feed.FeedRotationManager.flushSyncAsync(this);
+        } catch (Exception ignored) {}
+        try {
             CookieManager.getInstance().flush();
         } catch (Exception ignored) {}
         if (webView != null && splashDismissed && !webViewPausedForBg) {
@@ -2730,6 +2957,9 @@ public class MainActivity extends Activity {
     protected void onStop() {
         isActivityResumed = false;
         pauseWebViewMediaForBackground();
+        try {
+            com.banterlore.app.feed.FeedRotationManager.flushSyncAsync(this);
+        } catch (Exception ignored) {}
         try {
             CookieManager.getInstance().flush();
         } catch (Exception ignored) {}
@@ -2768,6 +2998,10 @@ public class MainActivity extends Activity {
         if (isFileChooserInFlight && pendingFileCallback == null) {
             isFileChooserInFlight = false;
         }
+        if (webView == null || needsReloadOnResume) {
+            needsReloadOnResume = false;
+            rebuildWebViewInPlace(lastActiveWebUrl, true);
+        }
         if (webView != null) {
             webView.setVisibility(View.VISIBLE);
             webView.onResume();
@@ -2779,24 +3013,17 @@ public class MainActivity extends Activity {
             int resumeBgColor = "dark".equalsIgnoreCase(currentSystemTheme) ? Color.parseColor("#0A0A0A") : Color.WHITE;
             webView.setBackgroundColor(liveStageVisible ? Color.TRANSPARENT : resumeBgColor);
             webView.invalidate();
-            if (needsReloadOnResume) {
-                needsReloadOnResume = false;
-                try {
-                    recreate();
-                    return;
-                } catch (Exception ignored) {
-                    webView.loadUrl("https://appassets.androidplatform.net/");
-                }
+            String currentUrl = null;
+            try {
+                currentUrl = webView.getUrl();
+            } catch (Exception ignored) {}
+            if (currentUrl != null && currentUrl.startsWith("https://appassets.androidplatform.net/")) {
+                lastActiveWebUrl = currentUrl;
+            }
+            if (currentUrl == null || currentUrl.trim().isEmpty() || "about:blank".equalsIgnoreCase(currentUrl.trim())) {
+                webView.loadUrl("https://appassets.androidplatform.net/");
             } else {
-                String currentUrl = null;
-                try {
-                    currentUrl = webView.getUrl();
-                } catch (Exception ignored) {}
-                if (currentUrl == null || currentUrl.trim().isEmpty() || "about:blank".equalsIgnoreCase(currentUrl.trim())) {
-                    webView.loadUrl("https://appassets.androidplatform.net/");
-                } else {
-                    scheduleResumeBlankRecoveryCheck(0);
-                }
+                scheduleResumeBlankRecoveryCheck(0);
             }
             syncNativeRotatedTokensToWeb();
             deliverPendingAuthCallback();
@@ -2859,6 +3086,9 @@ public class MainActivity extends Activity {
     public void onConfigurationChanged(@NonNull Configuration newConfig) {
         if (newConfig.fontScale != FontScaleHelper.FIXED_MEDIUM_FONT_SCALE) {
             newConfig.fontScale = FontScaleHelper.FIXED_MEDIUM_FONT_SCALE;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && newConfig.fontWeightAdjustment != 0) {
+            newConfig.fontWeightAdjustment = 0;
         }
         super.onConfigurationChanged(newConfig);
         if (webView != null) {
@@ -2946,6 +3176,9 @@ public class MainActivity extends Activity {
             int bgColor = isDark ? Color.parseColor("#0A0A0A") : Color.WHITE;
             if (mainRoot != null) {
                 mainRoot.setBackgroundColor(bgColor);
+            }
+            if (webViewContainer != null) {
+                webViewContainer.setBackgroundColor(bgColor);
             }
             if (webView != null && (agoraVideoStage == null || agoraVideoStage.getVisibility() != View.VISIBLE)) {
                 webView.setBackgroundColor(bgColor);
@@ -3153,7 +3386,7 @@ public class MainActivity extends Activity {
             // Supply read-only default platform economy parameters and exchange rates for missing backend tables
             if (path != null) {
                 if (path.contains("platform_economy_settings") && isReadMethod) {
-                    String json = "{\"coin_to_ksh\":2,\"gift_receiver_percent\":90,\"song_unlock_cost_coins\":0.25,\"song_owner_share_coins\":0.2,\"movie_creator_pool_percent\":90,\"withdrawal_fee_percent\":0,\"withdrawal_fee_flat_ksh\":0,\"withdrawal_mpesa_fee_percent\":0,\"withdrawal_bank_fee_percent\":0,\"withdrawal_paypal_fee_percent\":0}";
+                    String json = "{\"coin_to_ksh\":0.5,\"gift_receiver_percent\":90,\"song_unlock_cost_coins\":1,\"song_owner_share_coins\":0.7,\"movie_creator_pool_percent\":90,\"withdrawal_fee_percent\":0,\"withdrawal_fee_flat_ksh\":0,\"withdrawal_mpesa_fee_percent\":0,\"withdrawal_bank_fee_percent\":0,\"withdrawal_paypal_fee_percent\":0}";
                     String accept = request.getRequestHeaders() != null ? request.getRequestHeaders().get("Accept") : "";
                     if (accept != null && !accept.contains("vnd.pgrst.object")) {
                         json = "[" + json + "]";
@@ -3363,19 +3596,10 @@ public class MainActivity extends Activity {
 
         @Override
         public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
-            Log.w("BanterLoreWeb", "WebView renderer process exited; recovering gracefully.");
             try {
                 if (view != null && view.getContext() instanceof MainActivity) {
-                    MainActivity activity = (MainActivity) view.getContext();
-                    activity.runOnUiThread(() -> {
-                        if (activity.isActivityResumed && !activity.isFinishing() && !activity.isDestroyed()) {
-                            try {
-                                activity.recreate();
-                            } catch (Exception ignored) {}
-                        } else {
-                            activity.needsReloadOnResume = true;
-                        }
-                    });
+                    ((MainActivity) view.getContext()).handleWebViewRenderProcessGone(view, detail);
+                    return true;
                 }
             } catch (Exception ignored) {}
             return true;
@@ -3386,6 +3610,9 @@ public class MainActivity extends Activity {
             super.onPageFinished(view, url);
             Log.d("BanterLoreWeb", "Page finished loading: " + url);
             MainActivity activity = (MainActivity) view.getContext();
+            if (url != null && url.startsWith("https://appassets.androidplatform.net/")) {
+                activity.lastActiveWebUrl = url;
+            }
             if (url != null) {
                 if (url.contains("/live") || url.contains("live-hub")) {
                     activity.isWatchingLiveStream = true;
@@ -4470,30 +4697,22 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void openNativeSettings() {
-            runOnUiThread(() -> startActivity(
-                    com.banterlore.app.profile.NativeProfileActivity.createSettingsIntent(MainActivity.this)
-            ));
+            runOnUiThread(() -> executeRouteNavigation("/profile?force_web=1"));
         }
 
         @JavascriptInterface
         public void openNativeBlockedUsers() {
-            runOnUiThread(() -> startActivity(
-                    com.banterlore.app.profile.NativeProfileActivity.createBlockedUsersIntent(MainActivity.this)
-            ));
+            runOnUiThread(() -> executeRouteNavigation("/blocked-users?force_web=1"));
         }
 
         @JavascriptInterface
         public void openNativeTransactions() {
-            runOnUiThread(() -> startActivity(
-                    com.banterlore.app.profile.NativeProfileActivity.createTransactionsIntent(MainActivity.this)
-            ));
+            runOnUiThread(() -> executeRouteNavigation("/transactions?force_web=1"));
         }
 
         @JavascriptInterface
         public void openNativeDashboard() {
-            runOnUiThread(() -> startActivity(
-                    com.banterlore.app.dashboard.NativeDashboardActivity.createIntent(MainActivity.this)
-            ));
+            runOnUiThread(() -> executeRouteNavigation("/dashboard?force_web=1"));
         }
 
         @JavascriptInterface
@@ -4984,6 +5203,7 @@ public class MainActivity extends Activity {
             SupabaseClient.persistSession(MainActivity.this, userId, accessToken, displayName, username);
             NotificationHelper.setCurrentAccountInfo(MainActivity.this, userId, email, username);
             BanterLoreMessagingService.syncStoredTokenAsync(MainActivity.this);
+            com.banterlore.app.feed.FeedRotationManager.pullCloudSeenAsync(MainActivity.this, true);
         }
 
         @JavascriptInterface
@@ -4994,6 +5214,7 @@ public class MainActivity extends Activity {
             SupabaseClient.persistSession(MainActivity.this, userId, accessToken, displayName, username, refreshToken);
             NotificationHelper.setCurrentAccountInfo(MainActivity.this, userId, email, username);
             BanterLoreMessagingService.syncStoredTokenAsync(MainActivity.this);
+            com.banterlore.app.feed.FeedRotationManager.pullCloudSeenAsync(MainActivity.this, true);
         }
 
         @JavascriptInterface
@@ -5096,6 +5317,16 @@ public class MainActivity extends Activity {
                         MainActivity.this,
                         list,
                         com.banterlore.app.cache.BanterLoreMediaCache.DEFAULT_PRECACHE_BYTES
+                );
+            }
+        }
+
+        @JavascriptInterface
+        public void prioritizeMediaUrl(String url) {
+            if (url != null && !url.trim().isEmpty()) {
+                com.banterlore.app.cache.BanterLoreMediaCache.INSTANCE.prioritizeActiveUrl(
+                        MainActivity.this,
+                        url.trim()
                 );
             }
         }
@@ -5380,10 +5611,22 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String getHashedDeviceId() {
+            return InstallReferrerHelper.getHashedDeviceId(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void recordSilentInviteInstall(String ref) {
+            InstallReferrerHelper.recordSilentInviteInstall(MainActivity.this, ref);
+        }
+
+        @JavascriptInterface
         public void setCurrentAccountInfo(String userId, String email, String handle) {
             NotificationHelper.setCurrentAccountInfo(MainActivity.this, userId, email, handle);
             if (userId != null && !userId.trim().isEmpty()) {
                 BanterLoreMessagingService.syncStoredTokenAsync(MainActivity.this);
+                InstallReferrerHelper.linkDeviceHashToUserAsync(MainActivity.this);
+                com.banterlore.app.feed.FeedRotationManager.pullCloudSeenAsync(MainActivity.this, true);
             }
         }
 
@@ -6054,6 +6297,41 @@ public class MainActivity extends Activity {
                     }
             );
         }
+
+        @JavascriptInterface
+        public String getFeedSessionSeed() {
+            return String.valueOf(com.banterlore.app.feed.FeedRotationManager.getSessionSeed());
+        }
+
+        @JavascriptInterface
+        public String rotateFeedSessionSeed() {
+            return String.valueOf(com.banterlore.app.feed.FeedRotationManager.rotateSessionSeed());
+        }
+
+        @JavascriptInterface
+        public String getSeenItemsJson(String itemType) {
+            return com.banterlore.app.feed.FeedRotationManager.getSeenSnapshotJson(MainActivity.this, itemType);
+        }
+
+        @JavascriptInterface
+        public void markItemSeen(String itemType, String itemId, boolean immediate) {
+            com.banterlore.app.feed.FeedRotationManager.markSeen(MainActivity.this, itemType, itemId, immediate);
+        }
+
+        @JavascriptInterface
+        public void markSeenBatchJson(String json) {
+            com.banterlore.app.feed.FeedRotationManager.markSeenBatchJson(MainActivity.this, json);
+        }
+
+        @JavascriptInterface
+        public void flushSeenItems() {
+            com.banterlore.app.feed.FeedRotationManager.flushSyncAsync(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public String getWebBundleSignature() {
+            return activeWebBundleSignature != null ? activeWebBundleSignature : "";
+        }
     }
 
     /** Maps the root local origin to the website's bundled dist directory. */
@@ -6079,6 +6357,8 @@ public class MainActivity extends Activity {
             headers.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
             headers.put("Access-Control-Allow-Headers", "*");
             headers.put("Cache-Control", "no-store, no-cache, must-revalidate");
+            headers.put("Pragma", "no-cache");
+            headers.put("Expires", "0");
 
             try {
                 InputStream stream = context.getAssets().open(assetPath);

@@ -21,7 +21,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material.icons.filled.Search
@@ -65,6 +65,7 @@ fun NativeSearchScreen(
     onOpenUser: (String) -> Unit,
     onOpenPost: (SearchPostItem) -> Unit,
     onOpenGroup: (String) -> Unit,
+    onOpenGroupItem: ((SearchGroupItem) -> Unit)? = null,
     onOpenMessage: (userId: String, displayName: String, avatarUrl: String?) -> Unit,
     onOpenSubscribe: (String) -> Unit,
     onOpenGroupsDirectory: () -> Unit,
@@ -99,10 +100,12 @@ fun NativeSearchScreen(
     var activeCommentPost by remember { mutableStateOf<SearchPostItem?>(null) }
     val feedRepoForComments = remember(context) { com.banterlore.app.feed.SupabaseFeedRepository(context) }
 
-    var discovery by remember { mutableStateOf(SearchDiscoveryBundle()) }
-    var loadingDiscovery by remember { mutableStateOf(true) }
-    var discoveryPosts by remember { mutableStateOf<List<SearchPostItem>>(emptyList()) }
-    var discoveryOffset by remember { mutableIntStateOf(0) }
+    val initialCached = remember { repository.getCachedDiscovery() }
+    val initialCachedPosts = remember { repository.getCachedDiscoveryPosts() }
+    var discovery by remember { mutableStateOf(initialCached ?: SearchDiscoveryBundle()) }
+    var loadingDiscovery by remember { mutableStateOf(initialCached == null && initialCachedPosts.isEmpty()) }
+    var discoveryPosts by remember { mutableStateOf(initialCachedPosts) }
+    var discoveryOffset by remember { mutableIntStateOf(if (initialCachedPosts.isNotEmpty()) initialCachedPosts.size else 0) }
     var loadingMoreDiscovery by remember { mutableStateOf(false) }
     var feedLoopCounter by remember { mutableIntStateOf(0) }
 
@@ -201,6 +204,7 @@ fun NativeSearchScreen(
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                     videoPool.releaseDecoder()
+                    com.banterlore.app.feed.FeedRotationManager.flushSyncAsync(context)
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     // Ensure stuck autocomplete dropdown never lingers on return from a post
@@ -217,6 +221,7 @@ fun NativeSearchScreen(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             videoPool.release()
+            com.banterlore.app.feed.FeedRotationManager.flushSyncAsync(context)
         }
     }
 
@@ -229,14 +234,17 @@ fun NativeSearchScreen(
         }
     }
 
-    // Initial discovery load
+    // Initial discovery load (fresh session rotation every time Search opens)
     LaunchedEffect(Unit) {
+        com.banterlore.app.feed.FeedRotationManager.rotateSessionSeed()
         loadingDiscovery = true
         val bundle = repository.loadDiscovery()
         discovery = bundle
         val initialFeed = repository.loadDiscoveryFeedPage(offset = 0, limit = 10)
-        discoveryPosts = initialFeed
-        discoveryOffset = 10
+        if (initialFeed.isNotEmpty() || discoveryPosts.isEmpty()) {
+            discoveryPosts = initialFeed
+            discoveryOffset = initialFeed.size.coerceAtLeast(10)
+        }
         loadingDiscovery = false
     }
 
@@ -353,6 +361,35 @@ fun NativeSearchScreen(
                     .mapNotNull { it.videoUrl }
                     .take(3)
                 videoPool.preloadUpcoming(upcomingUrls)
+            }
+    }
+
+    // Mark visible discovery recommendation posts as seen after 400ms so re-opening Search rotates them out
+    LaunchedEffect(discoveryListState, discoveryPosts, isShowingResults) {
+        if (isShowingResults || discoveryPosts.isEmpty()) return@LaunchedEffect
+        val seenThisVisit = HashSet<String>()
+        snapshotFlow {
+            val info = discoveryListState.layoutInfo
+            val vStart = info.viewportStartOffset
+            val vEnd = info.viewportEndOffset
+            info.visibleItemsInfo.mapNotNull { item ->
+                val post = postsByKey[item.key] ?: return@mapNotNull null
+                val start = item.offset
+                val end = item.offset + item.size
+                val vis = (minOf(end, vEnd) - maxOf(start, vStart)).coerceAtLeast(0)
+                if (vis.toFloat() / item.size.coerceAtLeast(1) >= 0.40f) post else null
+            }
+        }
+            .distinctUntilChanged()
+            .collect { visible ->
+                if (visible.isEmpty()) return@collect
+                delay(400L)
+                visible.forEach { post ->
+                    val rawId = post.id.substringBefore("_c")
+                    if (seenThisVisit.add(rawId)) {
+                        com.banterlore.app.feed.FeedRotationManager.markSeen(context, post.postType, rawId)
+                    }
+                }
             }
     }
 
@@ -581,7 +618,7 @@ fun NativeSearchScreen(
                         Text(
                             text = "Search",
                             fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             softWrap = false
                         )
@@ -602,7 +639,7 @@ fun NativeSearchScreen(
                             SearchTab.POSTS -> Icons.Filled.Newspaper
                             SearchTab.USERS -> Icons.Filled.Group
                             SearchTab.SONGS -> Icons.Filled.MusicNote
-                            SearchTab.NOT_AVAILABLE -> Icons.Filled.Info
+                            SearchTab.NOT_AVAILABLE -> Icons.Filled.LibraryMusic
                             SearchTab.HASHTAGS -> Icons.Filled.Tag
                             SearchTab.SOUNDS -> Icons.Filled.GraphicEq
                         }
@@ -623,7 +660,7 @@ fun NativeSearchScreen(
                             label = {
                                 Text(
                                     text = tab.label,
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontWeight = FontWeight.Medium,
                                     fontSize = 13.sp,
                                     maxLines = 1,
                                     softWrap = false
@@ -636,7 +673,7 @@ fun NativeSearchScreen(
                                 containerColor = BanterSurface,
                                 labelColor = BanterText
                             ),
-                            border = if (selected) null else BorderStroke(1.dp, BanterBorder),
+                            border = if (selected) null else BorderStroke(BanterHairlineBorderWidth, BanterBorder),
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .testTag("search_tab_${tab.name.lowercase()}")
@@ -685,7 +722,7 @@ fun NativeSearchScreen(
                                         onClick = { executeSearch(term) },
                                         color = BanterSurface,
                                         shape = RoundedCornerShape(20.dp),
-                                        border = BorderStroke(1.dp, BanterBorder),
+                                        border = BorderStroke(BanterHairlineBorderWidth, BanterBorder),
                                         modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
                                         Row(
@@ -703,7 +740,7 @@ fun NativeSearchScreen(
                                                 text = term,
                                                 color = BanterText,
                                                 fontSize = 13.sp,
-                                                fontWeight = FontWeight.Medium,
+                                                fontWeight = FontWeight.Normal,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -732,7 +769,7 @@ fun NativeSearchScreen(
                                         onClick = { executeSearch(topic.label) },
                                         color = BanterSurface,
                                         shape = RoundedCornerShape(20.dp),
-                                        border = BorderStroke(1.dp, BanterBorder),
+                                        border = BorderStroke(BanterHairlineBorderWidth, BanterBorder),
                                         modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
                                         Row(
@@ -750,7 +787,7 @@ fun NativeSearchScreen(
                                                 text = topic.label,
                                                 color = BanterText,
                                                 fontSize = 13.sp,
-                                                fontWeight = FontWeight.SemiBold,
+                                                fontWeight = FontWeight.Normal,
                                                 maxLines = 1
                                             )
                                         }
@@ -799,7 +836,7 @@ fun NativeSearchScreen(
                                         group = group,
                                         onOpenGroup = {
                                             videoPool.pause()
-                                            onOpenGroup(group.id)
+                                            if (onOpenGroupItem != null) onOpenGroupItem(group) else onOpenGroup(group.id)
                                         },
                                         modifier = Modifier.width(188.dp)
                                     )
@@ -808,7 +845,7 @@ fun NativeSearchScreen(
                         }
                     }
 
-                    // TRENDING ON BANTERLORE + Live across X members
+                    // TRENDING ON BANTERLORE + Live across X members (no truncation)
                     item(key = "trending_feed_header") {
                         Spacer(Modifier.height(8.dp))
                         val membersText = if (discovery.totalMemberCount > 0L) {
@@ -816,7 +853,7 @@ fun NativeSearchScreen(
                             "Live across $n ${if (n == 1L) "member" else "members"}"
                         } else null
                         SectionHeaderRow(
-                            title = "TRENDING ON BANTERLORE",
+                            title = "TRENDING",
                             icon = Icons.Filled.TrendingUp,
                             trailingMutedText = membersText
                         )
@@ -873,6 +910,8 @@ fun NativeSearchScreen(
                                     onOpenUser(post.userId)
                                 },
                                 onOpenPost = {
+                                    val rawId = post.id.substringBefore("_c")
+                                    com.banterlore.app.feed.FeedRotationManager.markSeen(context, post.postType, rawId)
                                     if (post.isSong && !post.audioUrl.isNullOrBlank()) {
                                         toggleSong()
                                     } else {
@@ -961,7 +1000,7 @@ fun NativeSearchScreen(
                                 icon = Icons.Filled.Search,
                                 title = "No matches for \"$submittedQuery\"",
                                 subtitle = when (activeTab) {
-                                    SearchTab.NOT_AVAILABLE -> "No unavailable catalog tracks matched this search."
+                                    SearchTab.NOT_AVAILABLE -> "No catalog tracks matched this search."
                                     SearchTab.HASHTAGS -> "No matching hashtags found."
                                     SearchTab.SOUNDS -> "No matching sounds found."
                                     else -> "Try a different name, keyword, hashtag, or song title."
@@ -1089,6 +1128,8 @@ fun NativeSearchScreen(
                                                 onOpenUser(post.userId)
                                             },
                                             onOpenPost = {
+                                                val rawId = post.id.substringBefore("_c")
+                                                com.banterlore.app.feed.FeedRotationManager.markSeen(context, post.postType, rawId)
                                                 if (post.isSong && !post.audioUrl.isNullOrBlank()) {
                                                     toggleSong()
                                                 } else {
@@ -1217,7 +1258,7 @@ fun NativeSearchScreen(
                                                     group = group,
                                                     onOpenGroup = {
                                                         videoPool.pause()
-                                                        onOpenGroup(group.id)
+                                                        if (onOpenGroupItem != null) onOpenGroupItem(group) else onOpenGroup(group.id)
                                                     },
                                                     modifier = Modifier.width(196.dp)
                                                 )
@@ -1226,15 +1267,15 @@ fun NativeSearchScreen(
                                     }
                                 }
 
-                                // NOT AVAILABLE (horizontal compact carousel in All tab, full vertical list in Not Available tab)
+                                // MUSIC CATALOG (horizontal compact carousel in All tab, full vertical list in Catalog tab)
                                 if ((activeTab == SearchTab.ALL || activeTab == SearchTab.NOT_AVAILABLE) && results.catalogSongs.isNotEmpty()) {
                                     item(key = "res_catalog_header") {
                                         Spacer(Modifier.height(6.dp))
                                         SectionHeaderRow(
-                                            title = "NOT AVAILABLE",
-                                            icon = Icons.Filled.Info,
+                                            title = "MUSIC CATALOG",
+                                            icon = Icons.Filled.LibraryMusic,
                                             actionLabel = if (activeTab == SearchTab.ALL && results.catalogSongs.size > 1) {
-                                                "Not Available (${results.catalogSongs.size})"
+                                                "View all (${results.catalogSongs.size})"
                                             } else null,
                                             onAction = { activeTab = SearchTab.NOT_AVAILABLE },
                                             trailingMutedText = if (activeTab == SearchTab.NOT_AVAILABLE) {
@@ -1368,9 +1409,10 @@ private fun SectionHeaderRow(
             Text(
                 text = title,
                 color = BanterMuted,
+                fontFamily = PlusJakartaFontFamily,
                 fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.4.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1386,7 +1428,7 @@ private fun SectionHeaderRow(
                         text = actionLabel,
                         color = BanterRed,
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1
                     )
                 }

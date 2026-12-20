@@ -240,7 +240,8 @@ class CameraActivity : ComponentActivity() {
                     surfaceVariant = StudioChipBg,
                     onSurfaceVariant = StudioInkMuted,
                     outline = StudioHairline
-                )
+                ),
+                typography = com.banterlore.app.utils.BanterLoreTypography
             ) {
                 CameraStudioScreen(
                     initialUploadTab = initialUploadTabRaw,
@@ -665,7 +666,7 @@ fun CameraStudioScreen(
                             modifier = Modifier
                                 .size(48.dp)
                                 .background(Color.Black.copy(alpha = 0.45f), CircleShape)
-                                .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                                .border(0.6.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                                 .testTag("camera_close_button")
                         ) {
                             Icon(Icons.Default.Close, contentDescription = "Close Camera", tint = Color.White)
@@ -675,8 +676,7 @@ fun CameraStudioScreen(
                         Row(
                             modifier = Modifier
                                 .background(Color.Black.copy(alpha = 0.45f), CircleShape)
-                                .border(
-                                    1.dp,
+                                .border(0.6.dp,
                                     if (isRecording) StudioRed.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.22f),
                                     CircleShape
                                 )
@@ -714,8 +714,7 @@ fun CameraStudioScreen(
                                 .background(
                                     if (isTorchOn) Color(0xFFF59E0B) else Color.Black.copy(alpha = 0.45f)
                                 )
-                                .border(
-                                    1.dp,
+                                .border(0.6.dp,
                                     if (isTorchOn) Color(0xFFFDE68A) else Color.White.copy(alpha = 0.22f),
                                     CircleShape
                                 )
@@ -739,7 +738,7 @@ fun CameraStudioScreen(
                                 text = if (isTorchOn) "ON" else "OFF",
                                 color = if (isTorchOn) Color(0xFF1F1300) else Color.White,
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     }
@@ -752,7 +751,7 @@ fun CameraStudioScreen(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(Color.Black.copy(alpha = 0.58f))
-                                .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(16.dp))
+                                .border(0.6.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(16.dp))
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -776,7 +775,7 @@ fun CameraStudioScreen(
                                             .size(50.dp)
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(Color.Black.copy(alpha = 0.4f))
-                                            .border(1.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+                                            .border(0.6.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
                                     ) {
                                         if (thumbBitmap != null) {
                                             Image(
@@ -828,7 +827,7 @@ fun CameraStudioScreen(
                                 Text(
                                     text = "Next (${capturedPhotos.size})",
                                     fontSize = 13.sp,
-                                    fontWeight = FontWeight.ExtraBold
+                                    fontWeight = FontWeight.Medium
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Icon(
@@ -856,7 +855,7 @@ fun CameraStudioScreen(
                         modifier = Modifier
                             .padding(bottom = 10.dp)
                             .background(Color.Black.copy(alpha = 0.45f), CircleShape)
-                            .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
+                            .border(0.6.dp, Color.White.copy(alpha = 0.20f), CircleShape)
                             .padding(horizontal = 6.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -879,7 +878,7 @@ fun CameraStudioScreen(
                                     text = "${stop}x",
                                     color = Color.White,
                                     fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
                         }
@@ -891,7 +890,7 @@ fun CameraStudioScreen(
                             modifier = Modifier
                                 .padding(bottom = 12.dp)
                                 .background(Color.Black.copy(alpha = 0.45f), CircleShape)
-                                .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
+                                .border(0.6.dp, Color.White.copy(alpha = 0.20f), CircleShape)
                                 .padding(4.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -927,7 +926,7 @@ fun CameraStudioScreen(
                                         text = label,
                                         color = Color.White,
                                         fontSize = 12.sp,
-                                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold
+                                        fontWeight = if (selected) FontWeight.Medium else FontWeight.Medium
                                     )
                                 }
                             }
@@ -959,7 +958,7 @@ fun CameraStudioScreen(
                                     modifier = Modifier
                                         .size(50.dp)
                                         .background(Color.Black.copy(alpha = 0.50f), CircleShape)
-                                        .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                                        .border(0.6.dp, Color.White.copy(alpha = 0.25f), CircleShape)
                                         .testTag("camera_pause_resume_button")
                                 ) {
                                     Icon(
@@ -1072,7 +1071,7 @@ fun CameraStudioScreen(
                             modifier = Modifier
                                 .size(50.dp)
                                 .background(Color.Black.copy(alpha = 0.45f), CircleShape)
-                                .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                                .border(0.6.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                                 .testTag("camera_flip_button")
                         ) {
                             Icon(Icons.Default.Cameraswitch, contentDescription = "Switch Camera", tint = Color.White)
@@ -1172,8 +1171,7 @@ fun CameraStudioScreen(
                                 .height(48.dp)
                                 .clip(CircleShape)
                                 .background(if (isSelected) StudioRed else StudioChipBg)
-                                .border(
-                                    1.dp,
+                                .border(0.6.dp,
                                     if (isSelected) StudioRed else StudioHairline,
                                     CircleShape
                                 )
@@ -1198,7 +1196,7 @@ fun CameraStudioScreen(
                                 text = tabLabel,
                                 color = if (isSelected) Color.White else StudioInk,
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     }
@@ -1257,7 +1255,7 @@ private fun FacebookWordsComposer(
                 text = "Create Text Post",
                 color = StudioInk,
                 fontSize = 17.sp,
-                fontWeight = FontWeight.ExtraBold
+                fontWeight = FontWeight.Medium
             )
 
             Button(
@@ -1278,7 +1276,7 @@ private fun FacebookWordsComposer(
                 Text(
                     text = "Post",
                     fontSize = 14.sp,
-                    fontWeight = FontWeight.ExtraBold
+                    fontWeight = FontWeight.Medium
                 )
             }
         }
@@ -1305,7 +1303,7 @@ private fun FacebookWordsComposer(
                     text = "Text",
                     color = Color.White,
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.ExtraBold
+                    fontWeight = FontWeight.Medium
                 )
             }
             Box(
@@ -1314,7 +1312,7 @@ private fun FacebookWordsComposer(
                     .height(40.dp)
                     .clip(CircleShape)
                     .background(StudioChipBg)
-                    .border(1.dp, StudioHairline, CircleShape)
+                    .border(0.6.dp, StudioHairline, CircleShape)
                     .clickable { onSwitchToQa() }
                     .testTag("qa_mode_pill"),
                 contentAlignment = Alignment.Center
@@ -1323,7 +1321,7 @@ private fun FacebookWordsComposer(
                     text = "Question & Answer",
                     color = StudioInk,
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.ExtraBold
+                    fontWeight = FontWeight.Medium
                 )
             }
         }
@@ -1349,7 +1347,7 @@ private fun FacebookWordsComposer(
                             end = Offset(1000f, 1000f)
                         )
                     )
-                    .border(1.dp, Color.Black.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
+                    .border(0.6.dp, Color.Black.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
                     .padding(horizontal = 24.dp, vertical = 24.dp)
                     .testTag("words_colored_card"),
                 contentAlignment = Alignment.Center
@@ -1365,7 +1363,7 @@ private fun FacebookWordsComposer(
                     textStyle = TextStyle(
                         color = Color.White,
                         fontSize = dynamicFontSize,
-                        fontWeight = FontWeight.ExtraBold,
+                        fontWeight = FontWeight.Medium,
                         textAlign = TextAlign.Center,
                         lineHeight = (dynamicFontSize.value * 1.3f).sp
                     ),
@@ -1383,7 +1381,7 @@ private fun FacebookWordsComposer(
                                     text = "What's on your mind?",
                                     color = Color.White.copy(alpha = 0.72f),
                                     fontSize = 26.sp,
-                                    fontWeight = FontWeight.ExtraBold,
+                                    fontWeight = FontWeight.Medium,
                                     textAlign = TextAlign.Center
                                 )
                             }
@@ -1396,7 +1394,7 @@ private fun FacebookWordsComposer(
                     text = "${text.length}/600",
                     color = Color.White.copy(alpha = 0.78f),
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Medium,
                     modifier = Modifier.align(Alignment.BottomEnd)
                 )
             }
@@ -1413,13 +1411,13 @@ private fun FacebookWordsComposer(
                     text = "Background Color",
                     color = StudioInk,
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Medium
                 )
                 Text(
                     text = activePreset.label,
                     color = StudioInkMuted,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.Medium
                 )
             }
 
@@ -1506,7 +1504,7 @@ private fun RecordingStatusLabel(
         text = label,
         color = Color.White,
         fontSize = 12.sp,
-        fontWeight = FontWeight.Bold
+        fontWeight = FontWeight.Medium
     )
 }
 

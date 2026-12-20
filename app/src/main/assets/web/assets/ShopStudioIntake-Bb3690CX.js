@@ -301,7 +301,8 @@ const le=()=>{
       if(_)throw _;
       emitCreated(T);
       window.dispatchEvent(new CustomEvent("banterlore:post-uploaded",{detail:{post:{...T,__isShopCampaign:!0}}}));
-      const _goal=Number(s.price_ksh||s.target_funding_ksh||0);
+      const _baseGoal=Number(s.price_ksh||s.target_funding_ksh||0);
+      const _goal=window.__blCalcShopPrice?window.__blCalcShopPrice(_baseGoal).total:(_baseGoal>0?_baseGoal+Math.round(_baseGoal*0.02)+25:0);
       const _st=typeof window<"u"&&window.__banterLoreShopStore;
       let g=null;
       if(_st){

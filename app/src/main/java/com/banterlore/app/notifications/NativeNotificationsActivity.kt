@@ -2,6 +2,7 @@ package com.banterlore.app.notifications
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -24,11 +25,16 @@ class NativeNotificationsActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val repository = SupabaseNotificationsRepository(this)
+        val initialRoute = intent.getStringExtra(EXTRA_INITIAL_ROUTE).orEmpty()
+        val showVerify = initialRoute.contains("verification-badge-details")
+        val showRecovery = initialRoute.contains("open-recovery-phone")
 
         setContent {
             BanterLoreTheme {
                 NativeNotificationsScreen(
                     repository = repository,
+                    initialShowVerificationModal = showVerify,
+                    initialShowRecoveryDialog = showRecovery,
                     onBack = { finish() },
                     onOpenAction = { rawUrl -> routeNotificationTarget(rawUrl) }
                 )
@@ -39,18 +45,39 @@ class NativeNotificationsActivity : ComponentActivity() {
     private fun routeNotificationTarget(rawUrl: String?) {
         val url = rawUrl?.trim().orEmpty()
         if (url.isBlank()) return
-        val path = url.substringAfter("://banterlore.app", url).let {
-            if (it.startsWith("http")) android.net.Uri.parse(it).path.orEmpty() else it
-        }
-        val cleanPath = path.split("?", "#")[0].trim()
+        val uri = runCatching {
+            Uri.parse(if (url.startsWith("http")) url else "https://banterlore.app$url")
+        }.getOrNull()
+        val cleanPath = uri?.path.orEmpty().trim()
+        val openComments = uri?.getQueryParameter("openComments") == "1"
+        val commentId = uri?.getQueryParameter("comment").orEmpty()
+
         when {
             cleanPath.startsWith("/post/") -> {
-                val postId = cleanPath.removePrefix("/post/").trim()
-                startActivity(Intent(this, NativeFeedActivity::class.java).putExtra("initial_post_id", postId))
+                val postId = cleanPath.removePrefix("/post/").split("/")[0].trim()
+                if (openComments || commentId.isNotBlank()) {
+                    openWebRouteFallback(this, url)
+                } else {
+                    startActivity(Intent(this, NativeFeedActivity::class.java).putExtra("initial_post_id", postId))
+                }
+            }
+            cleanPath.startsWith("/song/") -> {
+                openWebRouteFallback(this, url)
+            }
+            cleanPath.startsWith("/live") -> {
+                openWebRouteFallback(this, url)
+            }
+            cleanPath.startsWith("/messages/groups/") -> {
+                val groupId = cleanPath.removePrefix("/messages/groups/").split("/")[0].trim()
+                if (groupId.isNotBlank()) {
+                    startActivity(NativeChatActivity.createGroupThreadIntent(this, groupId))
+                } else {
+                    startActivity(NativeChatActivity.createInboxIntent(this))
+                }
             }
             cleanPath.startsWith("/messages/") -> {
-                val partnerId = cleanPath.removePrefix("/messages/").trim()
-                if (partnerId.isNotBlank() && partnerId != "groups") {
+                val partnerId = cleanPath.removePrefix("/messages/").split("/")[0].trim()
+                if (partnerId.isNotBlank() && partnerId != "groups" && partnerId != "group" && partnerId != "settings") {
                     startActivity(NativeChatActivity.createThreadIntent(this, partnerId))
                 } else {
                     startActivity(NativeChatActivity.createInboxIntent(this))
@@ -58,19 +85,27 @@ class NativeNotificationsActivity : ComponentActivity() {
             }
             cleanPath == "/messages" -> startActivity(NativeChatActivity.createInboxIntent(this))
             cleanPath.startsWith("/user/") -> {
-                val uid = cleanPath.removePrefix("/user/").trim()
+                val uid = cleanPath.removePrefix("/user/").split("/")[0].trim()
                 openWebRouteFallback(this, "/user/$uid")
             }
-            cleanPath.startsWith("/profile") -> openWebRouteFallback(this, "/profile")
-            cleanPath.startsWith("/dashboard") -> startActivity(NativeDashboardActivity.createIntent(this))
+            cleanPath.startsWith("/profile") -> openWebRouteFallback(this, "/profile?force_web=1")
+            cleanPath.startsWith("/dashboard") -> openWebRouteFallback(this, "/dashboard?force_web=1")
             cleanPath.startsWith("/admin") -> startActivity(NativeAdminActivity.createIntent(this))
             else -> openWebRouteFallback(this, url)
         }
     }
 
     companion object {
+        const val EXTRA_INITIAL_ROUTE = "initial_route"
+
         @JvmStatic
         fun createIntent(context: Context): Intent =
             Intent(context, NativeNotificationsActivity::class.java)
+
+        @JvmStatic
+        fun createIntent(context: Context, initialRoute: String?): Intent =
+            Intent(context, NativeNotificationsActivity::class.java).apply {
+                if (!initialRoute.isNullOrBlank()) putExtra(EXTRA_INITIAL_ROUTE, initialRoute)
+            }
     }
 }

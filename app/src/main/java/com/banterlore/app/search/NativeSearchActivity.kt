@@ -68,7 +68,24 @@ class NativeSearchActivity : ComponentActivity() {
                         )
                     },
                     onOpenGroup = { groupId ->
-                        openWebRouteFallback(this, "/messages?group_id=$groupId")
+                        startActivity(
+                            NativeChatActivity.createGroupThreadIntent(
+                                this,
+                                groupId = groupId
+                            )
+                        )
+                    },
+                    onOpenGroupItem = { group ->
+                        startActivity(
+                            NativeChatActivity.createGroupThreadIntent(
+                                this,
+                                groupId = group.id,
+                                groupName = group.name,
+                                groupAvatar = group.avatarUrl.orEmpty(),
+                                groupDescription = group.description.orEmpty(),
+                                isMember = false
+                            )
+                        )
                     },
                     onOpenMessage = { uid, displayName, avatarUrl ->
                         startActivity(

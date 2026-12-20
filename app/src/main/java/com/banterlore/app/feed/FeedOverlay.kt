@@ -310,7 +310,7 @@ fun FeedOverlay(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
-                            .border(1.5.dp, Color.White.copy(alpha = 0.45f), CircleShape),
+                            .border(0.6.dp, Color.White.copy(alpha = 0.45f), CircleShape),
                         contentScale = ContentScale.Crop
                     )
                 } else {
@@ -319,14 +319,14 @@ fun FeedOverlay(
                             .size(36.dp)
                             .clip(CircleShape)
                             .background(Color(0xFF282832))
-                            .border(1.5.dp, Color.White.copy(alpha = 0.4f), CircleShape),
+                            .border(0.6.dp, Color.White.copy(alpha = 0.4f), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = displayNameToShow.firstOrNull()?.uppercase() ?: "B",
                             color = Color.White,
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
@@ -346,7 +346,7 @@ fun FeedOverlay(
                         text = displayNameToShow,
                         color = Color.White,
                         fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
@@ -383,13 +383,13 @@ fun FeedOverlay(
                     Surface(
                         shape = CircleShape,
                         color = if (post.isFollowing) Color.White.copy(alpha = 0.16f) else Color(0xFFEF3154),
-                        border = if (post.isFollowing) BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)) else null
+                        border = if (post.isFollowing) BorderStroke(0.6.dp, Color.White.copy(alpha = 0.3f)) else null
                     ) {
                         Text(
                             text = if (post.isFollowing) "Following" else "+ Follow",
                             color = Color.White,
                             fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
                         )
@@ -407,13 +407,13 @@ fun FeedOverlay(
                     Surface(
                         shape = CircleShape,
                         color = if (post.isSubscribed) Color(0xFF25252E) else Color.White,
-                        border = if (post.isSubscribed) BorderStroke(1.dp, Color(0xFFEF3154)) else null
+                        border = if (post.isSubscribed) BorderStroke(0.6.dp, Color(0xFFEF3154)) else null
                     ) {
                         Text(
                             text = if (post.isSubscribed) "Subscribed" else "Subscribe",
                             color = if (post.isSubscribed) Color.White else Color(0xFF111115),
                             fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
                         )
@@ -456,7 +456,7 @@ fun FeedOverlay(
                         Text(
                             text = "more",
                             color = Color.White,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Medium,
                             fontSize = 12.5.sp,
                             modifier = Modifier.padding(bottom = 1.dp)
                         )
@@ -494,7 +494,7 @@ fun FeedOverlay(
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .background(Color.Black.copy(alpha = 0.50f))
-                                .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                                .border(0.6.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                                 .padding(horizontal = 12.dp, vertical = 7.dp)
                         ) {
                             Icon(
@@ -508,7 +508,7 @@ fun FeedOverlay(
                                 text = "${post.likesCount}",
                                 color = if (post.isLiked) Color(0xFFFE2C55) else Color.White,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     }
@@ -527,7 +527,7 @@ fun FeedOverlay(
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.50f))
-                            .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                            .border(0.6.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                             .padding(horizontal = 12.dp, vertical = 7.dp)
                     ) {
                         Icon(
@@ -541,7 +541,7 @@ fun FeedOverlay(
                             text = "${post.commentsCount}",
                             color = Color.White,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
@@ -559,7 +559,7 @@ fun FeedOverlay(
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.50f))
-                            .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                            .border(0.6.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                             .padding(horizontal = 12.dp, vertical = 7.dp)
                     ) {
                         Icon(
@@ -575,7 +575,7 @@ fun FeedOverlay(
                             text = "${post.repostsCount}",
                             color = if (post.isReposted) Color(0xFFEF3154) else Color.White,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
@@ -616,7 +616,7 @@ fun FeedOverlay(
                             text = "${post.giftsCount}",
                             color = Color.White,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
@@ -651,7 +651,7 @@ fun FeedOverlay(
                     text = "Options",
                     color = Color.White,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.Medium
                 )
             }
         }
@@ -715,7 +715,7 @@ fun FeedOverlay(
                     text = "Share to Apps",
                     color = palette.muted,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.Medium
                 )
 
                 val destinations = listOf(
@@ -761,7 +761,7 @@ fun FeedOverlay(
                                     .size(48.dp)
                                     .clip(CircleShape)
                                     .background(accent)
-                                    .border(1.dp, Color.White.copy(alpha = 0.2f), CircleShape),
+                                    .border(0.6.dp, Color.White.copy(alpha = 0.2f), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
@@ -783,7 +783,7 @@ fun FeedOverlay(
                                     },
                                     color = if (key == "snap") Color.Black else Color.White,
                                     fontSize = 13.sp,
-                                    fontWeight = FontWeight.ExtraBold
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
                             Spacer(modifier = Modifier.height(6.dp))
@@ -815,7 +815,7 @@ fun FeedOverlay(
                                 text = "Creator Controls",
                                 color = palette.muted,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.Medium
                             )
                             OverlaySheetActionTile(
                                 icon = Icons.Default.Lock,
@@ -881,7 +881,7 @@ fun FeedOverlay(
                                 text = "Media Controls",
                                 color = palette.muted,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.Medium
                             )
                             OverlaySheetActionTile(
                                 icon = Icons.Default.BookmarkBorder,
@@ -912,7 +912,7 @@ fun FeedOverlay(
                         text = "Media Controls",
                         color = palette.muted,
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.Medium
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OverlaySheetActionTile(
@@ -1011,7 +1011,7 @@ private fun OverlaySheetActionTile(
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(palette.surface)
-            .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+            .border(0.6.dp, palette.border, RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {

@@ -5,6 +5,8 @@ import android.net.Uri
 import android.util.Log
 import com.banterlore.app.upload.SupabaseClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -16,17 +18,23 @@ import java.io.File
 import java.net.URLEncoder
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalDate
 import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 class SupabaseChatRepository(private val context: Context) {
 
+    val localStore = ChatLocalStore(context)
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
         .build()
 
     private val supabaseUrl = SupabaseClient.SUPABASE_URL
@@ -41,6 +49,29 @@ class SupabaseChatRepository(private val context: Context) {
             ?: prefs.getString("user_id", null)?.takeIf { it.isNotBlank() }
     }
 
+    fun getMyDisplayName(): String {
+        val prefs = context.getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
+        return prefs.getString("display_name", null)?.takeIf { it.isNotBlank() }
+            ?: SupabaseClient.currentUserName?.takeIf { it.isNotBlank() }
+            ?: prefs.getString("username", null)?.takeIf { it.isNotBlank() }
+            ?: "You"
+    }
+
+    fun getMyAvatarUrl(): String? {
+        val prefs = context.getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
+        return prefs.getString("avatar_url", null)?.takeIf { it.isNotBlank() && it != "null" }
+    }
+
+    fun getMyInitials(): String {
+        val name = getMyDisplayName().trim()
+        val parts = name.split(Regex("\\s+")).filter { it.isNotBlank() }
+        return when {
+            parts.size >= 2 -> "${parts[0].first()}${parts[1].first()}".uppercase()
+            parts.isNotEmpty() -> parts[0].take(2).uppercase()
+            else -> "ME"
+        }
+    }
+
     fun isAuthenticated(): Boolean {
         SupabaseClient.init(context)
         val tok = SupabaseClient.currentUserToken
@@ -50,14 +81,6 @@ class SupabaseChatRepository(private val context: Context) {
     private fun currentAccessToken(): String {
         SupabaseClient.init(context)
         return SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() } ?: anonKey
-    }
-
-    private fun getMyDisplayName(): String {
-        val prefs = context.getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
-        return prefs.getString("display_name", null)?.takeIf { it.isNotBlank() }
-            ?: SupabaseClient.currentUserName?.takeIf { it.isNotBlank() }
-            ?: prefs.getString("username", null)?.takeIf { it.isNotBlank() }
-            ?: "Someone"
     }
 
     private suspend fun getMyAllIds(): List<String> {
@@ -99,13 +122,103 @@ class SupabaseChatRepository(private val context: Context) {
 
     private fun encode(v: String): String = URLEncoder.encode(v, "UTF-8")
 
+    private fun cleanStr(o: JSONObject, key: String): String {
+        if (o.isNull(key)) return ""
+        val v = o.optString(key, "").trim()
+        return if (v.equals("null", true) || v.equals("undefined", true)) "" else v
+    }
+
+    private fun parseIsoInstant(iso: String?): Instant {
+        if (iso.isNullOrBlank()) return Instant.EPOCH
+        return try {
+            OffsetDateTime.parse(iso).toInstant()
+        } catch (_: Exception) {
+            try {
+                Instant.parse(iso)
+            } catch (_: Exception) {
+                Instant.EPOCH
+            }
+        }
+    }
+
+    // region Inbox Snapshot (Merged DMs + Chronological Mutual Friends + Stories + Groups)
+    suspend fun loadInboxSnapshot(): Result<InboxSnapshot> = withContext(Dispatchers.IO) {
+        try {
+            val myIds = getMyAllIds()
+            if (myIds.isEmpty()) return@withContext Result.failure(IllegalStateException("Please sign in to view your messages."))
+
+            coroutineScope {
+                val convDef = async { loadConversations() }
+                val friendsDef = async { loadFriendsWithTimestamps() }
+                val storiesDef = async { loadStoriesBar() }
+                val groupsDef = async { loadGroups() }
+
+                val convResult = convDef.await()
+                val friends = friendsDef.await()
+                val stories = storiesDef.await()
+                val groups = groupsDef.await()
+
+                if (convResult.isFailure && friends.isEmpty() && groups.isEmpty()) {
+                    return@coroutineScope Result.failure(
+                        convResult.exceptionOrNull() ?: IllegalStateException("Could not load messages.")
+                    )
+                }
+
+                val conversations = convResult.getOrDefault(emptyList())
+                val pinnedIds = localStore.getPinnedChatIds()
+                val convPartnerIds = HashSet<String>()
+                val rows = mutableListOf<InboxRow>()
+
+                conversations.forEach { conv ->
+                    convPartnerIds.add(conv.partner.userId)
+                    conv.partner.altId?.let { convPartnerIds.add(it) }
+                    val enriched = conv.copy(isPinned = conv.partner.userId in pinnedIds)
+                    rows.add(InboxRow.ConversationItem(enriched))
+                }
+
+                // Merge mutual friends with NO DM messages yet directly into the chronological Chats list
+                // sorted by the timestamp they became mutual friends (later of the two follow dates).
+                friends.forEach { friend ->
+                    val alreadyChatted = friend.userId in convPartnerIds ||
+                        (friend.altId != null && friend.altId in convPartnerIds)
+                    if (!alreadyChatted) {
+                        rows.add(
+                            InboxRow.NewFriendItem(
+                                partner = friend,
+                                connectedAtIso = friend.friendSinceIso ?: ""
+                            )
+                        )
+                    }
+                }
+
+                val sortedRows = rows.sortedWith(
+                    compareByDescending<InboxRow> {
+                        it is InboxRow.ConversationItem && it.conversation.isPinned
+                    }.thenByDescending { parseIsoInstant(it.sortTimeIso) }
+                )
+
+                Result.success(
+                    InboxSnapshot(
+                        rows = sortedRows,
+                        friends = friends,
+                        stories = stories,
+                        groups = groups
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "loadInboxSnapshot error: ${e.message}")
+            Result.failure(IllegalStateException("Network error loading messages."))
+        }
+    }
+
     suspend fun loadConversations(): Result<List<ChatConversation>> = withContext(Dispatchers.IO) {
         try {
             val myIds = getMyAllIds()
             if (myIds.isEmpty()) return@withContext Result.failure(IllegalStateException("Please sign in to view your messages."))
 
             val orFilter = myIds.flatMap { id -> listOf("sender_id.eq.$id", "receiver_id.eq.$id") }.joinToString(",")
-            val url = "$supabaseUrl/rest/v1/direct_messages?select=id,sender_id,receiver_id,message,created_at,is_read,media_type,media_url&or=($orFilter)&order=created_at.desc&limit=300"
+            val url = "$supabaseUrl/rest/v1/direct_messages?select=id,sender_id,receiver_id,message,created_at,is_read,media_type,media_url&or=($orFilter)&order=created_at.desc&limit=350"
             val (ok, codeBody) = executeWithAuthRetry { tok ->
                 Request.Builder()
                     .url(url)
@@ -125,31 +238,36 @@ class SupabaseChatRepository(private val context: Context) {
                 var lastMsg: String,
                 var lastAt: String,
                 var lastFromMe: Boolean,
+                var lastRead: Boolean,
+                var lastDeleted: Boolean,
                 var unread: Int
             )
 
             val aggMap = LinkedHashMap<String, ThreadAgg>()
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
-                val sender = obj.optString("sender_id", "")
-                val receiver = obj.optString("receiver_id", "")
+                val sender = cleanStr(obj, "sender_id")
+                val receiver = cleanStr(obj, "receiver_id")
                 if (sender.isBlank() || receiver.isBlank()) continue
                 val isMine = sender in myIdSet
                 val partnerId = if (isMine) receiver else sender
                 if (partnerId in myIdSet) continue
 
-                val rawText = obj.optString("message", "").trim()
-                val mediaType = obj.optString("media_type", "")
+                val rawText = cleanStr(obj, "message")
+                val mediaType = cleanStr(obj, "media_type")
+                val isDeleted = rawText == "[Message deleted]"
                 val preview = when {
-                    rawText == "[Message deleted]" -> "Message deleted"
+                    isDeleted -> "[Message deleted]"
                     rawText.isNotBlank() -> rawText
+                    mediaType.startsWith("image/gif") || mediaType == "gif" -> "GIF"
+                    mediaType == "sticker" -> "Sticker"
                     mediaType.startsWith("image") -> "Photo"
                     mediaType.startsWith("video") -> "Video"
-                    mediaType.startsWith("audio") -> "Audio message"
-                    obj.optString("media_url", "").isNotBlank() -> "Attachment"
+                    mediaType.startsWith("audio") -> "Voice note"
+                    cleanStr(obj, "media_url").isNotBlank() -> "Attachment"
                     else -> "Message"
                 }
-                val createdAt = obj.optString("created_at", "")
+                val createdAt = cleanStr(obj, "created_at")
                 val isRead = obj.optBoolean("is_read", false)
 
                 val existing = aggMap[partnerId]
@@ -159,6 +277,8 @@ class SupabaseChatRepository(private val context: Context) {
                         lastMsg = preview,
                         lastAt = createdAt,
                         lastFromMe = isMine,
+                        lastRead = isRead,
+                        lastDeleted = isDeleted,
                         unread = if (!isMine && !isRead) 1 else 0
                     )
                 } else if (!isMine && !isRead) {
@@ -172,6 +292,7 @@ class SupabaseChatRepository(private val context: Context) {
             val presence = fetchPresenceMap(allCandidateIds)
             val verified = fetchVerifiedSet(allCandidateIds)
             val liveMap = fetchActiveLiveStreamsMap()
+            val pinnedIds = localStore.getPinnedChatIds()
 
             val conversations = aggMap.values.map { agg ->
                 val prof = profiles[agg.partnerId]
@@ -197,7 +318,10 @@ class SupabaseChatRepository(private val context: Context) {
                     lastMessage = agg.lastMsg,
                     lastMessageAt = agg.lastAt,
                     lastMessageFromMe = agg.lastFromMe,
-                    unreadCount = agg.unread
+                    lastMessageRead = agg.lastRead,
+                    lastMessageDeleted = agg.lastDeleted,
+                    unreadCount = agg.unread,
+                    isPinned = canonicalId in pinnedIds
                 )
             }
             Result.success(conversations)
@@ -208,23 +332,23 @@ class SupabaseChatRepository(private val context: Context) {
     }
 
     /**
-     * Loads all mutual-follow Friends (people who follow each other with the signed-in user),
-     * enriched with live stream status, online presence, and verification badges.
-     * Sorted: Live now first, then online, then alphabetically.
+     * Loads mutual-follow friends enriched with the exact friendship timestamp
+     * (max(my_follow.created_at, their_follow.created_at)) so new friends sort
+     * chronologically alongside DM chats inside the main Chats list.
      */
-    suspend fun loadFriends(): List<ChatPartner> = withContext(Dispatchers.IO) {
+    suspend fun loadFriendsWithTimestamps(): List<ChatPartner> = withContext(Dispatchers.IO) {
         try {
             val myIds = getMyAllIds()
             if (myIds.isEmpty()) return@withContext emptyList()
             val myIdSet = myIds.toSet()
             val inClause = myIds.joinToString(",")
 
-            val followingRaw = mutableSetOf<String>()
-            val followersRaw = mutableSetOf<String>()
+            val followingTimes = mutableMapOf<String, String>()
+            val followersTimes = mutableMapOf<String, String>()
 
             val (okOut, resOut) = executeWithAuthRetry { tok ->
                 Request.Builder()
-                    .url("$supabaseUrl/rest/v1/follows?select=following_id&follower_id=in.($inClause)&limit=500")
+                    .url("$supabaseUrl/rest/v1/follows?select=following_id,created_at&follower_id=in.($inClause)&limit=500")
                     .addHeader("apikey", anonKey)
                     .addHeader("Authorization", "Bearer $tok")
                     .build()
@@ -232,14 +356,17 @@ class SupabaseChatRepository(private val context: Context) {
             if (okOut) {
                 val arr = JSONArray(resOut.second.ifBlank { "[]" })
                 for (i in 0 until arr.length()) {
-                    val fid = arr.optJSONObject(i)?.optString("following_id", "")?.trim().orEmpty()
-                    if (fid.isNotBlank() && fid !in myIdSet) followingRaw.add(fid)
+                    val o = arr.optJSONObject(i) ?: continue
+                    val fid = cleanStr(o, "following_id")
+                    if (fid.isNotBlank() && fid !in myIdSet) {
+                        followingTimes[fid] = cleanStr(o, "created_at")
+                    }
                 }
             }
 
             val (okIn, resIn) = executeWithAuthRetry { tok ->
                 Request.Builder()
-                    .url("$supabaseUrl/rest/v1/follows?select=follower_id&following_id=in.($inClause)&limit=500")
+                    .url("$supabaseUrl/rest/v1/follows?select=follower_id,created_at&following_id=in.($inClause)&limit=500")
                     .addHeader("apikey", anonKey)
                     .addHeader("Authorization", "Bearer $tok")
                     .build()
@@ -247,25 +374,38 @@ class SupabaseChatRepository(private val context: Context) {
             if (okIn) {
                 val arr = JSONArray(resIn.second.ifBlank { "[]" })
                 for (i in 0 until arr.length()) {
-                    val fid = arr.optJSONObject(i)?.optString("follower_id", "")?.trim().orEmpty()
-                    if (fid.isNotBlank() && fid !in myIdSet) followersRaw.add(fid)
+                    val o = arr.optJSONObject(i) ?: continue
+                    val fid = cleanStr(o, "follower_id")
+                    if (fid.isNotBlank() && fid !in myIdSet) {
+                        followersTimes[fid] = cleanStr(o, "created_at")
+                    }
                 }
             }
 
-            if (followingRaw.isEmpty() || followersRaw.isEmpty()) return@withContext emptyList()
+            if (followingTimes.isEmpty() || followersTimes.isEmpty()) return@withContext emptyList()
 
-            // Hydrate profiles for the union so profiles.id vs profiles.user_id mismatches still match as friends
-            val unionIds = (followingRaw + followersRaw).toList()
+            val unionIds = (followingTimes.keys + followersTimes.keys).toList()
             val profiles = fetchProfilesMap(unionIds)
 
-            fun canonicalKey(rawId: String): String {
-                val p = profiles[rawId]
-                return p?.userId?.takeIf { it.isNotBlank() } ?: rawId
+            fun canonicalKey(rawId: String): String =
+                profiles[rawId]?.userId?.takeIf { it.isNotBlank() } ?: rawId
+
+            val outCanon = mutableMapOf<String, String>()
+            followingTimes.forEach { (id, ts) ->
+                val ck = canonicalKey(id)
+                if (ck !in outCanon || parseIsoInstant(ts).isAfter(parseIsoInstant(outCanon[ck]))) {
+                    outCanon[ck] = ts
+                }
+            }
+            val inCanon = mutableMapOf<String, String>()
+            followersTimes.forEach { (id, ts) ->
+                val ck = canonicalKey(id)
+                if (ck !in inCanon || parseIsoInstant(ts).isAfter(parseIsoInstant(inCanon[ck]))) {
+                    inCanon[ck] = ts
+                }
             }
 
-            val followingCanon = followingRaw.map(::canonicalKey).toSet()
-            val followersCanon = followersRaw.map(::canonicalKey).toSet()
-            val mutualCanon = followingCanon.intersect(followersCanon)
+            val mutualCanon = outCanon.keys.intersect(inCanon.keys)
             if (mutualCanon.isEmpty()) return@withContext emptyList()
 
             val allFriendIds = (mutualCanon + mutualCanon.mapNotNull { profiles[it]?.altId }).distinct()
@@ -279,6 +419,9 @@ class SupabaseChatRepository(private val context: Context) {
                 val altId = prof?.altId
                 val pres = presence[uid] ?: altId?.let { presence[it] }
                 val streamId = liveMap[uid] ?: altId?.let { liveMap[it] }
+                val tOut = outCanon[uid].orEmpty()
+                val tIn = inCanon[uid].orEmpty()
+                val connectedIso = if (parseIsoInstant(tOut).isAfter(parseIsoInstant(tIn))) tOut else tIn
                 ChatPartner(
                     userId = uid,
                     altId = altId,
@@ -292,74 +435,522 @@ class SupabaseChatRepository(private val context: Context) {
                     lastSeenAt = pres?.second,
                     isLive = !streamId.isNullOrBlank(),
                     liveStreamId = streamId,
-                    isFriend = true
+                    isFriend = true,
+                    friendSinceIso = connectedIso
                 )
-            }.sortedWith(
-                compareByDescending<ChatPartner> { it.isLive }
-                    .thenByDescending { it.isOnline }
-                    .thenBy { it.displayName.lowercase() }
-            )
+            }.sortedByDescending { parseIsoInstant(it.friendSinceIso) }
         } catch (e: Exception) {
-            Log.w(TAG, "loadFriends error: ${e.message}")
+            Log.w(TAG, "loadFriendsWithTimestamps error: ${e.message}")
+            emptyList()
+        }
+    }
+    // endregion
+
+    // region Stories / Status Bar (Strictly 24h stories only)
+    suspend fun loadStoriesBar(): List<StoryRingGroup> = withContext(Dispatchers.IO) {
+        val myUid = getCurrentUserId()
+        val myIds = getMyAllIds().toSet()
+        val sinceIso = Instant.now().minus(Duration.ofHours(24)).toString()
+        val viewedIds = localStore.getViewedStoryIds()
+        val hiddenIds = localStore.getStorySettings().hiddenUserIds
+
+        val grouped = LinkedHashMap<String, MutableList<StoryEntry>>()
+        try {
+            val url = "$supabaseUrl/rest/v1/stories?select=id,title,description,cover_image_url,author_id,is_published,created_at&is_published=eq.true&created_at=gte.${encode(sinceIso)}&order=created_at.asc&limit=100"
+            val (ok, res) = executeWithAuthRetry { tok ->
+                Request.Builder()
+                    .url(url)
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $tok")
+                    .build()
+            }
+            if (ok) {
+                val arr = JSONArray(res.second.ifBlank { "[]" })
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = cleanStr(o, "id")
+                    val authorId = cleanStr(o, "author_id")
+                    if (id.isBlank() || authorId.isBlank()) continue
+                    if (authorId in hiddenIds && authorId !in myIds) continue
+                    grouped.getOrPut(authorId) { mutableListOf() }.add(
+                        StoryEntry(
+                            id = id,
+                            authorId = authorId,
+                            title = cleanStr(o, "title"),
+                            description = cleanStr(o, "description"),
+                            imageUrl = cleanStr(o, "cover_image_url").ifBlank { null },
+                            createdAt = cleanStr(o, "created_at")
+                        )
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "loadStoriesBar error: ${e.message}")
+        }
+
+        val authorIds = grouped.keys.toList()
+        val profiles = if (authorIds.isNotEmpty()) fetchProfilesMap(authorIds) else emptyMap()
+        val out = mutableListOf<StoryRingGroup>()
+
+        // My Status is always first
+        val myStories = grouped.entries.filter { it.key in myIds }.flatMap { it.value }
+        out.add(
+            StoryRingGroup(
+                authorId = myUid.orEmpty(),
+                displayName = if (myStories.isNotEmpty()) "My Status" else "Add Status",
+                avatarUrl = getMyAvatarUrl(),
+                isMine = true,
+                hasUnread = myStories.isNotEmpty(),
+                stories = myStories
+            )
+        )
+
+        grouped.entries
+            .filter { it.key !in myIds }
+            .forEach { (aid, list) ->
+                val p = profiles[aid]
+                val name = p?.displayName?.takeIf { it.isNotBlank() }
+                    ?: p?.username?.takeIf { it.isNotBlank() }
+                    ?: "Creator"
+                out.add(
+                    StoryRingGroup(
+                        authorId = aid,
+                        displayName = name,
+                        avatarUrl = p?.avatarUrl,
+                        isMine = false,
+                        hasUnread = list.any { it.id !in viewedIds },
+                        stories = list
+                    )
+                )
+            }
+        out
+    }
+
+    suspend fun publishStory(uri: Uri, caption: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val uid = getCurrentUserId() ?: return@withContext Result.failure(IllegalStateException("Please sign in to post a status."))
+        val uploadRes = uploadMediaToBucket(uri, bucket = "media-uploads", folder = "stories/$uid")
+        val mediaUrl = uploadRes.getOrNull()?.first
+            ?: return@withContext Result.failure(uploadRes.exceptionOrNull() ?: IllegalStateException("Couldn't upload status."))
+        val payload = JSONObject().apply {
+            put("author_id", uid)
+            put("title", caption.trim().ifBlank { "Status update" })
+            put("description", caption.trim())
+            put("cover_image_url", mediaUrl)
+            put("is_published", true)
+        }
+        val (ok, res) = executeWithAuthRetry { tok ->
+            Request.Builder()
+                .url("$supabaseUrl/rest/v1/stories")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $tok")
+                .addHeader("Content-Type", "application/json")
+                .addHeader("Prefer", "return=minimal")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        }
+        if (ok) Result.success(Unit) else Result.failure(IllegalStateException("Couldn't publish status (${res.first})."))
+    }
+    // endregion
+
+    // region Groups (List, Create, Join, Messages)
+    suspend fun loadGroups(): List<GroupItem> = withContext(Dispatchers.IO) {
+        try {
+            val myIds = getMyAllIds().toSet()
+            var url = "$supabaseUrl/rest/v1/groups?select=*,group_members(user_id,role)&order=created_at.desc&limit=80"
+            var (ok, res) = executeWithAuthRetry { tok ->
+                Request.Builder()
+                    .url(url)
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $tok")
+                    .build()
+            }
+            if (!ok) {
+                url = "$supabaseUrl/rest/v1/groups?select=*&order=created_at.desc&limit=80"
+                val fb = executeWithAuthRetry { tok ->
+                    Request.Builder()
+                        .url(url)
+                        .addHeader("apikey", anonKey)
+                        .addHeader("Authorization", "Bearer $tok")
+                        .build()
+                }
+                ok = fb.first
+                res = fb.second
+            }
+            if (!ok) return@withContext emptyList()
+
+            val arr = JSONArray(res.second.ifBlank { "[]" })
+            val out = mutableListOf<GroupItem>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = cleanStr(o, "id")
+                if (id.isBlank()) continue
+                val name = cleanStr(o, "name").ifBlank { "Community Group" }
+                val desc = cleanStr(o, "description").ifBlank { "Tap to view group" }
+                val rawAvatar = cleanStr(o, "avatar_url")
+                    .ifBlank { cleanStr(o, "image_url") }
+                    .ifBlank { cleanStr(o, "cover_url") }
+                val avatar = rawAvatar.takeIf { it.isNotBlank() }?.let { raw ->
+                    when {
+                        raw.startsWith("http") -> raw
+                        raw.startsWith("/") -> "$supabaseUrl$raw"
+                        else -> "$supabaseUrl/storage/v1/object/public/$raw"
+                    }
+                }
+                val membersArr = o.optJSONArray("group_members")
+                var memberCount = o.optInt("member_count", 0)
+                var isMember = cleanStr(o, "created_by") in myIds
+                if (membersArr != null) {
+                    if (membersArr.length() > memberCount) memberCount = membersArr.length()
+                    for (j in 0 until membersArr.length()) {
+                        val mUid = membersArr.optJSONObject(j)?.let { cleanStr(it, "user_id") }.orEmpty()
+                        if (mUid in myIds) isMember = true
+                    }
+                }
+                if (memberCount < 1) memberCount = 1
+                val createdAt = cleanStr(o, "updated_at").ifBlank { cleanStr(o, "created_at") }
+                val isRecent = Duration.between(parseIsoInstant(createdAt), Instant.now()).toHours() in 0..48
+                out.add(
+                    GroupItem(
+                        id = id,
+                        name = name,
+                        description = desc,
+                        avatarUrl = avatar,
+                        createdBy = cleanStr(o, "created_by"),
+                        isPrivate = o.optBoolean("is_private", false) || !o.optBoolean("is_public", true),
+                        memberCount = memberCount,
+                        isMember = isMember,
+                        isHot = isRecent || memberCount >= 5,
+                        updatedAt = createdAt
+                    )
+                )
+            }
+            out
+        } catch (e: Exception) {
+            Log.w(TAG, "loadGroups error: ${e.message}")
             emptyList()
         }
     }
 
-    private fun fetchActiveLiveStreamsMap(): Map<String, String> {
-        val map = mutableMapOf<String, String>()
-        // 1. streams table (is_live = true)
+    suspend fun loadGroupById(groupId: String): GroupItem? = withContext(Dispatchers.IO) {
+        val cleanId = groupId.trim()
+        if (cleanId.isBlank()) return@withContext null
         try {
-            val url = "$supabaseUrl/rest/v1/streams?select=id,user_id,host_id,is_live,status,is_demo&is_live=eq.true&limit=60"
-            val (ok, res) = executeWithAuthRetry { tok ->
+            val myIds = getMyAllIds().toSet()
+            val encodedId = URLEncoder.encode(cleanId, "UTF-8")
+            var url = "$supabaseUrl/rest/v1/groups?select=*,group_members(user_id,role)&id=eq.$encodedId&limit=1"
+            var (ok, res) = executeWithAuthRetry { tok ->
                 Request.Builder()
                     .url(url)
                     .addHeader("apikey", anonKey)
                     .addHeader("Authorization", "Bearer $tok")
                     .build()
             }
-            if (ok) {
-                val arr = JSONArray(res.second.ifBlank { "[]" })
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    if (o.optBoolean("is_demo", false)) continue
-                    if (o.optString("status", "").equals("ended", ignoreCase = true)) continue
-                    val sid = o.optString("id", "").trim()
-                    if (sid.isBlank()) continue
-                    val uid = o.optString("user_id", "").trim()
-                    val hid = o.optString("host_id", "").trim()
-                    if (uid.isNotBlank()) map[uid] = sid
-                    if (hid.isNotBlank()) map[hid] = sid
+            if (!ok) {
+                url = "$supabaseUrl/rest/v1/groups?select=*&id=eq.$encodedId&limit=1"
+                val fb = executeWithAuthRetry { tok ->
+                    Request.Builder()
+                        .url(url)
+                        .addHeader("apikey", anonKey)
+                        .addHeader("Authorization", "Bearer $tok")
+                        .build()
                 }
+                ok = fb.first
+                res = fb.second
             }
-        } catch (_: Exception) {}
+            if (!ok) return@withContext null
 
-        // 2. live_streams table (status in live,active)
-        try {
-            val url = "$supabaseUrl/rest/v1/live_streams?select=id,user_id,host_id,status,is_demo&status=in.(live,active)&limit=60"
-            val (ok, res) = executeWithAuthRetry { tok ->
-                Request.Builder()
-                    .url(url)
-                    .addHeader("apikey", anonKey)
-                    .addHeader("Authorization", "Bearer $tok")
-                    .build()
-            }
-            if (ok) {
-                val arr = JSONArray(res.second.ifBlank { "[]" })
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    if (o.optBoolean("is_demo", false)) continue
-                    val sid = o.optString("id", "").trim()
-                    if (sid.isBlank()) continue
-                    val uid = o.optString("user_id", "").trim()
-                    val hid = o.optString("host_id", "").trim()
-                    if (uid.isNotBlank() && uid !in map) map[uid] = sid
-                    if (hid.isNotBlank() && hid !in map) map[hid] = sid
+            val o = JSONArray(res.second.ifBlank { "[]" }).optJSONObject(0) ?: return@withContext null
+            val id = cleanStr(o, "id")
+            if (id.isBlank()) return@withContext null
+            val name = cleanStr(o, "name").ifBlank { "Community Group" }
+            val desc = cleanStr(o, "description").ifBlank { "Tap to view group" }
+            val rawAvatar = cleanStr(o, "avatar_url")
+                .ifBlank { cleanStr(o, "image_url") }
+                .ifBlank { cleanStr(o, "cover_url") }
+            val avatar = rawAvatar.takeIf { it.isNotBlank() }?.let { raw ->
+                when {
+                    raw.startsWith("http") -> raw
+                    raw.startsWith("/") -> "$supabaseUrl$raw"
+                    else -> "$supabaseUrl/storage/v1/object/public/$raw"
                 }
             }
-        } catch (_: Exception) {}
-        return map
+            val membersArr = o.optJSONArray("group_members")
+            var memberCount = o.optInt("member_count", 0)
+            var isMember = cleanStr(o, "created_by") in myIds
+            if (membersArr != null) {
+                if (membersArr.length() > memberCount) memberCount = membersArr.length()
+                for (j in 0 until membersArr.length()) {
+                    val mUid = membersArr.optJSONObject(j)?.let { cleanStr(it, "user_id") }.orEmpty()
+                    if (mUid in myIds) isMember = true
+                }
+            }
+            if (memberCount < 1) memberCount = 1
+            val createdAt = cleanStr(o, "updated_at").ifBlank { cleanStr(o, "created_at") }
+            val isRecent = Duration.between(parseIsoInstant(createdAt), Instant.now()).toHours() in 0..48
+            GroupItem(
+                id = id,
+                name = name,
+                description = desc,
+                avatarUrl = avatar,
+                createdBy = cleanStr(o, "created_by"),
+                isPrivate = o.optBoolean("is_private", false) || !o.optBoolean("is_public", true),
+                memberCount = memberCount,
+                isMember = isMember,
+                isHot = isRecent || memberCount >= 5,
+                updatedAt = createdAt
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "loadGroupById error: ${e.message}")
+            null
+        }
     }
 
+    suspend fun createGroup(
+        name: String,
+        description: String,
+        isPrivate: Boolean,
+        participantIds: List<String>
+    ): Result<GroupItem> = withContext(Dispatchers.IO) {
+        val uid = getCurrentUserId() ?: return@withContext Result.failure(IllegalStateException("Please sign in first."))
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) return@withContext Result.failure(IllegalStateException("Enter a group name."))
+
+        val payload = JSONObject().apply {
+            put("name", cleanName)
+            put("description", description.trim())
+            put("created_by", uid)
+            put("is_private", isPrivate)
+            put("is_public", !isPrivate)
+        }
+        var (ok, res) = executeWithAuthRetry { tok ->
+            Request.Builder()
+                .url("$supabaseUrl/rest/v1/groups")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $tok")
+                .addHeader("Content-Type", "application/json")
+                .addHeader("Prefer", "return=representation")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        }
+        if (!ok) {
+            // Fallback without is_private / is_public mismatch
+            val minimal = JSONObject().apply {
+                put("name", cleanName)
+                put("description", description.trim())
+                put("created_by", uid)
+                put("is_public", !isPrivate)
+            }
+            val retry = executeWithAuthRetry { tok ->
+                Request.Builder()
+                    .url("$supabaseUrl/rest/v1/groups")
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $tok")
+                    .addHeader("Content-Type", "application/json")
+                    .addHeader("Prefer", "return=representation")
+                    .post(minimal.toString().toRequestBody(jsonMediaType))
+                    .build()
+            }
+            ok = retry.first
+            res = retry.second
+        }
+        if (!ok) return@withContext Result.failure(IllegalStateException("Could not create group (${res.first})."))
+
+        val obj = JSONArray(res.second.ifBlank { "[]" }).optJSONObject(0)
+            ?: return@withContext Result.failure(IllegalStateException("Group created without response."))
+        val gid = cleanStr(obj, "id")
+
+        // Add creator as admin + selected participants as members
+        val adminRow = JSONObject().put("group_id", gid).put("user_id", uid).put("role", "admin")
+        executeWithAuthRetry { tok ->
+            Request.Builder()
+                .url("$supabaseUrl/rest/v1/group_members")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $tok")
+                .addHeader("Content-Type", "application/json")
+                .addHeader("Prefer", "resolution=ignore-duplicates,return=minimal")
+                .post(adminRow.toString().toRequestBody(jsonMediaType))
+                .build()
+        }
+        val extra = participantIds.filter { it.isNotBlank() && it != uid }.distinct()
+        if (extra.isNotEmpty()) {
+            val batch = JSONArray()
+            extra.forEach { mid ->
+                batch.put(JSONObject().put("group_id", gid).put("user_id", mid).put("role", "member"))
+            }
+            executeWithAuthRetry { tok ->
+                Request.Builder()
+                    .url("$supabaseUrl/rest/v1/group_members")
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $tok")
+                    .addHeader("Content-Type", "application/json")
+                    .addHeader("Prefer", "resolution=ignore-duplicates,return=minimal")
+                    .post(batch.toString().toRequestBody(jsonMediaType))
+                    .build()
+            }
+        }
+
+        Result.success(
+            GroupItem(
+                id = gid,
+                name = cleanName,
+                description = description.trim().ifBlank { "Tap to view group" },
+                createdBy = uid,
+                isPrivate = isPrivate,
+                memberCount = 1 + extra.size,
+                isMember = true,
+                isHot = true,
+                updatedAt = cleanStr(obj, "created_at").ifBlank { Instant.now().toString() }
+            )
+        )
+    }
+
+    suspend fun joinGroup(groupId: String): Boolean = withContext(Dispatchers.IO) {
+        val uid = getCurrentUserId() ?: return@withContext false
+        val row = JSONObject().put("group_id", groupId).put("user_id", uid).put("role", "member")
+        val (ok, _) = executeWithAuthRetry { tok ->
+            Request.Builder()
+                .url("$supabaseUrl/rest/v1/group_members")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $tok")
+                .addHeader("Content-Type", "application/json")
+                .addHeader("Prefer", "resolution=ignore-duplicates,return=minimal")
+                .post(row.toString().toRequestBody(jsonMediaType))
+                .build()
+        }
+        ok
+    }
+
+    suspend fun loadGroupMessages(groupId: String): Result<List<ChatMessage>> = withContext(Dispatchers.IO) {
+        val myIds = getMyAllIds().toSet()
+        val (ok, res) = executeWithAuthRetry { tok ->
+            Request.Builder()
+                .url("$supabaseUrl/rest/v1/group_messages?select=id,group_id,sender_id,content,message,media_url,media_type,reply_to_id,created_at&group_id=eq.$groupId&order=created_at.asc&limit=200")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $tok")
+                .build()
+        }
+        val body = if (ok) {
+            res.second
+        } else {
+            // Fallback column set
+            val fb = executeWithAuthRetry { tok ->
+                Request.Builder()
+                    .url("$supabaseUrl/rest/v1/group_messages?select=*&group_id=eq.$groupId&order=created_at.asc&limit=200")
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $tok")
+                    .build()
+            }
+            if (!fb.first) return@withContext Result.success(emptyList())
+            fb.second.second
+        }
+        val arr = JSONArray(body.ifBlank { "[]" })
+        val senderIds = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let { o -> cleanStr(o, "sender_id") }?.takeIf { s -> s.isNotBlank() } }.distinct()
+        val profs = if (senderIds.isNotEmpty()) fetchProfilesMap(senderIds) else emptyMap()
+        val pinnedId = localStore.getPinnedMessageId("grp_$groupId")
+        val starredIds = localStore.getStarredMessageIds()
+        val out = mutableListOf<ChatMessage>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = cleanStr(o, "id").ifBlank { UUID.randomUUID().toString() }
+            val senderId = cleanStr(o, "sender_id")
+            val text = cleanStr(o, "content").ifBlank { cleanStr(o, "message") }
+            val rawMedia = cleanStr(o, "media_url").ifBlank { null }
+            val resolved = if (rawMedia != null) resolveChatMediaUrl(rawMedia) else null
+            val p = profs[senderId]
+            val localReacts = localStore.getLocalReactions(id).map { MessageReaction(it, 1, true) }
+            out.add(
+                ChatMessage(
+                    id = id,
+                    senderId = senderId,
+                    senderName = p?.displayName?.ifBlank { p.username } ?: "Member",
+                    senderAvatarUrl = p?.avatarUrl,
+                    receiverId = groupId,
+                    text = text,
+                    createdAt = cleanStr(o, "created_at"),
+                    isMine = senderId in myIds,
+                    isDeleted = text == "[Message deleted]",
+                    mediaUrl = resolved,
+                    mediaType = cleanStr(o, "media_type").ifBlank { null },
+                    replyToId = cleanStr(o, "reply_to_id").ifBlank { null },
+                    reactions = localReacts,
+                    isPinned = id == pinnedId,
+                    isStarred = id in starredIds
+                )
+            )
+        }
+        Result.success(out)
+    }
+
+    suspend fun sendGroupMessage(
+        groupId: String,
+        text: String,
+        mediaUrl: String? = null,
+        mediaType: String? = null,
+        replyToId: String? = null
+    ): Result<ChatMessage> = withContext(Dispatchers.IO) {
+        val uid = getCurrentUserId() ?: return@withContext Result.failure(IllegalStateException("Please sign in first."))
+        val cleanText = text.trim()
+        val tries = listOf("content", "message")
+        var lastErr = "Couldn't send group message."
+        for (col in tries) {
+            val payload = JSONObject().apply {
+                put("group_id", groupId)
+                put("sender_id", uid)
+                put(col, cleanText)
+                if (!mediaUrl.isNullOrBlank()) put("media_url", mediaUrl)
+                if (!mediaType.isNullOrBlank()) put("media_type", mediaType)
+                if (!replyToId.isNullOrBlank() && !replyToId.startsWith("temp-")) put("reply_to_id", replyToId)
+            }
+            val (ok, res) = executeWithAuthRetry { tok ->
+                Request.Builder()
+                    .url("$supabaseUrl/rest/v1/group_messages")
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $tok")
+                    .addHeader("Content-Type", "application/json")
+                    .addHeader("Prefer", "return=representation")
+                    .post(payload.toString().toRequestBody(jsonMediaType))
+                    .build()
+            }
+            if (ok) {
+                val obj = JSONArray(res.second.ifBlank { "[]" }).optJSONObject(0)
+                val id = obj?.let { cleanStr(it, "id") }?.ifBlank { null } ?: "sent-${System.currentTimeMillis()}"
+                val at = obj?.let { cleanStr(it, "created_at") }?.ifBlank { null } ?: Instant.now().toString()
+                val preview = cleanText.ifBlank {
+                    when {
+                        mediaType == "gif" || mediaType == "image/gif" -> "Sent a GIF"
+                        mediaType == "sticker" -> "Sent a sticker"
+                        mediaType?.startsWith("audio") == true -> "Sent a voice note"
+                        mediaType?.startsWith("video") == true -> "Sent a video"
+                        !mediaUrl.isNullOrBlank() -> "Sent a photo"
+                        else -> "New message"
+                    }
+                }
+                dispatchGroupPush(uid, groupId, preview)
+                return@withContext Result.success(
+                    ChatMessage(
+                        id = id,
+                        senderId = uid,
+                        senderName = getMyDisplayName(),
+                        senderAvatarUrl = getMyAvatarUrl(),
+                        receiverId = groupId,
+                        text = cleanText,
+                        createdAt = at,
+                        isMine = true,
+                        mediaUrl = mediaUrl,
+                        mediaType = mediaType,
+                        replyToId = replyToId,
+                        deliveryState = MessageDeliveryState.SENT
+                    )
+                )
+            } else {
+                lastErr = "Send failed (${res.first})."
+            }
+        }
+        Result.failure(IllegalStateException(lastErr))
+    }
+    // endregion
+
+    // region Search & Partner Loading
     suspend fun searchUsers(query: String): List<ChatPartner> = withContext(Dispatchers.IO) {
         val q = query.trim().removePrefix("@")
         if (q.length < 2) return@withContext emptyList()
@@ -380,17 +971,17 @@ class SupabaseChatRepository(private val context: Context) {
             val ids = mutableListOf<String>()
             for (i in 0 until arr.length()) {
                 val po = arr.getJSONObject(i)
-                val uid = po.optString("user_id", "").ifBlank { po.optString("id", "") }
-                val pid = po.optString("id", "").ifBlank { null }
+                val uid = cleanStr(po, "user_id").ifBlank { cleanStr(po, "id") }
+                val pid = cleanStr(po, "id").ifBlank { null }
                 if (uid.isBlank() || uid in myIdSet || (pid != null && pid in myIdSet)) continue
                 ids.add(uid)
                 list.add(
                     ChatPartner(
                         userId = uid,
                         altId = if (pid != uid) pid else null,
-                        displayName = po.optString("display_name", "").ifBlank { po.optString("username", "User") },
-                        username = po.optString("username", ""),
-                        avatarUrl = po.optString("avatar_url", "").ifBlank { null }
+                        displayName = cleanStr(po, "display_name").ifBlank { cleanStr(po, "username").ifBlank { "User" } },
+                        username = cleanStr(po, "username"),
+                        avatarUrl = cleanStr(po, "avatar_url").ifBlank { null }
                     )
                 )
             }
@@ -421,7 +1012,9 @@ class SupabaseChatRepository(private val context: Context) {
             lastSeenAt = presencePair?.second
         )
     }
+    // endregion
 
+    // region DM Thread, Send, Media, Reactions, Forward, Delete
     suspend fun loadThread(partnerId: String, partnerAltId: String? = null): Result<List<ChatMessage>> = withContext(Dispatchers.IO) {
         try {
             val myIds = getMyAllIds()
@@ -444,8 +1037,9 @@ class SupabaseChatRepository(private val context: Context) {
                     .addHeader("Authorization", "Bearer $tok")
                     .build()
             }
-            if (!ok) {
-                // Retry without reply_to_id if schema doesn't expose it
+            val body = if (ok) {
+                res.second
+            } else {
                 val fallbackUrl = "$supabaseUrl/rest/v1/direct_messages?select=id,sender_id,receiver_id,message,created_at,is_read,media_url,media_type,file_name&or=(${pairs.joinToString(",")})&order=created_at.asc&limit=250"
                 val (fbOk, fbRes) = executeWithAuthRetry { tok ->
                     Request.Builder()
@@ -457,43 +1051,98 @@ class SupabaseChatRepository(private val context: Context) {
                 if (!fbOk) {
                     return@withContext Result.failure(IllegalStateException("Couldn't load messages (${fbRes.first})."))
                 }
-                return@withContext Result.success(parseMessages(fbRes.second, myIdSet))
+                fbRes.second
             }
-            Result.success(parseMessages(res.second, myIdSet))
+            Result.success(parseMessages(body, myIdSet, partnerId))
         } catch (e: Exception) {
             Log.w(TAG, "loadThread error: ${e.message}")
             Result.failure(IllegalStateException("Network error loading chat."))
         }
     }
 
-    private suspend fun parseMessages(body: String, myIdSet: Set<String>): List<ChatMessage> {
+    private suspend fun parseMessages(body: String, myIdSet: Set<String>, threadId: String): List<ChatMessage> {
         val arr = JSONArray(body.ifBlank { "[]" })
+        val pinnedId = localStore.getPinnedMessageId("dm_$threadId")
+        val starredIds = localStore.getStarredMessageIds()
         val result = ArrayList<ChatMessage>(arr.length())
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
-            val senderId = o.optString("sender_id", "")
-            val text = o.optString("message", "")
-            val rawMedia = o.optString("media_url", "").ifBlank { null }
+            val id = cleanStr(o, "id").ifBlank { UUID.randomUUID().toString() }
+            val senderId = cleanStr(o, "sender_id")
+            val text = cleanStr(o, "message")
+            val rawMedia = cleanStr(o, "media_url").ifBlank { null }
             val resolvedMedia = if (rawMedia != null) resolveChatMediaUrl(rawMedia) else null
+            val localReacts = localStore.getLocalReactions(id).map { MessageReaction(it, 1, true) }
             result.add(
                 ChatMessage(
-                    id = o.optString("id", UUID.randomUUID().toString()),
+                    id = id,
                     senderId = senderId,
-                    receiverId = o.optString("receiver_id", ""),
+                    receiverId = cleanStr(o, "receiver_id"),
                     text = text,
-                    createdAt = o.optString("created_at", ""),
+                    createdAt = cleanStr(o, "created_at"),
                     isMine = senderId in myIdSet,
                     isRead = o.optBoolean("is_read", false),
                     isDeleted = text == "[Message deleted]",
                     mediaUrl = resolvedMedia,
-                    mediaType = o.optString("media_type", "").ifBlank { null },
-                    fileName = o.optString("file_name", "").ifBlank { null },
-                    replyToId = o.optString("reply_to_id", "").ifBlank { null },
+                    mediaType = cleanStr(o, "media_type").ifBlank { null },
+                    fileName = cleanStr(o, "file_name").ifBlank { null },
+                    replyToId = cleanStr(o, "reply_to_id").ifBlank { null },
+                    reactions = localReacts,
+                    isPinned = id == pinnedId,
+                    isStarred = id in starredIds,
                     deliveryState = MessageDeliveryState.SENT
                 )
             )
         }
-        return result
+        val byId = result.associateBy { it.id }
+        return result.map { m ->
+            val rp = m.replyToId?.let { byId[it] }
+            if (rp != null) {
+                val snippet = when {
+                    rp.isDeleted -> "Message deleted"
+                    rp.text.isNotBlank() -> rp.text.take(64)
+                    rp.mediaType?.startsWith("image") == true -> "Photo"
+                    rp.mediaType?.startsWith("video") == true -> "Video"
+                    rp.mediaType?.startsWith("audio") == true -> "Voice note"
+                    else -> "Attachment"
+                }
+                m.copy(replyPreview = snippet)
+            } else m
+        }
+    }
+
+    suspend fun toggleReaction(messageId: String, emoji: String): Boolean = withContext(Dispatchers.IO) {
+        val added = localStore.toggleLocalReaction(messageId, emoji)
+        try {
+            val uid = getCurrentUserId() ?: return@withContext added
+            if (added) {
+                val body = JSONObject()
+                    .put("user_id", uid)
+                    .put("content_id", messageId)
+                    .put("content_type", "direct_message")
+                    .put("reaction_type", emoji)
+                executeWithAuthRetry { tok ->
+                    Request.Builder()
+                        .url("$supabaseUrl/rest/v1/reactions")
+                        .addHeader("apikey", anonKey)
+                        .addHeader("Authorization", "Bearer $tok")
+                        .addHeader("Content-Type", "application/json")
+                        .addHeader("Prefer", "resolution=ignore-duplicates,return=minimal")
+                        .post(body.toString().toRequestBody(jsonMediaType))
+                        .build()
+                }
+            } else {
+                executeWithAuthRetry { tok ->
+                    Request.Builder()
+                        .url("$supabaseUrl/rest/v1/reactions?user_id=eq.$uid&content_id=eq.$messageId&reaction_type=eq.${encode(emoji)}")
+                        .addHeader("apikey", anonKey)
+                        .addHeader("Authorization", "Bearer $tok")
+                        .delete()
+                        .build()
+                }
+            }
+        } catch (_: Exception) {}
+        added
     }
 
     suspend fun markThreadRead(partnerId: String, partnerAltId: String? = null) = withContext(Dispatchers.IO) {
@@ -578,9 +1227,19 @@ class SupabaseChatRepository(private val context: Context) {
                         trimmed.startsWith("{") -> JSONObject(trimmed)
                         else -> null
                     }
-                    val savedId = row?.optString("id", "")?.ifBlank { null } ?: "sent-${System.currentTimeMillis()}"
-                    val savedAt = row?.optString("created_at", "")?.ifBlank { null } ?: Instant.now().toString()
-                    dispatchDmPush(senderId, partnerId, cleanText.ifBlank { if (mediaType?.startsWith("image") == true) "Sent a photo" else "Sent an attachment" }, savedId)
+                    val savedId = row?.let { cleanStr(it, "id") }?.ifBlank { null } ?: "sent-${System.currentTimeMillis()}"
+                    val savedAt = row?.let { cleanStr(it, "created_at") }?.ifBlank { null } ?: Instant.now().toString()
+                    val pushPreview = cleanText.ifBlank {
+                        when {
+                            mediaType == "gif" || mediaType == "image/gif" -> "Sent a GIF"
+                            mediaType == "sticker" -> "Sent a sticker"
+                            mediaType?.startsWith("image") == true -> "Sent a photo"
+                            mediaType?.startsWith("video") == true -> "Sent a video"
+                            mediaType?.startsWith("audio") == true -> "Sent a voice note"
+                            else -> "Sent an attachment"
+                        }
+                    }
+                    dispatchDmPush(senderId, partnerId, pushPreview, savedId)
                     return@withContext Result.success(
                         ChatMessage(
                             id = savedId,
@@ -609,26 +1268,35 @@ class SupabaseChatRepository(private val context: Context) {
         Result.failure(IllegalStateException(lastError))
     }
 
-    suspend fun uploadImageAttachment(uri: Uri): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+    suspend fun uploadImageAttachment(uri: Uri): Result<Pair<String, String>> =
+        uploadMediaToBucket(uri, bucket = "chat-attachments", folder = "dm/${getCurrentUserId() ?: "anon"}")
+
+    suspend fun uploadMediaToBucket(
+        uri: Uri,
+        bucket: String = "chat-attachments",
+        folder: String = "dm/${getCurrentUserId() ?: "anon"}"
+    ): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
         var tempFile: File? = null
         try {
-            val uid = getCurrentUserId() ?: return@withContext Result.failure(IllegalStateException("Please sign in first."))
             val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
             val ext = when {
+                mime.contains("mp4") || mime.contains("video") -> "mp4"
                 mime.contains("png") -> "png"
                 mime.contains("webp") -> "webp"
+                mime.contains("gif") -> "gif"
+                mime.contains("audio") || mime.contains("m4a") -> "m4a"
                 else -> "jpg"
             }
             tempFile = File.createTempFile("bl_chat_", ".$ext", context.cacheDir)
             context.contentResolver.openInputStream(uri)?.use { input ->
                 tempFile.outputStream().use { output -> input.copyTo(output) }
-            } ?: return@withContext Result.failure(IllegalStateException("Couldn't read selected image."))
+            } ?: return@withContext Result.failure(IllegalStateException("Couldn't read selected file."))
 
             val fileName = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.$ext"
-            val uploadPath = "dm/$uid/$fileName"
+            val uploadPath = "$folder/$fileName"
             val uploadRes = SupabaseClient.uploadFileToBucketDetailed(
                 context = context,
-                bucket = "chat-attachments",
+                bucket = bucket,
                 path = uploadPath,
                 file = tempFile,
                 mimeType = mime
@@ -636,13 +1304,34 @@ class SupabaseChatRepository(private val context: Context) {
             if (!uploadRes.publicUrl.isNullOrBlank()) {
                 Result.success(uploadRes.publicUrl to mime)
             } else {
-                Result.failure(IllegalStateException(uploadRes.errorMessage ?: "Image upload failed."))
+                Result.failure(IllegalStateException(uploadRes.errorMessage ?: "Upload failed."))
             }
         } catch (e: Exception) {
-            Log.w(TAG, "uploadImageAttachment error: ${e.message}")
-            Result.failure(IllegalStateException("Couldn't upload image."))
+            Log.w(TAG, "uploadMediaToBucket error: ${e.message}")
+            Result.failure(IllegalStateException("Couldn't upload media."))
         } finally {
             try { tempFile?.delete() } catch (_: Exception) {}
+        }
+    }
+
+    suspend fun uploadVoiceNote(file: File): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+        try {
+            val uid = getCurrentUserId() ?: return@withContext Result.failure(IllegalStateException("Please sign in first."))
+            val uploadPath = "dm/$uid/${System.currentTimeMillis()}_voice.m4a"
+            val res = SupabaseClient.uploadFileToBucketDetailed(
+                context = context,
+                bucket = "chat-attachments",
+                path = uploadPath,
+                file = file,
+                mimeType = "audio/mp4"
+            )
+            if (!res.publicUrl.isNullOrBlank()) {
+                Result.success(res.publicUrl to "audio/mp4")
+            } else {
+                Result.failure(IllegalStateException(res.errorMessage ?: "Voice upload failed."))
+            }
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Couldn't upload voice note."))
         }
     }
 
@@ -673,6 +1362,56 @@ class SupabaseChatRepository(private val context: Context) {
             false
         }
     }
+    // endregion
+
+    // region Blocked Users & Presence
+    suspend fun loadBlockedUsers(): List<ChatPartner> = withContext(Dispatchers.IO) {
+        val uid = getCurrentUserId() ?: return@withContext emptyList()
+        val (ok, res) = executeWithAuthRetry { tok ->
+            Request.Builder()
+                .url("$supabaseUrl/rest/v1/blocked_users?select=blocked_id&blocker_id=eq.$uid")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $tok")
+                .build()
+        }
+        if (!ok) return@withContext emptyList()
+        val arr = JSONArray(res.second.ifBlank { "[]" })
+        val ids = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let { o -> cleanStr(o, "blocked_id") }?.takeIf { s -> s.isNotBlank() } }.distinct()
+        if (ids.isEmpty()) return@withContext emptyList()
+        val map = fetchProfilesMap(ids)
+        ids.map { id ->
+            map[id] ?: ChatPartner(userId = id, displayName = "Blocked User")
+        }
+    }
+
+    suspend fun blockUser(targetId: String): Boolean = withContext(Dispatchers.IO) {
+        val uid = getCurrentUserId() ?: return@withContext false
+        val body = JSONObject().put("blocker_id", uid).put("blocked_id", targetId)
+        val (ok, _) = executeWithAuthRetry { tok ->
+            Request.Builder()
+                .url("$supabaseUrl/rest/v1/blocked_users")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $tok")
+                .addHeader("Content-Type", "application/json")
+                .addHeader("Prefer", "resolution=ignore-duplicates,return=minimal")
+                .post(body.toString().toRequestBody(jsonMediaType))
+                .build()
+        }
+        ok
+    }
+
+    suspend fun unblockUser(targetId: String): Boolean = withContext(Dispatchers.IO) {
+        val uid = getCurrentUserId() ?: return@withContext false
+        val (ok, _) = executeWithAuthRetry { tok ->
+            Request.Builder()
+                .url("$supabaseUrl/rest/v1/blocked_users?blocker_id=eq.$uid&blocked_id=eq.$targetId")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $tok")
+                .delete()
+                .build()
+        }
+        ok
+    }
 
     suspend fun touchOnlinePresence() = withContext(Dispatchers.IO) {
         try {
@@ -693,6 +1432,34 @@ class SupabaseChatRepository(private val context: Context) {
                     .build()
             }
         } catch (_: Exception) {}
+    }
+    // endregion
+
+    // region Helpers
+    private fun fetchActiveLiveStreamsMap(): Map<String, String> {
+        val map = mutableMapOf<String, String>()
+        try {
+            val (ok, res) = executeWithAuthRetry { tok ->
+                Request.Builder()
+                    .url("$supabaseUrl/rest/v1/streams?select=id,user_id,host_id,is_live,status,is_demo&is_live=eq.true&limit=60")
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $tok")
+                    .build()
+            }
+            if (ok) {
+                val arr = JSONArray(res.second.ifBlank { "[]" })
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    if (o.optBoolean("is_demo", false)) continue
+                    if (cleanStr(o, "status").equals("ended", ignoreCase = true)) continue
+                    val sid = cleanStr(o, "id")
+                    if (sid.isBlank()) continue
+                    cleanStr(o, "user_id").takeIf { it.isNotBlank() }?.let { map[it] = sid }
+                    cleanStr(o, "host_id").takeIf { it.isNotBlank() }?.let { map[it] = sid }
+                }
+            }
+        } catch (_: Exception) {}
+        return map
     }
 
     private suspend fun dispatchDmPush(senderId: String, receiverId: String, preview: String, messageId: String) {
@@ -722,7 +1489,53 @@ class SupabaseChatRepository(private val context: Context) {
         } catch (_: Exception) {}
     }
 
+    private suspend fun dispatchGroupPush(senderId: String, groupId: String, preview: String) {
+        try {
+            val (okMem, resMem) = executeWithAuthRetry { tok ->
+                Request.Builder()
+                    .url("$supabaseUrl/rest/v1/group_members?select=user_id&group_id=eq.${encode(groupId)}")
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $tok")
+                    .build()
+            }
+            if (!okMem) return
+            val memArr = JSONArray(resMem.second.ifBlank { "[]" })
+            val targets = JSONArray()
+            for (i in 0 until memArr.length()) {
+                val uid = memArr.optJSONObject(i)?.let { cleanStr(it, "user_id") }.orEmpty()
+                if (uid.isNotBlank() && uid != senderId && targets.length() < 49) {
+                    targets.put(uid)
+                }
+            }
+            if (targets.length() == 0) return
+
+            val body = JSONObject().apply {
+                put("title", "Group message • ${getMyDisplayName()}")
+                put("message", preview.take(180))
+                put("targetType", "specific")
+                put("targetUserIds", targets)
+                put("actionUrl", "/messages/groups/$groupId")
+                put("eventType", "group_message")
+                put("eventId", groupId)
+                put("dispatchFcm", true)
+            }.toString()
+            executeWithAuthRetry { tok ->
+                Request.Builder()
+                    .url("$supabaseUrl/functions/v1/send-notification")
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $tok")
+                    .addHeader("Content-Type", "application/json")
+                    .post(body.toRequestBody(jsonMediaType))
+                    .build()
+            }
+        } catch (_: Exception) {}
+    }
+
     private suspend fun resolveChatMediaUrl(rawUrl: String): String {
+        if (rawUrl.startsWith("/media/")) return "file:///android_asset/web$rawUrl"
+        if (rawUrl.startsWith("https://banterlore.app/media/")) {
+            return "file:///android_asset/web" + rawUrl.removePrefix("https://banterlore.app")
+        }
         val objPath = extractChatAttachmentPath(rawUrl) ?: return rawUrl
         val now = System.currentTimeMillis()
         signedUrlCache[objPath]?.let { (cachedUrl, exp) ->
@@ -779,20 +1592,19 @@ class SupabaseChatRepository(private val context: Context) {
             val arr = JSONArray(res.second.ifBlank { "[]" })
             for (i in 0 until arr.length()) {
                 val po = arr.getJSONObject(i)
-                val pid = po.optString("id", "")
-                val uid = po.optString("user_id", "").ifBlank { pid }
+                val pid = cleanStr(po, "id")
+                val uid = cleanStr(po, "user_id").ifBlank { pid }
                 val partner = ChatPartner(
                     userId = uid,
                     altId = if (pid.isNotBlank() && pid != uid) pid else null,
-                    displayName = po.optString("display_name", ""),
-                    username = po.optString("username", ""),
-                    avatarUrl = po.optString("avatar_url", "").ifBlank { null }
+                    displayName = cleanStr(po, "display_name"),
+                    username = cleanStr(po, "username"),
+                    avatarUrl = cleanStr(po, "avatar_url").ifBlank { null }
                 )
                 if (pid.isNotBlank()) map[pid] = partner
                 if (uid.isNotBlank()) map[uid] = partner
             }
         }
-        // Fallback RPC for any missing user IDs (match Supabase parameter name _user_id)
         for (id in clean) {
             if (id in map) continue
             try {
@@ -814,13 +1626,13 @@ class SupabaseChatRepository(private val context: Context) {
                         else -> null
                     }
                     if (obj != null) {
-                        val uid = obj.optString("user_id", "").ifBlank { id }
+                        val uid = cleanStr(obj, "user_id").ifBlank { id }
                         val partner = ChatPartner(
                             userId = uid,
-                            altId = obj.optString("id", "").takeIf { it.isNotBlank() && it != uid },
-                            displayName = obj.optString("display_name", ""),
-                            username = obj.optString("username", ""),
-                            avatarUrl = obj.optString("avatar_url", "").ifBlank { null }
+                            altId = cleanStr(obj, "id").takeIf { it.isNotBlank() && it != uid },
+                            displayName = cleanStr(obj, "display_name"),
+                            username = cleanStr(obj, "username"),
+                            avatarUrl = cleanStr(obj, "avatar_url").ifBlank { null }
                         )
                         map[id] = partner
                         map[uid] = partner
@@ -848,9 +1660,9 @@ class SupabaseChatRepository(private val context: Context) {
                 val arr = JSONArray(res.second.ifBlank { "[]" })
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
-                    val uid = o.optString("user_id", "")
-                    if (uid.isBlank() || o.optBoolean("show_online", true).not()) continue
-                    val lastSeen = o.optString("last_seen_at", "").ifBlank { null }
+                    val uid = cleanStr(o, "user_id")
+                    if (uid.isBlank() || !o.optBoolean("show_online", true)) continue
+                    val lastSeen = cleanStr(o, "last_seen_at").ifBlank { null }
                     val isRecentOnline = o.optBoolean("is_online", false) && isWithinMinutes(lastSeen, 5)
                     map[uid] = isRecentOnline to lastSeen
                 }
@@ -875,7 +1687,7 @@ class SupabaseChatRepository(private val context: Context) {
             if (ok) {
                 val arr = JSONArray(res.second.ifBlank { "[]" })
                 for (i in 0 until arr.length()) {
-                    val uid = arr.getJSONObject(i).optString("user_id", "")
+                    val uid = cleanStr(arr.getJSONObject(i), "user_id")
                     if (uid.isNotBlank()) set.add(uid)
                 }
             }
@@ -892,31 +1704,45 @@ class SupabaseChatRepository(private val context: Context) {
             false
         }
     }
+    // endregion
 
     companion object {
         private const val TAG = "SupabaseChatRepo"
 
-        fun formatRelativeTime(iso: String?): String {
+        /** Formats dates exactly like the original screen recording: time today, Yesterday, or M/d */
+        fun formatInboxDate(iso: String?): String {
             if (iso.isNullOrBlank()) return ""
             return try {
-                val instant = OffsetDateTime.parse(iso).toInstant()
-                val diffSec = Duration.between(instant, Instant.now()).seconds.coerceAtLeast(0)
+                val zdt = OffsetDateTime.parse(iso).atZoneSameInstant(ZoneId.systemDefault())
+                val today = LocalDate.now()
+                val msgDate = zdt.toLocalDate()
                 when {
-                    diffSec < 60 -> "now"
-                    diffSec < 3600 -> "${diffSec / 60}m"
-                    diffSec < 86400 -> "${diffSec / 3600}h"
-                    diffSec < 604800 -> "${diffSec / 86400}d"
-                    else -> "${diffSec / 604800}w"
+                    msgDate == today -> formatClockTime(iso)
+                    msgDate == today.minusDays(1) -> "Yesterday"
+                    else -> "${msgDate.monthValue}/${msgDate.dayOfMonth}"
                 }
             } catch (_: Exception) {
                 ""
             }
         }
 
+        /** Formats group dates like the recording: Dec 19, Dec 18, Nov 26 */
+        fun formatGroupDate(iso: String?): String {
+            if (iso.isNullOrBlank()) return ""
+            return try {
+                val zdt = OffsetDateTime.parse(iso).atZoneSameInstant(ZoneId.systemDefault())
+                zdt.format(DateTimeFormatter.ofPattern("MMM d", Locale.US))
+            } catch (_: Exception) {
+                ""
+            }
+        }
+
+        fun formatRelativeTime(iso: String?): String = formatInboxDate(iso)
+
         fun formatClockTime(iso: String?): String {
             if (iso.isNullOrBlank()) return ""
             return try {
-                val zdt = OffsetDateTime.parse(iso).atZoneSameInstant(java.time.ZoneId.systemDefault())
+                val zdt = OffsetDateTime.parse(iso).atZoneSameInstant(ZoneId.systemDefault())
                 val hour = zdt.hour
                 val min = zdt.minute.toString().padStart(2, '0')
                 val ampm = if (hour >= 12) "PM" else "AM"

@@ -222,7 +222,7 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,artistName:artistNameProp,on
         if((err&&(err.code==="PGRST204"||err.code==="42703"))||low.includes("column")){
           const m1=msg.match(/'([a-zA-Z0-9_]+)'/)||msg.match(/"([a-zA-Z0-9_]+)"/);
           if(m1&&m1[1]&&m1[1]in obj&&m1[1]!=="user_id"&&m1[1]!=="title"){const nx={...obj};if(m1[1]==="full_audio_url")nx.audio_url=audioUrl;delete nx[m1[1]];return nx;}
-          for(const k of["full_audio_url","preview_url","style","storage_path","preview_start_seconds","preview_end_seconds","track_price","caption"]){
+          for(const k of["full_audio_url","preview_url","style","storage_path","preview_start_seconds","preview_end_seconds","clip_start","clip_end","track_price","caption"]){
             if(k in obj){const nx={...obj};if(k==="full_audio_url")nx.audio_url=audioUrl;delete nx[k];return nx;}
           }
         }
@@ -254,9 +254,11 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,artistName:artistNameProp,on
         ...(finalCover?{image_url:finalCover}:{}),
         ...(_genre?{style:_genre}:{}),
         storage_path:storageKey,
-        track_price:0,
+        track_price:1,
         preview_start_seconds:0,
         preview_end_seconds:30,
+        clip_start:0,
+        clip_end:30,
         is_active:!0
       };
 

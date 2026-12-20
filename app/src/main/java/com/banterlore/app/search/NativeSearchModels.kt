@@ -5,7 +5,7 @@ enum class SearchTab(val label: String) {
     POSTS("Posts"),
     USERS("Users"),
     SONGS("Songs"),
-    NOT_AVAILABLE("Not Available"),
+    NOT_AVAILABLE("Catalog"),
     HASHTAGS("Hashtags"),
     SOUNDS("Sounds")
 }

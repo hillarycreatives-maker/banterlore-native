@@ -129,7 +129,7 @@ class OnboardingActivity : ComponentActivity() {
 
         setContent {
             com.banterlore.app.utils.FontScaleHelper.LockMediumFontScale {
-                MaterialTheme {
+                MaterialTheme(typography = com.banterlore.app.utils.BanterLoreTypography) {
                     OnboardingFlow(userId = userId)
                 }
             }
@@ -238,7 +238,7 @@ class OnboardingActivity : ComponentActivity() {
                     text = "STEP $currentStep OF $totalSteps",
                     color = ComposeColor(0xFFFF3B5C),
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Medium,
                     letterSpacing = 1.sp
                 )
                 Text(
@@ -266,7 +266,7 @@ class OnboardingActivity : ComponentActivity() {
                 Text(
                     text = "Set your Profile Identity",
                     fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Medium,
                     color = ComposeColor.White
                 )
                 Text(
@@ -339,7 +339,7 @@ class OnboardingActivity : ComponentActivity() {
                 Text(
                     text = "Claim your Username",
                     fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Medium,
                     color = ComposeColor.White
                 )
                 Text(
@@ -391,7 +391,7 @@ class OnboardingActivity : ComponentActivity() {
                 Text(
                     text = "Age Verification",
                     fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Medium,
                     color = ComposeColor.White
                 )
                 Text(
@@ -484,7 +484,7 @@ class OnboardingActivity : ComponentActivity() {
                 Text(
                     text = "Recovery Phone Number",
                     fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Medium,
                     color = ComposeColor.White
                 )
                 Text(
@@ -532,7 +532,7 @@ class OnboardingActivity : ComponentActivity() {
                 Text(
                     text = "Creator Domain & Interests",
                     fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Medium,
                     color = ComposeColor.White
                 )
                 Text(
@@ -545,7 +545,7 @@ class OnboardingActivity : ComponentActivity() {
                 Text(
                     text = "PRIMARY DOMAIN",
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Medium,
                     color = ComposeColor(0xFFFF3B5C),
                     modifier = Modifier.align(Alignment.Start)
                 )
@@ -572,7 +572,7 @@ class OnboardingActivity : ComponentActivity() {
                 Text(
                     text = "VIEWER INTEREST TAGS (SELECT 3+)",
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Medium,
                     color = ComposeColor(0xFFFF3B5C),
                     modifier = Modifier.align(Alignment.Start)
                 )
@@ -603,7 +603,7 @@ class OnboardingActivity : ComponentActivity() {
                 Text(
                     text = "About You",
                     fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Medium,
                     color = ComposeColor.White
                 )
                 Text(
@@ -744,7 +744,7 @@ class OnboardingActivity : ComponentActivity() {
                 } else {
                     Text(
                         text = if (currentStep == totalSteps) "Complete & Enter Live Feed" else "Continue",
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.Medium,
                         fontSize = 15.sp,
                         color = ComposeColor.White
                     )

@@ -66,8 +66,7 @@ fun VirtualGiftShopDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(24.dp))
-                .border(
-                    width = 1.dp,
+                .border(width = 0.6.dp,
                     color = Color.White.copy(alpha = 0.15f),
                     shape = RoundedCornerShape(24.dp)
                 )
@@ -93,7 +92,7 @@ fun VirtualGiftShopDialog(
                             text = "Gift Shop",
                             color = Color.White,
                             fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Medium
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -114,14 +113,14 @@ fun VirtualGiftShopDialog(
                                 text = "$userDiamonds",
                                 color = Color.White,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.Medium
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "+ Top up",
                                 color = Color(0xFFFE2C55),
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     }
@@ -163,7 +162,7 @@ fun VirtualGiftShopDialog(
                             text = sentBannerMessage ?: "",
                             color = Color.White,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
@@ -218,7 +217,7 @@ fun VirtualGiftShopDialog(
                                     text = "${gift.diamonds}",
                                     color = Color.White.copy(alpha = 0.8f),
                                     fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
                         }
@@ -252,7 +251,7 @@ fun VirtualGiftShopDialog(
                     Text(
                         text = "Send Gift (${selectedGift?.diamonds ?: 1} Diamonds)",
                         color = Color.White,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.Medium,
                         fontSize = 14.sp
                     )
                 }
@@ -270,7 +269,7 @@ fun VirtualGiftShopDialog(
                             text = "Account Coins & Balance",
                             color = Color.White,
                             fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 },
@@ -317,7 +316,7 @@ fun VirtualGiftShopDialog(
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFE2C55)),
                         shape = RoundedCornerShape(18.dp)
                     ) {
-                        Text("Visit banterlore.app", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("Visit banterlore.app", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     }
                 },
                 dismissButton = {

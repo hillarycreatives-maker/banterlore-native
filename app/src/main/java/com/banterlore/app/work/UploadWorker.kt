@@ -568,8 +568,15 @@ class UploadWorker(
             put("audio_url", audioUrl)
             put("image_url", coverUrl ?: JSONObject.NULL)
             put("genre", genre)
+            put("clip_start", 0)
+            put("clip_end", 30)
         }
         var insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, songToken)
+        if (insertRes.data == null && (insertRes.errorBody.contains("PGRST204") || insertRes.errorBody.contains("clip_start") || insertRes.errorBody.contains("clip_end"))) {
+            row.remove("clip_start")
+            row.remove("clip_end")
+            insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, latestAuthToken(authToken))
+        }
         if (insertRes.data == null && insertRes.errorBody.contains("23503") && resolvedProfileId != userId) {
             row.put("user_id", resolvedProfileId)
             insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, latestAuthToken(authToken))
@@ -723,8 +730,15 @@ class UploadWorker(
             put("video_url", videoUrl ?: JSONObject.NULL)
             put("image_url", coverUrl ?: JSONObject.NULL)
             put("genre", genre)
+            put("clip_start", 0)
+            put("clip_end", 30)
         }
         var insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, vsongToken)
+        if (insertRes.data == null && (insertRes.errorBody.contains("PGRST204") || insertRes.errorBody.contains("clip_start") || insertRes.errorBody.contains("clip_end"))) {
+            row.remove("clip_start")
+            row.remove("clip_end")
+            insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, latestAuthToken(authToken))
+        }
         if (insertRes.data == null && insertRes.errorBody.contains("23503") && resolvedProfileId != userId) {
             row.put("user_id", resolvedProfileId)
             insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, latestAuthToken(authToken))
