@@ -98,6 +98,8 @@ fun NativeSearchScreen(
     var isInputFocused by remember { mutableStateOf(false) }
     var activeTab by remember { mutableStateOf(SearchTab.ALL) }
     var activeCommentPost by remember { mutableStateOf<SearchPostItem?>(null) }
+    var activeSharePost by remember { mutableStateOf<SearchPostItem?>(null) }
+    var transitioningPostId by remember { mutableStateOf<String?>(null) }
     val feedRepoForComments = remember(context) { com.banterlore.app.feed.SupabaseFeedRepository(context) }
 
     val initialCached = remember { repository.getCachedDiscovery() }
@@ -207,6 +209,7 @@ fun NativeSearchScreen(
                     com.banterlore.app.feed.FeedRotationManager.flushSyncAsync(context)
                 }
                 Lifecycle.Event.ON_RESUME -> {
+                    transitioningPostId = null
                     // Ensure stuck autocomplete dropdown never lingers on return from a post
                     if (hasSubmittedQuery) {
                         isInputFocused = false
@@ -226,8 +229,9 @@ fun NativeSearchScreen(
     }
 
     // Back gesture: dismiss sheet -> dropdown -> clear results -> finish
-    BackHandler(enabled = activeCommentPost != null || showSuggestions || isShowingResults) {
+    BackHandler(enabled = activeSharePost != null || activeCommentPost != null || showSuggestions || isShowingResults) {
         when {
+            activeSharePost != null -> activeSharePost = null
             activeCommentPost != null -> activeCommentPost = null
             showSuggestions -> dismissSuggestionsAndKeyboard()
             isShowingResults -> clearSearchToDiscovery()
@@ -424,21 +428,39 @@ fun NativeSearchScreen(
             return
         }
         val rawPostId = post.id.substringBefore("_c")
-        scope.launch {
-            repository.toggleLike(rawPostId, post.postType, post.isLiked).onSuccess { nowLiked ->
-                val delta = if (nowLiked) 1L else -1L
-                discoveryPosts = discoveryPosts.map {
-                    if (it.id == post.id) it.copy(isLiked = nowLiked, likesCount = (it.likesCount + delta).coerceAtLeast(0L)) else it
-                }
-                results = results.copy(
-                    posts = results.posts.map {
-                        if (it.id == post.id) it.copy(isLiked = nowLiked, likesCount = (it.likesCount + delta).coerceAtLeast(0L)) else it
-                    }
-                )
-                activeCommentPost = activeCommentPost?.let { ap ->
-                    if (ap.id == post.id) ap.copy(isLiked = nowLiked, likesCount = (ap.likesCount + delta).coerceAtLeast(0L)) else ap
-                }
+        val targetLiked = !post.isLiked
+        val optDelta = if (targetLiked) 1L else -1L
+        // Optimistic immediate UI feedback
+        fun applyLikeState(liked: Boolean, delta: Long) {
+            discoveryPosts = discoveryPosts.map {
+                if (it.id == post.id) it.copy(isLiked = liked, likesCount = (it.likesCount + delta).coerceAtLeast(0L)) else it
             }
+            results = results.copy(
+                posts = results.posts.map {
+                    if (it.id == post.id) it.copy(isLiked = liked, likesCount = (it.likesCount + delta).coerceAtLeast(0L)) else it
+                }
+            )
+            activeCommentPost = activeCommentPost?.let { ap ->
+                if (ap.id == post.id) ap.copy(isLiked = liked, likesCount = (ap.likesCount + delta).coerceAtLeast(0L)) else ap
+            }
+        }
+        applyLikeState(targetLiked, optDelta)
+        scope.launch {
+            repository.toggleLike(rawPostId, post.postType, post.isLiked).fold(
+                onSuccess = { nowLiked ->
+                    if (nowLiked != targetLiked) {
+                        applyLikeState(nowLiked, if (nowLiked) 1L else -1L)
+                    }
+                },
+                onFailure = { err ->
+                    applyLikeState(post.isLiked, -optDelta)
+                    android.widget.Toast.makeText(
+                        context,
+                        err.message ?: "Could not update like",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            )
         }
     }
 
@@ -449,26 +471,51 @@ fun NativeSearchScreen(
             return
         }
         val rawPostId = post.id.substringBefore("_c")
-        scope.launch {
-            repository.toggleRepost(rawPostId, post.isReposted).onSuccess { nowReposted ->
-                val delta = if (nowReposted) 1L else -1L
-                discoveryPosts = discoveryPosts.map {
-                    if (it.id == post.id) it.copy(isReposted = nowReposted, repostsCount = (it.repostsCount + delta).coerceAtLeast(0L)) else it
-                }
-                results = results.copy(
-                    posts = results.posts.map {
-                        if (it.id == post.id) it.copy(isReposted = nowReposted, repostsCount = (it.repostsCount + delta).coerceAtLeast(0L)) else it
-                    }
-                )
-                activeCommentPost = activeCommentPost?.let { ap ->
-                    if (ap.id == post.id) ap.copy(isReposted = nowReposted, repostsCount = (ap.repostsCount + delta).coerceAtLeast(0L)) else ap
-                }
+        val targetReposted = !post.isReposted
+        val optDelta = if (targetReposted) 1L else -1L
+        // Optimistic immediate UI feedback
+        fun applyRepostState(reposted: Boolean, delta: Long) {
+            discoveryPosts = discoveryPosts.map {
+                if (it.id == post.id) it.copy(isReposted = reposted, repostsCount = (it.repostsCount + delta).coerceAtLeast(0L)) else it
             }
+            results = results.copy(
+                posts = results.posts.map {
+                    if (it.id == post.id) it.copy(isReposted = reposted, repostsCount = (it.repostsCount + delta).coerceAtLeast(0L)) else it
+                }
+            )
+            activeCommentPost = activeCommentPost?.let { ap ->
+                if (ap.id == post.id) ap.copy(isReposted = reposted, repostsCount = (ap.repostsCount + delta).coerceAtLeast(0L)) else ap
+            }
+        }
+        applyRepostState(targetReposted, optDelta)
+        scope.launch {
+            repository.toggleRepost(rawPostId, post.isReposted, post.postType).fold(
+                onSuccess = { nowReposted ->
+                    if (nowReposted != targetReposted) {
+                        applyRepostState(nowReposted, if (nowReposted) 1L else -1L)
+                    }
+                },
+                onFailure = { err ->
+                    applyRepostState(post.isReposted, -optDelta)
+                    android.widget.Toast.makeText(
+                        context,
+                        err.message ?: "Could not update repost",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            )
         }
     }
 
     fun handleShareOnPost(post: SearchPostItem) {
+        activeSharePost = post
+    }
+
+    fun confirmShareOnPost(post: SearchPostItem) {
         val rawId = post.id.substringBefore("_c")
+        val currentCount = (discoveryPosts.firstOrNull { it.id == post.id }
+            ?: results.posts.firstOrNull { it.id == post.id }
+            ?: post).sharesCount
         discoveryPosts = discoveryPosts.map {
             if (it.id == post.id) it.copy(sharesCount = it.sharesCount + 1L) else it
         }
@@ -478,9 +525,8 @@ fun NativeSearchScreen(
             }
         )
         scope.launch {
-            repository.recordShare(rawId, post.sharesCount)
+            repository.recordShare(rawId, currentCount)
         }
-        onSharePost(rawId, post.caption)
     }
 
     fun incrementCommentCountOnPost(post: SearchPostItem) {
@@ -603,34 +649,40 @@ fun NativeSearchScreen(
                     }
 
                     Spacer(Modifier.width(8.dp))
-                    Button(
-                        onClick = { executeSearch(query) },
-                        shape = RoundedCornerShape(24.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = BanterRed,
-                            contentColor = Color.White
-                        ),
-                        contentPadding = PaddingValues(horizontal = 16.dp),
+                    Box(
                         modifier = Modifier
-                            .height(48.dp)
-                            .testTag("search_submit_button")
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable { executeSearch(query) }
+                            .testTag("search_submit_button"),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = "Search",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                        Box(
+                            modifier = Modifier
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(17.dp))
+                                .background(BanterRed)
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Search",
+                                color = Color.White,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
 
-                // Filter chip row: All, Posts, Users, Songs, Not Available, Hashtags, Sounds
+                // Filter chip row: sleek slim pills inside 48.dp touch targets
                 LazyRow(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(SearchTab.entries) { tab ->
                         val selected = tab == activeTab
@@ -643,41 +695,44 @@ fun NativeSearchScreen(
                             SearchTab.HASHTAGS -> Icons.Filled.Tag
                             SearchTab.SOUNDS -> Icons.Filled.GraphicEq
                         }
-                        FilterChip(
-                            selected = selected,
-                            onClick = {
-                                activeTab = tab
-                                dismissSuggestionsAndKeyboard()
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = tabIcon,
-                                    contentDescription = null,
-                                    tint = if (selected) Color.White else BanterMuted,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = tab.label,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 13.sp,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            },
-                            shape = RoundedCornerShape(20.dp),
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = BanterRed,
-                                selectedLabelColor = Color.White,
-                                containerColor = BanterSurface,
-                                labelColor = BanterText
-                            ),
-                            border = if (selected) null else BorderStroke(BanterHairlineBorderWidth, BanterBorder),
+                        Box(
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
-                                .testTag("search_tab_${tab.name.lowercase()}")
-                        )
+                                .clickable {
+                                    activeTab = tab
+                                    dismissSuggestionsAndKeyboard()
+                                }
+                                .testTag("search_tab_${tab.name.lowercase()}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                color = if (selected) BanterRed else BanterSurface,
+                                shape = RoundedCornerShape(15.dp),
+                                border = if (selected) null else BorderStroke(BanterHairlineBorderWidth, BanterBorder),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = tabIcon,
+                                        contentDescription = null,
+                                        tint = if (selected) Color.White else BanterMuted,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = tab.label,
+                                        color = if (selected) Color.White else BanterText,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 HorizontalDivider(color = BanterBorder, thickness = 0.5.dp)
@@ -718,32 +773,38 @@ fun NativeSearchScreen(
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 discovery.recentSearches.forEach { term ->
-                                    Surface(
-                                        onClick = { executeSearch(term) },
-                                        color = BanterSurface,
-                                        shape = RoundedCornerShape(20.dp),
-                                        border = BorderStroke(BanterHairlineBorderWidth, BanterBorder),
-                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    Box(
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .clickable { executeSearch(term) },
+                                        contentAlignment = Alignment.Center
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                        Surface(
+                                            color = BanterSurface,
+                                            shape = RoundedCornerShape(14.dp),
+                                            border = BorderStroke(BanterHairlineBorderWidth, BanterBorder),
+                                            modifier = Modifier.height(28.dp)
                                         ) {
-                                            Icon(
-                                                Icons.Filled.History,
-                                                contentDescription = null,
-                                                tint = BanterMuted,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                text = term,
-                                                color = BanterText,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Normal,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.History,
+                                                    contentDescription = null,
+                                                    tint = BanterMuted,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                                Spacer(Modifier.width(5.dp))
+                                                Text(
+                                                    text = term,
+                                                    color = BanterText,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Normal,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -760,36 +821,42 @@ fun NativeSearchScreen(
                             FlowRow(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 2.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    .padding(horizontal = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(0.dp)
                             ) {
                                 discovery.trendingWords.forEach { topic ->
-                                    Surface(
-                                        onClick = { executeSearch(topic.label) },
-                                        color = BanterSurface,
-                                        shape = RoundedCornerShape(20.dp),
-                                        border = BorderStroke(BanterHairlineBorderWidth, BanterBorder),
-                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    Box(
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .clickable { executeSearch(topic.label) },
+                                        contentAlignment = Alignment.Center
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                        Surface(
+                                            color = BanterSurface,
+                                            shape = RoundedCornerShape(14.dp),
+                                            border = BorderStroke(BanterHairlineBorderWidth, BanterBorder),
+                                            modifier = Modifier.height(28.dp)
                                         ) {
-                                            Icon(
-                                                Icons.Filled.TrendingUp,
-                                                contentDescription = null,
-                                                tint = BanterRed,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                text = topic.label,
-                                                color = BanterText,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Normal,
-                                                maxLines = 1
-                                            )
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.TrendingUp,
+                                                    contentDescription = null,
+                                                    tint = BanterRed,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                                Spacer(Modifier.width(5.dp))
+                                                Text(
+                                                    text = topic.label,
+                                                    color = BanterText,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Normal,
+                                                    maxLines = 1
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -905,6 +972,7 @@ fun NativeSearchScreen(
                                 onRetryVideo = { videoPool.retryActiveVideo(post.id, post.videoUrl.orEmpty()) },
                                 isSongPlaying = isSongPlaying,
                                 onToggleSongPlay = toggleSong,
+                                suppressPauseOverlay = transitioningPostId == post.id,
                                 onOpenAuthor = {
                                     videoPool.pause()
                                     onOpenUser(post.userId)
@@ -915,7 +983,8 @@ fun NativeSearchScreen(
                                     if (post.isSong && !post.audioUrl.isNullOrBlank()) {
                                         toggleSong()
                                     } else {
-                                        videoPool.pause()
+                                        transitioningPostId = post.id
+                                        videoPool.releaseDecoder()
                                         NativeAudioManager.pause()
                                         onOpenPost(post)
                                     }
@@ -1123,6 +1192,7 @@ fun NativeSearchScreen(
                                             onRetryVideo = { videoPool.retryActiveVideo(post.id, post.videoUrl.orEmpty()) },
                                             isSongPlaying = isSongPlaying,
                                             onToggleSongPlay = toggleSong,
+                                            suppressPauseOverlay = transitioningPostId == post.id,
                                             onOpenAuthor = {
                                                 videoPool.pause()
                                                 onOpenUser(post.userId)
@@ -1133,7 +1203,8 @@ fun NativeSearchScreen(
                                                 if (post.isSong && !post.audioUrl.isNullOrBlank()) {
                                                     toggleSong()
                                                 } else {
-                                                    videoPool.pause()
+                                                    transitioningPostId = post.id
+                                                    videoPool.releaseDecoder()
                                                     NativeAudioManager.pause()
                                                     onOpenPost(post)
                                                 }
@@ -1372,6 +1443,19 @@ fun NativeSearchScreen(
                         )
                     },
                     repository = feedRepoForComments
+                )
+            }
+
+            // In-app BanterShareSheet (only increments share count on Banter send or selected app target)
+            activeSharePost?.let { sharePost ->
+                NativeBanterShareSheet(
+                    post = sharePost,
+                    onDismiss = { activeSharePost = null },
+                    onShareCompleted = { confirmShareOnPost(sharePost) },
+                    onRequireAuth = {
+                        videoPool.pause()
+                        onRequireAuth()
+                    }
                 )
             }
         }

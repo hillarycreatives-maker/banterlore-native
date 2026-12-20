@@ -96,6 +96,23 @@ object SupabaseClient {
         }
     }
 
+    @JvmStatic
+    fun clearProfileAndRotationCache(context: Context) {
+        synchronized(authLock) {
+            currentUserName = null
+            currentUserHandle = null
+            lastRefreshSuccessAtMs = 0L
+            profileIdCache.clear()
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove("display_name")
+                .remove("username")
+                .remove("phone_number")
+                .putLong(KEY_LAST_NATIVE_ROTATION_MS, 0L)
+                .commit()
+        }
+    }
+
     private fun patchBlobWithTokens(
         existingBlob: String?,
         userId: String?,
@@ -215,8 +232,23 @@ object SupabaseClient {
     ) {
         synchronized(authLock) {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val prevUid = currentUserId?.takeIf { it.isNotBlank() } ?: prefs.getString("user_id", null)
+            val isAccountChange = !userId.isNullOrBlank() && !prevUid.isNullOrBlank() && userId != prevUid
             val editor = prefs.edit()
             var hasValidAuth = false
+            if (isAccountChange) {
+                // Wipe previous account's profile cache, display name, rotation timestamp, and auth blob
+                currentUserName = null
+                currentUserHandle = null
+                lastRefreshSuccessAtMs = 0L
+                profileIdCache.clear()
+                editor.remove("display_name")
+                    .remove("username")
+                    .remove("phone_number")
+                    .remove(KEY_WEB_AUTH_BLOB)
+                    .remove(KEY_WEB_AUTH_KEY)
+                    .putLong(KEY_LAST_NATIVE_ROTATION_MS, 0L)
+            }
             if (!userId.isNullOrEmpty()) {
                 currentUserId = userId
                 editor.putString("user_id", userId)
@@ -245,13 +277,17 @@ object SupabaseClient {
                 val effectiveUid = userId?.takeIf { it.isNotBlank() } ?: currentUserId ?: prefs.getString("user_id", null)
                 val effectiveAt = accessToken?.takeIf { it.isNotBlank() } ?: currentUserToken ?: prefs.getString("access_token", null)
                 val effectiveRt = refreshToken?.takeIf { it.isNotBlank() } ?: currentRefreshToken ?: prefs.getString("refresh_token", null)
-                val existingBlob = prefs.getString(KEY_WEB_AUTH_BLOB, null)
-                val patched = patchBlobWithTokens(existingBlob, effectiveUid, effectiveAt, effectiveRt)
+                val existingBlob = if (isAccountChange) null else prefs.getString(KEY_WEB_AUTH_BLOB, null)
+                val existingBlobUid = try {
+                    if (!existingBlob.isNullOrBlank()) JSONObject(existingBlob).optJSONObject("user")?.optString("id", "")?.takeIf { it.isNotBlank() } else null
+                } catch (_: Exception) { null }
+                val safeBlob = if (existingBlobUid != null && !effectiveUid.isNullOrBlank() && existingBlobUid != effectiveUid) null else existingBlob
+                val patched = patchBlobWithTokens(safeBlob, effectiveUid, effectiveAt, effectiveRt)
                 if (!patched.isNullOrBlank()) {
                     editor.putString(KEY_WEB_AUTH_BLOB, patched)
                 }
             }
-            if (fromNativeRefresh) {
+            if (fromNativeRefresh && !isAccountChange) {
                 editor.putLong(KEY_LAST_NATIVE_ROTATION_MS, System.currentTimeMillis())
             }
             editor.commit()
@@ -263,6 +299,7 @@ object SupabaseClient {
         if (value.isBlank() || !value.trim().startsWith("{")) return
         synchronized(authLock) {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val prevUid = currentUserId?.takeIf { it.isNotBlank() } ?: prefs.getString("user_id", null)
             val editor = prefs.edit()
             editor.putString(KEY_WEB_AUTH_BLOB, value)
             if (key.isNotBlank()) {
@@ -275,6 +312,18 @@ object SupabaseClient {
                 val rt = obj.optString("refresh_token", "").takeIf { it.isNotBlank() }
                 val userObj = obj.optJSONObject("user")
                 val uid = userObj?.optString("id", "")?.takeIf { it.isNotBlank() }
+                    ?: extractJwtSub(at)
+                if (uid != null && !prevUid.isNullOrBlank() && uid != prevUid) {
+                    // Account switch detected: purge previous account's profile & rotation state
+                    currentUserName = null
+                    currentUserHandle = null
+                    lastRefreshSuccessAtMs = 0L
+                    profileIdCache.clear()
+                    editor.remove("display_name")
+                        .remove("username")
+                        .remove("phone_number")
+                        .putLong(KEY_LAST_NATIVE_ROTATION_MS, 0L)
+                }
                 if (uid != null) {
                     currentUserId = uid
                     editor.putString("user_id", uid)
@@ -308,12 +357,18 @@ object SupabaseClient {
             val nativeRt = currentRefreshToken?.takeIf { it.isNotBlank() } ?: prefs.getString("refresh_token", null)
 
             if (!storedBlob.isNullOrBlank() && storedBlob.trim().startsWith("{")) {
-                val patched = patchBlobWithTokens(storedBlob, nativeUid, nativeAt, nativeRt)
-                if (!patched.isNullOrBlank()) {
-                    if (patched != storedBlob) {
-                        prefs.edit().putString(KEY_WEB_AUTH_BLOB, patched).commit()
+                val storedUid = try {
+                    JSONObject(storedBlob).optJSONObject("user")?.optString("id", "")?.takeIf { it.isNotBlank() }
+                } catch (_: Exception) { null }
+                val canPatchWithNative = storedUid.isNullOrBlank() || (!nativeUid.isNullOrBlank() && storedUid == nativeUid)
+                if (canPatchWithNative) {
+                    val patched = patchBlobWithTokens(storedBlob, nativeUid, nativeAt, nativeRt)
+                    if (!patched.isNullOrBlank()) {
+                        if (patched != storedBlob) {
+                            prefs.edit().putString(KEY_WEB_AUTH_BLOB, patched).commit()
+                        }
+                        return patched
                     }
-                    return patched
                 }
                 return storedBlob
             }
@@ -705,6 +760,7 @@ object SupabaseClient {
         return insertRowDetailed(null, table, rowJson, authTokenOverride).data
     }
 
+    @JvmStatic
     fun extractJwtSub(token: String?): String? {
         if (token.isNullOrBlank()) return null
         return try {

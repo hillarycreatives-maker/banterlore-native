@@ -371,7 +371,10 @@ class SupabaseNotificationsRepository(private val context: Context) {
                 "notifications(id,title,message,action_url)" +
                 "&user_id=in.($inClause)&order=created_at.desc&limit=120"
         )
-        if (!res.ok) return emptyList()
+        if (!res.ok) {
+            android.util.Log.w("BanterLoreAlerts", "user_notifications fetch failed HTTP ${res.code}: ${res.body.take(240)}")
+            return emptyList()
+        }
         val arr = NativeSupabaseApi.parseJsonArray(res.body)
         val list = mutableListOf<NativeNotificationItem>()
         for (i in 0 until arr.length()) {

@@ -1559,43 +1559,83 @@ class SupabaseSearchRepository(private val context: Context) {
         if (myIds.isEmpty() || !api.isAuthenticated()) {
             return@withContext Result.failure(IllegalStateException("Sign in to like posts"))
         }
-        val uid = myIds.first()
+        val myIdsFilter = myIds.joinToString(",")
         if (currentlyLiked) {
-            val del = api.delete("reactions?user_id=in.(${myIds.joinToString(",")})&content_id=eq.$postId&reaction_type=eq.love")
-            if (del.ok) Result.success(false) else Result.failure(IllegalStateException("Could not remove like"))
+            val del = api.delete("reactions?user_id=in.($myIdsFilter)&content_id=eq.$postId&reaction_type=eq.love")
+            if (del.ok) Result.success(false)
+            else Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(del.body, "Could not remove like")))
         } else {
-            val cType = if (postType.equals("song", true)) "song" else "post"
-            val payload = JSONObject()
-                .put("user_id", uid)
-                .put("content_id", postId)
-                .put("content_type", cType)
-                .put("reaction_type", "love")
-                .apply { if (cType == "post") put("post_id", postId) }
-            val r = api.post(
-                "reactions",
-                payload,
-                prefer = "resolution=ignore-duplicates,return=minimal"
-            )
-            if (r.ok) Result.success(true) else Result.failure(IllegalStateException("Could not like post"))
+            val isSong = postType.equals("song", true)
+            val typesToTry = if (isSong) listOf("song", "post") else listOf("post")
+            // Clear any duplicate reaction row before inserting
+            runCatching { api.delete("reactions?user_id=in.($myIdsFilter)&content_id=eq.$postId&reaction_type=eq.love") }
+            var lastErr = "Could not like post"
+            for (ct in typesToTry) {
+                for (uid in myIds) {
+                    val payload = JSONObject()
+                        .put("user_id", uid)
+                        .put("content_id", postId)
+                        .put("content_type", ct)
+                        .put("reaction_type", "love")
+                        .apply { if (!isSong) put("post_id", postId) }
+                    var r = api.post("reactions", payload, prefer = "resolution=merge-duplicates,return=minimal")
+                    if (!r.ok && !isSong) {
+                        val fallbackNoPostId = JSONObject()
+                            .put("user_id", uid)
+                            .put("content_id", postId)
+                            .put("content_type", ct)
+                            .put("reaction_type", "love")
+                        r = api.post("reactions", fallbackNoPostId, prefer = "resolution=merge-duplicates,return=minimal")
+                    }
+                    if (r.ok || r.code == 409) {
+                        return@withContext Result.success(true)
+                    }
+                    lastErr = NativeSupabaseApi.extractErrorMessage(r.body, "Could not like post (${r.code})")
+                }
+            }
+            Result.failure(IllegalStateException(lastErr))
         }
     }
 
-    suspend fun toggleRepost(postId: String, currentlyReposted: Boolean): Result<Boolean> = withContext(Dispatchers.IO) {
+    suspend fun toggleRepost(postId: String, currentlyReposted: Boolean, postType: String = "post"): Result<Boolean> = withContext(Dispatchers.IO) {
         val myIds = api.getMyAllIds()
         if (myIds.isEmpty() || !api.isAuthenticated()) {
             return@withContext Result.failure(IllegalStateException("Sign in to repost"))
         }
-        val uid = myIds.first()
+        val myIdsFilter = myIds.joinToString(",")
+        val isSong = postType.equals("song", true)
+        val col = if (isSong) "song_id" else "post_id"
         if (currentlyReposted) {
-            val del = api.delete("reposts?user_id=in.(${myIds.joinToString(",")})&post_id=eq.$postId")
-            if (del.ok) Result.success(false) else Result.failure(IllegalStateException("Could not undo repost"))
+            val del = api.delete("reposts?user_id=in.($myIdsFilter)&$col=eq.$postId")
+            runCatching { api.delete("reactions?user_id=in.($myIdsFilter)&content_id=eq.$postId&reaction_type=eq.repost") }
+            if (del.ok) Result.success(false)
+            else Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(del.body, "Could not undo repost")))
         } else {
-            val r = api.post(
-                "reposts",
-                JSONObject().put("user_id", uid).put("post_id", postId),
-                prefer = "resolution=ignore-duplicates,return=minimal"
-            )
-            if (r.ok) Result.success(true) else Result.failure(IllegalStateException("Could not repost"))
+            var lastErr = "Could not repost"
+            for (uid in myIds) {
+                val r = api.post(
+                    "reposts",
+                    JSONObject().put("user_id", uid).put(col, postId),
+                    prefer = "resolution=merge-duplicates,return=minimal"
+                )
+                if (r.ok || r.code == 409) {
+                    return@withContext Result.success(true)
+                }
+                lastErr = NativeSupabaseApi.extractErrorMessage(r.body, "Could not repost (${r.code})")
+            }
+            // Fallback to reactions table when reposts schema differs
+            for (uid in myIds) {
+                val rJson = JSONObject()
+                    .put("user_id", uid)
+                    .put("content_id", postId)
+                    .put("content_type", if (isSong) "song" else "post")
+                    .put("reaction_type", "repost")
+                val r = api.post("reactions", rJson, prefer = "resolution=merge-duplicates,return=minimal")
+                if (r.ok || r.code == 409) {
+                    return@withContext Result.success(true)
+                }
+            }
+            Result.failure(IllegalStateException(lastErr))
         }
     }
 

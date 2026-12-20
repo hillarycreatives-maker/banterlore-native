@@ -248,77 +248,102 @@ fun FacebookPersonCard(
                 Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Button(
-                        onClick = onToggleFollow,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (person.isFollowing) BanterSurfaceVariant else BanterRed,
-                            contentColor = if (person.isFollowing) BanterText else Color.White
-                        ),
-                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
-                            .testTag("person_follow_${person.userId}")
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onToggleFollow)
+                            .testTag("person_follow_${person.userId}"),
+                        contentAlignment = Alignment.Center
                     ) {
-                        if (!person.isFollowing) {
-                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(3.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (person.isFollowing) BanterSurfaceVariant else BanterRed)
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            if (!person.isFollowing) {
+                                Icon(Icons.Filled.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
+                                Spacer(Modifier.width(2.dp))
+                            }
+                            Text(
+                                text = if (person.isFollowing) "Following" else "Follow",
+                                color = if (person.isFollowing) BanterText else Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        Text(
-                            text = if (person.isFollowing) "Following" else "Follow",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
                     }
 
-                    Button(
-                        onClick = onSubscribe,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = BanterSurfaceVariant,
-                            contentColor = BanterText
-                        ),
-                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    Box(
                         modifier = Modifier
                             .weight(1.05f)
-                            .height(48.dp)
-                            .testTag("person_subscribe_${person.userId}")
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onSubscribe)
+                            .testTag("person_subscribe_${person.userId}"),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = "Subscribe",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(BanterSurfaceVariant)
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Subscribe",
+                                color = BanterText,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
 
-                    OutlinedButton(
-                        onClick = onMessage,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(0.6.dp, BanterBorder),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = BanterText),
-                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    Box(
                         modifier = Modifier
                             .weight(0.95f)
-                            .height(48.dp)
-                            .testTag("person_message_${person.userId}")
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onMessage)
+                            .testTag("person_message_${person.userId}"),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = "Message",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .border(0.6.dp, BanterBorder, RoundedCornerShape(16.dp))
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Message",
+                                color = BanterText,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
@@ -413,19 +438,24 @@ fun TrendingGroupCard(
             Box(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(BanterRed.copy(alpha = 0.12f))
-                    .clickable(onClick = onOpenGroup)
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .clickable(onClick = onOpenGroup),
                 contentAlignment = Alignment.CenterStart
             ) {
-                Text(
-                    text = "Join Group",
-                    color = BanterRed,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1
-                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(BanterRed.copy(alpha = 0.12f))
+                        .padding(horizontal = 9.dp, vertical = 3.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Join Group",
+                        color = BanterRed,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
             }
         }
     }
@@ -596,6 +626,7 @@ fun FacebookPostCard(
     isVideoPlaying: Boolean,
     isMuted: Boolean,
     isVideoError: Boolean = false,
+    suppressPauseOverlay: Boolean = false,
     onRetryVideo: () -> Unit = {},
     isSongPlaying: Boolean = false,
     onToggleSongPlay: () -> Unit = {},
@@ -655,7 +686,7 @@ fun FacebookPostCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 8.dp),
+                .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
@@ -664,22 +695,22 @@ fun FacebookPostCard(
                     .clickable(onClick = onOpenAuthor),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                BanterLoreAvatar(post.authorAvatar, post.authorName, size = 40.dp)
-                Spacer(Modifier.width(10.dp))
+                BanterLoreAvatar(post.authorAvatar, post.authorName, size = 36.dp)
+                Spacer(Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = post.authorName,
                             color = palette.text,
                             fontWeight = FontWeight.Medium,
-                            fontSize = 14.sp,
+                            fontSize = 13.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
                         if (post.isAuthorVerified) {
-                            Spacer(Modifier.width(4.dp))
-                            VerifiedCheckIcon(size = 14.dp)
+                            Spacer(Modifier.width(3.dp))
+                            VerifiedCheckIcon(size = 13.dp)
                         }
                     }
                     val timeStr = formatRelativeTime(post.createdAt)
@@ -687,7 +718,7 @@ fun FacebookPostCard(
                         Text(
                             text = timeStr,
                             color = palette.muted,
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             maxLines = 1
                         )
                     }
@@ -695,52 +726,61 @@ fun FacebookPostCard(
             }
 
             if (!isSelf && post.userId.isNotBlank()) {
-                Spacer(Modifier.width(6.dp))
-                Row(
+                Spacer(Modifier.width(4.dp))
+                Box(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(if (post.isAuthorFollowing) palette.surfaceVariant else BanterRed)
-                        .clickable(onClick = onToggleFollow)
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .clickable(onClick = onToggleFollow),
+                    contentAlignment = Alignment.Center
                 ) {
-                    if (!post.isAuthorFollowing) {
-                        Icon(
-                            imageVector = Icons.Filled.Add,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(13.dp)
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (post.isAuthorFollowing) palette.surfaceVariant else BanterRed)
+                            .padding(horizontal = 8.dp, vertical = 3.5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!post.isAuthorFollowing) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Spacer(Modifier.width(1.dp))
+                        }
+                        Text(
+                            text = if (post.isAuthorFollowing) "Following" else "Follow",
+                            color = if (post.isAuthorFollowing) palette.text else Color.White,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false
                         )
-                        Spacer(Modifier.width(2.dp))
                     }
-                    Text(
-                        text = if (post.isAuthorFollowing) "Following" else "Follow",
-                        color = if (post.isAuthorFollowing) palette.text else Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        softWrap = false
-                    )
                 }
-                Spacer(Modifier.width(6.dp))
-                Row(
+                Box(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(18.dp))
-                        .border(0.6.dp, palette.border, RoundedCornerShape(18.dp))
-                        .clickable(onClick = onSubscribe)
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .clickable(onClick = onSubscribe),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "Subscribe",
-                        color = palette.text,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(0.6.dp, palette.border, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Subscribe",
+                            color = palette.text,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }
@@ -785,6 +825,7 @@ fun FacebookPostCard(
                     isPlaying = isVideoPlaying,
                     isMuted = isMuted,
                     hasError = isVideoError,
+                    suppressPauseOverlay = suppressPauseOverlay,
                     onRetry = onRetryVideo,
                     onOpenPost = onOpenPost
                 )
@@ -903,6 +944,7 @@ private fun InlineVideoPostMedia(
     isPlaying: Boolean,
     isMuted: Boolean,
     hasError: Boolean,
+    suppressPauseOverlay: Boolean = false,
     onRetry: () -> Unit,
     onOpenPost: () -> Unit
 ) {
@@ -1040,7 +1082,7 @@ private fun InlineVideoPostMedia(
                 strokeWidth = 2.5.dp,
                 modifier = Modifier.size(32.dp)
             )
-        } else if (!isActiveVideo || (!isPlaying && !isBuffering)) {
+        } else if (!suppressPauseOverlay && (!isActiveVideo || (!isPlaying && !isBuffering))) {
             // Centered Play circle when idle or paused (tapping starts/resumes inline)
             Box(
                 modifier = Modifier

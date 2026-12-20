@@ -471,6 +471,15 @@ export function BanterShareSheet(props) {
     allowGuestExternal = false
   } = props;
 
+  const attributedShareUrl = React.useMemo(() => {
+    const raw = shareUrl ? String(shareUrl).trim() : "";
+    if (!raw || !/banterlore\.app\//i.test(raw)) return raw;
+    if (/[?&]ref=/i.test(raw)) return raw;
+    const uid = (user && user.id) ? String(user.id).trim() : "";
+    if (!uid || !UUID_RE.test(uid)) return raw;
+    return raw + (raw.includes("?") ? "&" : "?") + "ref=" + encodeURIComponent(uid);
+  }, [shareUrl, user && user.id]);
+
   const [friendsList, setFriendsList] = React.useState([]);
   const [directoryList, setDirectoryList] = React.useState([]);
   const [presenceMap, setPresenceMap] = React.useState({});
@@ -562,7 +571,7 @@ export function BanterShareSheet(props) {
           target.action || "android.intent.action.SEND",
           lk,
           shareText || "",
-          shareUrl || "",
+          attributedShareUrl || "",
           ""
         );
         return;
@@ -577,7 +586,7 @@ export function BanterShareSheet(props) {
       try { legacyHandlerMap.get(lk)(); return; } catch {}
     }
     nativeShare && nativeShare();
-  }, [onClose, legacyHandlerMap, shareText, shareUrl, nativeShare]);
+  }, [onClose, legacyHandlerMap, shareText, attributedShareUrl, nativeShare]);
 
   // Reset per-post shared state only when switching to a different post
   React.useEffect(() => {
@@ -1140,7 +1149,7 @@ export function BanterShareSheet(props) {
     });
 
     // 5. Enqueue background DM send
-    const messageBody = (shareText ? shareText + "\n" : "") + (shareUrl || "");
+    const messageBody = (shareText ? shareText + "\n" : "") + (attributedShareUrl || "");
     queueRef.current.push({
       senderId: user.id,
       receiverId: targetUser.user_id,
@@ -1165,7 +1174,7 @@ export function BanterShareSheet(props) {
     });
 
     runQueueWorker();
-  }, [banteredIds, user, toast, shareText, shareUrl, pushNotification, runQueueWorker]);
+  }, [banteredIds, user, toast, shareText, attributedShareUrl, pushNotification, runQueueWorker]);
 
   // Filtered lists according to search bar
   const qNorm = searchQuery.trim().toLowerCase();

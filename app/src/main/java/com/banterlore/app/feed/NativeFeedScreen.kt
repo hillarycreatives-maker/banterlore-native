@@ -1021,9 +1021,15 @@ private fun NativeVideoPlayerSurface(
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
                     playbackFailed = false
+                    isBuffering = false
                     if (exoPlayer.videoSize.width > 0 && exoPlayer.videoSize.height > 0) {
                         videoSizeState = exoPlayer.videoSize
                         isLandscapeVideo = exoPlayer.videoSize.width > exoPlayer.videoSize.height
+                        firstFrameRendered = true
+                    }
+                    if (currentIsActive && !currentIsUserPaused && !exoPlayer.isPlaying) {
+                        exoPlayer.playWhenReady = true
+                        exoPlayer.play()
                     }
                 } else if (playbackState == Player.STATE_ENDED) {
                     exoPlayer.seekTo(0L)

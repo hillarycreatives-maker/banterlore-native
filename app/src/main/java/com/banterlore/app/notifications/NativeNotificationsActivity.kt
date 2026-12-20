@@ -24,6 +24,13 @@ class NativeNotificationsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val expectedUid = intent.getStringExtra(EXTRA_EXPECTED_UID)?.trim().orEmpty()
+        com.banterlore.app.upload.SupabaseClient.init(this)
+        val activeUid = com.banterlore.app.upload.SupabaseClient.currentUserId?.trim().orEmpty()
+        if (expectedUid.isNotEmpty() && activeUid.isNotEmpty() && expectedUid != activeUid) {
+            finish()
+            return
+        }
         val repository = SupabaseNotificationsRepository(this)
         val initialRoute = intent.getStringExtra(EXTRA_INITIAL_ROUTE).orEmpty()
         val showVerify = initialRoute.contains("verification-badge-details")
@@ -97,6 +104,7 @@ class NativeNotificationsActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_INITIAL_ROUTE = "initial_route"
+        const val EXTRA_EXPECTED_UID = "expected_uid"
 
         @JvmStatic
         fun createIntent(context: Context): Intent =
@@ -106,6 +114,13 @@ class NativeNotificationsActivity : ComponentActivity() {
         fun createIntent(context: Context, initialRoute: String?): Intent =
             Intent(context, NativeNotificationsActivity::class.java).apply {
                 if (!initialRoute.isNullOrBlank()) putExtra(EXTRA_INITIAL_ROUTE, initialRoute)
+            }
+
+        @JvmStatic
+        fun createIntent(context: Context, initialRoute: String?, expectedUid: String?): Intent =
+            Intent(context, NativeNotificationsActivity::class.java).apply {
+                if (!initialRoute.isNullOrBlank()) putExtra(EXTRA_INITIAL_ROUTE, initialRoute)
+                if (!expectedUid.isNullOrBlank()) putExtra(EXTRA_EXPECTED_UID, expectedUid.trim())
             }
     }
 }

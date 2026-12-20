@@ -1482,20 +1482,8 @@
               bridge.openNativeNotifications();
               return true;
             }
-            if (p === "/dashboard" && typeof bridge.openNativeDashboard === "function") {
-              bridge.openNativeDashboard();
-              return true;
-            }
             if (p === "/admin" && typeof bridge.openNativeAdmin === "function") {
               bridge.openNativeAdmin();
-              return true;
-            }
-            if (p === "/blocked-users" && typeof bridge.openNativeBlockedUsers === "function") {
-              bridge.openNativeBlockedUsers();
-              return true;
-            }
-            if (p === "/transactions" && typeof bridge.openNativeTransactions === "function") {
-              bridge.openNativeTransactions();
               return true;
             }
             if (p === "/messages" && qs.indexOf("tab=groups") === -1 && qs.indexOf("group_invite=") === -1 && qs.indexOf("group_id=") === -1 && qs.indexOf("story_id=") === -1) {

@@ -661,7 +661,10 @@ fun FeedOverlay(
         BackHandler(enabled = true) {
             isMoreMenuOpen = false
         }
-        val shareUrl = "https://banterlore.app/post/${post.id}"
+        val shareUrl = com.banterlore.app.utils.ExternalShareAttributionManager.appendRefParam(
+            "https://banterlore.app/post/${post.id}",
+            context
+        )
         val shareCaption = post.caption.ifBlank { "Watch this on BanterLore" }
         val isCreator = repository.isCurrentUser(post.userId)
         val showCreatorControlsHorizontally = fromProfile && isCreator

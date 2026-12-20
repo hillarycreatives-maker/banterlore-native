@@ -383,9 +383,13 @@ fun FacebookPhotoViewerDialog(
                     // Right: Quick Share
                     IconButton(
                         onClick = {
+                            val shareUrl = com.banterlore.app.utils.ExternalShareAttributionManager.appendRefParam(
+                                "https://banterlore.app/post/${post.id}",
+                                context
+                            )
                             val sendIntent = android.content.Intent().apply {
                                 action = android.content.Intent.ACTION_SEND
-                                putExtra(android.content.Intent.EXTRA_TEXT, "Check out this photo by @${post.username} on BanterLore! https://banterlore.app/post/${post.id}")
+                                putExtra(android.content.Intent.EXTRA_TEXT, "Check out this photo by @${post.username} on BanterLore! $shareUrl")
                                 type = "text/plain"
                             }
                             context.startActivity(android.content.Intent.createChooser(sendIntent, "Share photo"))

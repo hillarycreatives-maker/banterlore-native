@@ -82,6 +82,9 @@ fun NativeNotificationsScreen(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         notificationsEnabled = granted && NotificationManagerCompat.from(context).areNotificationsEnabled()
+        if (notificationsEnabled) {
+            runCatching { com.banterlore.app.BanterLoreMessagingService.syncStoredTokenAsync(context) }
+        }
     }
 
     fun refresh(silent: Boolean = false) {
@@ -107,6 +110,27 @@ fun NativeNotificationsScreen(
     val alertsUnread = ready?.alerts?.count { !it.isRead } ?: 0
     val followersUnread = ready?.followers?.count { !it.isRead } ?: 0
     val totalUnread = alertsUnread + followersUnread
+
+    val activeUid = remember(ready) {
+        com.banterlore.app.upload.SupabaseClient.currentUserId?.trim().orEmpty()
+    }
+
+    LaunchedEffect(ready, totalUnread, activeUid) {
+        if (ready != null && activeUid.isNotBlank()) {
+            runCatching {
+                context.getSharedPreferences("banterlore_native_alerts_v2", android.content.Context.MODE_PRIVATE)
+                    .edit()
+                    .putInt("last_alerts_unread_count_$activeUid", totalUnread)
+                    .apply()
+                context.sendBroadcast(
+                    Intent("com.banterlore.app.ALERTS_BADGE_UPDATED")
+                        .setPackage(context.packageName)
+                        .putExtra("count", totalUnread)
+                        .putExtra("user_id", activeUid)
+                )
+            }
+        }
+    }
 
     Scaffold(
         containerColor = AlertPalette.Canvas,
@@ -696,24 +720,32 @@ private fun NotificationRowCard(
 
             if (item.category == NotificationCategory.FOLLOW && !item.actorId.isNullOrBlank()) {
                 Spacer(Modifier.width(6.dp))
-                Button(
-                    onClick = onToggleFollowBack,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (item.isFollowingBack) AlertPalette.ChipBg else AlertPalette.Red,
-                        contentColor = if (item.isFollowingBack) AlertPalette.TextPrimary else Color.White
-                    ),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(20.dp),
+                Box(
                     modifier = Modifier
-                        .minimumInteractiveComponentSize()
                         .heightIn(min = 48.dp)
-                        .testTag("follow_back_button_${item.actorId}")
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(onClick = onToggleFollowBack)
+                        .testTag("follow_back_button_${item.actorId}"),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = if (item.isFollowingBack) "Following" else "Follow Back",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                    Surface(
+                        color = if (item.isFollowingBack) AlertPalette.ChipBg else AlertPalette.Red,
+                        shape = RoundedCornerShape(15.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (item.isFollowingBack) "Following" else "Follow Back",
+                                color = if (item.isFollowingBack) AlertPalette.TextPrimary else Color.White,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             } else if (!item.previewImageUrl.isNullOrBlank()) {
                 Spacer(Modifier.width(8.dp))

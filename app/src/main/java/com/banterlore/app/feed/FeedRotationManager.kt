@@ -37,12 +37,14 @@ object FeedRotationManager {
     private const val PREFS = "banterlore_feed_rotation_v1"
     private const val KEY_SEEN_MAP = "seen_map_v1"
     private const val KEY_PENDING_SYNC = "pending_sync_v1"
+    private const val KEY_RECENT_SHOWN = "recent_shown_v1"
     private const val KEY_LAST_PULL_MS = "last_cloud_pull_ms"
 
     const val COOLDOWN_MS: Long = 7L * 24L * 3600L * 1000L // 7 days
     const val FRESH_WINDOW_MS: Long = 72L * 3600L * 1000L // 72 hours
     const val CREATOR_SPACING_WINDOW: Int = 3
     private const val MAX_LOCAL_ENTRIES = 3000
+    private const val MAX_RECENT_SHOWN = 50
     private const val CLOUD_PULL_MIN_INTERVAL_MS = 60_000L
     private const val SYNC_DEBOUNCE_MS = 4_000L
 
@@ -55,6 +57,8 @@ object FeedRotationManager {
 
     private val seenMap = ConcurrentHashMap<String, SeenEntry>()
     private val pendingSync = ConcurrentHashMap<String, SeenEntry>()
+    private val recentShownOrder = mutableListOf<String>()
+    private val recentLock = Any()
     private val initialized = AtomicBoolean(false)
     private val syncing = AtomicBoolean(false)
     private val lastFlushRequestMs = AtomicLong(0L)
@@ -132,6 +136,7 @@ object FeedRotationManager {
         )
         seenMap[key] = entry
         pendingSync[key] = entry
+        recordRecentShown(key)
         persistLocal(appContext)
 
         if (immediateFlush || pendingSync.size >= 10 || now - lastFlushRequestMs.get() >= SYNC_DEBOUNCE_MS) {
@@ -166,6 +171,7 @@ object FeedRotationManager {
                 } else existing
                 seenMap[key] = entry
                 pendingSync[key] = entry
+                recordRecentShown(key)
                 changed = true
             }
             if (changed) {
@@ -255,6 +261,8 @@ object FeedRotationManager {
         val unseenTrending = mutableListOf<Scored<T>>()
         val recycledPool = mutableListOf<Scored<T>>()
         val cooldownPool = mutableListOf<Scored<T>>()
+        val justShownPool = mutableListOf<Scored<T>>()
+        val recentSet = synchronized(recentLock) { recentShownOrder.toSet() }
 
         for (item in uniqueList) {
             val id = getId(item).trim()
@@ -283,7 +291,9 @@ object FeedRotationManager {
             val fairScore = freshnessBoost + lowViewBoost + engagement * 0.45 + randTie * 3.2
 
             val s = Scored(item, id, creator, ageMs, views, likes, lastSeenMs, seenCount, randTie, fairScore)
+            val entryKey = mapKey(normType, id)
             when {
+                entryKey in recentSet -> justShownPool.add(s)
                 seenCount == 0 || lastSeenMs <= 0L -> {
                     when {
                         ageMs <= FRESH_WINDOW_MS -> unseenFresh.add(s)
@@ -304,6 +314,7 @@ object FeedRotationManager {
         // NEVER replays the exact same oldest-seen-first loop on restart!
         recycledPool.sortByDescending { it.randTie * 4.0 + ((now - it.lastSeenMs).toDouble() / COOLDOWN_MS) }
         cooldownPool.sortByDescending { it.randTie * 3.5 + ((now - it.lastSeenMs).toDouble() / COOLDOWN_MS) }
+        justShownPool.sortBy { it.lastSeenMs }
 
         // Interleave unseen pools fairly: Fresh + Low-view discovery + Trending
         val unseenBlended = mutableListOf<Scored<T>>()
@@ -345,6 +356,7 @@ object FeedRotationManager {
         drainWithSpacing(unseenBlended)
         drainWithSpacing(recycledPool)
         drainWithSpacing(cooldownPool)
+        drainWithSpacing(justShownPool)
         return out
     }
 
@@ -509,8 +521,34 @@ object FeedRotationManager {
                     )
                 }
             }
+            val recentRaw = prefs.getString(KEY_RECENT_SHOWN, null)
+            if (!recentRaw.isNullOrBlank()) {
+                val arr = JSONArray(recentRaw)
+                synchronized(recentLock) {
+                    recentShownOrder.clear()
+                    for (i in 0 until arr.length()) {
+                        val k = arr.optString(i, "").trim()
+                        if (k.isNotEmpty() && k !in recentShownOrder) {
+                            recentShownOrder.add(k)
+                        }
+                    }
+                    while (recentShownOrder.size > MAX_RECENT_SHOWN) {
+                        recentShownOrder.removeAt(0)
+                    }
+                }
+            }
         } catch (e: Exception) {
             Log.w(TAG, "loadLocal error: ${e.message}")
+        }
+    }
+
+    private fun recordRecentShown(key: String) {
+        synchronized(recentLock) {
+            recentShownOrder.remove(key)
+            recentShownOrder.add(key)
+            while (recentShownOrder.size > MAX_RECENT_SHOWN) {
+                recentShownOrder.removeAt(0)
+            }
         }
     }
 
@@ -529,10 +567,17 @@ object FeedRotationManager {
             for ((k, v) in pendingSync) {
                 pendObj.put(k, JSONArray().put(v.seenCount).put(v.lastSeenAtMs))
             }
+            val recentArr = JSONArray()
+            synchronized(recentLock) {
+                for (k in recentShownOrder) {
+                    recentArr.put(k)
+                }
+            }
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_SEEN_MAP, obj.toString())
                 .putString(KEY_PENDING_SYNC, pendObj.toString())
+                .putString(KEY_RECENT_SHOWN, recentArr.toString())
                 .apply()
         } catch (e: Exception) {
             Log.w(TAG, "persistLocal error: ${e.message}")
