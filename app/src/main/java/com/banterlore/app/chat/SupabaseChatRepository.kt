@@ -332,6 +332,11 @@ class SupabaseChatRepository(private val context: Context) {
     }
 
     /**
+     * Backwards-compatible alias for legacy callers (e.g. older NativeChatScreens.kt).
+     */
+    suspend fun loadFriends(): List<ChatPartner> = loadFriendsWithTimestamps()
+
+    /**
      * Loads mutual-follow friends enriched with the exact friendship timestamp
      * (max(my_follow.created_at, their_follow.created_at)) so new friends sort
      * chronologically alongside DM chats inside the main Chats list.
