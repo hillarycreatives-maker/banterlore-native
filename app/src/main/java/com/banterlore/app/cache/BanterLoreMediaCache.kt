@@ -37,6 +37,8 @@ object BanterLoreMediaCache {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val preCacheSemaphore = Semaphore(2) // 2 fast parallel prefetch lanes (Next #1, #2, #3)
     private val activePreCacheJobs = ConcurrentHashMap<String, Job>()
+    private val activeCacheWriters = ConcurrentHashMap<String, CacheWriter>()
+    private val bypassedUrls = ConcurrentHashMap.newKeySet<String>()
     private val preCachedUrls = Collections.synchronizedSet(mutableSetOf<String>())
 
     @JvmStatic
@@ -46,9 +48,27 @@ object BanterLoreMediaCache {
     fun isActivelyCaching(url: String): Boolean = activePreCacheJobs.containsKey(url.trim())
 
     @JvmStatic
+    fun markBypassed(url: String) {
+        val clean = url.trim()
+        if (clean.isEmpty()) return
+        bypassedUrls.add(clean)
+        preCachedUrls.remove(clean)
+        cancelPreCache(clean)
+    }
+
+    @JvmStatic
+    fun isBypassed(url: String): Boolean {
+        val clean = url.trim()
+        return clean.isNotEmpty() && bypassedUrls.contains(clean)
+    }
+
+    @JvmStatic
     fun cancelPreCache(url: String) {
         val clean = url.trim()
         if (clean.isEmpty()) return
+        activeCacheWriters.remove(clean)?.let { writer ->
+            try { writer.cancel() } catch (_: Exception) {}
+        }
         activePreCacheJobs.remove(clean)?.let { job ->
             try { job.cancel() } catch (_: Exception) {}
         }
@@ -137,12 +157,16 @@ object BanterLoreMediaCache {
         while (iter.hasNext()) {
             val entry = iter.next()
             if (!orderedWanted.contains(entry.key)) {
+                activeCacheWriters.remove(entry.key)?.let { writer ->
+                    try { writer.cancel() } catch (_: Exception) {}
+                }
                 try { entry.value.cancel() } catch (_: Exception) {}
                 iter.remove()
             }
         }
 
         for (url in orderedWanted) {
+            if (bypassedUrls.contains(url)) continue
             if (preCachedUrls.contains(url)) {
                 // Ensure L1 RAM video-head cache is warm even for previously disk-cached clips
                 if (!url.contains(".m3u8", ignoreCase = true) && !BanterLoreWebMediaProxy.hasRamVideoHead(url)) {
@@ -219,7 +243,13 @@ object BanterLoreMediaCache {
             .setLength(bytesToPrecache)
             .build()
 
-        CacheWriter(cacheDataSource, dataSpec, ByteArray(32 * 1024), null).cache()
+        val writer = CacheWriter(cacheDataSource, dataSpec, ByteArray(32 * 1024), null)
+        activeCacheWriters[url] = writer
+        try {
+            writer.cache()
+        } finally {
+            activeCacheWriters.remove(url, writer)
+        }
     }
 
     private fun preCacheHlsHeadSegments(cache: SimpleCache, playlistUrl: String) {

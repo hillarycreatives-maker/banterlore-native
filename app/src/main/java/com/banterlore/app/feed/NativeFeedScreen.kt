@@ -1,8 +1,8 @@
 package com.banterlore.app.feed
 
-import android.graphics.Matrix
-import android.graphics.SurfaceTexture
+import android.view.LayoutInflater
 import android.view.TextureView
+import android.view.ViewGroup
 import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.compose.foundation.BorderStroke
@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -50,8 +51,11 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import androidx.activity.compose.BackHandler
 import coil.compose.AsyncImage
+import com.banterlore.app.R
 import com.banterlore.app.player.NativeAudioManager
 import com.banterlore.app.player.VideoPreloadManager
 import com.banterlore.app.upload.SupabaseClient
@@ -147,9 +151,20 @@ fun NativeFeedScreen(
 
             val rawTargetPost = targetDeferred?.await()
             val targetPost = if (rawTargetPost != null && initialPreviewPost != null && rawTargetPost.id == initialPreviewPost.id) {
+                // Keep already-playing http video URL and video classification intact so page 0 never stutters or drops playback
+                val previewHasHttpMedia = initialPreviewPost.mediaUrl.startsWith("http")
+                val stableMediaUrl = when {
+                    initialPreviewPost.isVideoPost && previewHasHttpMedia -> initialPreviewPost.mediaUrl
+                    rawTargetPost.mediaUrl.startsWith("http") -> rawTargetPost.mediaUrl
+                    previewHasHttpMedia -> initialPreviewPost.mediaUrl
+                    else -> rawTargetPost.mediaUrl.ifBlank { initialPreviewPost.mediaUrl }
+                }
+                val preserveVideo = initialPreviewPost.isVideoPost || rawTargetPost.isVideoPost
                 rawTargetPost.copy(
                     caption = rawTargetPost.caption.takeUnless { it.equals("null", true) || it.equals("undefined", true) }.orEmpty().ifBlank { initialPreviewPost.caption },
-                    mediaUrl = rawTargetPost.mediaUrl.ifBlank { initialPreviewPost.mediaUrl },
+                    mediaUrl = stableMediaUrl,
+                    mediaUrls = if (preserveVideo) emptyList() else rawTargetPost.mediaUrls.ifEmpty { initialPreviewPost.mediaUrls },
+                    postType = if (preserveVideo) "video" else rawTargetPost.postType,
                     thumbnailUrl = rawTargetPost.thumbnailUrl ?: initialPreviewPost.thumbnailUrl,
                     likesCount = maxOf(rawTargetPost.likesCount, initialPreviewPost.likesCount),
                     commentsCount = maxOf(rawTargetPost.commentsCount, initialPreviewPost.commentsCount),
@@ -157,7 +172,9 @@ fun NativeFeedScreen(
                     viewsCount = maxOf(rawTargetPost.viewsCount, initialPreviewPost.viewsCount)
                 )
             } else rawTargetPost
-            if (targetPost != null) {
+
+            // Only push intermediate page 0 when no preview post was already on screen
+            if (targetPost != null && initialPreviewPost == null) {
                 val existingRest = posts.filterNot { it.id == targetPost.id }
                 posts = listOf(targetPost) + existingRest
                 isLoading = false
@@ -166,12 +183,16 @@ fun NativeFeedScreen(
             val res = feedDeferred.await()
             stories = storiesDeferred.await()
 
-            val combined = when {
-                targetPost != null -> listOf(targetPost) + res.posts.filterNot { it.id == targetPost.id }
-                !initialPostId.isNullOrBlank() && initialPreviewPost != null && res.posts.none { it.id == initialPostId } -> {
-                    listOf(initialPreviewPost) + res.posts
-                }
-                else -> res.posts
+            val pinnedTarget = when {
+                targetPost != null -> targetPost
+                !initialPostId.isNullOrBlank() -> initialPreviewPost ?: res.posts.firstOrNull { it.id == initialPostId }
+                else -> null
+            }
+
+            val combined = if (pinnedTarget != null) {
+                listOf(pinnedTarget) + res.posts.filterNot { it.id == pinnedTarget.id }
+            } else {
+                res.posts
             }
             if (combined.isNotEmpty() || posts.isEmpty()) {
                 posts = combined
@@ -181,13 +202,6 @@ fun NativeFeedScreen(
                 loadError = res.errorMessage
             }
             isLoading = false
-
-            if (!initialPostId.isNullOrBlank()) {
-                val idx = posts.indexOfFirst { it.id == initialPostId }
-                if (idx >= 0 && pagerState.currentPage != idx) {
-                    pagerState.scrollToPage(idx)
-                }
-            }
         }
     }
 
@@ -523,6 +537,7 @@ fun NativeFeedScreen(
                     VerticalPager(
                         state = pagerState,
                         beyondViewportPageCount = 1,
+                        key = { page -> posts.getOrNull(page)?.id ?: "page_$page" },
                         flingBehavior = snapFlingBehavior,
                         modifier = Modifier.fillMaxSize()
                     ) { page ->
@@ -696,17 +711,9 @@ fun NativeFeedScreen(
                                     },
                                     onOpenProfile = { userId ->
                                         try {
-                                            val profileIntent = android.content.Intent(
-                                                context,
-                                                com.banterlore.app.MainActivity::class.java
-                                            ).apply {
-                                                action = android.content.Intent.ACTION_VIEW
-                                                data = android.net.Uri.parse("banterlore://profile/$userId")
-                                                flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
-                                                    android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                                                    android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
-                                            }
-                                            context.startActivity(profileIntent)
+                                            context.startActivity(
+                                                com.banterlore.app.profile.NativeProfileActivity.createUserIntent(context, userId)
+                                            )
                                         } catch (e: Exception) {
                                             Toast.makeText(context, "Unable to open profile", Toast.LENGTH_SHORT).show()
                                         }
@@ -962,26 +969,37 @@ private fun NativeVideoPlayerSurface(
     resumeEpoch: Int,
     preloadManager: VideoPreloadManager
 ) {
-    val videoUrl = post.mediaUrl
+    val videoUrl = post.mediaUrl.trim()
     var isUserPaused by remember(post.id) { mutableStateOf(false) }
     var isMuted by remember(post.id) { mutableStateOf(false) }
     var isLandscapeVideo by remember(post.id, videoUrl) { mutableStateOf(false) }
-    var firstFrameRendered by remember(post.id, videoUrl, resumeEpoch, isActive) { mutableStateOf(false) }
-    var isBuffering by remember(post.id, videoUrl, resumeEpoch, isActive) { mutableStateOf(true) }
+    var firstFrameRendered by remember(post.id, videoUrl, resumeEpoch) { mutableStateOf(false) }
+    var isBuffering by remember(post.id, videoUrl, resumeEpoch) { mutableStateOf(true) }
+    val thumb = post.thumbnailUrl?.takeIf { it.isNotBlank() }
+
+    LaunchedEffect(isActive) {
+        if (!isActive) {
+            isUserPaused = false
+        }
+    }
 
     if (videoUrl.isBlank() || !isAppResumed || !isActive) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black),
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFF14161D), Color(0xFF0A0B0E), Color.Black)
+                    )
+                ),
             contentAlignment = Alignment.Center
         ) {
-            post.thumbnailUrl?.takeIf { it.isNotBlank() }?.let { thumb ->
+            if (thumb != null) {
                 AsyncImage(
                     model = thumb,
                     contentDescription = "Post media",
                     modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
+                    contentScale = if (isLandscapeVideo) ContentScale.Fit else ContentScale.Crop
                 )
             }
         }
@@ -989,7 +1007,8 @@ private fun NativeVideoPlayerSurface(
     }
 
     val retryScope = rememberCoroutineScope()
-    var retriedOnce by remember(post.id, videoUrl, resumeEpoch) { mutableStateOf(false) }
+    var cacheRetried by remember(post.id, videoUrl, resumeEpoch) { mutableStateOf(false) }
+    var decoderRetries by remember(post.id, videoUrl, resumeEpoch) { mutableIntStateOf(0) }
     var playbackFailed by remember(post.id, videoUrl, resumeEpoch) { mutableStateOf(false) }
     var retryEpoch by remember(post.id, videoUrl, resumeEpoch) { mutableIntStateOf(0) }
     val currentIsActive by rememberUpdatedState(isActive)
@@ -1000,7 +1019,45 @@ private fun NativeVideoPlayerSurface(
         preloadManager.getOrCreatePlayer(pageIndex, videoUrl)
     }
 
-    var videoSizeState by remember(post.id, videoUrl) { mutableStateOf(VideoSize.UNKNOWN) }
+    // Sync initial state cleanly in case the pooled player is already ready/playing when composed
+    LaunchedEffect(exoPlayer, retryEpoch) {
+        val sz = exoPlayer.videoSize
+        if (sz.width > 0 && sz.height > 0) {
+            isLandscapeVideo = sz.width > sz.height
+        }
+        val alreadyReadyPlaying = exoPlayer.playbackState == Player.STATE_READY && exoPlayer.isPlaying
+        firstFrameRendered = alreadyReadyPlaying
+        isBuffering = !alreadyReadyPlaying && exoPlayer.playerError == null
+    }
+
+    // Fast watchdog: if SimpleCache stalls or Search->Fullscreen codec handoff delays first frame,
+    // quickly bypass disk cache to direct HTTP, and only surface Retry if stream truly cannot play.
+    LaunchedEffect(exoPlayer, isActive, isUserPaused, firstFrameRendered, playbackFailed, retryEpoch) {
+        if (!isActive || isUserPaused || firstFrameRendered || playbackFailed) return@LaunchedEffect
+        if (!cacheRetried) {
+            delay(1_800L)
+            if (currentIsActive && !currentIsUserPaused && currentIsAppResumed &&
+                !firstFrameRendered && !exoPlayer.isPlaying && !playbackFailed
+            ) {
+                cacheRetried = true
+                isBuffering = true
+                preloadManager.markCacheBypassed(videoUrl)
+                preloadManager.releasePlayer(videoUrl)
+                retryEpoch++
+            } else if (exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY) {
+                firstFrameRendered = true
+                isBuffering = false
+            }
+        } else {
+            delay(6_500L)
+            if (currentIsActive && !currentIsUserPaused && currentIsAppResumed &&
+                !firstFrameRendered && !exoPlayer.isPlaying && !playbackFailed
+            ) {
+                isBuffering = false
+                playbackFailed = true
+            }
+        }
+    }
 
     DisposableEffect(exoPlayer, post.id, videoUrl) {
         val listener = object : Player.Listener {
@@ -1010,30 +1067,44 @@ private fun NativeVideoPlayerSurface(
                 playbackFailed = false
             }
 
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) {
+                    isBuffering = false
+                    playbackFailed = false
+                    if (exoPlayer.videoSize.width > 0 && exoPlayer.videoSize.height > 0) {
+                        isLandscapeVideo = exoPlayer.videoSize.width > exoPlayer.videoSize.height
+                        firstFrameRendered = true
+                    }
+                }
+            }
+
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
-                    videoSizeState = videoSize
                     isLandscapeVideo = videoSize.width > videoSize.height
                 }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                isBuffering = playbackState == Player.STATE_BUFFERING
-                if (playbackState == Player.STATE_READY) {
-                    playbackFailed = false
-                    isBuffering = false
-                    if (exoPlayer.videoSize.width > 0 && exoPlayer.videoSize.height > 0) {
-                        videoSizeState = exoPlayer.videoSize
-                        isLandscapeVideo = exoPlayer.videoSize.width > exoPlayer.videoSize.height
-                        firstFrameRendered = true
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> {
+                        if (!firstFrameRendered) isBuffering = true
                     }
-                    if (currentIsActive && !currentIsUserPaused && !exoPlayer.isPlaying) {
-                        exoPlayer.playWhenReady = true
-                        exoPlayer.play()
+                    Player.STATE_READY -> {
+                        playbackFailed = false
+                        isBuffering = false
+                        if (exoPlayer.videoSize.width > 0 && exoPlayer.videoSize.height > 0) {
+                            isLandscapeVideo = exoPlayer.videoSize.width > exoPlayer.videoSize.height
+                        }
+                        if (currentIsActive && !currentIsUserPaused && !exoPlayer.isPlaying) {
+                            exoPlayer.playWhenReady = true
+                            exoPlayer.play()
+                        }
                     }
-                } else if (playbackState == Player.STATE_ENDED) {
-                    exoPlayer.seekTo(0L)
-                    if (currentIsActive && !currentIsUserPaused) exoPlayer.play()
+                    Player.STATE_ENDED -> {
+                        exoPlayer.seekTo(0L)
+                        if (currentIsActive && !currentIsUserPaused) exoPlayer.play()
+                    }
+                    else -> Unit
                 }
             }
 
@@ -1045,19 +1116,29 @@ private fun NativeVideoPlayerSurface(
                     error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
                     (error.message?.contains("resource", ignoreCase = true) == true) ||
                     (error.message?.contains("released", ignoreCase = true) == true)
-                // Never immediately re-allocate a codec while inactive or backgrounded
                 if (!currentIsActive || !currentIsAppResumed) {
                     isBuffering = false
                     return
                 }
-                if (!retriedOnce) {
-                    retriedOnce = true
+                if (!cacheRetried) {
+                    cacheRetried = true
                     isBuffering = true
                     playbackFailed = false
                     preloadManager.markCacheBypassed(videoUrl)
                     preloadManager.releasePlayer(videoUrl)
                     retryScope.launch {
-                        if (isDecoderReclaimOrFail) delay(140L)
+                        if (isDecoderReclaimOrFail) delay(160L)
+                        if (currentIsActive && currentIsAppResumed) {
+                            retryEpoch++
+                        }
+                    }
+                } else if (isDecoderReclaimOrFail && decoderRetries < 2) {
+                    decoderRetries++
+                    isBuffering = true
+                    playbackFailed = false
+                    preloadManager.releasePlayer(videoUrl)
+                    retryScope.launch {
+                        delay(180L * decoderRetries)
                         if (currentIsActive && currentIsAppResumed) {
                             retryEpoch++
                         }
@@ -1090,23 +1171,27 @@ private fun NativeVideoPlayerSurface(
             exoPlayer.playWhenReady = false
             exoPlayer.pause()
         }
-        if (!isActive) {
-            isUserPaused = false
-        }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xFF14161D), Color(0xFF0A0B0E), Color.Black)
+                )
+            )
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
             ) {
                 if (playbackFailed) {
                     playbackFailed = false
-                    retriedOnce = false
+                    cacheRetried = false
+                    decoderRetries = 0
+                    firstFrameRendered = false
                     isBuffering = true
+                    preloadManager.markCacheBypassed(videoUrl)
                     preloadManager.releasePlayer(videoUrl)
                     retryEpoch++
                 } else {
@@ -1114,56 +1199,8 @@ private fun NativeVideoPlayerSurface(
                 }
             }
     ) {
-        AndroidView(
-            factory = { ctx ->
-                TextureView(ctx).apply {
-                    isOpaque = false
-                    tag = exoPlayer
-                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                        override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                            (tag as? Player)?.let { p ->
-                                p.setVideoTextureView(this@apply)
-                                applyFeedVideoMatrix(this@apply, p.videoSize, p.videoSize.width > p.videoSize.height)
-                            }
-                        }
-                        override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
-                            (tag as? Player)?.let { p ->
-                                applyFeedVideoMatrix(this@apply, p.videoSize, p.videoSize.width > p.videoSize.height)
-                            }
-                        }
-                        override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                            runCatching { (tag as? Player)?.clearVideoTextureView(this@apply) }
-                            return true
-                        }
-                        override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
-                            if (!firstFrameRendered) firstFrameRendered = true
-                        }
-                    }
-                }
-            },
-            update = { tv ->
-                val prev = tv.tag as? Player
-                if (prev !== exoPlayer) {
-                    runCatching { prev?.clearVideoTextureView(tv) }
-                    tv.tag = exoPlayer
-                }
-                if (tv.isAvailable) {
-                    exoPlayer.setVideoTextureView(tv)
-                }
-                val sizeToUse = if (videoSizeState.width > 0) videoSizeState else exoPlayer.videoSize
-                applyFeedVideoMatrix(tv, sizeToUse, isLandscapeVideo)
-            },
-            onRelease = { tv ->
-                if (!currentIsActive) {
-                    runCatching { (tv.tag as? Player)?.clearVideoTextureView(tv) }
-                }
-                tv.tag = null
-            },
-            modifier = Modifier.fillMaxSize()
-        )
-
-        val thumb = post.thumbnailUrl?.takeIf { it.isNotBlank() }
-        if (!firstFrameRendered && thumb != null) {
+        // Poster thumbnail stays behind transparent TextureView-backed PlayerView until first video frame renders
+        if (thumb != null) {
             AsyncImage(
                 model = thumb,
                 contentDescription = "Video poster",
@@ -1171,6 +1208,51 @@ private fun NativeVideoPlayerSurface(
                 contentScale = if (isLandscapeVideo) ContentScale.Fit else ContentScale.Crop
             )
         }
+
+        AndroidView(
+            factory = { ctx ->
+                (LayoutInflater.from(ctx).inflate(R.layout.feed_player_view, null, false) as PlayerView).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    useController = false
+                    setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                    setKeepContentOnPlayerReset(true)
+                    resizeMode = if (isLandscapeVideo) {
+                        AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    } else {
+                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    }
+                    (videoSurfaceView as? TextureView)?.isOpaque = false
+                    player = exoPlayer
+                }
+            },
+            update = { playerView ->
+                val targetResize = if (isLandscapeVideo) {
+                    AspectRatioFrameLayout.RESIZE_MODE_FIT
+                } else {
+                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                }
+                if (playerView.resizeMode != targetResize) {
+                    playerView.resizeMode = targetResize
+                }
+                (playerView.videoSurfaceView as? TextureView)?.let { tv ->
+                    if (tv.isOpaque) tv.isOpaque = false
+                }
+                if (playerView.player !== exoPlayer) {
+                    playerView.player = exoPlayer
+                }
+            },
+            onRelease = { playerView ->
+                playerView.player = null
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    alpha = if (firstFrameRendered || thumb == null) 1f else 0f
+                }
+        )
 
         if (isBuffering && !firstFrameRendered && !isUserPaused && !playbackFailed) {
             CircularProgressIndicator(
@@ -1247,23 +1329,4 @@ private fun NativeVideoPlayerSurface(
             }
         }
     }
-}
-
-private fun applyFeedVideoMatrix(textureView: TextureView, videoSize: VideoSize, fitLandscape: Boolean) {
-    val viewW = textureView.width.toFloat()
-    val viewH = textureView.height.toFloat()
-    val vidW = videoSize.width.toFloat()
-    val vidH = videoSize.height.toFloat()
-    if (viewW <= 0f || viewH <= 0f || vidW <= 0f || vidH <= 0f) return
-    val scaleX = vidW / viewW
-    val scaleY = vidH / viewH
-    val matrix = Matrix()
-    if (fitLandscape) {
-        val ratio = maxOf(scaleX, scaleY)
-        matrix.setScale(scaleX / ratio, scaleY / ratio, viewW / 2f, viewH / 2f)
-    } else {
-        val ratio = minOf(scaleX, scaleY)
-        matrix.setScale(scaleX / ratio, scaleY / ratio, viewW / 2f, viewH / 2f)
-    }
-    textureView.setTransform(matrix)
 }

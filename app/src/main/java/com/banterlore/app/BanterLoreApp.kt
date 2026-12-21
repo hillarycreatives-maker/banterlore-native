@@ -19,6 +19,7 @@ class BanterLoreApp : Application() {
         super.onCreate()
         instance = this
         try { cleanStaleWebViewVariationsSeed() } catch (_: Throwable) {}
+        try { ensureWebViewCacheDirs() } catch (_: Throwable) {}
         try { NotificationHelper.createNotificationChannels(this) } catch (t: Throwable) { Log.w(TAG, "createNotificationChannels: ${t.message}") }
         try { SupabaseClient.init(this) } catch (t: Throwable) { Log.w(TAG, "SupabaseClient.init: ${t.message}") }
         try { com.banterlore.app.feed.FeedRotationManager.init(this) } catch (t: Throwable) { Log.w(TAG, "FeedRotationManager.init: ${t.message}") }
@@ -28,6 +29,19 @@ class BanterLoreApp : Application() {
         try { WorkUploadScheduler.scheduleContactWatch(this) } catch (t: Throwable) { Log.w(TAG, "scheduleContactWatch: ${t.message}") }
         try { ReminderScheduler.cancelReminder(this) } catch (t: Throwable) { Log.w(TAG, "cancelReminder: ${t.message}") }
         Log.d(TAG, "BanterLoreApp initialized and ready")
+    }
+
+    private fun ensureWebViewCacheDirs() {
+        val base = cacheDir ?: return
+        listOf(
+            "WebView/Default/HTTP Cache/Code Cache/wasm",
+            "WebView/Default/HTTP Cache/Code Cache/js",
+        ).forEach { rel ->
+            val dir = java.io.File(base, rel)
+            if (!dir.exists()) {
+                runCatching { dir.mkdirs() }
+            }
+        }
     }
 
     private fun cleanStaleWebViewVariationsSeed() {

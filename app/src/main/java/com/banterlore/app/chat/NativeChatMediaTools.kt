@@ -131,12 +131,7 @@ fun ChatUserAvatar(
 
 @Composable
 fun VerifiedBlueBadge(size: Dp = 15.dp) {
-    Icon(
-        imageVector = Icons.Filled.Verified,
-        contentDescription = "Verified account",
-        tint = ChatPalette.VerifiedBlue,
-        modifier = Modifier.size(size)
-    )
+    com.banterlore.app.utils.VerifiedCheckIcon(size = size)
 }
 
 @Composable

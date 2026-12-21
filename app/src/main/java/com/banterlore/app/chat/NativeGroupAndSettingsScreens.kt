@@ -96,42 +96,65 @@ fun NativeNewGroupScreen(
         },
         bottomBar = {
             Surface(color = Color.White, shadowElevation = 6.dp, modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
-                Button(
-                    onClick = {
-                        if (subject.trim().isEmpty()) {
-                            scope.launch { snackbarHostState.showSnackbar("Please enter a group name") }
-                            return@Button
-                        }
-                        if (!showOverview) {
-                            showOverview = true
-                        } else {
-                            creating = true
-                            scope.launch {
-                                val res = repository.createGroup(subject, description, isPrivate, selectedIds.toList())
-                                creating = false
-                                if (res.isSuccess) onGroupCreated(res.getOrThrow())
-                                else snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: "Could not create group")
-                            }
-                        }
-                    },
-                    enabled = !creating,
-                    colors = ButtonDefaults.buttonColors(containerColor = ChatPalette.Emerald),
-                    shape = RoundedCornerShape(14.dp),
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                        .height(50.dp)
-                        .testTag("new_group_submit_button")
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (creating) {
-                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
-                    } else {
+                    OutlinedButton(
+                        onClick = onBack,
+                        enabled = !creating,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, ChatPalette.Divider),
+                        modifier = Modifier
+                            .height(50.dp)
+                            .testTag("new_group_cancel_button")
+                    ) {
                         Text(
-                            text = if (showOverview) "Create Group" else "Next: Group Overview",
+                            text = "Cancel",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Medium,
-                            color = Color.White
+                            color = ChatPalette.TextSecondary
                         )
+                    }
+                    Button(
+                        onClick = {
+                            if (subject.trim().isEmpty()) {
+                                scope.launch { snackbarHostState.showSnackbar("Please enter a group name") }
+                                return@Button
+                            }
+                            if (!showOverview) {
+                                showOverview = true
+                            } else {
+                                creating = true
+                                scope.launch {
+                                    val res = repository.createGroup(subject, description, isPrivate, selectedIds.toList())
+                                    creating = false
+                                    if (res.isSuccess) onGroupCreated(res.getOrThrow())
+                                    else snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: "Could not create group")
+                                }
+                            }
+                        },
+                        enabled = !creating,
+                        colors = ButtonDefaults.buttonColors(containerColor = ChatPalette.Emerald),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .testTag("new_group_submit_button")
+                    ) {
+                        if (creating) {
+                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                        } else {
+                            Text(
+                                text = if (showOverview) "Create Group" else "Next: Group Overview",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color.White
+                            )
+                        }
                     }
                 }
             }
@@ -280,7 +303,8 @@ fun NativeNewGroupScreen(
 fun NativeGroupThreadScreen(
     repository: SupabaseChatRepository,
     initialGroup: GroupItem,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenGroupSettings: (GroupItem) -> Unit
 ) {
     BackHandler { onBack() }
     val context = LocalContext.current
@@ -288,20 +312,33 @@ fun NativeGroupThreadScreen(
     val listState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var group by remember { mutableStateOf(initialGroup) }
-    var messages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
+    val initialCached = remember(initialGroup.id) {
+        repository.localStore.getCachedMessages("grp_${initialGroup.id}")
+    }
+    var group by remember(initialGroup.id) {
+        val pendingLocally = initialGroup.id in repository.localStore.getPendingJoinRequestGroupIds()
+        mutableStateOf(
+            if (!initialGroup.isMember && pendingLocally) initialGroup.copy(hasPendingJoinRequest = true)
+            else initialGroup
+        )
+    }
+    var messages by remember(initialGroup.id) { mutableStateOf(initialCached) }
+    var isLoading by remember(initialGroup.id) { mutableStateOf(initialCached.isEmpty()) }
     var inputText by remember { mutableStateOf("") }
     var showPicker by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
     var uploadBusy by remember { mutableStateOf(false) }
+    var joiningBusy by remember { mutableStateOf(false) }
     val recorder = remember { VoiceNoteRecorder(context) }
     var isRecording by remember { mutableStateOf(false) }
     var recordSeconds by remember { mutableIntStateOf(0) }
     var pendingCamUri by remember { mutableStateOf<Uri?>(null) }
 
+    val isPrivateLocked = group.isPrivate && !group.isMember
+
     fun sendGroupPayload(url: String?, mediaType: String?, text: String = "") {
         val tempId = "temp-${UUID.randomUUID()}"
-        messages = messages + ChatMessage(
+        val optimistic = ChatMessage(
             id = tempId,
             senderId = repository.getCurrentUserId().orEmpty(),
             senderName = repository.getMyDisplayName(),
@@ -313,11 +350,18 @@ fun NativeGroupThreadScreen(
             mediaType = mediaType,
             deliveryState = MessageDeliveryState.SENDING
         )
+        messages = messages + optimistic
+        repository.localStore.saveCachedMessages("grp_${group.id}", messages)
         scope.launch {
             if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
             val res = repository.sendGroupMessage(group.id, text, url, mediaType)
-            messages = messages.map { m ->
-                if (m.id == tempId) res.getOrElse { m.copy(deliveryState = MessageDeliveryState.FAILED) } else m
+            if (res.isSuccess) {
+                messages = messages.map { m -> if (m.id == tempId) res.getOrThrow() else m }
+                repository.localStore.saveCachedMessages("grp_${group.id}", messages)
+            } else {
+                messages = messages.map { m -> if (m.id == tempId) m.copy(deliveryState = MessageDeliveryState.FAILED) else m }
+                repository.localStore.saveCachedMessages("grp_${group.id}", messages)
+                snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: "Could not send message")
             }
         }
     }
@@ -367,23 +411,35 @@ fun NativeGroupThreadScreen(
         }
     }
 
-    LaunchedEffect(group.id) {
-        val refreshed = repository.loadGroupById(group.id)
+    LaunchedEffect(initialGroup.id) {
+        launch {
+            delay(1_800L)
+            isLoading = false
+        }
+        val refreshed = repository.loadGroupById(initialGroup.id)
         if (refreshed != null) {
             group = refreshed
         }
-        val res = repository.loadGroupMessages(group.id)
-        if (res.isSuccess) {
-            messages = res.getOrThrow()
-            if (messages.isNotEmpty()) listState.scrollToItem(messages.lastIndex)
+        if (!(group.isPrivate && !group.isMember)) {
+            val res = repository.loadGroupMessages(group.id)
+            if (res.isSuccess) {
+                messages = repository.mergeMessages(res.getOrThrow(), messages)
+                if (messages.isNotEmpty() && initialCached.isEmpty()) listState.scrollToItem(messages.lastIndex)
+            }
         }
         isLoading = false
         while (true) {
             delay(6_000L)
-            val poll = repository.loadGroupMessages(group.id)
-            if (poll.isSuccess) {
-                val fresh = poll.getOrThrow()
-                if (fresh.size != messages.size) messages = fresh
+            val freshGroup = repository.loadGroupById(group.id)
+            if (freshGroup != null) group = freshGroup
+            if (!(group.isPrivate && !group.isMember)) {
+                val poll = repository.loadGroupMessages(group.id)
+                if (poll.isSuccess) {
+                    val merged = repository.mergeMessages(poll.getOrThrow(), messages)
+                    if (merged.size != messages.size || merged.lastOrNull()?.id != messages.lastOrNull()?.id) {
+                        messages = merged
+                    }
+                }
             }
         }
     }
@@ -403,17 +459,49 @@ fun NativeGroupThreadScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = onBack, modifier = Modifier.testTag("group_thread_back_button")) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = ChatPalette.TextPrimary)
                 }
-                ChatUserAvatar(group.name, group.avatarUrl, size = 40.dp)
-                Spacer(modifier = Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(group.name, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = ChatPalette.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${group.memberCount} members • ${if (group.isPrivate) "Private" else "Public"}", fontSize = 11.sp, color = ChatPalette.TextSecondary)
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onOpenGroupSettings(group) }
+                        .padding(vertical = 2.dp)
+                        .testTag("group_thread_header_settings"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ChatUserAvatar(group.name, group.avatarUrl, size = 40.dp)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            group.name,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = ChatPalette.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "${group.memberCount} members • ${if (group.isPrivate) "Private" else "Public"}",
+                            fontSize = 11.sp,
+                            color = ChatPalette.TextSecondary
+                        )
+                    }
+                }
+                Box {
+                    IconButton(onClick = { menuOpen = true }, modifier = Modifier.testTag("group_thread_menu_button")) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = "Group options", tint = ChatPalette.TextPrimary)
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, containerColor = Color.White) {
+                        DropdownMenuItem(
+                            text = { Text("Group settings") },
+                            onClick = { menuOpen = false; onOpenGroupSettings(group) }
+                        )
+                    }
                 }
             }
             HorizontalDivider(color = ChatPalette.Divider)
@@ -426,6 +514,99 @@ fun NativeGroupThreadScreen(
                     .background(Color(0xFFFAFAFA))
             ) {
                 when {
+                    isPrivateLocked -> {
+                        // Private group lock gate: hide history & composer until admin approves
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(horizontal = 32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Surface(
+                                color = ChatPalette.CrimsonSoft,
+                                shape = CircleShape,
+                                modifier = Modifier.size(72.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Lock,
+                                        contentDescription = "Private group",
+                                        tint = ChatPalette.Crimson,
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Text(
+                                text = "Private Group",
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ChatPalette.TextPrimary
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = if (group.hasPendingJoinRequest) {
+                                    "Your join request has been sent. You will see messages once an admin approves your request."
+                                } else {
+                                    "Messages in ${group.name} are only visible to approved members. Send a request to join."
+                                },
+                                fontSize = 13.5.sp,
+                                color = ChatPalette.TextSecondary,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                lineHeight = 19.sp
+                            )
+                            Spacer(modifier = Modifier.height(18.dp))
+                            if (group.hasPendingJoinRequest) {
+                                Surface(
+                                    color = ChatPalette.EmeraldSoft,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(0.8.dp, ChatPalette.EmeraldBorder),
+                                    modifier = Modifier.testTag("join_request_sent_badge")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Outlined.Schedule, contentDescription = null, tint = ChatPalette.Emerald, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Join request sent",
+                                            color = ChatPalette.Emerald,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 14.sp
+                                        )
+                                    }
+                                }
+                            } else {
+                                Button(
+                                    enabled = !joiningBusy,
+                                    onClick = {
+                                        joiningBusy = true
+                                        scope.launch {
+                                            val res = repository.requestToJoinGroup(group.id)
+                                            joiningBusy = false
+                                            if (res.isSuccess) {
+                                                group = group.copy(hasPendingJoinRequest = true)
+                                                snackbarHostState.showSnackbar("Request sent")
+                                            } else {
+                                                snackbarHostState.showSnackbar("Could not send join request")
+                                            }
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = ChatPalette.Emerald),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.height(48.dp).testTag("request_to_join_group_button")
+                                ) {
+                                    Text(
+                                        text = if (joiningBusy) "Sending..." else "Request to Join",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.5.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
                     isLoading -> CircularProgressIndicator(color = ChatPalette.Emerald, modifier = Modifier.align(Alignment.Center))
                     messages.isEmpty() -> {
                         Column(modifier = Modifier.align(Alignment.Center).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -459,12 +640,17 @@ fun NativeGroupThreadScreen(
                 }
             }
 
-            if (!group.isMember) {
+            if (isPrivateLocked) {
+                // Composer intentionally hidden for private non-members
+            } else if (!group.isMember) {
                 Surface(color = Color.White, shadowElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
                     Button(
+                        enabled = !joiningBusy,
                         onClick = {
+                            joiningBusy = true
                             scope.launch {
                                 val ok = repository.joinGroup(group.id)
+                                joiningBusy = false
                                 if (ok) {
                                     group = group.copy(isMember = true, memberCount = group.memberCount + 1)
                                     snackbarHostState.showSnackbar("Joined ${group.name}")
@@ -475,9 +661,9 @@ fun NativeGroupThreadScreen(
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = ChatPalette.Emerald),
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth().padding(14.dp).height(48.dp)
+                        modifier = Modifier.fillMaxWidth().padding(14.dp).height(48.dp).testTag("join_public_group_button")
                     ) {
-                        Text("Join Group", color = Color.White, fontWeight = FontWeight.Medium)
+                        Text(if (joiningBusy) "Joining..." else "Join Group", color = Color.White, fontWeight = FontWeight.Medium)
                     }
                 }
             } else {
@@ -991,7 +1177,12 @@ fun NativeStarredMessagesScreen(
 
 @Composable
 private fun SettingsTopBar(title: String, onBack: () -> Unit) {
-    Column(modifier = Modifier.fillMaxWidth().background(Color.White)) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color.White)
+            .statusBarsPadding()
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()

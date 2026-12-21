@@ -134,6 +134,15 @@ public class MainActivity extends Activity {
     private PermissionRequest pendingWebPermissionRequest;
     private volatile boolean isWatchingLiveStream = false;
     private volatile String pendingLiveReturnOrigin = "";
+    private static final class NativeReturnEntry {
+        final String token;
+        final String routePath;
+        NativeReturnEntry(String token, String routePath) {
+            this.token = token;
+            this.routePath = routePath;
+        }
+    }
+    private final ArrayList<NativeReturnEntry> activeNativeReturnStack = new ArrayList<>();
     private BroadcastReceiver uploadCompletionReceiver;
     private BroadcastReceiver uploadProgressReceiver;
     private BroadcastReceiver directReplySentReceiver;
@@ -679,20 +688,6 @@ public class MainActivity extends Activity {
         settings.setTextZoom(FontScaleHelper.WEBVIEW_TEXT_ZOOM_PERCENT);
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
-        settings.setCacheMode(forceClearCache ? WebSettings.LOAD_NO_CACHE : WebSettings.LOAD_DEFAULT);
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
-        settings.setUserAgentString(settings.getUserAgentString() + " BanterLoreAndroid/1.0");
-        targetWebView.setLayerType(View.LAYER_TYPE_NONE, null);
-
-        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.FORCE_DARK)) {
-            androidx.webkit.WebSettingsCompat.setForceDark(settings, androidx.webkit.WebSettingsCompat.FORCE_DARK_OFF);
-        }
-        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.FORCE_DARK_STRATEGY)) {
-            androidx.webkit.WebSettingsCompat.setForceDarkStrategy(settings, androidx.webkit.WebSettingsCompat.DARK_STRATEGY_PREFER_WEB_THEME_OVER_USER_AGENT_DARKENING);
-        }
-
-        CookieManager.getInstance().setAcceptCookie(true);
-        CookieManager.getInstance().setAcceptThirdPartyCookies(targetWebView, true);
         boolean appUpdated = false;
         try {
             android.content.SharedPreferences cachePrefs = getSharedPreferences("banterlore_webview_cache", MODE_PRIVATE);
@@ -707,11 +702,23 @@ public class MainActivity extends Activity {
                 cachePrefs.edit().putString("bundle_stamp", stamp).apply();
             }
         } catch (Exception ignored) {}
-        if (forceClearCache || appUpdated) {
-            try {
-                targetWebView.clearCache(true);
-            } catch (Exception ignored) {}
+        // Use LOAD_NO_CACHE instead of clearCache(true) during startup/update: local bundle assets
+        // load straight from the APK via WebViewAssetLoader, and deleting disk cache files while
+        // Chromium initializes triggers Simple Cache Backend directory errors on Code Cache/wasm.
+        settings.setCacheMode((forceClearCache || appUpdated) ? WebSettings.LOAD_NO_CACHE : WebSettings.LOAD_DEFAULT);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+        settings.setUserAgentString(settings.getUserAgentString() + " BanterLoreAndroid/1.0");
+        targetWebView.setLayerType(View.LAYER_TYPE_NONE, null);
+
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.FORCE_DARK)) {
+            androidx.webkit.WebSettingsCompat.setForceDark(settings, androidx.webkit.WebSettingsCompat.FORCE_DARK_OFF);
         }
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.FORCE_DARK_STRATEGY)) {
+            androidx.webkit.WebSettingsCompat.setForceDarkStrategy(settings, androidx.webkit.WebSettingsCompat.DARK_STRATEGY_PREFER_WEB_THEME_OVER_USER_AGENT_DARKENING);
+        }
+
+        CookieManager.getInstance().setAcceptCookie(true);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(targetWebView, true);
     }
 
     private void handleWebViewRenderProcessGone(WebView deadView, android.webkit.RenderProcessGoneDetail detail) {
@@ -1171,8 +1178,22 @@ public class MainActivity extends Activity {
             return;
         }
 
+        String nativeReturnToken = intent.getStringExtra(
+                com.banterlore.app.utils.NativeReturnOriginStore.EXTRA_NATIVE_RETURN_TOKEN
+        );
+        if (nativeReturnToken != null && !nativeReturnToken.trim().isEmpty()) {
+            String normalizedPath = normalizeRoutePath(route);
+            synchronized (activeNativeReturnStack) {
+                activeNativeReturnStack.add(new NativeReturnEntry(nativeReturnToken.trim(), normalizedPath));
+                if (activeNativeReturnStack.size() > 16) {
+                    activeNativeReturnStack.remove(0);
+                }
+            }
+        }
+
         pendingNotificationRoute = route;
-        executeRouteNavigation(route);
+        executeRouteNavigation(route, nativeReturnToken);
+        intent.removeExtra(com.banterlore.app.utils.NativeReturnOriginStore.EXTRA_NATIVE_RETURN_TOKEN);
         intent.removeExtra("notification_route");
         intent.removeExtra("route");
         intent.removeExtra("url");
@@ -1181,6 +1202,77 @@ public class MainActivity extends Activity {
         intent.removeExtra("target_handle");
         intent.removeExtra("target_display_name");
         intent.setData(null);
+    }
+
+    private String normalizeRoutePath(@Nullable String route) {
+        if (route == null) return "/";
+        String clean = sanitizeRouteString(route).trim();
+        if (clean.isEmpty()) return "/";
+        int qIdx = clean.indexOf('?');
+        if (qIdx >= 0) clean = clean.substring(0, qIdx);
+        int hIdx = clean.indexOf('#');
+        if (hIdx >= 0) clean = clean.substring(0, hIdx);
+        return clean.isEmpty() ? "/" : clean;
+    }
+
+    private boolean hasMatchingNativeReturn(@Nullable String currentPath) {
+        synchronized (activeNativeReturnStack) {
+            if (activeNativeReturnStack.isEmpty()) return false;
+            NativeReturnEntry top = activeNativeReturnStack.get(activeNativeReturnStack.size() - 1);
+            if (top == null || com.banterlore.app.utils.NativeReturnOriginStore.peek(top.token) == null) {
+                return false;
+            }
+            String cur = normalizeRoutePath(currentPath);
+            return "/".equals(cur) || cur.equals(top.routePath);
+        }
+    }
+
+    private boolean popAndReturnToNativeOrigin() {
+        NativeReturnEntry entry = null;
+        synchronized (activeNativeReturnStack) {
+            while (!activeNativeReturnStack.isEmpty()) {
+                NativeReturnEntry cand = activeNativeReturnStack.remove(activeNativeReturnStack.size() - 1);
+                Intent peeked = com.banterlore.app.utils.NativeReturnOriginStore.peek(cand.token);
+                if (peeked != null) {
+                    entry = cand;
+                    break;
+                }
+            }
+        }
+        if (entry == null) return false;
+        Intent targetIntent = com.banterlore.app.utils.NativeReturnOriginStore.consume(entry.token);
+        if (targetIntent == null) return false;
+
+        final String nextNativeRoute;
+        synchronized (activeNativeReturnStack) {
+            nextNativeRoute = activeNativeReturnStack.isEmpty()
+                    ? ""
+                    : activeNativeReturnStack.get(activeNativeReturnStack.size() - 1).routePath;
+        }
+        runOnUiThread(() -> {
+            try {
+                if (webView != null) {
+                    String safeNext = JSONObject.quote(nextNativeRoute);
+                    webView.evaluateJavascript(
+                            "(function(){try{" +
+                                    "window.__banterLoreNativeReturnRoute=" + safeNext + ";" +
+                                    "if(typeof window.__banterLoreNavigate==='function'){window.__banterLorePoppingRoute=true;window.__banterLoreNavigate('/',{replace:true});}" +
+                                    "else{window.history.replaceState({},'','/');window.dispatchEvent(new PopStateEvent('popstate'));}" +
+                                    "window.__banterLoreRouteHistory=['/'];" +
+                                    "try{sessionStorage.setItem('banterlore-route-stack',JSON.stringify(['/']));}catch(e0){}" +
+                                    "try{sessionStorage.removeItem('banterlore_auth_return_to');}catch(e1){}" +
+                                    "}catch(e){}})()",
+                            null
+                    );
+                }
+            } catch (Exception ignored) {}
+            try {
+                startActivity(targetIntent);
+            } catch (Exception e) {
+                Log.w("BanterLoreNav", "Failed to return to native origin: " + e.getMessage());
+            }
+        });
+        return true;
     }
 
     private boolean tryLaunchNativeDmFromRoute(String route, @Nullable Intent sourceIntent) {
@@ -1511,10 +1603,17 @@ public class MainActivity extends Activity {
     }
 
     public void executeRouteNavigation(String route) {
+        executeRouteNavigation(route, null);
+    }
+
+    public void executeRouteNavigation(String route, @Nullable String nativeReturnToken) {
         if (webView == null || route == null || route.trim().isEmpty()) return;
         final String targetRoute = sanitizeRouteString(route);
         captureInviteRefFromRoute(targetRoute);
         final String safe = JSONObject.quote(targetRoute);
+        final String safeNativeReturnRoute = (nativeReturnToken != null && !nativeReturnToken.trim().isEmpty())
+                ? JSONObject.quote(normalizeRoutePath(targetRoute))
+                : "null";
         final String pendingRef = InstallReferrerHelper.getPendingInviteRef(this);
         final String safeRef = JSONObject.quote(pendingRef != null ? pendingRef : "");
         final String safeTargetUserId = JSONObject.quote(pendingNotificationTargetUserId != null ? pendingNotificationTargetUserId : "");
@@ -1535,11 +1634,13 @@ public class MainActivity extends Activity {
 
         String js = "(function(){" +
                 "var p=" + safe + ";" +
+                "var nRet=" + safeNativeReturnRoute + ";" +
                 "var ref=" + safeRef + ";" +
                 "var tUid=" + safeTargetUserId + ";" +
                 "var tEmail=" + safeTargetEmail + ";" +
                 "var tHandle=" + safeTargetHandle + ";" +
                 "var tDisplay=" + safeTargetDisplay + ";" +
+                "if(nRet){try{window.__banterLoreNativeReturnRoute=nRet;}catch(eN){}}" +
                 "if(ref){try{localStorage.setItem('banterlore_pending_invite_ref',ref);window.dispatchEvent(new CustomEvent('banterlore:invite_congrats_check',{detail:{ref:ref}}));}catch(eR){}}" +
                 "if(!p) return;" +
                 "try {" +
@@ -1549,6 +1650,7 @@ public class MainActivity extends Activity {
                 "  }" +
                 "  var current = window.location.pathname + window.location.search;" +
                 "  if(current === p) { return; }" +
+                "  if(nRet){try{window.__banterLoreRouteHistory=['/'];sessionStorage.setItem('banterlore-route-stack',JSON.stringify(['/']));if(nRet==='/auth'){sessionStorage.removeItem('banterlore_auth_return_to');}}catch(eS){}}" +
                 "  window.__banterLorePreviousRoute = current;" +
                 "  window.__banterLorePendingRoute = p;" +
                 "  if(tUid){window.__banterLorePendingNotifTarget={route:p,targetUserId:tUid,targetEmail:tEmail,targetHandle:tHandle,targetDisplayName:tDisplay};}" +
@@ -2927,7 +3029,15 @@ public class MainActivity extends Activity {
                 "return 'exit';" +
             "})()", result -> {
                 String clean = result != null ? result.replace("\"", "") : "exit";
-                if ("exit".equals(clean)) {
+                if ("returned_native".equals(clean) || "handled".equals(clean)) {
+                    return;
+                }
+                if ("return_native".equals(clean)) {
+                    if (!popAndReturnToNativeOrigin()) {
+                        pauseWebViewMediaForBackground();
+                        performCleanAppExit();
+                    }
+                } else if ("exit".equals(clean)) {
                     pauseWebViewMediaForBackground();
                     performCleanAppExit();
                 }
@@ -3427,6 +3537,20 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    static WebViewAssetLoader createSharedAssetLoader(Context context) {
+        return new WebViewAssetLoader.Builder()
+                .setDomain("appassets.androidplatform.net")
+                .setHttpAllowed(false)
+                .addPathHandler("/__native_capture__/", new NativeCapturePathHandler(context))
+                .addPathHandler("/__itunes_media__/", new ItunesMediaProxyHandler())
+                .addPathHandler("/", new RootSpaPathHandler(context))
+                .build();
+    }
+
+    static WebViewClient createSharedBundleClient(WebViewAssetLoader loader) {
+        return new LocalBundleClient(loader);
+    }
+
     private static final class LocalBundleClient extends WebViewClient {
         private final WebViewAssetLoader loader;
 
@@ -3817,6 +3941,16 @@ public class MainActivity extends Activity {
                     Log.e("BanterLoreBridge", "copyToClipboard error: " + e.getMessage());
                 }
             });
+        }
+
+        @JavascriptInterface
+        public boolean hasNativeReturnOrigin(String currentPath) {
+            return hasMatchingNativeReturn(currentPath);
+        }
+
+        @JavascriptInterface
+        public boolean returnToNativeOrigin() {
+            return popAndReturnToNativeOrigin();
         }
 
         @JavascriptInterface
@@ -5817,7 +5951,7 @@ public class MainActivity extends Activity {
                     if (webView != null) {
                         webView.evaluateJavascript("try{if(window.__banterLoreSetAlertsBadge){window.__banterLoreSetAlertsBadge(0,'');}}catch(e){}", null);
                         webView.clearHistory();
-                        webView.clearCache(true);
+                        webView.clearCache(false);
                         webView.clearFormData();
                     }
                 } catch (Exception ignored) {}
@@ -5853,7 +5987,7 @@ public class MainActivity extends Activity {
                     if (webView != null) {
                         webView.stopLoading();
                         webView.clearHistory();
-                        webView.clearCache(true);
+                        webView.clearCache(false);
                         webView.clearFormData();
                     }
                 } catch (Exception ignored) {}

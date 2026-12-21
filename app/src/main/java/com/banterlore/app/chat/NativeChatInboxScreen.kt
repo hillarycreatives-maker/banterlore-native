@@ -67,8 +67,9 @@ fun NativeChatInboxScreen(
     var searchQuery by remember { mutableStateOf("") }
     var overflowExpanded by remember { mutableStateOf(false) }
 
-    var snapshot by remember { mutableStateOf(InboxSnapshot()) }
-    var isLoading by remember { mutableStateOf(true) }
+    val cachedSnapshot = remember { repository.localStore.getCachedInboxSnapshot() }
+    var snapshot by remember { mutableStateOf(cachedSnapshot ?: InboxSnapshot()) }
+    var isLoading by remember { mutableStateOf(cachedSnapshot == null && !repository.localStore.hasLoadedInboxOnce()) }
     var isRefreshing by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var searchPeopleResults by remember { mutableStateOf<List<ChatPartner>>(emptyList()) }
@@ -96,14 +97,18 @@ fun NativeChatInboxScreen(
 
     fun reload(showPullPill: Boolean = false) {
         scope.launch {
-            if (showPullPill) isRefreshing = true else if (snapshot.rows.isEmpty() && snapshot.groups.isEmpty()) isLoading = true
+            if (showPullPill) {
+                isRefreshing = true
+            } else if (snapshot.rows.isEmpty() && snapshot.groups.isEmpty() && !repository.localStore.hasLoadedInboxOnce()) {
+                isLoading = true
+            }
             errorMsg = null
             val res = repository.loadInboxSnapshot()
             if (res.isSuccess) {
                 snapshot = res.getOrThrow()
                 pinnedChatIds = repository.localStore.getPinnedChatIds()
                 mutedChatIds = repository.localStore.getMutedChatIds()
-            } else {
+            } else if (snapshot.rows.isEmpty() && snapshot.groups.isEmpty()) {
                 errorMsg = res.exceptionOrNull()?.message ?: "Couldn't load messages"
             }
             isLoading = false

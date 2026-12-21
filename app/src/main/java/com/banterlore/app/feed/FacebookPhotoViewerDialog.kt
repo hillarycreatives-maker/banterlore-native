@@ -224,12 +224,7 @@ fun FacebookPhotoViewerDialog(
                         )
                         if (post.isVerified) {
                             Spacer(modifier = Modifier.width(4.dp))
-                            Icon(
-                                imageVector = Icons.Default.Verified,
-                                contentDescription = "Verified creator",
-                                tint = Color(0xFF3897F0),
-                                modifier = Modifier.size(14.dp)
-                            )
+                            com.banterlore.app.utils.VerifiedCheckIcon(size = 14.dp)
                         }
                     }
                     Text(

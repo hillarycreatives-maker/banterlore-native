@@ -64,18 +64,18 @@ class NativeProfileActivity : ComponentActivity() {
                 val currentProfile = bundle?.profile
                 LaunchedEffect(inSettings, currentProfile?.isOwnProfile) {
                     if (inSettings && (startMode == MODE_SETTINGS || currentProfile?.isOwnProfile == true)) {
-                        openWebRouteFallback(this@NativeProfileActivity, "/profile?force_web=1")
+                        openWebRouteFallback(this@NativeProfileActivity, "/profile?force_web=1", saveReturnOrigin = false)
                         finish()
                     }
                 }
                 if (startMode == MODE_BLOCKED) {
                     LaunchedEffect(Unit) {
-                        openWebRouteFallback(this@NativeProfileActivity, "/blocked-users?force_web=1")
+                        openWebRouteFallback(this@NativeProfileActivity, "/blocked-users?force_web=1", saveReturnOrigin = false)
                         finish()
                     }
                 } else if (startMode == MODE_TRANSACTIONS) {
                     LaunchedEffect(Unit) {
-                        openWebRouteFallback(this@NativeProfileActivity, "/transactions?force_web=1")
+                        openWebRouteFallback(this@NativeProfileActivity, "/transactions?force_web=1", saveReturnOrigin = false)
                         finish()
                     }
                 } else {
@@ -87,11 +87,11 @@ class NativeProfileActivity : ComponentActivity() {
                         onRetry = { reload() },
                         onBack = { finish() },
                         onOpenSettings = {
-                            openWebRouteFallback(this, "/profile?force_web=1")
+                            openWebRouteFallback(this, "/profile?force_web=1", saveReturnOrigin = false)
                             finish()
                         },
                         onOpenDashboard = {
-                            openWebRouteFallback(this, "/dashboard?force_web=1")
+                            openWebRouteFallback(this, "/dashboard?force_web=1", saveReturnOrigin = false)
                             finish()
                         },
                         onOpenAdmin = { startActivity(NativeAdminActivity.createIntent(this)) },

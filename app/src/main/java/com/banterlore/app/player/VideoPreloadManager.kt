@@ -123,6 +123,7 @@ class VideoPreloadManager(private val context: Context) {
         val cleanUrl = videoUrl.trim()
         if (cleanUrl.isNotEmpty()) {
             cacheBypassedUrls.add(cleanUrl)
+            BanterLoreMediaCache.markBypassed(cleanUrl)
         }
     }
 
@@ -131,23 +132,34 @@ class VideoPreloadManager(private val context: Context) {
      */
     fun getOrCreatePlayer(index: Int, videoUrl: String): ExoPlayer {
         val cleanUrl = videoUrl.trim()
+        val wasActivelyCachingAndUncached = BanterLoreMediaCache.isActivelyCaching(cleanUrl) &&
+            !BanterLoreMediaCache.isCached(appContext, cleanUrl, 128 * 1024L)
         // Immediately yield any background pre-cache for this active URL & warm RAM head
         BanterLoreMediaCache.prioritizeActiveUrl(appContext, cleanUrl)
 
         val player = ensurePooledPlayer()
-        val shouldBypass = cacheBypassedUrls.contains(cleanUrl) || cleanUrl.contains(".m3u8", ignoreCase = true)
+        val shouldBypass = cacheBypassedUrls.contains(cleanUrl) ||
+            BanterLoreMediaCache.isBypassed(cleanUrl) ||
+            cleanUrl.contains(".m3u8", ignoreCase = true) ||
+            wasActivelyCachingAndUncached
 
         val needsReload = activeUrl != cleanUrl ||
             activeBypassCache != shouldBypass ||
             player.playbackState == Player.STATE_IDLE ||
             player.playerError != null
 
+        val switchingSource = activeUrl != null && activeUrl != cleanUrl
         activePageIndex = index
         activeUrl = cleanUrl
         activeBypassCache = shouldBypass
 
         if (needsReload) {
             try {
+                if (switchingSource || player.playerError != null) {
+                    player.stop()
+                    player.clearMediaItems()
+                }
+                player.repeatMode = Player.REPEAT_MODE_ONE
                 player.playbackParameters = PlaybackParameters.DEFAULT
                 val mediaItem = MediaItem.Builder()
                     .setUri(cleanUrl)

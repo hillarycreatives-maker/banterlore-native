@@ -61,6 +61,7 @@ fun NativeChatThreadScreen(
     initialPartner: ChatPartner,
     onBack: () -> Unit,
     onOpenProfile: (String) -> Unit,
+    onOpenDmSettings: (ChatPartner) -> Unit,
     onOpenStarred: () -> Unit
 ) {
     BackHandler { onBack() }
@@ -70,9 +71,12 @@ fun NativeChatThreadScreen(
     val listState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var partner by remember { mutableStateOf(initialPartner) }
-    var messages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
+    val initialCached = remember(initialPartner.userId) {
+        repository.localStore.getCachedMessages("dm_${initialPartner.userId}")
+    }
+    var partner by remember(initialPartner.userId) { mutableStateOf(initialPartner) }
+    var messages by remember(initialPartner.userId) { mutableStateOf(initialCached) }
+    var isLoading by remember(initialPartner.userId) { mutableStateOf(initialCached.isEmpty()) }
     var inputText by remember { mutableStateOf("") }
     var showPicker by remember { mutableStateOf(false) }
     var showAttachMenu by remember { mutableStateOf(false) }
@@ -226,13 +230,31 @@ fun NativeChatThreadScreen(
     }
 
     LaunchedEffect(initialPartner.userId) {
-        val loadedPartner = repository.loadPartnerProfile(initialPartner.userId)
-        partner = loadedPartner
-        val res = repository.loadThread(loadedPartner.userId, loadedPartner.altId)
+        // Load partner profile concurrently so it NEVER blocks displaying messages
+        launch {
+            val loadedPartner = repository.loadPartnerProfile(initialPartner.userId)
+            partner = loadedPartner
+            if (loadedPartner.altId != null && loadedPartner.altId != initialPartner.altId) {
+                val resAlt = repository.loadThread(loadedPartner.userId, loadedPartner.altId)
+                if (resAlt.isSuccess) {
+                    messages = repository.mergeMessages(resAlt.getOrThrow(), messages)
+                    repository.markThreadRead(loadedPartner.userId, loadedPartner.altId)
+                }
+            }
+        }
+        // Soft safety timer so thread NEVER stays stuck on a spinner
+        launch {
+            delay(1_800L)
+            isLoading = false
+        }
+        val res = repository.loadThread(initialPartner.userId, initialPartner.altId)
         if (res.isSuccess) {
-            messages = res.getOrThrow()
-            repository.markThreadRead(loadedPartner.userId, loadedPartner.altId)
-            if (messages.isNotEmpty()) listState.scrollToItem(messages.lastIndex)
+            val merged = repository.mergeMessages(res.getOrThrow(), messages)
+            messages = merged
+            repository.markThreadRead(initialPartner.userId, initialPartner.altId)
+            if (messages.isNotEmpty() && initialCached.isEmpty()) {
+                listState.scrollToItem(messages.lastIndex)
+            }
         }
         isLoading = false
         while (true) {
@@ -240,9 +262,10 @@ fun NativeChatThreadScreen(
             val poll = repository.loadThread(partner.userId, partner.altId)
             if (poll.isSuccess) {
                 val fresh = poll.getOrThrow()
-                if (fresh.size != messages.size || fresh.lastOrNull()?.id != messages.lastOrNull()?.id) {
+                val merged = repository.mergeMessages(fresh, messages)
+                if (merged.size != messages.size || merged.lastOrNull()?.id != messages.lastOrNull()?.id) {
                     val wasAtBottom = listState.firstVisibleItemIndex >= (messages.size - 4).coerceAtLeast(0)
-                    messages = fresh
+                    messages = merged
                     repository.markThreadRead(partner.userId, partner.altId)
                     if (wasAtBottom && messages.isNotEmpty()) {
                         listState.animateScrollToItem(messages.lastIndex)
@@ -284,7 +307,10 @@ fun NativeChatThreadScreen(
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .clickable { onOpenProfile(partner.userId) },
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onOpenDmSettings(partner) }
+                        .padding(vertical = 2.dp)
+                        .testTag("chat_thread_header_settings"),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     ChatUserAvatar(
@@ -332,6 +358,7 @@ fun NativeChatThreadScreen(
                         Icon(Icons.Filled.MoreVert, contentDescription = "Chat options", tint = ChatPalette.TextPrimary)
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, containerColor = Color.White) {
+                        DropdownMenuItem(text = { Text("Chat settings") }, onClick = { menuOpen = false; onOpenDmSettings(partner) })
                         DropdownMenuItem(text = { Text("View profile") }, onClick = { menuOpen = false; onOpenProfile(partner.userId) })
                         DropdownMenuItem(text = { Text("Starred messages") }, onClick = { menuOpen = false; onOpenStarred() })
                         if (pinnedMessage != null) {

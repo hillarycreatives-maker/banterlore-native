@@ -183,6 +183,14 @@
             android:theme="@style/Theme.BanterLore" />
 
         <activity
+            android:name=".WebRouteActivity"
+            android:exported="false"
+            android:hardwareAccelerated="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.BanterLore" />
+
+        <activity
             android:name=".notifications.NativeNotificationsActivity"
             android:exported="false"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"

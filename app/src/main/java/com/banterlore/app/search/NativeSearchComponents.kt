@@ -441,16 +441,22 @@ fun TrendingGroupCard(
                     .clickable(onClick = onOpenGroup),
                 contentAlignment = Alignment.CenterStart
             ) {
+                val (pillLabel, pillBg, pillText) = when {
+                    group.isMember -> Triple("Open Chat", Color(0xFFECFDF5), Color(0xFF059669))
+                    group.isPrivate && group.hasPendingJoinRequest -> Triple("Request Sent", Color(0xFFFEF3C7), Color(0xFFB45309))
+                    group.isPrivate -> Triple("Request to Join", BanterRed.copy(alpha = 0.12f), BanterRed)
+                    else -> Triple("Join Group", BanterRed.copy(alpha = 0.12f), BanterRed)
+                }
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
-                        .background(BanterRed.copy(alpha = 0.12f))
+                        .background(pillBg)
                         .padding(horizontal = 9.dp, vertical = 3.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "Join Group",
-                        color = BanterRed,
+                        text = pillLabel,
+                        color = pillText,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1
@@ -980,7 +986,11 @@ private fun InlineVideoPostMedia(
             .fillMaxWidth()
             .height(320.dp)
             .clipToBounds()
-            .background(Color.Black)
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(Color(0xFF1F2430), Color(0xFF2B1C28), Color(0xFF18222F))
+                )
+            )
             .clickable(onClick = onOpenPost),
         contentAlignment = Alignment.Center
     ) {
@@ -991,6 +1001,13 @@ private fun InlineVideoPostMedia(
                 contentDescription = post.caption.ifBlank { "Video thumbnail" },
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            BanterLoreAvatar(
+                imageUrl = post.authorAvatar,
+                displayName = post.authorName.ifBlank { "BanterLore" },
+                size = 76.dp,
+                showRing = true
             )
         }
 

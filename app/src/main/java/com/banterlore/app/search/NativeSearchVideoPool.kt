@@ -172,6 +172,7 @@ class NativeSearchVideoPool(private val context: Context) {
                         // 1. If failure happened while reading through cache, immediately fall back to clean HTTP stream
                         if (activeUsingCache && !cacheBypassedUrls.contains(currentUrl)) {
                             cacheBypassedUrls.add(currentUrl)
+                            BanterLoreMediaCache.markBypassed(currentUrl)
                             activeUsingCache = false
                             _isBuffering.value = true
                             _hasError.value = false
@@ -257,7 +258,9 @@ class NativeSearchVideoPool(private val context: Context) {
         _isBuffering.value = true
         _hasError.value = false
 
-        val bypassCache = cacheBypassedUrls.contains(cleanUrl)
+        val bypassCache = cacheBypassedUrls.contains(cleanUrl) ||
+            BanterLoreMediaCache.isBypassed(cleanUrl) ||
+            cleanUrl.contains(".m3u8", ignoreCase = true)
         val mediaItem = if (bypassCache) {
             MediaItem.Builder().setUri(cleanUrl).build()
         } else {
@@ -352,7 +355,10 @@ class NativeSearchVideoPool(private val context: Context) {
     fun retryActiveVideo(postId: String, videoUrl: String) {
         if (released) return
         decoderRetryAttempts.remove(postId)
-        videoUrl.trim().takeIf { it.startsWith("http") }?.let { cacheBypassedUrls.add(it) }
+        videoUrl.trim().takeIf { it.startsWith("http") }?.let {
+            cacheBypassedUrls.add(it)
+            BanterLoreMediaCache.markBypassed(it)
+        }
         manuallyPausedPostId = null
         releasePlayerInstanceOnly()
         activeUrl = null
@@ -387,6 +393,7 @@ class NativeSearchVideoPool(private val context: Context) {
         playerInstance = null
         if (old != null) {
             try {
+                old.clearVideoSurface()
                 old.stop()
                 old.release()
             } catch (_: Throwable) {}

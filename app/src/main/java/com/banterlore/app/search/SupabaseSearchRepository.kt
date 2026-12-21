@@ -254,11 +254,11 @@ class SupabaseSearchRepository(private val context: Context) {
 
     private suspend fun loadTrendingGroups(): List<SearchGroupItem> {
         var res = api.get(
-            "groups?select=id,name,description,avatar_url,image_url&or=(is_private.eq.false,is_private.is.null)&limit=12"
+            "groups?select=id,name,description,avatar_url,image_url,is_private,is_public,created_by,group_members(user_id)&order=created_at.desc&limit=16"
         )
         if (!res.ok) {
             res = api.get(
-                "groups?select=id,name,description,avatar_url&or=(is_private.eq.false,is_private.is.null)&limit=12"
+                "groups?select=id,name,description,avatar_url,is_private,created_by&limit=12"
             )
         }
         if (!res.ok) {
@@ -268,7 +268,7 @@ class SupabaseSearchRepository(private val context: Context) {
             Log.w(TAG, "loadTrendingGroups failed (${res.code}): ${res.body.take(180)}")
             return emptyList()
         }
-        return parseGroups(NativeSupabaseApi.parseJsonArray(res.body))
+        return parseGroupsWithState(NativeSupabaseApi.parseJsonArray(res.body))
     }
 
     private fun isFreshPost(createdAt: String): Boolean {
@@ -1496,9 +1496,15 @@ class SupabaseSearchRepository(private val context: Context) {
 
     private suspend fun fetchGroups(encPattern: String): List<SearchGroupItem> {
         var res = api.get(
-            "groups?select=id,name,description,avatar_url" +
-                "&and=(or(is_private.eq.false,is_private.is.null),or(name.ilike.$encPattern,description.ilike.$encPattern))&limit=15"
+            "groups?select=id,name,description,avatar_url,image_url,is_private,is_public,created_by,group_members(user_id)" +
+                "&or=(name.ilike.$encPattern,description.ilike.$encPattern)&limit=15"
         )
+        if (!res.ok) {
+            res = api.get(
+                "groups?select=id,name,description,avatar_url,is_private,created_by" +
+                    "&or=(name.ilike.$encPattern,description.ilike.$encPattern)&limit=15"
+            )
+        }
         if (!res.ok) {
             res = api.get(
                 "groups?select=id,name,description,avatar_url" +
@@ -1509,10 +1515,26 @@ class SupabaseSearchRepository(private val context: Context) {
             Log.w(TAG, "fetchGroups failed (${res.code}): ${res.body.take(180)}")
             return emptyList()
         }
-        return parseGroups(NativeSupabaseApi.parseJsonArray(res.body))
+        return parseGroupsWithState(NativeSupabaseApi.parseJsonArray(res.body))
     }
 
-    private fun parseGroups(arr: JSONArray): List<SearchGroupItem> {
+    private suspend fun parseGroupsWithState(arr: JSONArray): List<SearchGroupItem> {
+        val myIds = try { api.getMyAllIds().toSet() } catch (_: Exception) { emptySet() }
+        val localStore = com.banterlore.app.chat.ChatLocalStore(context)
+        val pendingIds = localStore.getPendingJoinRequestGroupIds().toMutableSet()
+        val uid = api.currentUserId()
+        if (!uid.isNullOrBlank()) {
+            try {
+                val pRes = api.get("group_join_requests?select=group_id&user_id=eq.$uid&status=eq.pending")
+                if (pRes.ok) {
+                    val pArr = NativeSupabaseApi.parseJsonArray(pRes.body)
+                    for (j in 0 until pArr.length()) {
+                        val gid = pArr.optJSONObject(j)?.let { cleanJsonStr(it, "group_id") }.orEmpty()
+                        if (gid.isNotBlank()) pendingIds.add(gid)
+                    }
+                }
+            } catch (_: Exception) {}
+        }
         val out = mutableListOf<SearchGroupItem>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
@@ -1522,12 +1544,29 @@ class SupabaseSearchRepository(private val context: Context) {
                 .ifBlank { cleanJsonStr(o, "image_url") }
                 .ifBlank { cleanJsonStr(o, "icon_url") }
                 .ifBlank { cleanJsonStr(o, "cover_url") }
+            val createdBy = cleanJsonStr(o, "created_by")
+            val membersArr = o.optJSONArray("group_members")
+            var memberCount = o.optInt("member_count", 0)
+            var isMember = createdBy.isNotBlank() && createdBy in myIds
+            if (membersArr != null) {
+                if (membersArr.length() > memberCount) memberCount = membersArr.length()
+                for (j in 0 until membersArr.length()) {
+                    val mUid = membersArr.optJSONObject(j)?.let { cleanJsonStr(it, "user_id") }.orEmpty()
+                    if (mUid.isNotBlank() && mUid in myIds) isMember = true
+                }
+            }
+            if (memberCount < 1) memberCount = 1
+            val isPrivate = o.optBoolean("is_private", false)
             out.add(
                 SearchGroupItem(
                     id = id,
                     name = cleanJsonStr(o, "name").ifBlank { "Community Group" },
                     description = cleanJsonStr(o, "description").takeIf { it.isNotBlank() },
-                    avatarUrl = resolveMediaUrl(rawAvatar)
+                    avatarUrl = resolveMediaUrl(rawAvatar),
+                    isPrivate = isPrivate,
+                    isMember = isMember,
+                    memberCount = memberCount,
+                    hasPendingJoinRequest = !isMember && (id in pendingIds)
                 )
             )
         }

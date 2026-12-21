@@ -2,8 +2,10 @@ package com.banterlore.app.utils
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -17,7 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -36,13 +37,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -55,10 +63,12 @@ import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.AsyncImage
 import com.banterlore.app.MainActivity
 import com.banterlore.app.R
+import com.banterlore.app.search.NativeSearchActivity
 import java.time.Duration
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.Locale
+import java.util.UUID
 
 /**
  * BanterLore Clean 3-Color System:
@@ -370,18 +380,48 @@ fun BanterLoreAvatar(
     }
 }
 
+val BanterVerifiedBlue = Color(0xFF1DA1F2)
+
+/**
+ * Canonical BanterLore verification badge matching web VerifiedBadge.tsx:
+ * solid #1DA1F2 circle (r=11/24) with white rounded checkmark (M7.5 12.5 L10.5 15.5 L16.5 9, stroke=3/24).
+ */
 @Composable
 fun VerifiedCheckIcon(
     size: Dp = 15.dp,
-    tint: Color = BanterRed,
+    @Suppress("UNUSED_PARAMETER") tint: Color = BanterVerifiedBlue,
     modifier: Modifier = Modifier
 ) {
-    Icon(
-        imageVector = Icons.Filled.CheckCircle,
-        contentDescription = "Verified account",
-        tint = tint,
-        modifier = modifier.size(size)
-    )
+    Canvas(
+        modifier = modifier
+            .size(size)
+            .semantics { contentDescription = "Verified account" }
+    ) {
+        val w = this.size.width
+        val h = this.size.height
+        val s = minOf(w, h)
+        val cx = w / 2f
+        val cy = h / 2f
+        drawCircle(
+            color = BanterVerifiedBlue,
+            radius = s * (11f / 24f),
+            center = Offset(cx, cy)
+        )
+        val checkPath = Path().apply {
+            moveTo(cx + s * ((7.5f - 12f) / 24f), cy + s * ((12.5f - 12f) / 24f))
+            lineTo(cx + s * ((10.5f - 12f) / 24f), cy + s * ((15.5f - 12f) / 24f))
+            lineTo(cx + s * ((16.5f - 12f) / 24f), cy + s * ((9.0f - 12f) / 24f))
+        }
+        drawPath(
+            path = checkPath,
+            color = Color.White,
+            style = Stroke(
+                width = s * (3f / 24f),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
+        )
+    }
 }
 
 @Composable
@@ -494,12 +534,78 @@ fun formatRelativeTime(iso: String?): String {
     }
 }
 
-fun openWebRouteFallback(context: Context, route: String) {
+/**
+ * Preserves native Activity return intents across MainActivity's singleTask/CLEAR_TOP transitions
+ * so pressing Back (or finishing login) on a web profile/auth/hashtag page returns to the exact
+ * native screen (e.g. Search results, Feed post, Chat, Notifications, Admin) instead of Home Feed.
+ */
+object NativeReturnOriginStore {
+    const val EXTRA_NATIVE_RETURN_TOKEN = "bl_native_return_token"
+    private val entries = LinkedHashMap<String, Intent>()
+
+    @JvmStatic
+    @Synchronized
+    fun captureCallingActivity(context: Context): String? {
+        val activity = unwrapActivity(context) ?: return null
+        if (activity is MainActivity) return null
+        val sourceIntent = activity.intent ?: return null
+        val clone = Intent(sourceIntent).apply {
+            component = activity.componentName
+            flags = 0
+            // Clear stale action/data only if safe; keep extras so Search/Feed/Chat restore accurately
+            if (activity is NativeSearchActivity) {
+                val activeQuery = NativeSearchActivity.activeSearchQuery.trim()
+                if (activeQuery.isNotEmpty()) {
+                    putExtra(NativeSearchActivity.EXTRA_QUERY, activeQuery)
+                }
+            }
+        }
+        val token = UUID.randomUUID().toString()
+        if (entries.size >= 16) {
+            val firstKey = entries.keys.firstOrNull()
+            if (firstKey != null) entries.remove(firstKey)
+        }
+        entries[token] = clone
+        return token
+    }
+
+    @JvmStatic
+    @Synchronized
+    fun consume(token: String?): Intent? {
+        if (token.isNullOrBlank()) return null
+        return entries.remove(token)
+    }
+
+    @JvmStatic
+    @Synchronized
+    fun peek(token: String?): Intent? {
+        if (token.isNullOrBlank()) return null
+        return entries[token]
+    }
+
+    private fun unwrapActivity(context: Context): Activity? {
+        var cur: Context? = context
+        var depth = 0
+        while (cur is ContextWrapper && depth < 12) {
+            if (cur is Activity) return cur
+            cur = cur.baseContext
+            depth++
+        }
+        return cur as? Activity
+    }
+}
+
+@JvmOverloads
+fun openWebRouteFallback(context: Context, route: String, saveReturnOrigin: Boolean = true) {
     try {
         val clean = if (route.startsWith("/")) route else "/$route"
+        val returnToken = if (saveReturnOrigin) NativeReturnOriginStore.captureCallingActivity(context) else null
         val intent = Intent(context, MainActivity::class.java).apply {
             action = Intent.ACTION_VIEW
             data = Uri.parse("banterlore://open?route=${Uri.encode(clean)}&force_web=1")
+            if (!returnToken.isNullOrBlank()) {
+                putExtra(NativeReturnOriginStore.EXTRA_NATIVE_RETURN_TOKEN, returnToken)
+            }
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         context.startActivity(intent)

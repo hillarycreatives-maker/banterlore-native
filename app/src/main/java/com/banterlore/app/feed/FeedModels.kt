@@ -31,20 +31,47 @@ data class FeedPost(
     val commentsDisabled: Boolean = false,
     val createdAt: String = ""
 ) {
+    val isVideoPost: Boolean
+        get() {
+            val t = postType.trim().lowercase()
+            if (t == "audio" || t == "song" || t == "song_clip") return false
+            if (t == "video" || t == "reel" || t == "short" || t == "movie" || t == "clip") return true
+            if (hasVideoExtension(mediaUrl)) return true
+            return mediaUrls.any { hasVideoExtension(it) }
+        }
+
     val allPhotos: List<String>
         get() {
+            val t = postType.trim().lowercase()
+            if (isVideoPost || t == "audio" || t == "song" || t == "song_clip" || t == "text") {
+                return emptyList()
+            }
             if (mediaUrls.isNotEmpty()) {
-                val valid = mediaUrls.filter { it.isNotBlank() }
+                val valid = mediaUrls.filter { it.isNotBlank() && !hasVideoExtension(it) }
                 if (valid.isNotEmpty()) return valid
             }
-            if (mediaUrl.isNotBlank() && (postType == "image" || postType == "photo")) {
+            if (mediaUrl.isNotBlank() && !hasVideoExtension(mediaUrl) && (t == "image" || t == "photo")) {
                 return listOf(mediaUrl)
             }
             return emptyList()
         }
 
     val isPhotoPost: Boolean
-        get() = allPhotos.isNotEmpty() || postType == "image" || postType == "photo"
+        get() {
+            if (isVideoPost) return false
+            val t = postType.trim().lowercase()
+            return allPhotos.isNotEmpty() || t == "image" || t == "photo"
+        }
+
+    private fun hasVideoExtension(url: String?): Boolean {
+        val clean = url?.trim()?.substringBefore("?")?.substringBefore("#")?.lowercase().orEmpty()
+        return clean.endsWith(".mp4") ||
+            clean.endsWith(".m3u8") ||
+            clean.endsWith(".webm") ||
+            clean.endsWith(".mov") ||
+            clean.endsWith(".m4v") ||
+            clean.endsWith(".mkv")
+    }
 }
 
 @Immutable

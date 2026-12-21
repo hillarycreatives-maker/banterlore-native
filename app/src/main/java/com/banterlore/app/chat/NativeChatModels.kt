@@ -176,7 +176,43 @@ data class GroupItem(
     val memberCount: Int = 1,
     val isMember: Boolean = false,
     val isHot: Boolean = false,
-    val updatedAt: String = ""
+    val updatedAt: String = "",
+    val requireAdminApproval: Boolean = false,
+    val whoCanSendMessages: String = "all",
+    val whoCanEditGroupInfo: String = "all",
+    val whoCanAddMembers: String = "all",
+    val slowModeSeconds: Int = 0,
+    val inviteCode: String? = null,
+    val hasPendingJoinRequest: Boolean = false,
+    val isAdmin: Boolean = false
+)
+
+@Immutable
+data class DmConversationSettings(
+    val muteMode: String = "Always On",
+    val mutedUntilMs: Long = 0L,
+    val allowCalls: Boolean = true
+)
+
+@Immutable
+data class IndividualGroupSettings(
+    val muteMode: String = "Unmuted",
+    val mutedUntilMs: Long = 0L,
+    val customTone: String = "default",
+    val alertOnlyOnMentions: Boolean = false,
+    val disappearingDuration: String = "off"
+)
+
+@Immutable
+data class GroupJoinRequest(
+    val id: String,
+    val groupId: String,
+    val userId: String,
+    val displayName: String,
+    val username: String = "",
+    val avatarUrl: String? = null,
+    val status: String = "pending",
+    val createdAt: String = ""
 )
 
 @Immutable
@@ -247,7 +283,9 @@ data class CuratedMediaItem(
 sealed interface ChatRoute {
     data object Inbox : ChatRoute
     data class DmThread(val partner: ChatPartner) : ChatRoute
+    data class DmSettings(val partner: ChatPartner) : ChatRoute
     data class GroupThread(val group: GroupItem) : ChatRoute
+    data class GroupSettingsDetail(val group: GroupItem) : ChatRoute
     data object NewGroup : ChatRoute
     data object MessagingSettings : ChatRoute
     data object StorySettings : ChatRoute

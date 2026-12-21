@@ -7,11 +7,11 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import com.banterlore.app.WebRouteActivity
 import com.banterlore.app.chat.NativeChatActivity
 import com.banterlore.app.feed.NativeFeedActivity
 import com.banterlore.app.utils.BanterLoreTheme
 import com.banterlore.app.utils.FontScaleHelper
-import com.banterlore.app.utils.openWebRouteFallback
 
 class NativeSearchActivity : ComponentActivity() {
 
@@ -24,15 +24,19 @@ class NativeSearchActivity : ComponentActivity() {
         enableEdgeToEdge()
         val repository = SupabaseSearchRepository(this)
         val initialQuery = intent.getStringExtra(EXTRA_QUERY).orEmpty()
+        activeSearchQuery = initialQuery.trim()
 
         setContent {
             BanterLoreTheme {
                 NativeSearchScreen(
                     repository = repository,
                     initialQuery = initialQuery,
-                    onBack = { finish() },
+                    onBack = {
+                        activeSearchQuery = ""
+                        finish()
+                    },
                     onOpenUser = { uid ->
-                        openWebRouteFallback(this, "/user/$uid")
+                        WebRouteActivity.open(this, "/user/$uid")
                     },
                     onOpenPost = { post ->
                         val rawId = post.id.substringBefore("_c")
@@ -45,9 +49,14 @@ class NativeSearchActivity : ComponentActivity() {
                                 putExtra("preview_avatar", post.authorAvatar.orEmpty())
                                 putExtra("preview_verified", post.isAuthorVerified)
                                 putExtra("preview_caption", post.caption)
-                                putExtra("preview_post_type", post.postType)
+                                val effectivePostType = when {
+                                    post.isVideo -> "video"
+                                    post.isSong -> "song"
+                                    else -> post.postType
+                                }
+                                putExtra("preview_post_type", effectivePostType)
                                 val resolvedMedia = when {
-                                    post.isVideo -> post.videoUrl.orEmpty()
+                                    post.isVideo -> post.videoUrl ?: post.mediaUrl.orEmpty()
                                     post.isSong -> post.audioUrl.orEmpty()
                                     post.imageUrls.isNotEmpty() -> post.imageUrls.first()
                                     else -> post.mediaUrl.orEmpty()
@@ -55,7 +64,10 @@ class NativeSearchActivity : ComponentActivity() {
                                 putExtra("preview_media_url", resolvedMedia)
                                 putExtra("preview_thumbnail_url", post.posterUrl.orEmpty())
                                 putExtra("preview_audio_url", post.audioUrl.orEmpty())
-                                putStringArrayListExtra("preview_media_urls", ArrayList(post.imageUrls))
+                                putStringArrayListExtra(
+                                    "preview_media_urls",
+                                    if (post.isVideo || post.isSong) arrayListOf() else ArrayList(post.imageUrls)
+                                )
                                 putExtra("preview_likes_count", post.likesCount.toInt())
                                 putExtra("preview_comments_count", post.commentsCount.toInt())
                                 putExtra("preview_reposts_count", post.repostsCount.toInt())
@@ -83,7 +95,10 @@ class NativeSearchActivity : ComponentActivity() {
                                 groupName = group.name,
                                 groupAvatar = group.avatarUrl.orEmpty(),
                                 groupDescription = group.description.orEmpty(),
-                                isMember = false
+                                isMember = group.isMember,
+                                isPrivate = group.isPrivate,
+                                hasPendingJoinRequest = group.hasPendingJoinRequest,
+                                memberCount = group.memberCount
                             )
                         )
                     },
@@ -98,25 +113,25 @@ class NativeSearchActivity : ComponentActivity() {
                         )
                     },
                     onOpenSubscribe = { uid ->
-                        openWebRouteFallback(this, "/user/$uid")
+                        WebRouteActivity.open(this, "/user/$uid")
                     },
                     onOpenGroupsDirectory = {
-                        openWebRouteFallback(this, "/messages?tab=groups")
+                        WebRouteActivity.open(this, "/messages?tab=groups")
                     },
                     onOpenLiveStream = { _ ->
-                        openWebRouteFallback(this, "/live")
+                        WebRouteActivity.open(this, "/live")
                     },
                     onOpenHashtag = { tag ->
-                        openWebRouteFallback(this, "/hashtag/${Uri.encode(tag.removePrefix("#"))}")
+                        WebRouteActivity.open(this, "/hashtag/${Uri.encode(tag.removePrefix("#"))}")
                     },
                     onOpenSound = { soundId ->
-                        openWebRouteFallback(this, "/sound/${Uri.encode(soundId)}")
+                        WebRouteActivity.open(this, "/sound/${Uri.encode(soundId)}")
                     },
                     onOpenCatalogSong = { cat ->
-                        openWebRouteFallback(this, "/unavailable-song/${Uri.encode(cat.appleTrackId)}")
+                        WebRouteActivity.open(this, "/unavailable-song/${Uri.encode(cat.appleTrackId)}")
                     },
                     onRequireAuth = {
-                        openWebRouteFallback(this, "/auth")
+                        WebRouteActivity.open(this, "/auth")
                     },
                     onSharePost = { postId, caption ->
                         val preview = caption.trim().take(120)
@@ -138,6 +153,8 @@ class NativeSearchActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_QUERY = "query"
+        @Volatile
+        var activeSearchQuery: String = ""
 
         @JvmStatic
         fun createIntent(context: Context, query: String = ""): Intent =

@@ -143,12 +143,14 @@ fun NativeSearchScreen(
         dismissSuggestionsAndKeyboard()
         if (clean.isEmpty()) {
             submittedQuery = ""
+            NativeSearchActivity.activeSearchQuery = ""
             results = SearchResultsBundle()
             searching = false
             errorMsg = null
             return
         }
         submittedQuery = clean
+        NativeSearchActivity.activeSearchQuery = clean
         activeTab = SearchTab.ALL
         searchRunId += 1
         results = SearchResultsBundle()
@@ -169,6 +171,7 @@ fun NativeSearchScreen(
         searchJob?.cancel()
         query = ""
         submittedQuery = ""
+        NativeSearchActivity.activeSearchQuery = ""
         hasSubmittedQuery = false
         suggestions = emptyList()
         results = SearchResultsBundle()

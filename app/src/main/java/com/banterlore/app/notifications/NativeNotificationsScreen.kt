@@ -644,12 +644,7 @@ private fun NotificationRowCard(
                     )
                     if (item.actorVerified) {
                         Spacer(Modifier.width(4.dp))
-                        Icon(
-                            Icons.Filled.Verified,
-                            contentDescription = "Verified",
-                            tint = AlertPalette.Verified,
-                            modifier = Modifier.size(14.dp)
-                        )
+                        com.banterlore.app.utils.VerifiedCheckIcon(size = 14.dp)
                     }
                     if (item.category == NotificationCategory.LIVE) {
                         Spacer(Modifier.width(6.dp))

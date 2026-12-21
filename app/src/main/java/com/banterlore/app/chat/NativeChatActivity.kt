@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import com.banterlore.app.MainActivity
 import com.banterlore.app.NotificationHelper
+import com.banterlore.app.profile.NativeProfileActivity
 import com.banterlore.app.utils.BanterLoreTheme
 import com.banterlore.app.utils.FontScaleHelper
 
@@ -39,6 +40,9 @@ class NativeChatActivity : ComponentActivity() {
         val initialGroupAvatar = intent.getStringExtra(EXTRA_GROUP_AVATAR)?.takeIf { it.isNotBlank() }
         val initialGroupDesc = intent.getStringExtra(EXTRA_GROUP_DESC)?.takeIf { it.isNotBlank() } ?: ""
         val initialGroupIsMember = intent.getBooleanExtra(EXTRA_GROUP_IS_MEMBER, false)
+        val initialGroupIsPrivate = intent.getBooleanExtra(EXTRA_GROUP_IS_PRIVATE, false)
+        val initialGroupPending = intent.getBooleanExtra(EXTRA_GROUP_PENDING_REQUEST, false)
+        val initialGroupMemberCount = intent.getIntExtra(EXTRA_GROUP_MEMBER_COUNT, 1).coerceAtLeast(1)
         val startedWithThread = initialPartnerId != null
         val startedWithGroup = initialGroupId != null
 
@@ -49,7 +53,10 @@ class NativeChatActivity : ComponentActivity() {
                     name = initialGroupName,
                     description = initialGroupDesc,
                     avatarUrl = initialGroupAvatar,
-                    isMember = initialGroupIsMember
+                    isPrivate = initialGroupIsPrivate,
+                    memberCount = initialGroupMemberCount,
+                    isMember = initialGroupIsMember,
+                    hasPendingJoinRequest = initialGroupPending
                 )
             )
             initialPartnerId != null -> ChatRoute.DmThread(
@@ -70,7 +77,17 @@ class NativeChatActivity : ComponentActivity() {
                 val currentRoute = backStack.last()
 
                 fun push(route: ChatRoute) {
-                    backStack = backStack + route
+                    val top = backStack.lastOrNull()
+                    if (top == route) return
+                    // Avoid duplicate thread loops for the same partner/group
+                    val duplicate = when {
+                        top is ChatRoute.DmThread && route is ChatRoute.DmThread -> top.partner.userId == route.partner.userId
+                        top is ChatRoute.GroupThread && route is ChatRoute.GroupThread -> top.group.id == route.group.id
+                        else -> false
+                    }
+                    if (!duplicate) {
+                        backStack = backStack + route
+                    }
                 }
 
                 fun pop() {
@@ -103,10 +120,7 @@ class NativeChatActivity : ComponentActivity() {
                             onOpenGroupSettings = { push(ChatRoute.GroupSettings) },
                             onOpenStarredMessages = { push(ChatRoute.StarredMessages) },
                             onOpenLinkedDevices = { showLinkedDevicesDialog = true },
-                            onOpenProfile = { uid ->
-                                if (uid.isNullOrBlank()) openInMainApp("banterlore://profile")
-                                else openInMainApp("banterlore://profile/$uid")
-                            },
+                            onOpenProfile = { uid -> openProfile(uid) },
                             onOpenLive = { streamId -> openInMainApp("banterlore://live/$streamId") }
                         )
                     }
@@ -117,8 +131,18 @@ class NativeChatActivity : ComponentActivity() {
                             onBack = {
                                 if (startedWithThread && backStack.size == 1) finish() else pop()
                             },
-                            onOpenProfile = { uid -> openInMainApp("banterlore://profile/$uid") },
+                            onOpenProfile = { uid -> openProfile(uid) },
+                            onOpenDmSettings = { partner -> push(ChatRoute.DmSettings(partner)) },
                             onOpenStarred = { push(ChatRoute.StarredMessages) }
+                        )
+                    }
+                    is ChatRoute.DmSettings -> {
+                        NativeIndividualDmSettingsScreen(
+                            repository = repository,
+                            partner = route.partner,
+                            onBack = { pop() },
+                            onOpenProfile = { uid -> openProfile(uid) },
+                            onChatsDeleted = { pop() }
                         )
                     }
                     is ChatRoute.GroupThread -> {
@@ -127,6 +151,28 @@ class NativeChatActivity : ComponentActivity() {
                             initialGroup = route.group,
                             onBack = {
                                 if (startedWithGroup && backStack.size == 1) finish() else pop()
+                            },
+                            onOpenGroupSettings = { g -> push(ChatRoute.GroupSettingsDetail(g)) }
+                        )
+                    }
+                    is ChatRoute.GroupSettingsDetail -> {
+                        NativeIndividualGroupSettingsScreen(
+                            repository = repository,
+                            initialGroup = route.group,
+                            onBack = { pop() },
+                            onGroupUpdated = { updated ->
+                                // Sync updated group back into previous GroupThread entry so back return shows fresh state immediately
+                                backStack = backStack.map { entry ->
+                                    if (entry is ChatRoute.GroupThread && entry.group.id == updated.id) {
+                                        ChatRoute.GroupThread(updated)
+                                    } else entry
+                                }
+                            },
+                            onGroupDeleted = {
+                                val remaining = backStack.dropLastWhile {
+                                    it is ChatRoute.GroupSettingsDetail || (it is ChatRoute.GroupThread && it.group.id == route.group.id)
+                                }
+                                if (remaining.isEmpty()) finish() else backStack = remaining
                             }
                         )
                     }
@@ -184,6 +230,20 @@ class NativeChatActivity : ComponentActivity() {
         }
     }
 
+    private fun openProfile(userId: String?) {
+        try {
+            val intent = if (userId.isNullOrBlank()) {
+                NativeProfileActivity.createOwnIntent(this)
+            } else {
+                NativeProfileActivity.createUserIntent(this, userId)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            if (userId.isNullOrBlank()) openInMainApp("banterlore://profile")
+            else openInMainApp("banterlore://profile/$userId")
+        }
+    }
+
     private fun openInMainApp(deepLink: String) {
         try {
             val i = Intent(this, MainActivity::class.java).apply {
@@ -219,6 +279,9 @@ class NativeChatActivity : ComponentActivity() {
         const val EXTRA_GROUP_AVATAR = "group_avatar"
         const val EXTRA_GROUP_DESC = "group_desc"
         const val EXTRA_GROUP_IS_MEMBER = "group_is_member"
+        const val EXTRA_GROUP_IS_PRIVATE = "group_is_private"
+        const val EXTRA_GROUP_PENDING_REQUEST = "group_pending_request"
+        const val EXTRA_GROUP_MEMBER_COUNT = "group_member_count"
 
         @JvmStatic
         fun createInboxIntent(context: Context): Intent =
@@ -244,13 +307,19 @@ class NativeChatActivity : ComponentActivity() {
             groupName: String = "",
             groupAvatar: String = "",
             groupDescription: String = "",
-            isMember: Boolean = false
+            isMember: Boolean = false,
+            isPrivate: Boolean = false,
+            hasPendingJoinRequest: Boolean = false,
+            memberCount: Int = 1
         ): Intent = Intent(context, NativeChatActivity::class.java).apply {
             putExtra(EXTRA_GROUP_ID, groupId)
             putExtra(EXTRA_GROUP_NAME, groupName)
             putExtra(EXTRA_GROUP_AVATAR, groupAvatar)
             putExtra(EXTRA_GROUP_DESC, groupDescription)
             putExtra(EXTRA_GROUP_IS_MEMBER, isMember)
+            putExtra(EXTRA_GROUP_IS_PRIVATE, isPrivate)
+            putExtra(EXTRA_GROUP_PENDING_REQUEST, hasPendingJoinRequest)
+            putExtra(EXTRA_GROUP_MEMBER_COUNT, memberCount)
         }
     }
 }

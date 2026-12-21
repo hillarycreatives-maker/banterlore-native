@@ -353,12 +353,7 @@ fun FeedOverlay(
                     )
                     if (post.isVerified) {
                         Spacer(modifier = Modifier.width(4.dp))
-                        Icon(
-                            imageVector = Icons.Default.CheckCircle,
-                            contentDescription = "Verified",
-                            tint = Color(0xFFEF3154),
-                            modifier = Modifier.size(14.dp)
-                        )
+                        com.banterlore.app.utils.VerifiedCheckIcon(size = 14.dp)
                     }
                 }
                 if (compactAge.isNotBlank()) {

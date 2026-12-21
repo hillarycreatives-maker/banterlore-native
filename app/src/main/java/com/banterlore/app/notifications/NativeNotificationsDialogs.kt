@@ -300,12 +300,7 @@ fun VerificationCongratsDialog(onDismiss: () -> Unit) {
                     .background(AlertPalette.Verified.copy(alpha = 0.12f)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    Icons.Filled.Verified,
-                    contentDescription = "Verified badge",
-                    tint = AlertPalette.Verified,
-                    modifier = Modifier.size(32.dp)
-                )
+                com.banterlore.app.utils.VerifiedCheckIcon(size = 32.dp)
             }
         },
         title = {

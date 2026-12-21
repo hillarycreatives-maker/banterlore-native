@@ -283,7 +283,7 @@ fun NativeChatInboxScreen(
                                         )
                                         if (partner.isVerified) {
                                             Spacer(modifier = Modifier.width(4.dp))
-                                            Icon(Icons.Default.CheckCircle, contentDescription = "Verified", tint = BlAccent, modifier = Modifier.size(15.dp))
+                                            com.banterlore.app.utils.VerifiedCheckIcon(size = 15.dp)
                                         }
                                     }
                                     if (partner.username.isNotBlank()) {
@@ -536,12 +536,7 @@ private fun FriendsHorizontalStrip(
                         )
                         if (friend.isVerified) {
                             Spacer(modifier = Modifier.width(2.dp))
-                            Icon(
-                                Icons.Default.CheckCircle,
-                                contentDescription = "Verified",
-                                tint = BlAccent,
-                                modifier = Modifier.size(11.dp)
-                            )
+                            com.banterlore.app.utils.VerifiedCheckIcon(size = 11.dp)
                         }
                     }
                     Text(
@@ -597,7 +592,7 @@ private fun ConversationRow(conv: ChatConversation, onClick: () -> Unit) {
                 )
                 if (conv.partner.isVerified) {
                     Spacer(modifier = Modifier.width(4.dp))
-                    Icon(Icons.Default.CheckCircle, contentDescription = "Verified", tint = BlAccent, modifier = Modifier.size(15.dp))
+                    com.banterlore.app.utils.VerifiedCheckIcon(size = 15.dp)
                 }
                 if (conv.partner.isLive) {
                     Spacer(modifier = Modifier.width(6.dp))
@@ -829,7 +824,7 @@ fun NativeChatThreadScreen(
                             )
                             if (partner.isVerified) {
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Icon(Icons.Default.CheckCircle, contentDescription = "Verified", tint = BlAccent, modifier = Modifier.size(14.dp))
+                                com.banterlore.app.utils.VerifiedCheckIcon(size = 14.dp)
                             }
                         }
                         Text(

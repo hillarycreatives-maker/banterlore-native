@@ -79,16 +79,21 @@ data class SearchPostItem(
             if (!videoUrlRaw.isNullOrBlank() && videoUrlRaw.startsWith("http")) return true
             val t = postType.lowercase()
             if (t == "video" || t == "reel" || t == "short" || t == "movie" || t == "clip") return true
-            val u = (mediaUrl ?: mediaUrls.firstOrNull()).orEmpty().lowercase()
-            return u.contains(".mp4") || u.contains(".m3u8") || u.contains(".webm") || u.contains(".mov")
+            val u = (mediaUrl ?: mediaUrls.firstOrNull()).orEmpty().substringBefore("?").substringBefore("#").lowercase()
+            return u.endsWith(".mp4") || u.endsWith(".m3u8") || u.endsWith(".webm") || u.endsWith(".mov") || u.endsWith(".m4v") ||
+                u.contains(".mp4") || u.contains(".m3u8") || u.contains(".webm") || u.contains(".mov")
         }
 
     val videoUrl: String?
         get() {
             if (!isVideo) return null
+            fun isImageExt(url: String): Boolean {
+                val clean = url.substringBefore("?").substringBefore("#").lowercase()
+                return clean.endsWith(".jpg") || clean.endsWith(".jpeg") || clean.endsWith(".png") || clean.endsWith(".webp") || clean.endsWith(".gif")
+            }
             return videoUrlRaw?.takeIf { it.startsWith("http") }
-                ?: mediaUrl?.takeIf { it.startsWith("http") && !it.endsWith(".jpg", true) && !it.endsWith(".png", true) && !it.endsWith(".webp", true) }
-                ?: mediaUrls.firstOrNull { it.startsWith("http") && !it.endsWith(".jpg", true) && !it.endsWith(".png", true) && !it.endsWith(".webp", true) }
+                ?: mediaUrl?.takeIf { it.startsWith("http") && !isImageExt(it) }
+                ?: mediaUrls.firstOrNull { it.startsWith("http") && !isImageExt(it) }
                 ?: mediaUrl?.takeIf { it.startsWith("http") }
         }
 
@@ -101,9 +106,15 @@ data class SearchPostItem(
         }
 
     val posterUrl: String?
-        get() = thumbnailUrl?.takeIf {
-            it.startsWith("http") && !it.endsWith(".mp4", true) && !it.endsWith(".mov", true) && !it.endsWith(".webm", true)
-        } ?: imageUrls.firstOrNull()
+        get() {
+            val thumbClean = thumbnailUrl?.takeIf { it.startsWith("http") }
+            if (thumbClean != null) {
+                val extPath = thumbClean.substringBefore("?").substringBefore("#").lowercase()
+                val isVideoFile = extPath.endsWith(".mp4") || extPath.endsWith(".m3u8") || extPath.endsWith(".mov") || extPath.endsWith(".webm") || extPath.endsWith(".m4v")
+                if (!isVideoFile) return thumbClean
+            }
+            return imageUrls.firstOrNull()
+        }
 
     fun toFeedPost(): com.banterlore.app.feed.FeedPost {
         val rawId = id.substringBefore("_c")
@@ -127,7 +138,7 @@ data class SearchPostItem(
             mediaUrls = if (isVideo) emptyList() else imageUrls,
             thumbnailUrl = posterUrl,
             audioUrl = audioUrl,
-            postType = postType,
+            postType = if (isVideo) "video" else if (isSong) "song" else postType,
             likesCount = likesCount.toInt().coerceAtLeast(0),
             commentsCount = commentsCount.toInt().coerceAtLeast(0),
             repostsCount = repostsCount.toInt().coerceAtLeast(0),
@@ -194,7 +205,11 @@ data class SearchGroupItem(
     val id: String,
     val name: String,
     val description: String?,
-    val avatarUrl: String?
+    val avatarUrl: String?,
+    val isPrivate: Boolean = false,
+    val isMember: Boolean = false,
+    val memberCount: Int = 1,
+    val hasPendingJoinRequest: Boolean = false
 )
 
 data class TrendingTopic(

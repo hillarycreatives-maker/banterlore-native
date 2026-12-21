@@ -3,6 +3,7 @@ package com.banterlore.app.chat
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Instant SharedPreferences-backed persistence for pinned chats, pinned messages,
@@ -227,6 +228,169 @@ class ChatLocalStore(context: Context) {
     }
     // endregion
 
+    // region Instant Session & Local Cache (Inbox + Thread Messages)
+    fun getCachedInboxSnapshot(): InboxSnapshot? = sessionInboxSnapshot
+
+    fun hasLoadedInboxOnce(): Boolean = sessionInboxLoadedOnce
+
+    fun saveCachedInboxSnapshot(snapshot: InboxSnapshot) {
+        sessionInboxSnapshot = snapshot
+        sessionInboxLoadedOnce = true
+    }
+
+    fun getCachedMessages(threadKey: String): List<ChatMessage> {
+        sessionMessageCache[threadKey]?.let { if (it.isNotEmpty()) return it }
+        val raw = prefs.getString("$KEY_MSG_CACHE_PREFIX$threadKey", null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val parsed = (0 until arr.length()).mapNotNull { idx ->
+                val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+                val id = o.optString("id", "").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val stateStr = o.optString("deliveryState", "SENT")
+                val state = try {
+                    MessageDeliveryState.valueOf(stateStr)
+                } catch (_: Exception) {
+                    MessageDeliveryState.SENT
+                }
+                ChatMessage(
+                    id = id,
+                    senderId = o.optString("senderId", ""),
+                    senderName = o.optString("senderName", ""),
+                    senderAvatarUrl = o.optString("senderAvatarUrl", "").ifBlank { null },
+                    receiverId = o.optString("receiverId", ""),
+                    text = o.optString("text", ""),
+                    createdAt = o.optString("createdAt", ""),
+                    isMine = o.optBoolean("isMine", false),
+                    isRead = o.optBoolean("isRead", false),
+                    isDeleted = o.optBoolean("isDeleted", false),
+                    mediaUrl = o.optString("mediaUrl", "").ifBlank { null },
+                    mediaType = o.optString("mediaType", "").ifBlank { null },
+                    fileName = o.optString("fileName", "").ifBlank { null },
+                    replyToId = o.optString("replyToId", "").ifBlank { null },
+                    replyPreview = o.optString("replyPreview", "").ifBlank { null },
+                    isPinned = o.optBoolean("isPinned", false),
+                    isStarred = o.optBoolean("isStarred", false),
+                    deliveryState = state
+                )
+            }
+            if (parsed.isNotEmpty()) sessionMessageCache[threadKey] = parsed
+            parsed
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveCachedMessages(threadKey: String, messages: List<ChatMessage>) {
+        sessionMessageCache[threadKey] = messages
+        val toStore = messages.takeLast(80)
+        val arr = JSONArray()
+        toStore.forEach { m ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", m.id)
+                    put("senderId", m.senderId)
+                    put("senderName", m.senderName)
+                    put("senderAvatarUrl", m.senderAvatarUrl.orEmpty())
+                    put("receiverId", m.receiverId)
+                    put("text", m.text)
+                    put("createdAt", m.createdAt)
+                    put("isMine", m.isMine)
+                    put("isRead", m.isRead)
+                    put("isDeleted", m.isDeleted)
+                    put("mediaUrl", m.mediaUrl.orEmpty())
+                    put("mediaType", m.mediaType.orEmpty())
+                    put("fileName", m.fileName.orEmpty())
+                    put("replyToId", m.replyToId.orEmpty())
+                    put("replyPreview", m.replyPreview.orEmpty())
+                    put("isPinned", m.isPinned)
+                    put("isStarred", m.isStarred)
+                    put("deliveryState", m.deliveryState.name)
+                }
+            )
+        }
+        prefs.edit().putString("$KEY_MSG_CACHE_PREFIX$threadKey", arr.toString()).apply()
+    }
+
+    fun clearDmThreadCache(partnerId: String) {
+        val key = "dm_$partnerId"
+        sessionMessageCache.remove(key)
+        prefs.edit().remove("$KEY_MSG_CACHE_PREFIX$key").apply()
+    }
+    // endregion
+
+    // region Individual DM & Group Settings
+    fun getDmSettings(partnerId: String): DmConversationSettings = DmConversationSettings(
+        muteMode = prefs.getString("dm_mute_mode_$partnerId", "Always On") ?: "Always On",
+        mutedUntilMs = prefs.getLong("dm_mute_until_$partnerId", 0L),
+        allowCalls = prefs.getBoolean("dm_allow_calls_$partnerId", true)
+    )
+
+    fun saveDmSettings(partnerId: String, s: DmConversationSettings) {
+        val mutedSet = getMutedChatIds().toMutableSet()
+        val isMuted = s.muteMode != "Always On"
+        if (isMuted) mutedSet.add(partnerId) else mutedSet.remove(partnerId)
+        prefs.edit()
+            .putString("dm_mute_mode_$partnerId", s.muteMode)
+            .putLong("dm_mute_until_$partnerId", s.mutedUntilMs)
+            .putBoolean("dm_allow_calls_$partnerId", s.allowCalls)
+            .putStringSet(KEY_MUTED_CHATS, mutedSet)
+            .apply()
+    }
+
+    fun getIndividualGroupSettings(groupId: String): IndividualGroupSettings = IndividualGroupSettings(
+        muteMode = prefs.getString("igrp_mute_mode_$groupId", "Unmuted") ?: "Unmuted",
+        mutedUntilMs = prefs.getLong("igrp_mute_until_$groupId", 0L),
+        customTone = prefs.getString("igrp_tone_$groupId", "default") ?: "default",
+        alertOnlyOnMentions = prefs.getBoolean("igrp_mentions_only_$groupId", false),
+        disappearingDuration = prefs.getString("igrp_disappearing_$groupId", "off") ?: "off"
+    )
+
+    fun saveIndividualGroupSettings(groupId: String, s: IndividualGroupSettings) {
+        prefs.edit()
+            .putString("igrp_mute_mode_$groupId", s.muteMode)
+            .putLong("igrp_mute_until_$groupId", s.mutedUntilMs)
+            .putString("igrp_tone_$groupId", s.customTone)
+            .putBoolean("igrp_mentions_only_$groupId", s.alertOnlyOnMentions)
+            .putString("igrp_disappearing_$groupId", s.disappearingDuration)
+            .apply()
+    }
+
+    fun getGroupInviteCode(groupId: String): String {
+        val existing = prefs.getString("grp_invite_$groupId", null)
+        if (!existing.isNullOrBlank()) return existing
+        val generated = groupId.replace("-", "").take(10).ifBlank { "invite" }
+        prefs.edit().putString("grp_invite_$groupId", generated).apply()
+        return generated
+    }
+
+    fun saveGroupInviteCode(groupId: String, code: String) {
+        prefs.edit().putString("grp_invite_$groupId", code).apply()
+    }
+
+    fun getPendingJoinRequestGroupIds(): Set<String> =
+        prefs.getStringSet(KEY_PENDING_JOIN_REQS, emptySet())?.toSet().orEmpty()
+
+    fun setPendingJoinRequest(groupId: String, pending: Boolean) {
+        val cur = getPendingJoinRequestGroupIds().toMutableSet()
+        if (pending) cur.add(groupId) else cur.remove(groupId)
+        prefs.edit().putStringSet(KEY_PENDING_JOIN_REQS, cur).apply()
+    }
+
+    fun getDeletedGroupIds(): Set<String> =
+        prefs.getStringSet(KEY_DELETED_GROUPS, emptySet())?.toSet().orEmpty()
+
+    fun markGroupDeleted(groupId: String) {
+        val cur = getDeletedGroupIds().toMutableSet()
+        cur.add(groupId)
+        prefs.edit().putStringSet(KEY_DELETED_GROUPS, cur).apply()
+        sessionInboxSnapshot = sessionInboxSnapshot?.let { snap ->
+            snap.copy(groups = snap.groups.filterNot { it.id == groupId })
+        }
+        sessionMessageCache.remove("grp_$groupId")
+        prefs.edit().remove("${KEY_MSG_CACHE_PREFIX}grp_$groupId").apply()
+    }
+    // endregion
+
     companion object {
         private const val PREFS_NAME = "banterlore_native_chat_store"
         private const val KEY_PINNED_CHATS = "pinned_chat_ids"
@@ -236,5 +400,16 @@ class ChatLocalStore(context: Context) {
         private const val KEY_FAV_MEDIA = "favorite_media_ids"
         private const val KEY_VIEWED_STORIES = "viewed_story_ids"
         private const val KEY_MUTED_CHATS = "muted_chat_ids"
+        private const val KEY_MSG_CACHE_PREFIX = "msg_cache_"
+        private const val KEY_PENDING_JOIN_REQS = "pending_join_request_group_ids"
+        private const val KEY_DELETED_GROUPS = "deleted_group_ids"
+
+        @Volatile
+        private var sessionInboxSnapshot: InboxSnapshot? = null
+
+        @Volatile
+        private var sessionInboxLoadedOnce: Boolean = false
+
+        private val sessionMessageCache = ConcurrentHashMap<String, List<ChatMessage>>()
     }
 }

@@ -205,8 +205,64 @@ const SummaryEditRow = ({ label, value, placeholder = "Not set", sublabel = null
   }, void 0, true);
 };
 
+const _blSafeQuery = async (qOrPromise, fb = { data: null, error: null }) => {
+  try {
+    const res = await qOrPromise;
+    return res || fb;
+  } catch (err) {
+    return { ...(fb || {}), data: fb && "data" in fb ? fb.data : null, error: err };
+  }
+};
+const _blIsPhVal = (v) => {
+  if (!v || typeof v !== "string") return true;
+  const s = v.trim().replace(/^@+/, "").toLowerCase();
+  return !s || !/[\p{L}\p{N}]/u.test(s) || [
+    "user", "users", "anonymous", "someone", "null", "undefined",
+    "banterlore member", "banterlore_member", "banterlore user", "banterlore_user",
+    "banterlore creator", "banterlore_creator", "banterlore artist", "banterlore_artist",
+    "live creator", "member", "creator", "guest", "unknown", "loading", "loading..."
+  ].includes(s);
+};
+const _blNormMedia = (u0) => {
+  if (!u0 || typeof u0 !== "string") return null;
+  const s = u0.trim();
+  if (!s) return null;
+  if (s.startsWith("blob:") || s.startsWith("data:") || s.startsWith("http://") || s.startsWith("https://")) return s;
+  try { return A(s) || s; } catch { return s; }
+};
+const _blNormDob = (v0) => {
+  if (!v0 || typeof v0 !== "string") return "";
+  const m = v0.trim().match(/^(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : v0.trim();
+};
+const _blNormGender = (v0) => {
+  const s = String(v0 || "").trim().toLowerCase().replace(/\s+/g, "_");
+  if (s === "male" || s === "female" || s === "other" || s === "prefer_not_to_say") return s;
+  return "";
+};
+const _blSettingsCacheKey = (uid) => uid ? `banterlore_settings_cache_v1_${uid}` : "";
+const _blReadSettingsCache = (uid) => {
+  if (!uid) return {};
+  try {
+    const raw = localStorage.getItem(_blSettingsCacheKey(uid));
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") return parsed;
+    }
+  } catch {}
+  return {};
+};
+const _blWriteSettingsCache = (uid, patch) => {
+  if (!uid || !patch || typeof patch !== "object") return;
+  try {
+    const prev = _blReadSettingsCache(uid);
+    const next = { ...prev, ...patch, _updatedAt: Date.now() };
+    localStorage.setItem(_blSettingsCacheKey(uid), JSON.stringify(next));
+  } catch {}
+};
+
 const Ai = () => {
-  const { user: i, refreshAuthProfile: D } = Lr();
+  const { user: i, profile: _authProf, refreshAuthProfile: D } = Lr();
   const T = cr();
   const { toast: o } = Ur();
   const { refresh: R, currency: c } = Ar();
@@ -217,6 +273,8 @@ const Ai = () => {
   const [_blAppealBusy, _setBlAppealBusy] = l.useState(false);
 
   const _profLoadedRef = l.useRef(false);
+  const _nicheSeqRef = l.useRef(0);
+  const _intSeqRef = l.useRef(0);
   const [loadingProfile, setLoadingProfile] = l.useState(true);
   const [openDropdown, setOpenDropdown] = l.useState(null);
   const [editField, setEditField] = l.useState(null);
@@ -226,6 +284,8 @@ const Ai = () => {
   const [draftCountry, setDraftCountry] = l.useState(() => Tr());
   const [sheetSaving, setSheetSaving] = l.useState(false);
   const [usernameTakenErr, setUsernameTakenErr] = l.useState("");
+  const [handleCheckStatus, setHandleCheckStatus] = l.useState("idle");
+  const [isVerifiedAccount, setIsVerifiedAccount] = l.useState(false);
 
   const [q, De] = l.useState("");
   const [u, Ee] = l.useState("");
@@ -273,7 +333,7 @@ const Ai = () => {
   });
 
   l.useEffect(() => {
-    try { Jr().then(v0 => setPushOn(!!v0)).catch(() => {}); } catch {}
+    try { Promise.resolve(Jr()).then(v0 => setPushOn(!!v0)).catch(() => {}); } catch {}
   }, []);
 
   l.useEffect(() => {
@@ -281,13 +341,13 @@ const Ai = () => {
     let alive = true;
     (async () => {
       try {
-        const [{ data: b0 }, { data: a0 }] = await Promise.all([
-          N.from("burned_users").select("id, reason, burned_at, email, status").eq("user_id", i.id).eq("status", "burned").order("burned_at", { ascending: false }).limit(1).maybeSingle(),
-          N.from("burn_appeals").select("id, status, message, admin_response, created_at").eq("user_id", i.id).order("created_at", { ascending: false }).limit(1).maybeSingle()
+        const [bRes, aRes] = await Promise.all([
+          _blSafeQuery(N.from("burned_users").select("id, reason, burned_at, email, status").eq("user_id", i.id).eq("status", "burned").order("burned_at", { ascending: false }).limit(1).maybeSingle()),
+          _blSafeQuery(N.from("burn_appeals").select("id, status, message, admin_response, created_at").eq("user_id", i.id).order("created_at", { ascending: false }).limit(1).maybeSingle())
         ]);
         if (!alive) return;
-        _setBlBurnedRec(b0 || null);
-        _setBlAppealRow(a0 || null);
+        _setBlBurnedRec(bRes.data || null);
+        _setBlAppealRow(aRes.data || null);
       } catch {}
     })();
     return () => { alive = false; };
@@ -316,97 +376,163 @@ const Ai = () => {
     : true;
 
   l.useEffect(() => {
-    if (editField !== "username" || !draftValue || !draftUsernameValid || draftValue.toLowerCase() === String(te || "").toLowerCase()) {
+    if (editField !== "username") {
       setUsernameTakenErr("");
+      setHandleCheckStatus("idle");
       return;
     }
+    const candidate = String(draftValue || "").trim().toLowerCase().replace(/^@+/, "");
+    if (!candidate) {
+      setUsernameTakenErr("");
+      setHandleCheckStatus("idle");
+      return;
+    }
+    if (!or.every(r => r.test(candidate))) {
+      setUsernameTakenErr("");
+      setHandleCheckStatus("invalid");
+      return;
+    }
+    const currentClean = String(te || "").trim().toLowerCase().replace(/^@+/, "");
+    if (currentClean && candidate === currentClean) {
+      setUsernameTakenErr("");
+      setHandleCheckStatus("current");
+      return;
+    }
+    let cancelled = false;
+    setUsernameTakenErr("");
+    setHandleCheckStatus("checking");
     const timer = setTimeout(async () => {
       try {
-        const { data: s, error: uErr } = await N.from("profiles").select("id, user_id").eq("username", draftValue.toLowerCase()).maybeSingle();
-        if (uErr) { setUsernameTakenErr(""); return; }
-        setUsernameTakenErr(s && s.user_id !== (i && i.id) ? "Handle already taken" : "");
-      } catch { setUsernameTakenErr(""); }
-    }, 400);
-    return () => clearTimeout(timer);
-  }, [editField, draftValue, draftUsernameValid, te, i && i.id]);
+        let res = await _blSafeQuery(N.from("profiles").select("id, user_id, username").ilike("username", candidate).limit(5));
+        if (res.error || !Array.isArray(res.data)) {
+          res = await _blSafeQuery(N.from("public_profiles").select("id, user_id, username").ilike("username", candidate).limit(5));
+        }
+        if (cancelled) return;
+        const rows = Array.isArray(res.data) ? res.data : [];
+        const myIds = new Set([i && i.id, _authProf && _authProf.id].filter(Boolean));
+        const takenByOther = rows.some(r => r && !myIds.has(r.user_id) && !myIds.has(r.id));
+        if (takenByOther) {
+          setUsernameTakenErr("Handle already taken");
+          setHandleCheckStatus("taken");
+        } else {
+          setUsernameTakenErr("");
+          setHandleCheckStatus("available");
+        }
+      } catch {
+        if (!cancelled) {
+          setUsernameTakenErr("");
+          setHandleCheckStatus("available");
+        }
+      }
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [editField, draftValue, te, i && i.id, _authProf && _authProf.id]);
 
   const loadProfileData = l.useCallback(async () => {
-    if (!i) return;
+    if (!i || !i.id) return;
     setLoadingProfile(true);
     try {
+      const uid = i.id;
+      const scache = _blReadSettingsCache(uid);
+      let liteProf = null;
+      try {
+        const rawLite = localStorage.getItem("banterlore_profiles_lite_v1");
+        if (rawLite) {
+          const mapLite = JSON.parse(rawLite);
+          if (mapLite && typeof mapLite === "object" && mapLite[uid]) liteProf = mapLite[uid];
+        }
+      } catch {}
+
       const coreCols = "id, user_id, username, display_name, avatar_url, cover_photo_url, bio, gender, country, country_code, currency_code, is_public, is_verified, niche, primary_domain, selected_domains, specializations";
       const minCols = "id, user_id, username, display_name, avatar_url, cover_photo_url, bio, country, is_public, niche";
-      const optCols = "apple_music_artist_id, pinned_content_id, pinned_content_type, show_email, show_phone, show_subscribers_list, show_reposts, show_favorites, show_liked, show_tagged, subscription_price_ksh, subscribers_free_all_content, phone_number, date_of_birth";
+      const optCols = "apple_music_artist_id, pinned_content_id, pinned_content_type, show_email, show_phone, show_subscribers_list, show_reposts, show_favorites, show_liked, show_tagged, subscription_price_ksh, subscribers_free_all_content";
 
-      let row = null;
-      try {
-        const r1 = await N.from("profiles").select(coreCols).eq("user_id", i.id).maybeSingle();
-        if (!r1.error && r1.data) row = r1.data;
-      } catch {}
+      const [rCore, pubRpc, privRpc, phRpc, dobRpc, onlineRes, customNRes, prefNRes] = await Promise.all([
+        _blSafeQuery(N.from("profiles").select(coreCols).or(`user_id.eq.${uid},id.eq.${uid}`).limit(1).maybeSingle()),
+        _blSafeQuery(N.rpc("get_public_profile", { _user_id: uid })),
+        _blSafeQuery(N.rpc("get_own_private_profile")),
+        _blSafeQuery(N.rpc("get_own_phone_number")),
+        _blSafeQuery(N.rpc("get_own_date_of_birth")),
+        _blSafeQuery(N.from("online_presence").select("show_online").eq("user_id", uid).maybeSingle()),
+        _blSafeQuery(N.from("custom_niches").select("name").eq("is_approved", true)),
+        _blSafeQuery(N.from("user_content_preferences").select("niche_name").eq("user_id", uid))
+      ]);
+
+      let row = (!rCore.error && rCore.data) ? rCore.data : null;
       if (!row) {
-        try {
-          const r2 = await N.from("profiles").select(minCols).eq("user_id", i.id).maybeSingle();
-          if (!r2.error && r2.data) row = r2.data;
-        } catch {}
+        const rMin = await _blSafeQuery(N.from("profiles").select(minCols).or(`user_id.eq.${uid},id.eq.${uid}`).limit(1).maybeSingle());
+        if (!rMin.error && rMin.data) row = rMin.data;
       }
       if (!row) {
-        try {
-          const r3 = await N.from("public_profiles").select(minCols).eq("user_id", i.id).maybeSingle();
-          if (!r3.error && r3.data) row = r3.data;
-        } catch {}
+        const rView = await _blSafeQuery(N.from("public_profiles").select(minCols).or(`user_id.eq.${uid},id.eq.${uid}`).limit(1).maybeSingle());
+        if (!rView.error && rView.data) row = rView.data;
       }
-      if (!row) {
-        try {
-          const rr = await N.rpc("get_public_profile", { _user_id: i.id });
-          const rd = rr && rr.data;
-          const pr0 = Array.isArray(rd) ? rd[0] : rd;
-          if (pr0) row = pr0;
-        } catch {}
-      }
+
+      const pubRaw = pubRpc && pubRpc.data;
+      const pubRow = Array.isArray(pubRaw) ? pubRaw[0] : (pubRaw && typeof pubRaw === "object" ? pubRaw : null);
+      const privRow = (privRpc && privRpc.data && typeof privRpc.data === "object") ? privRpc.data : null;
+
       if (row) {
         let optLoaded = false;
-        try {
-          const ro = await N.from("profiles").select(optCols).eq("user_id", i.id).maybeSingle();
-          if (!ro.error && ro.data) { row = { ...row, ...ro.data }; optLoaded = true; }
-        } catch {}
+        const ro = await _blSafeQuery(N.from("profiles").select(optCols).or(`user_id.eq.${uid},id.eq.${uid}`).limit(1).maybeSingle());
+        if (!ro.error && ro.data) {
+          row = { ...row, ...ro.data };
+          optLoaded = true;
+        }
         if (!optLoaded) {
-          for (const col of ["show_email", "show_phone", "show_subscribers_list", "show_reposts", "show_favorites", "show_liked", "show_tagged", "phone_number", "date_of_birth"]) {
-            try {
-              const rc = await N.from("profiles").select(col).eq("user_id", i.id).maybeSingle();
-              if (!rc.error && rc.data && col in rc.data) row[col] = rc.data[col];
-            } catch {}
+          for (const col of ["show_email", "show_phone", "show_subscribers_list", "show_reposts", "show_favorites", "show_liked", "show_tagged", "gender", "selected_domains", "specializations", "primary_domain"]) {
+            const rc = await _blSafeQuery(N.from("profiles").select(col).or(`user_id.eq.${uid},id.eq.${uid}`).limit(1).maybeSingle());
+            if (!rc.error && rc.data && col in rc.data) row[col] = rc.data[col];
           }
         }
       }
 
+      const mergedRow = { ...(pubRow || {}), ...(row || {}) };
+      const hasRow = Boolean(row || pubRow);
+
       _profLoadedRef.current = true;
       const meta = (i && i.user_metadata) || {};
+      setIsVerifiedAccount(Boolean(mergedRow.is_verified));
 
-      const [phRpc, dobRpc, onlineRes, customNRes, prefNRes] = await Promise.all([
-        N.rpc("get_own_phone_number").catch(() => ({ data: null })),
-        N.rpc("get_own_date_of_birth").catch(() => ({ data: null })),
-        N.from("online_presence").select("show_online").eq("user_id", i.id).maybeSingle().catch(() => ({ data: null })),
-        N.from("custom_niches").select("name").eq("is_approved", true).catch(() => ({ data: null })),
-        N.from("user_content_preferences").select("niche_name").eq("user_id", i.id).catch(() => ({ data: null }))
-      ]);
-
-      const prefNiches = (prefNRes && prefNRes.data ? prefNRes.data.map(d => d.niche_name).filter(Boolean) : []);
-      if (customNRes && customNRes.data) Er(customNRes.data.map(d => d.name));
+      const prefNiches = (prefNRes && Array.isArray(prefNRes.data)) ? prefNRes.data.map(d => d && d.niche_name).filter(Boolean) : [];
+      if (customNRes && Array.isArray(customNRes.data)) Er(customNRes.data.map(d => d && d.name).filter(Boolean));
       Sr(prefNiches);
 
-      const resolvedDisplay = (row && row.display_name && row.display_name.trim())
-        ? row.display_name.trim()
-        : (k(i.id, i.email) ? "Hillarycreatives" : String(meta.display_name || meta.full_name || meta.name || "").trim());
-      const resolvedHandle = (row && row.username && row.username.trim())
-        ? row.username.trim().replace(/^@+/, "")
-        : (k(i.id, i.email) ? "hillarycreatives" : String(meta.username || meta.handle || "").trim().replace(/^@+/, ""));
+      const displayCandidates = [
+        mergedRow.display_name,
+        _authProf && _authProf.display_name,
+        meta.display_name,
+        meta.full_name,
+        meta.name,
+        liteProf && liteProf.display_name,
+        scache && scache.display_name,
+        k(uid, i.email) ? "Hillarycreatives" : ""
+      ];
+      const resolvedDisplay = (displayCandidates.find(v0 => typeof v0 === "string" && !_blIsPhVal(v0)) || "").trim();
+
+      const handleCandidates = [
+        mergedRow.username,
+        _authProf && _authProf.username,
+        meta.username,
+        meta.handle,
+        liteProf && liteProf.username,
+        scache && scache.username,
+        k(uid, i.email) ? "hillarycreatives" : ""
+      ];
+      const rawHandle = handleCandidates.find(v0 => typeof v0 === "string" && !_blIsPhVal(v0)) || "";
+      const resolvedHandle = rawHandle.trim().replace(/^@+/, "");
 
       De(resolvedDisplay);
       Ee(resolvedHandle);
       Se(resolvedHandle);
 
-      const av = (row && row.avatar_url) || meta.avatar_url || null;
-      const cv = (row && row.cover_photo_url) || null;
+      const avRaw = mergedRow.avatar_url || (_authProf && _authProf.avatar_url) || meta.avatar_url || meta.picture || (liteProf && liteProf.avatar_url) || (scache && scache.avatar_url) || null;
+      const cvRaw = mergedRow.cover_photo_url || (scache && scache.cover_photo_url) || null;
+      const av = _blNormMedia(avRaw);
+      const cv = _blNormMedia(cvRaw);
       H(av);
       O(cv);
       try {
@@ -417,66 +543,116 @@ const Ai = () => {
         }
       } catch {}
 
-      Ge((row && row.bio) || "");
-      Le(row && row.gender ? String(row.gender).trim().toLowerCase() : "");
-      ue((row && row.country) || "");
-      ae((row && row.country_code) || "");
+      const resolvedBio = typeof mergedRow.bio === "string" ? mergedRow.bio : (typeof scache.bio === "string" ? scache.bio : "");
+      Ge(resolvedBio);
+
+      const resolvedGender = _blNormGender(mergedRow.gender || meta.gender || scache.gender || "");
+      Le(resolvedGender);
+
+      const resolvedCountryName = (mergedRow.country && String(mergedRow.country).trim()) || scache.country || "";
+      const resolvedCountryCode = (mergedRow.country_code && String(mergedRow.country_code).trim()) || scache.country_code || "";
+      ue(resolvedCountryName);
+      ae(resolvedCountryCode);
 
       let lsPhone = "";
-      try { lsPhone = localStorage.getItem("banterlore_onboarded_phone_" + i.id) || ""; } catch {}
+      try { lsPhone = localStorage.getItem("banterlore_onboarded_phone_" + uid) || ""; } catch {}
       const bridgePhone = (typeof window < "u" && (window.__banterLoreOnboardedPhone || (window.AndroidBridge && window.AndroidBridge.getOnboardedPhoneNumber && window.AndroidBridge.getOnboardedPhoneNumber()))) || "";
-      const resolvedPhone = (phRpc && phRpc.data) || (row && row.phone_number) || meta.phone_number || meta.phone || bridgePhone || lsPhone || "";
+      const resolvedPhone = String(
+        (privRow && privRow.phone_number) ||
+        (phRpc && typeof phRpc.data === "string" ? phRpc.data : "") ||
+        mergedRow.phone_number ||
+        meta.phone_number ||
+        meta.phone ||
+        bridgePhone ||
+        lsPhone ||
+        scache.phone_number ||
+        ""
+      ).trim();
       Z(resolvedPhone);
-      if (resolvedPhone && String(resolvedPhone).startsWith("+")) {
-        const C0 = Or(String(resolvedPhone));
+      if (resolvedPhone && resolvedPhone.startsWith("+")) {
+        const C0 = Or(resolvedPhone);
         if (C0) K(C0);
-      } else if (row && row.country_code) {
-        const C0 = sr(row.country_code);
+      } else if (resolvedCountryCode) {
+        const C0 = sr(resolvedCountryCode);
+        if (C0) K(C0);
+      } else if (resolvedCountryName) {
+        const C0 = Ve.find(c0 => c0.name.toLowerCase() === resolvedCountryName.toLowerCase());
         if (C0) K(C0);
       }
 
-      const resolvedDob = (dobRpc && dobRpc.data) || (row && row.date_of_birth) || meta.date_of_birth || "";
+      const resolvedDob = _blNormDob(
+        (privRow && privRow.date_of_birth) ||
+        (dobRpc && typeof dobRpc.data === "string" ? dobRpc.data : "") ||
+        mergedRow.date_of_birth ||
+        meta.date_of_birth ||
+        scache.date_of_birth ||
+        ""
+      );
       Be(resolvedDob);
 
-      const isAdminStealth = Pe(i.id, i.email) || k(i.id, i.email);
-      let pubVal = row ? row.is_public !== false : true;
-      if (isAdminStealth && row && row.is_public === false) {
-        try { if (!localStorage.getItem("banterlore_public_unforce_v1_" + i.id)) pubVal = true; } catch {}
+      const isAdminStealth = Pe(uid, i.email) || k(uid, i.email);
+      let pubVal = hasRow && typeof mergedRow.is_public === "boolean"
+        ? mergedRow.is_public
+        : (typeof scache.is_public === "boolean" ? scache.is_public : true);
+      if (isAdminStealth && hasRow && mergedRow.is_public === false) {
+        try { if (!localStorage.getItem("banterlore_public_unforce_v1_" + uid)) pubVal = true; } catch {}
       }
       Ae(pubVal);
-      Re(row ? row.show_email !== false : true);
-      Ie(row ? row.show_phone !== false : true);
-      $e(Boolean(row && row.show_subscribers_list));
-      We(row ? row.show_reposts !== false : true);
-      He(row ? row.show_favorites !== false : true);
-      Xe(row ? row.show_liked !== false : true);
-      Ke(row ? row.show_tagged !== false : true);
+      Re(hasRow && typeof mergedRow.show_email === "boolean" ? mergedRow.show_email : (typeof scache.show_email === "boolean" ? scache.show_email : true));
+      Ie(hasRow && typeof mergedRow.show_phone === "boolean" ? mergedRow.show_phone : (typeof scache.show_phone === "boolean" ? scache.show_phone : true));
+      $e(hasRow && typeof mergedRow.show_subscribers_list === "boolean" ? mergedRow.show_subscribers_list : Boolean(scache.show_subscribers_list));
+      We(hasRow && typeof mergedRow.show_reposts === "boolean" ? mergedRow.show_reposts : (typeof scache.show_reposts === "boolean" ? scache.show_reposts : true));
+      He(hasRow && typeof mergedRow.show_favorites === "boolean" ? mergedRow.show_favorites : (typeof scache.show_favorites === "boolean" ? scache.show_favorites : true));
+      Xe(hasRow && typeof mergedRow.show_liked === "boolean" ? mergedRow.show_liked : (typeof scache.show_liked === "boolean" ? scache.show_liked : true));
+      Ke(hasRow && typeof mergedRow.show_tagged === "boolean" ? mergedRow.show_tagged : (typeof scache.show_tagged === "boolean" ? scache.show_tagged : true));
       if (onlineRes && onlineRes.data && typeof onlineRes.data.show_online === "boolean") {
         Fe(onlineRes.data.show_online);
+      } else if (typeof scache.show_online === "boolean") {
+        Fe(scache.show_online);
       }
 
-      const nicheTextArr = row && row.niche ? String(row.niche).split(",").map(s0 => s0.trim()).filter(Boolean) : [];
+      const nicheTextArr = mergedRow.niche ? String(mergedRow.niche).split(",").map(s0 => s0.trim()).filter(Boolean) : [];
       dr(nicheTextArr);
       let lsPrimary = null;
       let lsInterests = [];
       try {
-        lsPrimary = localStorage.getItem("banterlore_primary_niche") || null;
-        const rawInt = localStorage.getItem("banterlore_viewer_interests");
+        lsPrimary = localStorage.getItem("banterlore_viewer_niche_v1") || localStorage.getItem("banterlore_primary_niche") || null;
+        const rawInt = localStorage.getItem("banterlore_viewer_interests_v1") || localStorage.getItem("banterlore_viewer_interests");
         if (rawInt) { const parsed = JSON.parse(rawInt); if (Array.isArray(parsed)) lsInterests = parsed.filter(Boolean); }
       } catch {}
 
-      const dbDomains = Array.isArray(row && row.selected_domains) ? row.selected_domains.filter(Boolean) : [];
-      const mergedNiches = Array.from(new Set([
-        ...(dbDomains.length ? dbDomains : nicheTextArr),
-        ...(prefNiches.length && !dbDomains.length && !nicheTextArr.length ? prefNiches : [])
-      ]));
-      const resolvedPrimary = (row && row.primary_domain) || mergedNiches[0] || lsPrimary || null;
+      const dbDomains = Array.isArray(mergedRow.selected_domains) ? mergedRow.selected_domains.filter(Boolean) : [];
+      const cacheDomains = Array.isArray(scache.selected_domains) ? scache.selected_domains.filter(Boolean) : [];
+      const mergedNiches = Array.from(new Set(
+        dbDomains.length
+          ? dbDomains
+          : (nicheTextArr.length ? nicheTextArr : (cacheDomains.length ? cacheDomains : (prefNiches.length ? prefNiches : [])))
+      ));
+      const resolvedPrimary = mergedRow.primary_domain || mergedNiches[0] || scache.primary_domain || lsPrimary || null;
       if (resolvedPrimary && !mergedNiches.includes(resolvedPrimary)) mergedNiches.unshift(resolvedPrimary);
       er(mergedNiches);
       Qe(resolvedPrimary);
 
-      const dbSpecs = Array.isArray(row && row.specializations) ? row.specializations.filter(Boolean) : [];
-      rr(dbSpecs.length ? dbSpecs : lsInterests);
+      const dbSpecs = Array.isArray(mergedRow.specializations) ? mergedRow.specializations.filter(Boolean) : [];
+      const cacheSpecs = Array.isArray(scache.specializations) ? scache.specializations.filter(Boolean) : [];
+      const resolvedSpecs = dbSpecs.length ? dbSpecs : (cacheSpecs.length ? cacheSpecs : lsInterests);
+      rr(resolvedSpecs);
+
+      _blWriteSettingsCache(uid, {
+        ...(resolvedDisplay ? { display_name: resolvedDisplay } : {}),
+        ...(resolvedHandle ? { username: resolvedHandle } : {}),
+        ...(av ? { avatar_url: av } : {}),
+        ...(cv ? { cover_photo_url: cv } : {}),
+        ...(resolvedBio ? { bio: resolvedBio } : {}),
+        ...(resolvedGender ? { gender: resolvedGender } : {}),
+        ...(resolvedCountryName ? { country: resolvedCountryName } : {}),
+        ...(resolvedCountryCode ? { country_code: resolvedCountryCode } : {}),
+        ...(resolvedPhone ? { phone_number: resolvedPhone } : {}),
+        ...(resolvedDob ? { date_of_birth: resolvedDob } : {}),
+        ...(mergedNiches.length ? { selected_domains: mergedNiches } : {}),
+        ...(resolvedPrimary ? { primary_domain: resolvedPrimary, niche: resolvedPrimary } : {}),
+        ...(resolvedSpecs.length ? { specializations: resolvedSpecs } : {})
+      });
     } catch (ldErr) {
       console.warn("[Settings] load error:", ldErr);
       _profLoadedRef.current = true;
@@ -484,72 +660,111 @@ const Ai = () => {
     } finally {
       setLoadingProfile(false);
     }
-  }, [i, o]);
+  }, [i && i.id, i && i.email, _authProf && _authProf.display_name, _authProf && _authProf.username, _authProf && _authProf.avatar_url, o]);
 
   l.useEffect(() => {
     loadProfileData();
     const onCountryEv = n0 => {
       const t0 = n0 && n0.detail && n0.detail.country;
-      if (t0) { ue(t0.name); ae(t0.code); K(t0); }
+      if (t0) {
+        ue(t0.name);
+        ae(t0.code);
+        K(t0);
+        if (i && i.id) _blWriteSettingsCache(i.id, { country: t0.name, country_code: t0.code, currency_code: t0.currency });
+      }
     };
     window.addEventListener("banterlore:country_changed", onCountryEv);
     return () => { window.removeEventListener("banterlore:country_changed", onCountryEv); };
-  }, [loadProfileData]);
+  }, [loadProfileData, i && i.id]);
 
   const persistFields = l.useCallback(async (patch, opts = {}) => {
-    if (!i) return false;
+    if (!i || !i.id) return false;
+    const uid = i.id;
     try {
       let curUpd = { ...patch };
       let updRow = null;
       let updErr = null;
       if (Object.keys(curUpd).length > 0) {
-        for (let st = 0; st < 8; st++) {
-          const r0 = await N.from("profiles").update(curUpd).eq("user_id", i.id).select("user_id").maybeSingle();
-          if (!r0.error) { updRow = r0.data; updErr = null; break; }
+        let matchCol = "user_id";
+        for (let st = 0; st < 10 && Object.keys(curUpd).length > 0; st++) {
+          const r0 = await _blSafeQuery(N.from("profiles").update(curUpd).eq(matchCol, uid).select("user_id").maybeSingle());
+          if (!r0.error) {
+            if (r0.data) { updRow = r0.data; updErr = null; break; }
+            if (matchCol === "user_id") { matchCol = "id"; continue; }
+            updErr = null;
+            break;
+          }
           const msg = String(r0.error.message || "");
-          const cm = msg.match(/'([a-zA-Z0-9_]+)'/) || msg.match(/"([a-zA-Z0-9_]+)"/);
-          if ((r0.error.code === "PGRST204" || r0.error.code === "42703") && cm && cm[1] && cm[1] in curUpd) {
-            delete curUpd[cm[1]];
+          const cm = msg.match(/'([a-zA-Z0-9_]+)'\s+column/) || msg.match(/column\s+"([a-zA-Z0-9_]+)"/) || msg.match(/'([a-zA-Z0-9_]+)'/) || msg.match(/"([a-zA-Z0-9_]+)"/);
+          const missingCol = (cm && cm[1] && cm[1] in curUpd) ? cm[1] : Object.keys(curUpd).find(c0 => new RegExp("\\b" + c0 + "\\b").test(msg));
+          if ((r0.error.code === "PGRST204" || r0.error.code === "42703") && missingCol && missingCol in curUpd) {
+            delete curUpd[missingCol];
             continue;
           }
           updErr = r0.error;
           break;
         }
         if (updErr) {
-          if (String(updErr.message || "").includes("verified_legal_name")) {
+          const eMsg = String(updErr.message || "");
+          if (eMsg.includes("verified_legal_name")) {
             throw new Error("Database trigger error (verified_legal_name). Please run the Supabase profile fix SQL script.");
+          }
+          if (updErr.code === "23505" || eMsg.toLowerCase().includes("duplicate") || eMsg.toLowerCase().includes("unique")) {
+            throw new Error("That @handle is already taken. Please choose another one.");
+          }
+          if (eMsg.includes("Verified accounts cannot change their @handle")) {
+            throw new Error("Verified accounts cannot change their @handle.");
           }
           throw updErr;
         }
         if (!updRow && Object.keys(curUpd).length > 0) {
-          const { error: upErr } = await N.from("profiles").upsert({ user_id: i.id, ...curUpd }, { onConflict: "user_id" });
-          if (upErr) throw upErr;
+          const upRes = await _blSafeQuery(N.from("profiles").upsert({ user_id: uid, ...curUpd }, { onConflict: "user_id" }));
+          if (upRes.error) {
+            const uMsg = String(upRes.error.message || "");
+            if (upRes.error.code === "23505" || uMsg.toLowerCase().includes("duplicate")) {
+              throw new Error("That @handle is already taken. Please choose another one.");
+            }
+            throw upRes.error;
+          }
         }
       }
 
       if (opts.piiPatch && Object.keys(opts.piiPatch).length > 0) {
-        const { error: piiErr } = await N.from("profiles").update(opts.piiPatch).eq("user_id", i.id);
-        if (piiErr) throw piiErr;
+        const piiClean = { ...opts.piiPatch };
+        const pRes1 = await _blSafeQuery(N.from("profiles").update(piiClean).eq("user_id", uid));
+        if (pRes1.error) {
+          const pMsg = String(pRes1.error.message || "");
+          if (pRes1.error.code !== "PGRST204" && pRes1.error.code !== "42703" && !pMsg.includes("column")) {
+            throw pRes1.error;
+          }
+        }
       }
 
       if (typeof opts.onlineVal === "boolean") {
-        const isStealth = Pe(i.id, i.email) || k(i.id, i.email);
-        await N.from("online_presence").upsert({ user_id: i.id, show_online: isStealth ? false : opts.onlineVal, updated_at: new Date().toISOString() }, { onConflict: "user_id" });
+        const isStealth = Pe(uid, i.email) || k(uid, i.email);
+        const targetOnline = isStealth ? false : opts.onlineVal;
+        const onRes1 = await _blSafeQuery(N.from("online_presence").upsert({ user_id: uid, show_online: targetOnline, updated_at: new Date().toISOString() }, { onConflict: "user_id" }));
+        if (onRes1.error) {
+          const onRes2 = await _blSafeQuery(N.from("online_presence").upsert({ user_id: uid, show_online: targetOnline }, { onConflict: "user_id" }));
+          if (onRes2.error) throw onRes2.error;
+        }
       }
 
       if (opts.authMeta) {
         try { await N.auth.updateUser({ data: opts.authMeta }); } catch {}
       }
 
-      const savedPatch = { user_id: i.id, ...curUpd, ...(opts.piiPatch || {}) };
+      const savedPatch = { user_id: uid, ...patch, ...(opts.piiPatch || {}) };
+      if (typeof opts.onlineVal === "boolean") savedPatch.show_online = opts.onlineVal;
+      _blWriteSettingsCache(uid, savedPatch);
       try { Wr(savedPatch); } catch {}
-      if (savedPatch.avatar_url) { try { Yr(i.id, savedPatch.avatar_url); } catch {} }
+      if (savedPatch.avatar_url) { try { Yr(uid, savedPatch.avatar_url); } catch {} }
       if ("display_name" in savedPatch || "avatar_url" in savedPatch) {
-        try { Hr(i.id, savedPatch.display_name ?? q, savedPatch.avatar_url ?? x); } catch {}
+        try { Hr(uid, savedPatch.display_name ?? q, savedPatch.avatar_url ?? x); } catch {}
       }
       try {
-        window.dispatchEvent(new CustomEvent("profile-updated", { detail: { userId: i.id, profile: savedPatch } }));
-        window.dispatchEvent(new CustomEvent("banterlore-profile-cache-updated", { detail: { userId: i.id, profile: savedPatch } }));
+        window.dispatchEvent(new CustomEvent("profile-updated", { detail: { userId: uid, profile: savedPatch } }));
+        window.dispatchEvent(new CustomEvent("banterlore-profile-cache-updated", { detail: { userId: uid, profile: savedPatch } }));
       } catch {}
       try { await D(); } catch {}
       if (opts.successTitle) {
@@ -560,7 +775,7 @@ const Ai = () => {
       o({ title: opts.errorTitle || "Could not save change", description: (err && err.message) || "Please try again.", variant: "destructive" });
       return false;
     }
-  }, [i, q, x, D, o]);
+  }, [i && i.id, i && i.email, q, x, D, o]);
 
   const Pr = async (blobFile, previewUrl) => {
     ke(blobFile);
@@ -576,7 +791,7 @@ const Ai = () => {
       const { data: urlData } = ie.from("media-uploads").getPublicUrl(filePath);
       const nextUrl = urlData.publicUrl;
       if (oldAvatar && oldAvatar !== nextUrl) { try { Br(oldAvatar); Mr(oldAvatar); } catch {} }
-      const ok = await persistFields({ avatar_url: nextUrl }, { successTitle: "Profile photo updated" });
+      const ok = await persistFields({ avatar_url: nextUrl }, { authMeta: { avatar_url: nextUrl }, successTitle: "Profile photo updated" });
       if (ok) {
         H(nextUrl);
         ke(null);
@@ -637,7 +852,7 @@ const Ai = () => {
     const prev = ze;
     Le(val);
     setOpenDropdown(null);
-    const ok = await persistFields({ gender: val }, { successTitle: "Gender updated" });
+    const ok = await persistFields({ gender: val }, { authMeta: { gender: val }, successTitle: "Gender updated" });
     if (!ok) Le(prev);
   };
 
@@ -651,6 +866,8 @@ const Ai = () => {
     K(s);
     try {
       await ye(s, i.id);
+      _blWriteSettingsCache(i.id, { country: s.name, country_code: s.code, currency_code: s.currency });
+      try { Wr({ user_id: i.id, country: s.name, country_code: s.code, currency_code: s.currency }); } catch {}
       await R();
       o({ title: "Country updated", description: `Currency set to ${s.currency}.` });
     } catch (err) {
@@ -669,7 +886,7 @@ const Ai = () => {
       o({ title: "Age requirement", description: "You must be at least 13 years old to use BanterLore.", variant: "destructive" });
       return;
     }
-    await persistFields({}, { piiPatch: { date_of_birth: val }, successTitle: "Date of birth updated" });
+    await persistFields({}, { piiPatch: { date_of_birth: val }, authMeta: { date_of_birth: val }, successTitle: "Date of birth updated" });
   };
 
   const makeYesNoHandler = (col, getter, setter, label) => async nextVal => {
@@ -700,25 +917,46 @@ const Ai = () => {
   };
 
   const handleNichesChange = async ({ selected, primary }) => {
-    const nextSel = Array.isArray(selected) ? selected : [];
+    if (!i || !i.id) return;
+    const seq = ++_nicheSeqRef.current;
+    const nextSel = Array.isArray(selected) ? selected.filter(Boolean) : [];
     const nextPrimary = primary || nextSel[0] || null;
     er(nextSel);
     Qe(nextPrimary);
     const savedNicheStr = nextPrimary || (nextSel.length > 0 ? nextSel.join(", ") : null);
-    try { await qr(i.id, nextSel, nextPrimary); } catch {}
+    dr(nextSel.length > 0 ? nextSel : (savedNicheStr ? [savedNicheStr] : []));
+    try {
+      if (nextPrimary) {
+        localStorage.setItem("banterlore_viewer_niche_v1", nextPrimary);
+        localStorage.setItem("banterlore_primary_niche", nextPrimary);
+      } else {
+        localStorage.removeItem("banterlore_viewer_niche_v1");
+        localStorage.removeItem("banterlore_primary_niche");
+      }
+    } catch {}
+    _blWriteSettingsCache(i.id, { niche: savedNicheStr, primary_domain: nextPrimary, selected_domains: nextSel });
+    if (seq !== _nicheSeqRef.current) return;
     await persistFields({ niche: savedNicheStr, primary_domain: nextPrimary, selected_domains: nextSel });
   };
 
   const handleInterestsChange = async ({ selected }) => {
-    const nextSel = Array.isArray(selected) ? selected : [];
+    if (!i || !i.id) return;
+    const seq = ++_intSeqRef.current;
+    const nextSel = Array.isArray(selected) ? selected.filter(Boolean) : [];
     rr(nextSel);
-    try { await $r(i.id, nextSel); } catch {}
+    try {
+      localStorage.setItem("banterlore_viewer_interests_v1", JSON.stringify(nextSel));
+      localStorage.setItem("banterlore_viewer_interests", JSON.stringify(nextSel));
+    } catch {}
+    _blWriteSettingsCache(i.id, { specializations: nextSel });
+    if (seq !== _intSeqRef.current) return;
     await persistFields({ specializations: nextSel });
   };
 
   const openEditSheet = field => {
     setOpenDropdown(null);
     setUsernameTakenErr("");
+    setHandleCheckStatus("idle");
     if (field === "display_name") setDraftValue(q || "");
     else if (field === "username") setDraftValue(u || "");
     else if (field === "bio") setDraftValue(X || "");
@@ -740,7 +978,7 @@ const Ai = () => {
       const cleaned = draftValue.trim();
       if (!cleaned) { o({ title: "Display Name cannot be empty", variant: "destructive" }); return; }
       setSheetSaving(true);
-      const ok = await persistFields({ display_name: cleaned, onboarding_completed: true }, {
+      const ok = await persistFields({ display_name: cleaned }, {
         authMeta: { display_name: cleaned, full_name: cleaned, name: cleaned, onboarding_completed: true },
         successTitle: "Display Name saved"
       });
@@ -751,10 +989,26 @@ const Ai = () => {
     if (editField === "username") {
       const cleaned = draftValue.toLowerCase().trim().replace(/^@+/, "");
       if (!or.every(r => r.test(cleaned))) { o({ title: "Invalid handle", description: "Check the handle requirements below.", variant: "destructive" }); return; }
-      if (usernameTakenErr) { o({ title: usernameTakenErr, variant: "destructive" }); return; }
+      if (usernameTakenErr || handleCheckStatus === "taken") { o({ title: usernameTakenErr || "Handle already taken", variant: "destructive" }); return; }
       setSheetSaving(true);
-      const ok = await persistFields({ username: cleaned, onboarding_completed: true }, {
-        authMeta: { username: cleaned, onboarding_completed: true },
+      const currentClean = String(te || "").trim().toLowerCase().replace(/^@+/, "");
+      if (!currentClean || cleaned !== currentClean) {
+        let chkRes = await _blSafeQuery(N.from("profiles").select("id, user_id").ilike("username", cleaned).limit(5));
+        if (chkRes.error || !Array.isArray(chkRes.data)) {
+          chkRes = await _blSafeQuery(N.from("public_profiles").select("id, user_id").ilike("username", cleaned).limit(5));
+        }
+        const myIds = new Set([i.id, _authProf && _authProf.id].filter(Boolean));
+        const takenByOther = Array.isArray(chkRes.data) && chkRes.data.some(r => r && !myIds.has(r.user_id) && !myIds.has(r.id));
+        if (takenByOther) {
+          setSheetSaving(false);
+          setUsernameTakenErr("Handle already taken");
+          setHandleCheckStatus("taken");
+          o({ title: "Handle already taken", description: `@${cleaned} is already in use.`, variant: "destructive" });
+          return;
+        }
+      }
+      const ok = await persistFields({ username: cleaned }, {
+        authMeta: { username: cleaned, handle: cleaned, onboarding_completed: true },
         successTitle: "Handle saved",
         successDesc: `@${cleaned}`
       });
@@ -1382,21 +1636,54 @@ const Ai = () => {
                       placeholder: "your_handle",
                       maxLength: 20,
                       autoFocus: true,
-                      className: "bg-muted border-border pl-8 min-h-[48px]"
+                      className: `bg-muted pl-8 pr-10 min-h-[48px] ${
+                        (handleCheckStatus === "available" || handleCheckStatus === "current")
+                          ? "border-emerald-500 focus-visible:ring-emerald-500"
+                          : (handleCheckStatus === "taken" || (draftValue && handleCheckStatus === "invalid"))
+                            ? "border-destructive focus-visible:ring-destructive"
+                            : "border-border"
+                      }`
+                    }, void 0, false),
+                    e.jsxDEV("div", {
+                      className: "absolute right-3 top-1/2 -translate-y-1/2 flex items-center pointer-events-none",
+                      children: handleCheckStatus === "checking"
+                        ? e.jsxDEV("span", { className: "w-4 h-4 rounded-full border-2 border-primary border-t-transparent animate-spin" }, void 0, false)
+                        : (handleCheckStatus === "available" || handleCheckStatus === "current")
+                          ? e.jsxDEV(di, { size: 18, className: "text-emerald-500" }, void 0, false)
+                          : (handleCheckStatus === "taken" || (draftValue && handleCheckStatus === "invalid"))
+                            ? e.jsxDEV(fi, { size: 18, className: "text-destructive" }, void 0, false)
+                            : null
                     }, void 0, false)
                   ]
                 }, void 0, true),
+                handleCheckStatus === "available" ? e.jsxDEV("div", {
+                  "data-testid": "handle_available_badge",
+                  className: "flex items-center gap-2 rounded-lg border border-emerald-500/35 bg-emerald-500/12 px-3 py-2 text-xs font-semibold text-emerald-500",
+                  children: [e.jsxDEV(di, { size: 15, className: "text-emerald-500 shrink-0" }, void 0, false), `@${draftValue} is available`]
+                }, void 0, true) : null,
+                handleCheckStatus === "current" ? e.jsxDEV("div", {
+                  className: "flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-500",
+                  children: [e.jsxDEV(di, { size: 15, className: "text-emerald-500 shrink-0" }, void 0, false), "This is your current handle"]
+                }, void 0, true) : null,
+                handleCheckStatus === "checking" ? e.jsxDEV("p", { className: "text-xs text-muted-foreground font-medium", children: "Checking handle availability..." }, void 0, false) : null,
                 e.jsxDEV("div", {
                   className: "space-y-1",
                   children: or.map(rule => e.jsxDEV("div", {
                     className: "flex items-center gap-2 text-xs",
                     children: [
-                      rule.test(draftValue) ? e.jsxDEV(di, { size: 14, className: "text-primary" }, void 0, false) : e.jsxDEV(fi, { size: 14, className: "text-destructive" }, void 0, false),
-                      e.jsxDEV("span", { className: rule.test(draftValue) ? "text-primary" : "text-muted-foreground", children: rule.label }, void 0, false)
+                      rule.test(draftValue) ? e.jsxDEV(di, { size: 14, className: "text-emerald-500" }, void 0, false) : e.jsxDEV(fi, { size: 14, className: "text-destructive" }, void 0, false),
+                      e.jsxDEV("span", { className: rule.test(draftValue) ? "text-emerald-500" : "text-muted-foreground", children: rule.label }, void 0, false)
                     ]
                   }, rule.label, true))
                 }, void 0, false),
-                usernameTakenErr ? e.jsxDEV("p", { className: "text-xs text-destructive font-medium", children: usernameTakenErr }, void 0, false) : null
+                usernameTakenErr ? e.jsxDEV("div", {
+                  className: "flex items-center gap-2 rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive",
+                  children: [e.jsxDEV(fi, { size: 15, className: "shrink-0" }, void 0, false), usernameTakenErr]
+                }, void 0, true) : null,
+                (isVerifiedAccount && te && handleCheckStatus === "available") ? e.jsxDEV("p", {
+                  className: "text-[11px] text-amber-500 leading-snug",
+                  children: "Note: Verified accounts lock their @handle on the server unless updated by support."
+                }, void 0, false) : null
               ]
             }, void 0, true) : null,
 
@@ -1458,7 +1745,7 @@ const Ai = () => {
                 }, void 0, false),
                 e.jsxDEV(G, {
                   type: "button",
-                  disabled: sheetSaving || (editField === "username" && (!draftUsernameValid || !!usernameTakenErr)),
+                  disabled: sheetSaving || (editField === "username" && (!draftUsernameValid || handleCheckStatus === "checking" || handleCheckStatus === "taken" || !!usernameTakenErr)),
                   onClick: saveEditSheet,
                   "data-testid": "sheet_save_button",
                   className: "flex-1 h-12 font-heading uppercase tracking-wider text-xs font-bold gap-1.5",

@@ -499,16 +499,33 @@ class SupabaseFeedRepository(private val context: Context) {
         val followingIds = followingDeferred.await()
         val subscribedIds = subscribedDeferred.await()
 
+        fun resolveFeedMediaUrl(raw: String?): String? {
+            val clean = raw?.trim().orEmpty()
+            if (clean.isEmpty() || clean.equals("null", true) || clean.equals("undefined", true)) return null
+            return when {
+                clean.startsWith("http://") || clean.startsWith("https://") -> clean
+                clean.startsWith("/") -> "$supabaseUrl$clean"
+                clean.contains("/") -> "$supabaseUrl/storage/v1/object/public/$clean"
+                else -> null
+            }
+        }
+
+        fun isVideoMedia(url: String?): Boolean {
+            val clean = url?.trim()?.substringBefore("?")?.substringBefore("#")?.lowercase().orEmpty()
+            return clean.endsWith(".mp4") || clean.endsWith(".m3u8") || clean.endsWith(".webm") ||
+                clean.endsWith(".mov") || clean.endsWith(".m4v") || clean.endsWith(".mkv")
+        }
+
         for (i in 0 until jsonArray.length()) {
             val item = jsonArray.getJSONObject(i)
             val id = item.optCleanString("id")
             if (id in PURGED_POST_IDS) continue
             val userId = item.optCleanString("user_id")
             val caption = item.optCleanString("caption", "")
-            val videoUrlRaw = item.optCleanString("video_url", "").ifBlank { null }
-            val mediaUrlRaw = item.optCleanString("media_url", "")
-            val audioUrl = item.optCleanString("audio_url", "").ifBlank { null }
-            val thumbUrl = item.optCleanString("thumbnail_url", "").ifBlank { null }
+            val videoUrlRaw = resolveFeedMediaUrl(item.optCleanString("video_url", ""))
+            val mediaUrlRaw = resolveFeedMediaUrl(item.optCleanString("media_url", "")) ?: ""
+            val audioUrl = resolveFeedMediaUrl(item.optCleanString("audio_url", ""))
+            val thumbUrl = resolveFeedMediaUrl(item.optCleanString("thumbnail_url", ""))?.takeUnless { isVideoMedia(it) }
             val postType = item.optCleanString("post_type", "video")
             val likes = item.optInt("likes_count", 0)
             val comments = item.optInt("comments_count", 0)
@@ -520,22 +537,32 @@ class SupabaseFeedRepository(private val context: Context) {
             val urlsArr = item.optJSONArray("media_urls")
             if (urlsArr != null) {
                 for (u in 0 until urlsArr.length()) {
-                    val uStr = urlsArr.optString(u, "").trim()
-                    if (uStr.isNotBlank() && !uStr.equals("null", true) && !uStr.equals("undefined", true)) {
-                        mediaUrlsList.add(uStr)
-                    }
+                    resolveFeedMediaUrl(urlsArr.optString(u, ""))?.let { mediaUrlsList.add(it) }
                 }
-            } else if (mediaUrlRaw.isNotBlank() && (postType == "image" || postType == "photo")) {
+            } else if (mediaUrlRaw.isNotBlank() && !isVideoMedia(mediaUrlRaw) && (postType == "image" || postType == "photo")) {
                 mediaUrlsList.add(mediaUrlRaw)
             }
 
-            val isImagePost = postType == "image" || postType == "photo" ||
-                (videoUrlRaw == null && mediaUrlsList.isNotEmpty() && !mediaUrlRaw.contains(".mp4", true) && !mediaUrlRaw.contains(".m3u8", true))
+            val isSongOrAudio = postType.equals("audio", true) || postType.equals("song", true) || postType.equals("song_clip", true)
+            val hasVideoSource = !isSongOrAudio && (
+                !videoUrlRaw.isNullOrBlank() ||
+                    postType.lowercase() in setOf("video", "reel", "short", "movie", "clip") ||
+                    isVideoMedia(mediaUrlRaw) ||
+                    mediaUrlsList.any { isVideoMedia(it) }
+                )
+            val effectivePostType = when {
+                isSongOrAudio -> postType
+                hasVideoSource -> "video"
+                else -> postType
+            }
             val resolvedMediaUrl = when {
-                isImagePost -> mediaUrlRaw
-                !videoUrlRaw.isNullOrBlank() && videoUrlRaw.startsWith("http") -> videoUrlRaw
+                hasVideoSource -> videoUrlRaw
+                    ?: mediaUrlRaw.takeIf { isVideoMedia(it) }
+                    ?: mediaUrlsList.firstOrNull { isVideoMedia(it) }
+                    ?: mediaUrlRaw
                 else -> mediaUrlRaw
             }
+            val finalMediaUrls = if (hasVideoSource) emptyList() else mediaUrlsList.filterNot { isVideoMedia(it) }
 
             val prof = profilesMap[userId]?.takeIf { it.first.isNotBlank() || it.second.isNotBlank() }
                 ?: publicProfilesMap[userId]
@@ -558,16 +585,16 @@ class SupabaseFeedRepository(private val context: Context) {
                     userId = userId,
                     username = uName,
                     displayName = dName,
-                    userAvatar = prof?.third?.takeIf { it.isNotBlank() && !it.equals("null", true) },
+                    userAvatar = resolveFeedMediaUrl(prof?.third),
                     isVerified = verifiedIds.contains(userId),
                     caption = caption,
                     soundTitle = "Original Sound",
                     soundArtist = dName,
                     mediaUrl = resolvedMediaUrl,
-                    mediaUrls = mediaUrlsList,
-                    thumbnailUrl = thumbUrl ?: if (postType == "photo" || postType == "image") mediaUrlRaw.ifBlank { null } else null,
+                    mediaUrls = finalMediaUrls,
+                    thumbnailUrl = thumbUrl ?: if (!hasVideoSource && (effectivePostType == "photo" || effectivePostType == "image")) mediaUrlRaw.ifBlank { null } else null,
                     audioUrl = audioUrl,
-                    postType = postType,
+                    postType = effectivePostType,
                     likesCount = likes.coerceAtLeast(0),
                     commentsCount = comments.coerceAtLeast(0),
                     repostsCount = shares.coerceAtLeast(0),
