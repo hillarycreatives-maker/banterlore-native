@@ -5431,13 +5431,9 @@ public class MainActivity extends Activity {
         public void checkOnboarding(String userId) {
             if (userId == null || userId.trim().isEmpty()) return;
             SharedPreferences prefs = getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE);
-            boolean completed = prefs.getBoolean("onboarding_completed_" + userId, false);
+            boolean completed = prefs.getBoolean("onboarding_completed_" + userId.trim(), false);
             if (completed) return;
-            String dName = prefs.getString("display_name", "");
-            String uName = prefs.getString("username", "");
-            if (dName == null || dName.isEmpty() || uName == null || uName.isEmpty()) {
-                startOnboarding(userId);
-            }
+            startOnboarding(userId.trim());
         }
 
         @JavascriptInterface
@@ -5840,6 +5836,25 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String getContactSyncConsent(String userId) {
+            return com.banterlore.app.recommendations.ContactRecommendationManager.INSTANCE.getContactSyncConsent(MainActivity.this, userId);
+        }
+
+        @JavascriptInterface
+        public void setContactSyncConsent(String userId, String state) {
+            com.banterlore.app.recommendations.ContactRecommendationManager mgr = com.banterlore.app.recommendations.ContactRecommendationManager.INSTANCE;
+            mgr.setContactSyncConsent(MainActivity.this, userId, state != null ? state : "prompt");
+            if ("granted".equalsIgnoreCase(state)) {
+                mgr.registerContactsObserver(MainActivity.this);
+                com.banterlore.app.work.WorkUploadScheduler.scheduleContactUriTrigger(MainActivity.this);
+                mgr.scanAndRecommend(MainActivity.this);
+            } else {
+                mgr.unregisterContactsObserver();
+                com.banterlore.app.work.WorkUploadScheduler.cancelContactWatchWork(MainActivity.this);
+            }
+        }
+
+        @JavascriptInterface
         public String getDeviceToken() {
             return com.banterlore.app.utils.DeviceFingerprintHelper.INSTANCE.getHardwareDeviceToken(MainActivity.this);
         }
@@ -5936,16 +5951,30 @@ public class MainActivity extends Activity {
             com.banterlore.app.cache.BanterLoreMediaCache.INSTANCE.clearCache(MainActivity.this);
         }
 
-        @JavascriptInterface
-        public void onAccountSwitched() {
+        private void clearAllPerAccountCachesInternal() {
             lastSyncedNativeRotationMs = 0L;
+            try {
+                com.banterlore.app.chat.ChatLocalStore.clearAllInMemoryCaches();
+            } catch (Exception ignored) {}
+            try {
+                com.banterlore.app.recommendations.ContactRecommendationManager.INSTANCE.unregisterContactsObserver();
+                com.banterlore.app.work.WorkUploadScheduler.cancelContactWatchWork(MainActivity.this);
+            } catch (Exception ignored) {}
+            try {
+                NotificationHelper.clearTransientAccountState(MainActivity.this);
+            } catch (Exception ignored) {}
             try {
                 SupabaseClient.clearProfileAndRotationCache(MainActivity.this);
                 getSharedPreferences("banterlore_native_alerts_v2", MODE_PRIVATE)
                         .edit()
                         .remove("last_alerts_unread_count")
-                        .apply();
+                        .commit();
             } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void onAccountSwitched() {
+            clearAllPerAccountCachesInternal();
             runOnUiThread(() -> {
                 try {
                     if (webView != null) {
@@ -5974,14 +6003,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void coldRestartForNewAccount() {
-            lastSyncedNativeRotationMs = 0L;
-            try {
-                SupabaseClient.clearProfileAndRotationCache(MainActivity.this);
-                getSharedPreferences("banterlore_native_alerts_v2", MODE_PRIVATE)
-                        .edit()
-                        .remove("last_alerts_unread_count")
-                        .apply();
-            } catch (Exception ignored) {}
+            clearAllPerAccountCachesInternal();
             runOnUiThread(() -> {
                 try {
                     if (webView != null) {
@@ -6010,7 +6032,12 @@ public class MainActivity extends Activity {
                     restart.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
                     startActivity(restart);
                     overridePendingTransition(0, 0);
-                    finish();
+                    finishAffinity();
+                    new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                        try {
+                            android.os.Process.killProcess(android.os.Process.myPid());
+                        } catch (Exception ignored) {}
+                    }, 180L);
                 } catch (Exception e) {
                     try {
                         if (webView != null) webView.loadUrl("https://appassets.androidplatform.net/assets/web/index.html");

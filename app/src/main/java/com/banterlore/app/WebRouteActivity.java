@@ -570,16 +570,32 @@ public class WebRouteActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void coldRestartForNewAccount() {
+            onAccountSwitched();
             runOnUiThread(() -> {
                 Intent restart = new Intent(WebRouteActivity.this, MainActivity.class);
                 restart.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
                 startActivity(restart);
-                finish();
+                finishAffinity();
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                    try {
+                        android.os.Process.killProcess(android.os.Process.myPid());
+                    } catch (Exception ignored) {}
+                }, 180L);
             });
         }
 
         @JavascriptInterface
         public void onAccountSwitched() {
+            try {
+                com.banterlore.app.chat.ChatLocalStore.clearAllInMemoryCaches();
+            } catch (Exception ignored) {}
+            try {
+                com.banterlore.app.recommendations.ContactRecommendationManager.INSTANCE.unregisterContactsObserver();
+                com.banterlore.app.work.WorkUploadScheduler.cancelContactWatchWork(WebRouteActivity.this);
+            } catch (Exception ignored) {}
+            try {
+                com.banterlore.app.NotificationHelper.clearTransientAccountState(WebRouteActivity.this);
+            } catch (Exception ignored) {}
             SupabaseClient.clearProfileAndRotationCache(WebRouteActivity.this);
         }
 

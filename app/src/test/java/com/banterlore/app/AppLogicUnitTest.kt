@@ -1,5 +1,8 @@
 package com.banterlore.app
 
+import com.banterlore.app.notifications.NotificationCategory
+import com.banterlore.app.notifications.NotificationMuteItem
+import com.banterlore.app.notifications.NotificationsSyncHelpers
 import com.banterlore.app.upload.Mp4FastStart
 import com.banterlore.app.live.LiveSessionGuard
 import com.banterlore.app.live.canAdmitTogetherGuest
@@ -200,5 +203,103 @@ class AppLogicUnitTest {
     @Test
     fun streamEndFilter_targetsOnlyTheRequestedStreamRow() {
         assertEquals("id=eq.stream-123", streamEndRowFilter("stream-123"))
+    }
+
+    @Test
+    fun notificationsSyncHelpers_parsesGroupedActorsAndFiltersPlaceholders() {
+        val single = NotificationsSyncHelpers.parseGroupedMessageActors("Alice liked your post")
+        assertEquals(listOf("Alice"), single.names)
+        assertEquals(1, single.totalCount)
+
+        val multi = NotificationsSyncHelpers.parseGroupedMessageActors(
+            "Hi Creator, Alice, Bob, Charlie and 4 others reposted your song"
+        )
+        assertEquals(listOf("Alice", "Bob", "Charlie"), multi.names)
+        assertEquals(7, multi.totalCount)
+
+        val filtered = NotificationsSyncHelpers.parseGroupedMessageActors("User and Someone liked your post")
+        assertTrue(filtered.names.isEmpty())
+        assertEquals(0, filtered.totalCount)
+        assertTrue(NotificationsSyncHelpers.isBadPlaceholderName("User"))
+        assertTrue(NotificationsSyncHelpers.isBadPlaceholderName("Loading..."))
+        assertFalse(NotificationsSyncHelpers.isBadPlaceholderName("Maya"))
+    }
+
+    @Test
+    fun notificationsSyncHelpers_formatsHeadersAndVerifiedBadgeRule() {
+        val p1 = NotificationsSyncHelpers.MiniProfile("u1", "p1", "Maya", "maya", null, true)
+        val p2 = NotificationsSyncHelpers.MiniProfile("u2", "p2", "Leo", "leo", null, false)
+        val p3 = NotificationsSyncHelpers.MiniProfile("u3", "p3", "Zara", "zara", null, false)
+        val profiles = mapOf("u1" to p1, "u2" to p2, "u3" to p3)
+        val verified = setOf("u1")
+
+        val single = NotificationsSyncHelpers.formatGroupedHeader(
+            category = NotificationCategory.LIKE,
+            rawTitle = "",
+            rawMsg = "Maya liked your post",
+            actionUrl = null,
+            rawType = "like",
+            actorIds = listOf("u1"),
+            actorNames = listOf("Maya"),
+            totalCount = 1,
+            targetType = "song",
+            profilesMap = profiles,
+            verifiedIds = verified,
+            liveStatusMap = emptyMap(),
+            rawAvatarUrl = null
+        )
+        assertEquals("Maya", single.displayName)
+        assertEquals(" liked your song.", single.suffix)
+        assertTrue(single.isVerified)
+
+        val grouped = NotificationsSyncHelpers.formatGroupedHeader(
+            category = NotificationCategory.SHARE,
+            rawTitle = "",
+            rawMsg = "",
+            actionUrl = null,
+            rawType = "repost",
+            actorIds = listOf("u1", "u2", "u3"),
+            actorNames = listOf("Maya", "Leo", "Zara"),
+            totalCount = 5,
+            targetType = "post",
+            profilesMap = profiles,
+            verifiedIds = verified,
+            liveStatusMap = emptyMap(),
+            rawAvatarUrl = null
+        )
+        assertEquals("Maya, Leo, Zara", grouped.displayName)
+        assertEquals(" and 2 others reposted your post.", grouped.suffix)
+        assertFalse(grouped.isVerified)
+    }
+
+    @Test
+    fun notificationsSyncHelpers_muteRulesAndFiltersMatchPreNativeLogic() {
+        val mutes = listOf(
+            NotificationMuteItem(muteType = "category", targetId = "repost", reason = "Reposts"),
+            NotificationMuteItem(muteType = "category", targetId = "friend_post", reason = "Friend Activity"),
+            NotificationMuteItem(muteType = "user", targetId = "u9", reason = "Blocked user"),
+            NotificationMuteItem(muteType = "post", targetId = "post-abc", reason = "Post")
+        )
+        assertTrue(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.SHARE, null, null, listOf("u1"), mutes))
+        assertTrue(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.FRIEND, null, null, listOf("u1"), mutes))
+        assertTrue(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.LIKE, null, null, listOf("u9"), mutes))
+        assertFalse(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.LIKE, null, null, listOf("u9", "u2"), mutes))
+        assertTrue(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.COMMENT, "post-abc", null, listOf("u1"), mutes))
+
+        assertTrue(NotificationsSyncHelpers.isRemovedLaughNotif("Time for a laugh", "Enjoy", null))
+        assertTrue(NotificationsSyncHelpers.isRemovedLaughNotif("Hi", "Body", "inspiration"))
+        assertTrue(NotificationsSyncHelpers.isRecoveryPhoneNotif("Add Recovery Phone", null))
+        assertTrue(
+            NotificationsSyncHelpers.isOfficialBanterLore(
+                "Verification Badge Approved",
+                "#verification-badge-details",
+                NotificationCategory.SYSTEM,
+                "system"
+            )
+        )
+        assertEquals(
+            "Love this track!",
+            NotificationsSyncHelpers.extractQuotedComment("Maya commented on your song: \"Love this track!\"")
+        )
     }
 }

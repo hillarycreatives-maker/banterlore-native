@@ -645,6 +645,20 @@ public class NotificationHelper {
         }
     }
 
+    public static void clearTransientAccountState(Context context) {
+        if (context == null) return;
+        try {
+            android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
+            prefs.edit()
+                    .remove(KEY_ACTIVE_CHAT_PARTNER)
+                    .remove(KEY_STORED_NOTIFS)
+                    .commit();
+        } catch (Exception ignored) {}
+        try {
+            NotificationManagerCompat.from(context).cancelAll();
+        } catch (Exception ignored) {}
+    }
+
     // Overload for backward compatibility
     public static void createNotificationChannel(Context context) {
         createNotificationChannels(context);

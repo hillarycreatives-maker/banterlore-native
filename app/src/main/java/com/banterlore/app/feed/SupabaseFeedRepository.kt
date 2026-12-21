@@ -707,11 +707,11 @@ class SupabaseFeedRepository(private val context: Context) {
             val token = authToken()
             val cols = if (isSong) listOf("song_id", "media_id", "post_id") else listOf("media_id", "post_id")
             val resolvedPid = try {
-                SupabaseClient.resolveProfileId(currentUserId, token)
+                SupabaseClient.resolveProfileId(currentUserId, token, context)
             } catch (_: Exception) { null }
             val uidCandidates = listOfNotNull(
-                currentUserId.takeIf { it.isNotBlank() },
-                resolvedPid?.takeIf { it.isNotBlank() && it != currentUserId }
+                resolvedPid?.takeIf { it.isNotBlank() },
+                currentUserId.takeIf { it.isNotBlank() && it != resolvedPid }
             )
             var saved = false
             for (col in cols) {
@@ -719,13 +719,26 @@ class SupabaseFeedRepository(private val context: Context) {
                     val json = JSONObject().apply {
                         put("user_id", uid)
                         put(col, postId)
+                        if (isSong && col != "post_id") {
+                            put("post_id", JSONObject.NULL)
+                        }
                         put("content", commentText)
                         put("parent_id", JSONObject.NULL)
                     }
-                    if (SupabaseClient.insertRow("comments", json, token) != null) {
+                    val res = SupabaseClient.insertRowDetailed(context, "comments", json, token)
+                    if (res.data != null) {
                         saved = true
                         break
                     }
+                    val errLower = res.errorBody.lowercase()
+                    val isMissingCol = errLower.contains("pgrst204") ||
+                        errLower.contains("42703") ||
+                        errLower.contains("could not find the '$col'")
+                    if (isMissingCol) break
+                    val isTargetFk = (errLower.contains("23503") || errLower.contains("foreign key")) &&
+                        !errLower.contains("comments_user_id_fkey") &&
+                        !errLower.contains("user_id")
+                    if (isTargetFk) break
                 }
                 if (saved) break
             }

@@ -121,12 +121,6 @@ fun FacebookPhotoViewerDialog(
             )
         }
 
-        Toast.makeText(
-            context,
-            if (willRepost) "Reposted post to your followers' feeds!" else "Removed repost",
-            Toast.LENGTH_SHORT
-        ).show()
-
         coroutineScope.launch {
             val isSongPost = post.postType == "song" || post.postType == "song_clip"
             repository.toggleRepost(post.id, willRepost, isSong = isSongPost)

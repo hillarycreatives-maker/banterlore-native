@@ -417,7 +417,15 @@ object WorkUploadScheduler {
 
     @JvmStatic
     fun scheduleContactUriTrigger(context: Context) {
-        if (!com.banterlore.app.recommendations.ContactRecommendationManager.hasContactsPermission(context)) {
+        val mgr = com.banterlore.app.recommendations.ContactRecommendationManager
+        if (!mgr.hasContactsPermission(context)) {
+            return
+        }
+        com.banterlore.app.upload.SupabaseClient.init(context.applicationContext)
+        val myId = com.banterlore.app.upload.SupabaseClient.currentUserId?.takeIf { it.isNotBlank() }
+            ?: com.banterlore.app.NotificationHelper.getCurrentAccountId(context.applicationContext)?.takeIf { it.isNotBlank() }
+        if (myId.isNullOrBlank() || !mgr.hasContactSyncConsent(context, myId)) {
+            cancelContactWatchWork(context)
             return
         }
         try {
@@ -437,6 +445,15 @@ object WorkUploadScheduler {
                 ExistingWorkPolicy.REPLACE,
                 triggerRequest
             )
+        } catch (_: Exception) {}
+    }
+
+    @JvmStatic
+    fun cancelContactWatchWork(context: Context) {
+        try {
+            val wm = WorkManager.getInstance(context.applicationContext)
+            wm.cancelUniqueWork("banterlore_contact_uri_trigger_work")
+            wm.cancelUniqueWork("banterlore_contact_watch_work")
         } catch (_: Exception) {}
     }
 }

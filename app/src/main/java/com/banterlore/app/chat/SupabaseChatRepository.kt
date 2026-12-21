@@ -836,19 +836,49 @@ class SupabaseChatRepository(private val context: Context) {
     }
 
     suspend fun joinGroup(groupId: String): Boolean = withContext(Dispatchers.IO) {
-        val uid = getCurrentUserId() ?: return@withContext false
-        val row = JSONObject().put("group_id", groupId).put("user_id", uid).put("role", "member")
-        val (ok, _) = executeWithAuthRetry { tok ->
-            Request.Builder()
-                .url("$supabaseUrl/rest/v1/group_members")
-                .addHeader("apikey", anonKey)
-                .addHeader("Authorization", "Bearer $tok")
-                .addHeader("Content-Type", "application/json")
-                .addHeader("Prefer", "resolution=ignore-duplicates,return=minimal")
-                .post(row.toString().toRequestBody(jsonMediaType))
-                .build()
+        val myIds = getMyAllIds()
+        if (myIds.isEmpty()) return@withContext false
+        for (candidateId in myIds) {
+            val row = JSONObject()
+                .put("group_id", groupId)
+                .put("user_id", candidateId)
+                .put("role", "member")
+            val (ok, res) = executeWithAuthRetry { tok ->
+                Request.Builder()
+                    .url("$supabaseUrl/rest/v1/group_members")
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $tok")
+                    .addHeader("Content-Type", "application/json")
+                    .addHeader("Prefer", "resolution=ignore-duplicates,return=minimal")
+                    .post(row.toString().toRequestBody(jsonMediaType))
+                    .build()
+            }
+            val lower = res.second.lowercase()
+            if (ok || res.first == 409 || lower.contains("23505") || lower.contains("duplicate")) {
+                return@withContext true
+            }
+            // Retry with profiles.id if FK or RLS rejected auth.users.id
+            if (lower.contains("23503") || lower.contains("42501") || lower.contains("foreign key") || lower.contains("row-level security")) {
+                continue
+            }
+            // Also retry without role column if schema differs
+            val rowMinimal = JSONObject().put("group_id", groupId).put("user_id", candidateId)
+            val (okMin, resMin) = executeWithAuthRetry { tok ->
+                Request.Builder()
+                    .url("$supabaseUrl/rest/v1/group_members")
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $tok")
+                    .addHeader("Content-Type", "application/json")
+                    .addHeader("Prefer", "resolution=ignore-duplicates,return=minimal")
+                    .post(rowMinimal.toString().toRequestBody(jsonMediaType))
+                    .build()
+            }
+            val lowerMin = resMin.second.lowercase()
+            if (okMin || resMin.first == 409 || lowerMin.contains("23505") || lowerMin.contains("duplicate")) {
+                return@withContext true
+            }
         }
-        ok
+        false
     }
 
     suspend fun loadGroupMessages(groupId: String): Result<List<ChatMessage>> = withContext(Dispatchers.IO) {
@@ -863,6 +893,9 @@ class SupabaseChatRepository(private val context: Context) {
         val body = if (ok) {
             res.second
         } else {
+            if (isMissingGroupMessagesTable(res.first, res.second)) {
+                return@withContext Result.success(localStore.getLocalGroupMessages(groupId))
+            }
             // Fallback column set
             val fb = executeWithAuthRetry { tok ->
                 Request.Builder()
@@ -871,7 +904,12 @@ class SupabaseChatRepository(private val context: Context) {
                     .addHeader("Authorization", "Bearer $tok")
                     .build()
             }
-            if (!fb.first) return@withContext Result.failure(IllegalStateException("Couldn't load group messages (${fb.second.first})."))
+            if (!fb.first) {
+                if (isMissingGroupMessagesTable(fb.second.first, fb.second.second)) {
+                    return@withContext Result.success(localStore.getLocalGroupMessages(groupId))
+                }
+                return@withContext Result.failure(IllegalStateException("Couldn't load group messages (${fb.second.first})."))
+            }
             fb.second.second
         }
         val arr = JSONArray(body.ifBlank { "[]" })
@@ -923,6 +961,16 @@ class SupabaseChatRepository(private val context: Context) {
     ): Result<ChatMessage> = withContext(Dispatchers.IO) {
         val uid = getCurrentUserId() ?: return@withContext Result.failure(IllegalStateException("Please sign in first."))
         val cleanText = text.trim()
+        val preview = cleanText.ifBlank {
+            when {
+                mediaType == "gif" || mediaType == "image/gif" -> "Sent a GIF"
+                mediaType == "sticker" -> "Sent a sticker"
+                mediaType?.startsWith("audio") == true -> "Sent a voice note"
+                mediaType?.startsWith("video") == true -> "Sent a video"
+                !mediaUrl.isNullOrBlank() -> "Sent a photo"
+                else -> "New message"
+            }
+        }
         val tries = listOf("content", "message")
         var lastErr = "Couldn't send group message."
         for (col in tries) {
@@ -945,19 +993,19 @@ class SupabaseChatRepository(private val context: Context) {
                     .build()
             }
             if (ok) {
-                val obj = JSONArray(res.second.ifBlank { "[]" }).optJSONObject(0)
+                val obj = try {
+                    val trimmed = res.second.trim()
+                    when {
+                        trimmed.startsWith("[") -> JSONArray(trimmed).optJSONObject(0)
+                        trimmed.startsWith("{") -> JSONObject(trimmed)
+                        else -> null
+                    }
+                } catch (_: Exception) {
+                    null
+                }
                 val id = obj?.let { cleanStr(it, "id") }?.ifBlank { null } ?: "sent-${System.currentTimeMillis()}"
                 val at = obj?.let { cleanStr(it, "created_at") }?.ifBlank { null } ?: Instant.now().toString()
-                val preview = cleanText.ifBlank {
-                    when {
-                        mediaType == "gif" || mediaType == "image/gif" -> "Sent a GIF"
-                        mediaType == "sticker" -> "Sent a sticker"
-                        mediaType?.startsWith("audio") == true -> "Sent a voice note"
-                        mediaType?.startsWith("video") == true -> "Sent a video"
-                        !mediaUrl.isNullOrBlank() -> "Sent a photo"
-                        else -> "New message"
-                    }
-                }
+                localStore.recordOptimisticGroupBump(groupId, preview, at)
                 dispatchGroupPush(uid, groupId, preview)
                 return@withContext Result.success(
                     ChatMessage(
@@ -975,6 +1023,25 @@ class SupabaseChatRepository(private val context: Context) {
                         deliveryState = MessageDeliveryState.SENT
                     )
                 )
+            } else if (isMissingGroupMessagesTable(res.first, res.second)) {
+                val localMsg = ChatMessage(
+                    id = "local-grp-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(6)}",
+                    senderId = uid,
+                    senderName = getMyDisplayName(),
+                    senderAvatarUrl = getMyAvatarUrl(),
+                    receiverId = groupId,
+                    text = cleanText,
+                    createdAt = Instant.now().toString(),
+                    isMine = true,
+                    mediaUrl = mediaUrl,
+                    mediaType = mediaType,
+                    replyToId = replyToId,
+                    deliveryState = MessageDeliveryState.SENT
+                )
+                localStore.appendLocalGroupMessage(groupId, localMsg)
+                localStore.recordOptimisticGroupBump(groupId, preview, localMsg.createdAt)
+                dispatchGroupPush(uid, groupId, preview)
+                return@withContext Result.success(localMsg)
             } else {
                 lastErr = "Send failed (${res.first})."
             }
@@ -1456,21 +1523,43 @@ class SupabaseChatRepository(private val context: Context) {
         if (myIds.isEmpty()) return@withContext Result.failure(IllegalStateException("Please sign in to send messages."))
 
         val cleanText = text.trim()
-        val trySchemas = listOf(
-            Triple(true, !replyToId.isNullOrBlank() && !replyToId.startsWith("temp-"), "return=representation"),
-            Triple(false, !replyToId.isNullOrBlank() && !replyToId.startsWith("temp-"), "return=representation"),
-            Triple(false, false, "return=representation"),
-            Triple(true, false, "return=representation"),
-            Triple(false, false, "return=minimal")
-        )
+        val hasValidReply = !replyToId.isNullOrBlank() && !replyToId.startsWith("temp-") && !replyToId.startsWith("sent-")
+        val receiverCandidates = mutableListOf(partnerId)
+        var resolvedPartnerAlt: String? = null
+        try {
+            val cachedPartner = localStore.getCachedInboxSnapshot()?.rows
+                ?.firstOrNull { it.partner.userId == partnerId || it.partner.altId == partnerId }
+                ?.partner
+            if (cachedPartner != null) {
+                if (cachedPartner.userId.isNotBlank() && cachedPartner.userId !in receiverCandidates) {
+                    receiverCandidates.add(cachedPartner.userId)
+                }
+                if (!cachedPartner.altId.isNullOrBlank() && cachedPartner.altId !in receiverCandidates) {
+                    receiverCandidates.add(cachedPartner.altId)
+                    resolvedPartnerAlt = cachedPartner.altId
+                }
+            }
+        } catch (_: Exception) {}
 
-        var lastError = "Couldn't send message."
-        for (senderId in myIds) {
-            for ((includeRecipient, includeReply, prefer) in trySchemas) {
+        // Try direct_messages insert mirroring pre-native web sendDmRow:
+        // start WITHOUT recipient_id first, only add recipient_id on 23502/recipient_id error,
+        // drop reply_to_id on column/schema mismatch, fall back to return=minimal on RLS/PGRST116,
+        // and expand both sender_id and receiver_id candidates on 23503/42501/409/foreign key errors.
+        suspend fun tryInsertPair(senderId: String, receiverId: String): Pair<Result<ChatMessage>?, Pair<Int, String>> {
+            var includeReply = hasValidReply
+            var includeRecipient = false
+            var prefer = "return=representation"
+            val attempted = mutableSetOf<String>()
+            var lastCode = 0
+            var lastBody = ""
+
+            repeat(5) {
+                val sig = "$includeRecipient|$includeReply|$prefer"
+                if (!attempted.add(sig)) return@repeat
                 val payload = JSONObject().apply {
                     put("sender_id", senderId)
-                    put("receiver_id", partnerId)
-                    if (includeRecipient) put("recipient_id", partnerId)
+                    put("receiver_id", receiverId)
+                    if (includeRecipient) put("recipient_id", receiverId)
                     put("message", cleanText)
                     put("is_read", false)
                     if (!mediaUrl.isNullOrBlank()) put("media_url", mediaUrl)
@@ -1490,48 +1579,108 @@ class SupabaseChatRepository(private val context: Context) {
                 }
                 if (ok) {
                     val trimmed = res.second.trim()
-                    val row = when {
-                        trimmed.startsWith("[") -> JSONArray(trimmed).optJSONObject(0)
-                        trimmed.startsWith("{") -> JSONObject(trimmed)
-                        else -> null
+                    val row = try {
+                        when {
+                            trimmed.startsWith("[") -> JSONArray(trimmed).optJSONObject(0)
+                            trimmed.startsWith("{") -> JSONObject(trimmed)
+                            else -> null
+                        }
+                    } catch (_: Exception) {
+                        null
                     }
                     val savedId = row?.let { cleanStr(it, "id") }?.ifBlank { null } ?: "sent-${System.currentTimeMillis()}"
                     val savedAt = row?.let { cleanStr(it, "created_at") }?.ifBlank { null } ?: Instant.now().toString()
-                    val pushPreview = cleanText.ifBlank {
-                        when {
-                            mediaType == "gif" || mediaType == "image/gif" -> "Sent a GIF"
-                            mediaType == "sticker" -> "Sent a sticker"
-                            mediaType?.startsWith("image") == true -> "Sent a photo"
-                            mediaType?.startsWith("video") == true -> "Sent a video"
-                            mediaType?.startsWith("audio") == true -> "Sent a voice note"
-                            else -> "Sent an attachment"
-                        }
-                    }
-                    dispatchDmPush(senderId, partnerId, pushPreview, savedId)
-                    return@withContext Result.success(
-                        ChatMessage(
-                            id = savedId,
-                            senderId = senderId,
-                            receiverId = partnerId,
-                            text = cleanText,
-                            createdAt = savedAt,
-                            isMine = true,
-                            isRead = false,
-                            mediaUrl = mediaUrl,
-                            mediaType = mediaType,
-                            fileName = fileName,
-                            replyToId = if (includeReply) replyToId else null,
-                            deliveryState = MessageDeliveryState.SENT
-                        )
+                    val pushPreview = formatDmPreview(cleanText, mediaType, mediaUrl)
+                    try {
+                        com.banterlore.app.NotificationHelper.markDmPartnerRepliedNow(context, partnerId)
+                        com.banterlore.app.NotificationHelper.clearDmNotificationHistory(context, partnerId)
+                    } catch (_: Exception) {}
+                    localStore.recordOptimisticConversationBump(
+                        partnerId = partnerId,
+                        lastMessage = pushPreview,
+                        lastMessageAt = savedAt,
+                        fromMe = true
                     )
-                } else {
-                    lastError = "Send failed (${res.first})."
-                    val lower = res.second.lowercase()
-                    if (res.first == 400 || lower.contains("column") || lower.contains("schema") || lower.contains("recipient_id") || lower.contains("reply_to_id") || lower.contains("row-level security")) {
-                        continue
+                    dispatchDmPush(senderId, partnerId, pushPreview, savedId)
+                    return Pair(
+                        Result.success(
+                            ChatMessage(
+                                id = savedId,
+                                senderId = senderId,
+                                receiverId = receiverId,
+                                text = cleanText,
+                                createdAt = savedAt,
+                                isMine = true,
+                                isRead = false,
+                                mediaUrl = mediaUrl,
+                                mediaType = mediaType,
+                                fileName = fileName,
+                                replyToId = if (includeReply) replyToId else null,
+                                deliveryState = MessageDeliveryState.SENT
+                            )
+                        ),
+                        res
+                    )
+                }
+
+                lastCode = res.first
+                lastBody = res.second
+                val lower = lastBody.lowercase()
+                when {
+                    includeReply && (lower.contains("pgrst204") || lower.contains("42703") || lower.contains("22p02") || lower.contains("reply_to_id") || lower.contains("column") || lower.contains("schema")) -> {
+                        includeReply = false
                     }
+                    !includeRecipient && (lower.contains("23502") || lower.contains("recipient_id")) -> {
+                        includeRecipient = true
+                    }
+                    includeRecipient && (lower.contains("pgrst204") || lower.contains("42703") || lower.contains("recipient_id")) -> {
+                        includeRecipient = false
+                    }
+                    prefer != "return=minimal" && ((lower.contains("row-level security") && lower.contains("returning")) || lower.contains("pgrst116") || lastCode == 403) -> {
+                        prefer = "return=minimal"
+                    }
+                    else -> return Pair(null, lastCode to lastBody)
                 }
             }
+            return Pair(null, lastCode to lastBody)
+        }
+
+        var lastError = "Couldn't send message."
+        var triedProfilesFetch = false
+        var rIdx = 0
+        var sIdx = 0
+        val triedPairs = mutableSetOf<String>()
+
+        while (sIdx < myIds.size) {
+            rIdx = 0
+            while (rIdx < receiverCandidates.size) {
+                val sid = myIds[sIdx]
+                val rid = receiverCandidates[rIdx]
+                val pairKey = "$sid->$rid"
+                if (triedPairs.add(pairKey)) {
+                    val (successResult, errPair) = tryInsertPair(sid, rid)
+                    if (successResult != null) return@withContext successResult
+                    val code = errPair.first
+                    val lower = errPair.second.lowercase()
+                    lastError = "Send failed ($code)."
+                    val isCandidateRetryable = shouldRetryDmIdentityCandidates(code, lower)
+                    if (!isCandidateRetryable) {
+                        return@withContext Result.failure(IllegalStateException(lastError))
+                    }
+                    if (!triedProfilesFetch && resolvedPartnerAlt == null) {
+                        triedProfilesFetch = true
+                        try {
+                            val profMap = fetchProfilesMap(listOf(partnerId))
+                            profMap[partnerId]?.let { p ->
+                                if (p.userId.isNotBlank() && p.userId !in receiverCandidates) receiverCandidates.add(p.userId)
+                                if (!p.altId.isNullOrBlank() && p.altId !in receiverCandidates) receiverCandidates.add(p.altId)
+                            }
+                        } catch (_: Exception) {}
+                    }
+                }
+                rIdx++
+            }
+            sIdx++
         }
         Result.failure(IllegalStateException(lastError))
     }
@@ -1733,14 +1882,15 @@ class SupabaseChatRepository(private val context: Context) {
     private suspend fun dispatchDmPush(senderId: String, receiverId: String, preview: String, messageId: String) {
         if (senderId == receiverId) return
         try {
+            val senderLabel = getMyDisplayName().takeIf { it.isNotBlank() && it != "You" } ?: "Someone"
             val body = JSONObject().apply {
-                put("title", "New message from ${getMyDisplayName()}")
-                put("message", preview.take(180))
+                put("title", "New message from $senderLabel")
+                put("message", preview.trim().ifBlank { "Sent you a message" }.take(180))
                 put("targetType", "specific")
                 put("targetUserIds", JSONArray().put(receiverId))
                 put("actionUrl", "/messages/$senderId")
                 put("eventType", "direct_message")
-                if (!messageId.startsWith("sent-") && !messageId.startsWith("temp-")) {
+                if (messageId.isNotBlank() && !messageId.startsWith("sent-") && !messageId.startsWith("temp-")) {
                     put("eventId", messageId)
                 }
                 put("dispatchFcm", true)
@@ -2022,6 +2172,41 @@ class SupabaseChatRepository(private val context: Context) {
                 "$h12:$min $ampm"
             } catch (_: Exception) {
                 ""
+            }
+        }
+
+        @JvmStatic
+        fun isMissingGroupMessagesTable(httpCode: Int, body: String): Boolean {
+            if (httpCode == 404) return true
+            val lower = body.lowercase()
+            return lower.contains("pgrst205") ||
+                lower.contains("42p01") ||
+                (lower.contains("relation") && lower.contains("does not exist")) ||
+                lower.contains("could not find the table")
+        }
+
+        @JvmStatic
+        fun shouldRetryDmIdentityCandidates(httpCode: Int, lowerBody: String): Boolean {
+            return httpCode == 409 ||
+                httpCode == 403 ||
+                lowerBody.contains("23503") ||
+                lowerBody.contains("42501") ||
+                lowerBody.contains("foreign key") ||
+                lowerBody.contains("row-level security") ||
+                lowerBody.contains("violates")
+        }
+
+        @JvmStatic
+        fun formatDmPreview(cleanText: String, mediaType: String?, mediaUrl: String? = null): String {
+            if (cleanText.isNotBlank()) return cleanText
+            return when {
+                mediaType == "gif" || mediaType == "image/gif" -> "Sent a GIF"
+                mediaType == "sticker" -> "Sent a sticker"
+                mediaType?.startsWith("image") == true -> "Sent a photo"
+                mediaType?.startsWith("video") == true -> "Sent a video"
+                mediaType?.startsWith("audio") == true -> "Sent a voice note"
+                !mediaUrl.isNullOrBlank() -> "Sent an attachment"
+                else -> "Sent a message"
             }
         }
     }

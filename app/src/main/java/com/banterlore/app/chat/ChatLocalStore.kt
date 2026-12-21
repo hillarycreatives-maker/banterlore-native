@@ -1,17 +1,44 @@
 package com.banterlore.app.chat
 
 import android.content.Context
+import android.content.SharedPreferences
+import com.banterlore.app.upload.SupabaseClient
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Instant SharedPreferences-backed persistence for pinned chats, pinned messages,
- * starred messages, favorite GIFs/stickers, viewed stories, and Messaging/Story/Group settings.
+ * Per-account SharedPreferences-backed persistence for pinned chats, pinned messages,
+ * starred messages, favorite GIFs/stickers, viewed stories, local fallback group messages,
+ * and Messaging/Story/Group settings.
  */
-class ChatLocalStore(context: Context) {
+class ChatLocalStore(context: Context, private val explicitUserId: String? = null) {
 
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+
+    private fun activeUserId(): String {
+        val raw = explicitUserId?.takeIf { it.isNotBlank() }
+            ?: run {
+                try {
+                    SupabaseClient.init(appContext)
+                } catch (_: Exception) {}
+                SupabaseClient.currentUserId?.takeIf { it.isNotBlank() }
+            }
+            ?: try {
+                appContext.getSharedPreferences(RUNTIME_PREFS, Context.MODE_PRIVATE)
+                    .getString("user_id", null)?.takeIf { it.isNotBlank() }
+            } catch (_: Exception) {
+                null
+            }
+        return raw?.trim().orEmpty()
+    }
+
+    private val prefs: SharedPreferences
+        get() {
+            val uid = activeUserId()
+            ensureSessionOwner(uid)
+            return appContext.getSharedPreferences(resolveAccountPrefsName(uid), Context.MODE_PRIVATE)
+        }
 
     // region Pinned Chats
     fun getPinnedChatIds(): Set<String> = prefs.getStringSet(KEY_PINNED_CHATS, emptySet())?.toSet().orEmpty()
@@ -229,21 +256,133 @@ class ChatLocalStore(context: Context) {
     // endregion
 
     // region Instant Session & Local Cache (Inbox + Thread Messages)
-    fun getCachedInboxSnapshot(): InboxSnapshot? = sessionInboxSnapshot
+    fun getCachedInboxSnapshot(): InboxSnapshot? {
+        ensureSessionOwner(activeUserId())
+        return sessionInboxSnapshot
+    }
 
-    fun hasLoadedInboxOnce(): Boolean = sessionInboxLoadedOnce
+    fun hasLoadedInboxOnce(): Boolean {
+        ensureSessionOwner(activeUserId())
+        return sessionInboxLoadedOnce
+    }
 
     fun saveCachedInboxSnapshot(snapshot: InboxSnapshot) {
-        sessionInboxSnapshot = snapshot
+        ensureSessionOwner(activeUserId())
+        val pinned = getPinnedChatIds()
+        sessionInboxSnapshot = snapshot.copy(rows = sortInboxRows(snapshot.rows, pinned))
         sessionInboxLoadedOnce = true
     }
 
+    fun recordOptimisticConversationBump(
+        partnerId: String,
+        lastMessage: String,
+        lastMessageAt: String,
+        fromMe: Boolean,
+        partnerDisplayName: String = "",
+        partnerAvatarUrl: String? = null
+    ) {
+        val uid = activeUserId()
+        ensureSessionOwner(uid)
+        val snap = sessionInboxSnapshot ?: return
+        val pinned = getPinnedChatIds()
+        var matched = false
+        val updatedRows = snap.rows.map { row ->
+            val p = row.partner
+            if (p.userId == partnerId || (!p.altId.isNullOrBlank() && p.altId == partnerId)) {
+                matched = true
+                when (row) {
+                    is InboxRow.ConversationItem -> InboxRow.ConversationItem(
+                        row.conversation.copy(
+                            lastMessage = lastMessage,
+                            lastMessageAt = lastMessageAt,
+                            lastMessageFromMe = fromMe,
+                            lastMessageRead = if (fromMe) false else row.conversation.lastMessageRead,
+                            lastMessageDeleted = false,
+                            unreadCount = if (fromMe) 0 else row.conversation.unreadCount + 1,
+                            isPinned = p.userId in pinned
+                        )
+                    )
+                    is InboxRow.NewFriendItem -> InboxRow.ConversationItem(
+                        ChatConversation(
+                            partner = p,
+                            lastMessage = lastMessage,
+                            lastMessageAt = lastMessageAt,
+                            lastMessageFromMe = fromMe,
+                            lastMessageRead = false,
+                            unreadCount = if (fromMe) 0 else 1,
+                            isPinned = p.userId in pinned
+                        )
+                    )
+                }
+            } else {
+                row
+            }
+        }.toMutableList()
+        if (!matched && partnerId.isNotBlank()) {
+            updatedRows.add(
+                0,
+                InboxRow.ConversationItem(
+                    ChatConversation(
+                        partner = ChatPartner(
+                            userId = partnerId,
+                            displayName = partnerDisplayName.ifBlank { "Chat" },
+                            avatarUrl = partnerAvatarUrl
+                        ),
+                        lastMessage = lastMessage,
+                        lastMessageAt = lastMessageAt,
+                        lastMessageFromMe = fromMe,
+                        lastMessageRead = false,
+                        unreadCount = if (fromMe) 0 else 1,
+                        isPinned = partnerId in pinned
+                    )
+                )
+            )
+        }
+        sessionInboxSnapshot = snap.copy(rows = sortInboxRows(updatedRows, pinned))
+    }
+
+    fun recordOptimisticGroupBump(groupId: String, lastMessage: String, lastMessageAt: String) {
+        val uid = activeUserId()
+        ensureSessionOwner(uid)
+        val snap = sessionInboxSnapshot ?: return
+        val updatedGroups = snap.groups.map { g ->
+            if (g.id == groupId) g.copy(updatedAt = lastMessageAt) else g
+        }.sortedByDescending { it.updatedAt }
+        sessionInboxSnapshot = snap.copy(groups = updatedGroups)
+    }
+
+    fun getLocalGroupMessages(groupId: String): List<ChatMessage> {
+        val raw = prefs.getString("$KEY_LOCAL_GROUP_MSGS_PREFIX$groupId", null) ?: return emptyList()
+        return parseMessagesJson(raw)
+    }
+
+    fun appendLocalGroupMessage(groupId: String, message: ChatMessage) {
+        val current = getLocalGroupMessages(groupId).toMutableList()
+        if (current.none { it.id == message.id }) {
+            current.add(message)
+        }
+        val trimmed = current.takeLast(120)
+        prefs.edit().putString("$KEY_LOCAL_GROUP_MSGS_PREFIX$groupId", encodeMessagesJson(trimmed)).apply()
+        val cachedKey = "grp_$groupId"
+        val existingCached = getCachedMessages(cachedKey).toMutableList()
+        if (existingCached.none { it.id == message.id }) {
+            existingCached.add(message)
+            saveCachedMessages(cachedKey, existingCached)
+        }
+    }
+
     fun getCachedMessages(threadKey: String): List<ChatMessage> {
+        ensureSessionOwner(activeUserId())
         sessionMessageCache[threadKey]?.let { if (it.isNotEmpty()) return it }
         val raw = prefs.getString("$KEY_MSG_CACHE_PREFIX$threadKey", null) ?: return emptyList()
+        val parsed = parseMessagesJson(raw)
+        if (parsed.isNotEmpty()) sessionMessageCache[threadKey] = parsed
+        return parsed
+    }
+    private fun parseMessagesJson(raw: String): List<ChatMessage> {
         return try {
             val arr = JSONArray(raw)
-            val parsed = (0 until arr.length()).mapNotNull { idx ->
+            (0 until arr.length()).mapNotNull { idx ->
                 val o = arr.optJSONObject(idx) ?: return@mapNotNull null
                 val id = o.optString("id", "").takeIf { it.isNotBlank() } ?: return@mapNotNull null
                 val stateStr = o.optString("deliveryState", "SENT")
@@ -273,18 +412,14 @@ class ChatLocalStore(context: Context) {
                     deliveryState = state
                 )
             }
-            if (parsed.isNotEmpty()) sessionMessageCache[threadKey] = parsed
-            parsed
         } catch (_: Exception) {
             emptyList()
         }
     }
 
-    fun saveCachedMessages(threadKey: String, messages: List<ChatMessage>) {
-        sessionMessageCache[threadKey] = messages
-        val toStore = messages.takeLast(80)
+    private fun encodeMessagesJson(messages: List<ChatMessage>): String {
         val arr = JSONArray()
-        toStore.forEach { m ->
+        messages.forEach { m ->
             arr.put(
                 JSONObject().apply {
                     put("id", m.id)
@@ -308,10 +443,18 @@ class ChatLocalStore(context: Context) {
                 }
             )
         }
-        prefs.edit().putString("$KEY_MSG_CACHE_PREFIX$threadKey", arr.toString()).apply()
+        return arr.toString()
+    }
+
+    fun saveCachedMessages(threadKey: String, messages: List<ChatMessage>) {
+        ensureSessionOwner(activeUserId())
+        sessionMessageCache[threadKey] = messages
+        val toStore = messages.takeLast(80)
+        prefs.edit().putString("$KEY_MSG_CACHE_PREFIX$threadKey", encodeMessagesJson(toStore)).apply()
     }
 
     fun clearDmThreadCache(partnerId: String) {
+        ensureSessionOwner(activeUserId())
         val key = "dm_$partnerId"
         sessionMessageCache.remove(key)
         prefs.edit().remove("$KEY_MSG_CACHE_PREFIX$key").apply()
@@ -392,7 +535,8 @@ class ChatLocalStore(context: Context) {
     // endregion
 
     companion object {
-        private const val PREFS_NAME = "banterlore_native_chat_store"
+        private const val PREFS_NAME_PREFIX = "banterlore_native_chat_store_"
+        private const val RUNTIME_PREFS = "banterlore_native_runtime"
         private const val KEY_PINNED_CHATS = "pinned_chat_ids"
         private const val KEY_PINNED_MSG_PREFIX = "pinned_msg_"
         private const val KEY_STARRED_MSGS = "starred_messages_json"
@@ -401,8 +545,14 @@ class ChatLocalStore(context: Context) {
         private const val KEY_VIEWED_STORIES = "viewed_story_ids"
         private const val KEY_MUTED_CHATS = "muted_chat_ids"
         private const val KEY_MSG_CACHE_PREFIX = "msg_cache_"
+        private const val KEY_LOCAL_GROUP_MSGS_PREFIX = "local_grp_msgs_"
         private const val KEY_PENDING_JOIN_REQS = "pending_join_request_group_ids"
         private const val KEY_DELETED_GROUPS = "deleted_group_ids"
+
+        private val sessionLock = Any()
+
+        @Volatile
+        private var sessionOwnerUserId: String? = null
 
         @Volatile
         private var sessionInboxSnapshot: InboxSnapshot? = null
@@ -411,5 +561,43 @@ class ChatLocalStore(context: Context) {
         private var sessionInboxLoadedOnce: Boolean = false
 
         private val sessionMessageCache = ConcurrentHashMap<String, List<ChatMessage>>()
+
+        @JvmStatic
+        fun resolveAccountPrefsName(userId: String?): String {
+            val clean = userId?.trim()?.replace(Regex("[^A-Za-z0-9_-]"), "_").orEmpty()
+            return if (clean.isEmpty()) "${PREFS_NAME_PREFIX}anon" else "$PREFS_NAME_PREFIX$clean"
+        }
+
+        private fun ensureSessionOwner(userId: String) {
+            synchronized(sessionLock) {
+                if (sessionOwnerUserId != userId) {
+                    sessionInboxSnapshot = null
+                    sessionInboxLoadedOnce = false
+                    sessionMessageCache.clear()
+                    sessionOwnerUserId = userId
+                }
+            }
+        }
+
+        @JvmStatic
+        fun clearAllInMemoryCaches() {
+            synchronized(sessionLock) {
+                sessionInboxSnapshot = null
+                sessionInboxLoadedOnce = false
+                sessionMessageCache.clear()
+                sessionOwnerUserId = null
+            }
+        }
+
+        @JvmStatic
+        fun sortInboxRows(rows: List<InboxRow>, pinnedIds: Set<String>): List<InboxRow> {
+            return rows.sortedWith(
+                compareByDescending<InboxRow> {
+                    it is InboxRow.ConversationItem && (it.partner.userId in pinnedIds || it.conversation.isPinned)
+                }.thenByDescending { row ->
+                    row.sortTimeIso
+                }
+            )
+        }
     }
 }

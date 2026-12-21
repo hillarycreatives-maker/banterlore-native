@@ -33,7 +33,7 @@ class NativeChatActivity : ComponentActivity() {
 
         val repository = SupabaseChatRepository(this)
         val initialPartnerId = intent.getStringExtra(EXTRA_PARTNER_ID)?.takeIf { it.isNotBlank() }
-        val initialPartnerName = intent.getStringExtra(EXTRA_PARTNER_NAME)?.takeIf { it.isNotBlank() } ?: "BanterLore User"
+        val initialPartnerName = intent.getStringExtra(EXTRA_PARTNER_NAME)?.takeIf { it.isNotBlank() } ?: ""
         val initialPartnerAvatar = intent.getStringExtra(EXTRA_PARTNER_AVATAR)?.takeIf { it.isNotBlank() }
         val initialGroupId = intent.getStringExtra(EXTRA_GROUP_ID)?.takeIf { it.isNotBlank() }
         val initialGroupName = intent.getStringExtra(EXTRA_GROUP_NAME)?.takeIf { it.isNotBlank() } ?: "Community Group"
@@ -72,6 +72,8 @@ class NativeChatActivity : ComponentActivity() {
         setContent {
             BanterLoreTheme {
                 var backStack by remember { mutableStateOf(listOf(initialRoute)) }
+                var activeInboxTab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(ChatInboxTab.CHATS) }
+                var activeGroupSubTab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(GroupSubTab.PUBLIC) }
                 var showLinkedDevicesDialog by remember { mutableStateOf(false) }
 
                 val currentRoute = backStack.last()
@@ -111,6 +113,10 @@ class NativeChatActivity : ComponentActivity() {
                     is ChatRoute.Inbox -> {
                         NativeChatInboxScreen(
                             repository = repository,
+                            activeTab = activeInboxTab,
+                            onTabChange = { activeInboxTab = it },
+                            groupSubTab = activeGroupSubTab,
+                            onGroupSubTabChange = { activeGroupSubTab = it },
                             onBack = { finish() },
                             onOpenDmThread = { p -> push(ChatRoute.DmThread(p)) },
                             onOpenGroupThread = { g -> push(ChatRoute.GroupThread(g)) },

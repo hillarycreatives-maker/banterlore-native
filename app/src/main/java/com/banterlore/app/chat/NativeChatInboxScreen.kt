@@ -48,7 +48,10 @@ import kotlinx.coroutines.launch
 @Composable
 fun NativeChatInboxScreen(
     repository: SupabaseChatRepository,
-    initialTab: ChatInboxTab = ChatInboxTab.CHATS,
+    activeTab: ChatInboxTab = ChatInboxTab.CHATS,
+    onTabChange: (ChatInboxTab) -> Unit = {},
+    groupSubTab: GroupSubTab = GroupSubTab.PUBLIC,
+    onGroupSubTabChange: (GroupSubTab) -> Unit = {},
     onBack: () -> Unit,
     onOpenDmThread: (ChatPartner) -> Unit,
     onOpenGroupThread: (GroupItem) -> Unit,
@@ -62,8 +65,6 @@ fun NativeChatInboxScreen(
     onOpenLive: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var activeTab by remember { mutableStateOf(initialTab) }
-    var groupSubTab by remember { mutableStateOf(GroupSubTab.PUBLIC) }
     var searchQuery by remember { mutableStateOf("") }
     var overflowExpanded by remember { mutableStateOf(false) }
 
@@ -77,6 +78,14 @@ fun NativeChatInboxScreen(
     var pinnedChatIds by remember { mutableStateOf(repository.localStore.getPinnedChatIds()) }
     var mutedChatIds by remember { mutableStateOf(repository.localStore.getMutedChatIds()) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    androidx.activity.compose.BackHandler {
+        when {
+            activeStoryRing != null -> activeStoryRing = null
+            overflowExpanded -> overflowExpanded = false
+            else -> onBack()
+        }
+    }
 
     val statusPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -116,6 +125,22 @@ fun NativeChatInboxScreen(
         }
     }
 
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                repository.localStore.getCachedInboxSnapshot()?.let { cached ->
+                    snapshot = cached
+                    pinnedChatIds = repository.localStore.getPinnedChatIds()
+                    mutedChatIds = repository.localStore.getMutedChatIds()
+                }
+                reload(showPullPill = false)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
     LaunchedEffect(Unit) {
         repository.touchOnlinePresence()
         reload(showPullPill = false)
@@ -124,6 +149,8 @@ fun NativeChatInboxScreen(
             val res = repository.loadInboxSnapshot()
             if (res.isSuccess) {
                 snapshot = res.getOrThrow()
+                pinnedChatIds = repository.localStore.getPinnedChatIds()
+                mutedChatIds = repository.localStore.getMutedChatIds()
             }
         }
     }
@@ -148,7 +175,7 @@ fun NativeChatInboxScreen(
                     (row is InboxRow.ConversationItem && row.conversation.lastMessage.contains(q, true))
             }
         }
-        base.sortedByDescending { it is InboxRow.ConversationItem && it.partner.userId in pinnedChatIds }
+        ChatLocalStore.sortInboxRows(base, pinnedChatIds)
     }
 
     val myGroupsCount = remember(snapshot.groups) { snapshot.groups.count { it.isMember } }
@@ -275,10 +302,6 @@ fun NativeChatInboxScreen(
                         OverflowMenuRow(Icons.Outlined.StarOutline, "Starred Messages") {
                             overflowExpanded = false; onOpenStarredMessages()
                         }
-                        HorizontalDivider(color = ChatPalette.Divider, modifier = Modifier.padding(vertical = 4.dp))
-                        OverflowMenuRow(Icons.Outlined.PersonOutline, "Profile") {
-                            overflowExpanded = false; onOpenProfile(null)
-                        }
                     }
                 }
             }
@@ -296,7 +319,7 @@ fun NativeChatInboxScreen(
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
-                            .clickable { activeTab = tab }
+                            .clickable { onTabChange(tab) }
                             .testTag("chat_tab_${tab.name.lowercase()}"),
                         contentAlignment = Alignment.Center
                     ) {
@@ -533,7 +556,7 @@ fun NativeChatInboxScreen(
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
                                         .clip(RoundedCornerShape(20.dp))
-                                        .clickable { groupSubTab = st }
+                                        .clickable { onGroupSubTabChange(st) }
                                         .testTag("group_subtab_${st.name.lowercase()}")
                                 ) {
                                     Text(

@@ -46,15 +46,20 @@ object ContactRecommendationManager {
     private const val SCANNED_SUFFIXES_PREFIX = "scanned_phone_suffixes_"
     private const val LAST_SCAN_TS_PREFIX = "last_contact_scan_ts_"
     private const val SYNCED_ACCOUNT_PREFIX = "synced_account_"
+    private const val CONSENT_PREFIX = "contacts_consent_"
+    const val CONSENT_PROMPT = "prompt"
+    const val CONSENT_GRANTED = "granted"
+    const val CONSENT_DENIED = "denied"
     private const val SCAN_THROTTLE_MS = 5L * 60L * 1000L // 5 minutes between unchanged full scans
     private const val OBSERVER_DEBOUNCE_MS = 5_000L // debounce batch contact imports
     private const val RPC_BATCH_SIZE = 400
     private const val MAX_JOIN_NOTIFS_PER_SCAN = 8
 
     private val isScanning = AtomicBoolean(false)
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private var contactsObserver: ContentObserver? = null
     private var observerContext: Context? = null
+    private var observerUserId: String? = null
     private var pendingObserverScan: Runnable? = null
 
     private val httpClient: OkHttpClient by lazy {
@@ -69,6 +74,39 @@ object ContactRecommendationManager {
             context,
             Manifest.permission.READ_CONTACTS
         ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun getContactSyncConsent(context: Context, userId: String?): String {
+        if (userId.isNullOrBlank()) return CONSENT_PROMPT
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val stored = prefs.getString("$CONSENT_PREFIX${userId.trim()}", null)
+        return when (stored) {
+            CONSENT_GRANTED, CONSENT_DENIED -> stored
+            else -> CONSENT_PROMPT
+        }
+    }
+
+    fun setContactSyncConsent(context: Context, userId: String?, state: String) {
+        if (userId.isNullOrBlank()) return
+        val normalized = when (state.trim().lowercase(Locale.US)) {
+            CONSENT_GRANTED -> CONSENT_GRANTED
+            CONSENT_DENIED -> CONSENT_DENIED
+            else -> CONSENT_PROMPT
+        }
+        val uid = userId.trim()
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.edit().putString("$CONSENT_PREFIX$uid", normalized).apply()
+        if (normalized != CONSENT_GRANTED && observerUserId == uid) {
+            unregisterContactsObserver()
+        }
+    }
+
+    fun hasContactSyncConsent(context: Context, userId: String?): Boolean {
+        return getContactSyncConsent(context, userId) == CONSENT_GRANTED
+    }
+
+    fun shouldScanContacts(hasOsPermission: Boolean, consentState: String): Boolean {
+        return hasOsPermission && consentState == CONSENT_GRANTED
     }
 
     fun hasCompletedForAccount(context: Context, userId: String?): Boolean {
@@ -97,6 +135,7 @@ object ContactRecommendationManager {
 
     fun getMatchedContactIds(context: Context, userId: String?): Set<String> {
         if (userId.isNullOrBlank()) return emptySet()
+        if (!hasContactSyncConsent(context, userId)) return emptySet()
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val raw = prefs.getString("$MATCHED_MAP_PREFIX$userId", "{}") ?: "{}"
         return try {
@@ -114,13 +153,20 @@ object ContactRecommendationManager {
     }
 
     /**
-     * Watches the Android Contacts provider while the app is alive so saving a new contact
-     * triggers a debounced check immediately without waiting for the next periodic worker.
+     * Watches the Android Contacts provider while the app is alive ONLY when both OS READ_CONTACTS
+     * permission AND explicit per-account contacts sync consent are granted for the active account.
      */
     fun registerContactsObserver(context: Context) {
         val appContext = context.applicationContext
-        if (!hasContactsPermission(appContext)) return
-        if (contactsObserver != null) return
+        SupabaseClient.init(appContext)
+        val myId = SupabaseClient.currentUserId?.takeIf { it.isNotBlank() }
+            ?: NotificationHelper.getCurrentAccountId(appContext)?.takeIf { it.isNotBlank() }
+        if (myId.isNullOrBlank() || !shouldScanContacts(hasContactsPermission(appContext), getContactSyncConsent(appContext, myId))) {
+            unregisterContactsObserver()
+            return
+        }
+        if (contactsObserver != null && observerUserId == myId) return
+        unregisterContactsObserver()
         try {
             val observer = object : ContentObserver(mainHandler) {
                 override fun onChange(selfChange: Boolean) {
@@ -143,7 +189,8 @@ object ContactRecommendationManager {
             )
             contactsObserver = observer
             observerContext = appContext
-            Log.d(TAG, "Contacts ContentObserver registered")
+            observerUserId = myId
+            Log.d(TAG, "Contacts ContentObserver registered for $myId")
         } catch (e: Exception) {
             Log.w(TAG, "registerContactsObserver notice: ${e.message}")
         }
@@ -156,6 +203,7 @@ object ContactRecommendationManager {
         val ctx = observerContext
         contactsObserver = null
         observerContext = null
+        observerUserId = null
         if (obs != null && ctx != null) {
             try {
                 ctx.contentResolver.unregisterContentObserver(obs)
@@ -189,6 +237,13 @@ object ContactRecommendationManager {
                 return@withContext
             }
 
+            // Strictly require explicit per-account consent BEFORE reading contacts or emitting contact alerts.
+            val consent = getContactSyncConsent(appContext, myId)
+            if (consent != CONSENT_GRANTED) {
+                Log.d(TAG, "Skipping contact watch for $myId: consent=$consent")
+                return@withContext
+            }
+
             val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val lastScanTs = prefs.getLong("$LAST_SCAN_TS_PREFIX$myId", 0L)
             val now = System.currentTimeMillis()
@@ -203,7 +258,7 @@ object ContactRecommendationManager {
             }
 
             // Step 1: Read device address book if permission is granted and check for newly added numbers
-            val canReadContacts = hasContactsPermission(appContext)
+            val canReadContacts = shouldScanContacts(hasContactsPermission(appContext), consent)
             val contacts = if (canReadContacts) ContactsHelper.getAddressBookContacts(appContext) else emptyList()
 
             val phoneToName = mutableMapOf<String, String>()

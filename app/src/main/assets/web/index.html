@@ -1511,7 +1511,13 @@
             if (typeof url === "string") {
               try {
                 var checkUrl = new URL(url, window.location.origin);
-                if (checkUrl.pathname === "/search" && url.indexOf("force_web=1") === -1 && tryOpenNativeScreenForUrl(url)) {
+                var cp = checkUrl.pathname || "/";
+                var cqs = checkUrl.search || "";
+                var isNativeDirect =
+                  cp === "/search" ||
+                  (cp === "/messages" && cqs.indexOf("tab=groups") === -1 && cqs.indexOf("group_invite=") === -1 && cqs.indexOf("group_id=") === -1 && cqs.indexOf("story_id=") === -1) ||
+                  (cp.indexOf("/messages/") === 0 && cqs.indexOf("group_invite=") === -1 && cqs.indexOf("group_id=") === -1);
+                if (isNativeDirect && url.indexOf("force_web=1") === -1 && tryOpenNativeScreenForUrl(url)) {
                   return;
                 }
               } catch (e) {}

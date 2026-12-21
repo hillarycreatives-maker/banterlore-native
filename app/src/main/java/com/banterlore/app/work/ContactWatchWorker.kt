@@ -18,16 +18,27 @@ class ContactWatchWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        var shouldReschedule = false
         return try {
-            ContactRecommendationManager.scanContactsAndPostsNow(applicationContext, force = false)
+            com.banterlore.app.upload.SupabaseClient.init(applicationContext)
+            val myId = com.banterlore.app.upload.SupabaseClient.currentUserId?.takeIf { it.isNotBlank() }
+                ?: com.banterlore.app.NotificationHelper.getCurrentAccountId(applicationContext)?.takeIf { it.isNotBlank() }
+            shouldReschedule = !myId.isNullOrBlank() &&
+                ContactRecommendationManager.hasContactsPermission(applicationContext) &&
+                ContactRecommendationManager.hasContactSyncConsent(applicationContext, myId)
+            if (shouldReschedule) {
+                ContactRecommendationManager.scanContactsAndPostsNow(applicationContext, force = false)
+            }
             Result.success()
         } catch (e: Exception) {
             Log.w(TAG, "ContactWatchWorker notice: ${e.message}")
             Result.success()
         } finally {
-            try {
-                WorkUploadScheduler.scheduleContactUriTrigger(applicationContext)
-            } catch (_: Exception) {}
+            if (shouldReschedule) {
+                try {
+                    WorkUploadScheduler.scheduleContactUriTrigger(applicationContext)
+                } catch (_: Exception) {}
+            }
         }
     }
 

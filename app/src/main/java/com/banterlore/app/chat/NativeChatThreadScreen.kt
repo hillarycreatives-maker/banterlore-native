@@ -291,7 +291,6 @@ fun NativeChatThreadScreen(
                 .fillMaxSize()
                 .background(Color.White)
                 .padding(innerPadding)
-                .imePadding()
         ) {
             // Top bar
             Row(
@@ -623,6 +622,9 @@ fun NativeChatThreadScreen(
                             )
                             messages = messages.map { m ->
                                 if (m.id == tempId) res.getOrElse { m.copy(deliveryState = MessageDeliveryState.FAILED) } else m
+                            }
+                            if (res.isFailure) {
+                                snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: "Couldn't send message")
                             }
                         }
                     }

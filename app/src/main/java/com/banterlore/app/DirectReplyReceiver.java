@@ -395,13 +395,15 @@ public class DirectReplyReceiver extends BroadcastReceiver {
         if (senderCandidates.isEmpty()) {
             senderCandidates = resolveUserIdCandidates(httpClient, token, currentUid);
         }
-        InsertAttemptResult insertRes = tryInsertCommentReply(httpClient, token, senderCandidates, postId, commentId, replyText);
+        boolean isSongTarget = !TextUtils.isEmpty(fallbackRoute)
+                && (fallbackRoute.startsWith("/song/") || fallbackRoute.contains("type=song"));
+        InsertAttemptResult insertRes = tryInsertCommentReply(httpClient, token, senderCandidates, postId, commentId, replyText, isSongTarget);
         if (!insertRes.success && insertRes.authFailed) {
             String refreshed = refreshTokenSync(appContext, httpClient);
             if (!TextUtils.isEmpty(refreshed)) {
                 token = refreshed;
                 senderCandidates = resolveUserIdCandidates(httpClient, token, currentUid);
-                insertRes = tryInsertCommentReply(httpClient, token, senderCandidates, postId, commentId, replyText);
+                insertRes = tryInsertCommentReply(httpClient, token, senderCandidates, postId, commentId, replyText, isSongTarget);
             }
         }
 
@@ -503,10 +505,13 @@ public class DirectReplyReceiver extends BroadcastReceiver {
             List<String> senderCandidates,
             String postId,
             String parentCommentId,
-            String replyText
+            String replyText,
+            boolean isSongTarget
     ) {
         boolean sawAuthFailure = false;
-        String[] postColumns = new String[]{"media_id", "post_id"};
+        String[] postColumns = isSongTarget
+                ? new String[]{"song_id", "media_id", "post_id"}
+                : new String[]{"media_id", "post_id"};
         boolean[] includeParentOptions = !TextUtils.isEmpty(parentCommentId)
                 ? new boolean[]{true, false}
                 : new boolean[]{false};
@@ -517,6 +522,9 @@ public class DirectReplyReceiver extends BroadcastReceiver {
                     try {
                         JSONObject row = new JSONObject();
                         row.put(col, postId);
+                        if (isSongTarget && !"post_id".equals(col)) {
+                            row.put("post_id", JSONObject.NULL);
+                        }
                         row.put("user_id", uId);
                         row.put("content", replyText);
                         if (includeParent) {
@@ -572,7 +580,7 @@ public class DirectReplyReceiver extends BroadcastReceiver {
                         }
 
                         // If column doesn't exist, move to next column name immediately
-                        if (respStr.contains("PGRST204") || lower.contains("could not find the '" + col + "'")) {
+                        if (respStr.contains("PGRST204") || respStr.contains("42703") || lower.contains("could not find the '" + col + "'")) {
                             break;
                         }
                     } catch (Exception e) {
@@ -1009,6 +1017,7 @@ public class DirectReplyReceiver extends BroadcastReceiver {
         }
 
         boolean inserted = false;
+        boolean tableMissing = false;
         String[] cols = new String[]{"content", "message"};
         for (String col : cols) {
             try {
@@ -1028,6 +1037,9 @@ public class DirectReplyReceiver extends BroadcastReceiver {
                     if (resp.isSuccessful()) {
                         inserted = true;
                         break;
+                    } else if (resp.code() == 404) {
+                        tableMissing = true;
+                        break;
                     } else if (resp.code() == 401 || resp.code() == 403) {
                         String refreshed = refreshTokenSync(appContext, httpClient);
                         if (!TextUtils.isEmpty(refreshed)) {
@@ -1037,6 +1049,9 @@ public class DirectReplyReceiver extends BroadcastReceiver {
                                 if (rr.isSuccessful()) {
                                     inserted = true;
                                     break;
+                                } else if (rr.code() == 404) {
+                                    tableMissing = true;
+                                    break;
                                 }
                             }
                         }
@@ -1044,6 +1059,39 @@ public class DirectReplyReceiver extends BroadcastReceiver {
                 }
             } catch (Exception e) {
                 Log.w(TAG, "Group reply insert notice: " + e.getMessage());
+            }
+        }
+
+        if (!inserted && tableMissing) {
+            try {
+                String nowIso = java.time.Instant.now().toString();
+                com.banterlore.app.chat.ChatLocalStore store = new com.banterlore.app.chat.ChatLocalStore(appContext, currentUid);
+                com.banterlore.app.chat.ChatMessage localMsg = new com.banterlore.app.chat.ChatMessage(
+                        "local-grp-" + System.currentTimeMillis(),
+                        currentUid,
+                        SupabaseClient.getCurrentUserName() != null ? SupabaseClient.getCurrentUserName() : "You",
+                        null,
+                        groupId,
+                        replyText,
+                        nowIso,
+                        true,
+                        false,
+                        false,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        kotlin.collections.CollectionsKt.emptyList(),
+                        false,
+                        false,
+                        com.banterlore.app.chat.MessageDeliveryState.SENT
+                );
+                store.appendLocalGroupMessage(groupId, localMsg);
+                store.recordOptimisticGroupBump(groupId, replyText, nowIso);
+                inserted = true;
+            } catch (Exception e) {
+                Log.w(TAG, "Local group reply fallback notice: " + e.getMessage());
             }
         }
 

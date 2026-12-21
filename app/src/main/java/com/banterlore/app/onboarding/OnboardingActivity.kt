@@ -697,9 +697,10 @@ class OnboardingActivity : ComponentActivity() {
                                 put("specializations", JSONArray(selectedInterests))
                                 put("bio", bio.trim())
                                 put("is_public", true)
+                                put("onboarding_completed", true)
                             }
 
-                            // Persist locally for instant display on all feeds & recovery sync
+                            // Persist locally for instant display on all feeds & recovery sync (per-account + active shortcuts)
                             SupabaseClient.currentUserName = trimmedDisplayName
                             SupabaseClient.currentUserHandle = normalizedUsername
                             context.getSharedPreferences("banterlore_native_runtime", android.content.Context.MODE_PRIVATE)
@@ -707,11 +708,21 @@ class OnboardingActivity : ComponentActivity() {
                                 .putString("display_name", trimmedDisplayName)
                                 .putString("username", normalizedUsername)
                                 .putString("phone_number", formattedPhone)
+                                .putString("display_name_$userId", trimmedDisplayName)
+                                .putString("username_$userId", normalizedUsername)
+                                .putString("phone_number_$userId", formattedPhone)
+                                .putString("bio_$userId", bio.trim())
+                                .putString("niche_$userId", selectedInterests.firstOrNull() ?: normalizedDomain)
                                 .putBoolean("onboarding_completed_$userId", true)
                                 .apply()
                             ContactRecommendationManager.markOnboardingCompleted(context, userId)
 
-                            val success = SupabaseClient.updateProfile(userId, profileUpdate, context)
+                            var success = SupabaseClient.updateProfile(userId, profileUpdate, context)
+                            if (!success) {
+                                // Fallback if remote profiles schema doesn't yet include onboarding_completed column
+                                profileUpdate.remove("onboarding_completed")
+                                success = SupabaseClient.updateProfile(userId, profileUpdate, context)
+                            }
                             withContext(Dispatchers.Main) {
                                 isSubmitting = false
                                 Toast.makeText(

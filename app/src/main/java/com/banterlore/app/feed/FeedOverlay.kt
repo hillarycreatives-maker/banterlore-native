@@ -177,8 +177,6 @@ fun FeedOverlay(
                 )
             }
 
-            Toast.makeText(context, "Reposted to your followers' feeds.", Toast.LENGTH_SHORT).show()
-
             coroutineScope.launch {
                 val isSongPost = post.postType == "song" || post.postType == "song_clip"
                 repository.toggleRepost(post.id, nextReposted, isSong = isSongPost)
