@@ -117,9 +117,12 @@ fun NativeChatThreadScreen(
             replyPreview = reply?.text?.take(60),
             deliveryState = MessageDeliveryState.SENDING
         )
-        messages = messages + optimistic
+        messages = SupabaseChatRepository.dedupeMessagesById(messages + optimistic)
         scope.launch {
-            listState.animateScrollToItem((messages.size - 1).coerceAtLeast(0))
+            runCatching {
+                val targetIdx = (messages.size - 1).coerceAtLeast(0)
+                if (messages.isNotEmpty()) listState.animateScrollToItem(targetIdx)
+            }
             val res = repository.sendMessage(
                 partnerId = partner.userId,
                 text = caption,
@@ -128,11 +131,7 @@ fun NativeChatThreadScreen(
                 fileName = fileName,
                 replyToId = reply?.id
             )
-            messages = messages.map { m ->
-                if (m.id == tempId) {
-                    res.getOrElse { m.copy(deliveryState = MessageDeliveryState.FAILED) }
-                } else m
-            }
+            messages = SupabaseChatRepository.reconcileSentMessage(messages, tempId, res)
             if (res.isFailure) {
                 snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: "Failed to send")
             }
@@ -253,7 +252,7 @@ fun NativeChatThreadScreen(
             messages = merged
             repository.markThreadRead(initialPartner.userId, initialPartner.altId)
             if (messages.isNotEmpty() && initialCached.isEmpty()) {
-                listState.scrollToItem(messages.lastIndex)
+                runCatching { listState.scrollToItem(messages.lastIndex) }
             }
         }
         isLoading = false
@@ -263,12 +262,17 @@ fun NativeChatThreadScreen(
             if (poll.isSuccess) {
                 val fresh = poll.getOrThrow()
                 val merged = repository.mergeMessages(fresh, messages)
-                if (merged.size != messages.size || merged.lastOrNull()?.id != messages.lastOrNull()?.id) {
+                val changed = merged.size != messages.size ||
+                    merged.zip(messages).any { (a, b) ->
+                        a.id != b.id || a.isRead != b.isRead || a.isDeleted != b.isDeleted || a.text != b.text || a.deliveryState != b.deliveryState || a.reactions != b.reactions
+                    }
+                if (changed) {
+                    val grew = merged.size > messages.size
                     val wasAtBottom = listState.firstVisibleItemIndex >= (messages.size - 4).coerceAtLeast(0)
                     messages = merged
                     repository.markThreadRead(partner.userId, partner.altId)
-                    if (wasAtBottom && messages.isNotEmpty()) {
-                        listState.animateScrollToItem(messages.lastIndex)
+                    if (grew && wasAtBottom && messages.isNotEmpty()) {
+                        runCatching { listState.animateScrollToItem(messages.lastIndex) }
                     }
                 }
             }
@@ -276,9 +280,10 @@ fun NativeChatThreadScreen(
     }
 
     val visibleMessages = remember(messages, searchQuery) {
+        val unique = SupabaseChatRepository.dedupeMessagesById(messages)
         val q = searchQuery.trim()
-        if (q.isEmpty()) messages
-        else messages.filter { it.text.contains(q, true) }
+        if (q.isEmpty()) unique
+        else unique.filter { it.text.contains(q, true) }
     }
 
     Scaffold(
@@ -602,27 +607,29 @@ fun NativeChatThreadScreen(
                         val tempId = "temp-${UUID.randomUUID()}"
                         val rep = replyTarget
                         replyTarget = null
-                        messages = messages + ChatMessage(
-                            id = tempId,
-                            senderId = repository.getCurrentUserId().orEmpty(),
-                            receiverId = partner.userId,
-                            text = body,
-                            createdAt = Instant.now().toString(),
-                            isMine = true,
-                            replyToId = rep?.id,
-                            replyPreview = rep?.text?.take(60),
-                            deliveryState = MessageDeliveryState.SENDING
+                        messages = SupabaseChatRepository.dedupeMessagesById(
+                            messages + ChatMessage(
+                                id = tempId,
+                                senderId = repository.getCurrentUserId().orEmpty(),
+                                receiverId = partner.userId,
+                                text = body,
+                                createdAt = Instant.now().toString(),
+                                isMine = true,
+                                replyToId = rep?.id,
+                                replyPreview = rep?.text?.take(60),
+                                deliveryState = MessageDeliveryState.SENDING
+                            )
                         )
                         scope.launch {
-                            listState.animateScrollToItem((messages.size - 1).coerceAtLeast(0))
+                            runCatching {
+                                if (messages.isNotEmpty()) listState.animateScrollToItem((messages.size - 1).coerceAtLeast(0))
+                            }
                             val res = repository.sendMessage(
                                 partnerId = partner.userId,
                                 text = body,
                                 replyToId = rep?.id
                             )
-                            messages = messages.map { m ->
-                                if (m.id == tempId) res.getOrElse { m.copy(deliveryState = MessageDeliveryState.FAILED) } else m
-                            }
+                            messages = SupabaseChatRepository.reconcileSentMessage(messages, tempId, res)
                             if (res.isFailure) {
                                 snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: "Couldn't send message")
                             }
@@ -1097,10 +1104,11 @@ fun RichChatBubble(
 
                 if (!message.isDeleted && message.text.isNotBlank()) {
                     if (isImage || isGif || isVideo || isAudio) Spacer(modifier = Modifier.height(6.dp))
-                    Text(
+                    LinkifiedChatText(
                         text = message.text,
-                        fontSize = 14.sp,
-                        color = if (isMine) Color.White else ChatPalette.TextPrimary
+                        textColor = if (isMine) Color.White else ChatPalette.TextPrimary,
+                        isMine = isMine,
+                        fontSize = 14.sp
                     )
                 }
 
@@ -1139,7 +1147,7 @@ fun RichChatBubble(
                             MessageDeliveryState.SENDING -> Icon(Icons.Filled.Schedule, contentDescription = "Sending", tint = Color.White.copy(0.7f), modifier = Modifier.size(12.dp))
                             MessageDeliveryState.FAILED -> Icon(Icons.Filled.ErrorOutline, contentDescription = "Failed", tint = ChatPalette.CrimsonSoft, modifier = Modifier.size(12.dp))
                             MessageDeliveryState.SENT -> Icon(
-                                Icons.Filled.DoneAll,
+                                if (message.isRead) Icons.Filled.DoneAll else Icons.Filled.Done,
                                 contentDescription = if (message.isRead) "Read" else "Sent",
                                 tint = if (message.isRead) Color(0xFFA7F3D0) else Color.White.copy(0.75f),
                                 modifier = Modifier.size(14.dp)

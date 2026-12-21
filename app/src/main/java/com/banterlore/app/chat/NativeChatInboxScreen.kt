@@ -104,6 +104,27 @@ fun NativeChatInboxScreen(
         }
     }
 
+    val context = androidx.compose.ui.platform.LocalContext.current
+
+    fun broadcastUnreadChatsBadge(snap: InboxSnapshot) {
+        try {
+            val unreadTotal = snap.rows.sumOf { row ->
+                (row as? InboxRow.ConversationItem)?.conversation?.unreadCount ?: 0
+            }.coerceAtLeast(0)
+            val activeUid = repository.getCurrentUserId().orEmpty()
+            context.getSharedPreferences("banterlore_native_chats_v2", android.content.Context.MODE_PRIVATE)
+                .edit()
+                .putInt("last_chats_unread_count_$activeUid", unreadTotal)
+                .apply()
+            context.sendBroadcast(
+                android.content.Intent("com.banterlore.app.CHATS_BADGE_UPDATED")
+                    .setPackage(context.packageName)
+                    .putExtra("count", unreadTotal)
+                    .putExtra("user_id", activeUid)
+            )
+        } catch (_: Exception) {}
+    }
+
     fun reload(showPullPill: Boolean = false) {
         scope.launch {
             if (showPullPill) {
@@ -117,6 +138,7 @@ fun NativeChatInboxScreen(
                 snapshot = res.getOrThrow()
                 pinnedChatIds = repository.localStore.getPinnedChatIds()
                 mutedChatIds = repository.localStore.getMutedChatIds()
+                broadcastUnreadChatsBadge(snapshot)
             } else if (snapshot.rows.isEmpty() && snapshot.groups.isEmpty()) {
                 errorMsg = res.exceptionOrNull()?.message ?: "Couldn't load messages"
             }
@@ -151,6 +173,7 @@ fun NativeChatInboxScreen(
                 snapshot = res.getOrThrow()
                 pinnedChatIds = repository.localStore.getPinnedChatIds()
                 mutedChatIds = repository.localStore.getMutedChatIds()
+                broadcastUnreadChatsBadge(snapshot)
             }
         }
     }

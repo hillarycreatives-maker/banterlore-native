@@ -330,18 +330,27 @@ class NotificationPollWorker(
         } else {
             "user_id=eq.$userId"
         }
-        val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/user_notifications" +
-            "?$idFilter&is_read=eq.false&order=created_at.desc&limit=10" +
-            "&select=id,personalized_message,notifications(id,title,message,action_url,type)"
-        val req = Request.Builder()
-            .url(url)
-            .addHeader("apikey", SupabaseClient.ANON_KEY)
-            .addHeader("Authorization", "Bearer $token")
-            .build()
+        fun fetchRows(selectClause: String): JSONArray? {
+            val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/user_notifications" +
+                "?$idFilter&is_read=eq.false&order=created_at.desc&limit=10&select=$selectClause"
+            val req = Request.Builder()
+                .url(url)
+                .addHeader("apikey", SupabaseClient.ANON_KEY)
+                .addHeader("Authorization", "Bearer $token")
+                .build()
+            return client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) JSONArray(resp.body?.string() ?: "[]")
+                else {
+                    Log.w(TAG, "pollUnreadUserNotifications HTTP ${resp.code} ($selectClause)")
+                    null
+                }
+            }
+        }
 
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return
-            val arr = JSONArray(resp.body?.string() ?: "[]")
+        val arr = fetchRows("id,personalized_message,notifications(id,title,message,action_url,type)")
+            ?: fetchRows("id,notifications(id,title,message,action_url)")
+            ?: return
+        run {
             for (i in 0 until arr.length()) {
                 val row = arr.optJSONObject(i) ?: continue
                 val rowId = row.optString("id", "")

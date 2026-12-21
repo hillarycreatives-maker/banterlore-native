@@ -268,7 +268,18 @@ fun NativeFeedScreen(
             if (settledPost != null && settledPost.id.isNotBlank()) {
                 delay(400L)
                 FeedRotationManager.markSeen(context, settledPost.postType, settledPost.id)
-                repository.recordPostView(settledPost.id, settledPost.postType)
+                val updatedViews = repository.recordPostView(
+                    postId = settledPost.id,
+                    postType = settledPost.postType,
+                    ownerId = settledPost.userId
+                )
+                if (updatedViews != null && updatedViews > settledPost.viewsCount) {
+                    posts = posts.map { p ->
+                        if (p.id == settledPost.id && updatedViews > p.viewsCount) {
+                            p.copy(viewsCount = updatedViews)
+                        } else p
+                    }
+                }
             }
         }
     }
@@ -926,7 +937,7 @@ fun NativeFeedScreen(
                     posts = posts.map { if (it.id == updated.id) updated else it }
                     val isSongPost = commentPost.postType == "song" || commentPost.postType == "song_clip"
                     coroutineScope.launch {
-                        repository.toggleLike(commentPost.id, willLike, isSong = isSongPost)
+                        repository.toggleLike(commentPost.id, willLike, isSong = isSongPost, ownerId = commentPost.userId)
                     }
                 },
                 onRepostPost = {
@@ -941,7 +952,7 @@ fun NativeFeedScreen(
                         posts = posts.map { if (it.id == updated.id) updated else it }
                         val isSongPost = commentPost.postType == "song" || commentPost.postType == "song_clip"
                         coroutineScope.launch {
-                            repository.toggleRepost(commentPost.id, willRepost, isSong = isSongPost)
+                            repository.toggleRepost(commentPost.id, willRepost, isSong = isSongPost, ownerId = commentPost.userId)
                         }
                     }
                 },

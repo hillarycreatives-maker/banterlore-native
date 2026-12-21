@@ -396,6 +396,23 @@ object WorkUploadScheduler {
     }
 
     @JvmStatic
+    fun triggerImmediateNotificationPoll(context: Context) {
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+
+        val immediateRequest = OneTimeWorkRequestBuilder<NotificationPollWorker>()
+            .setConstraints(constraints)
+            .build()
+
+        WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+            "banterlore_notification_poll_now",
+            ExistingWorkPolicy.REPLACE,
+            immediateRequest
+        )
+    }
+
+    @JvmStatic
     fun scheduleContactWatch(context: Context) {
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)

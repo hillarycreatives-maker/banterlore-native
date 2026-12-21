@@ -381,6 +381,12 @@ public class WebRouteActivity extends AppCompatActivity {
         super.onResume();
         if (webView != null) {
             webView.onResume();
+            try {
+                webView.evaluateJavascript(
+                        "(function(){try{if(typeof window.__banterLoreAppForegrounded==='function'){window.__banterLoreAppForegrounded();}if(typeof window.__banterLoreOptimizeMediaMemory==='function'){window.__banterLoreOptimizeMediaMemory(false);}}catch(e){}})()",
+                        null
+                );
+            } catch (Exception ignored) {}
         }
     }
 
@@ -389,7 +395,7 @@ public class WebRouteActivity extends AppCompatActivity {
         if (webView != null) {
             try {
                 webView.evaluateJavascript(
-                        "(function(){try{document.querySelectorAll('video,audio').forEach(function(el){try{el.pause();}catch(e){}});}catch(e){}})()",
+                        "(function(){try{if(typeof window.__banterLoreAppBackgrounded==='function'){window.__banterLoreAppBackgrounded();}else{document.querySelectorAll('video,audio').forEach(function(el){try{el.pause();}catch(e){}});}if(typeof window.__banterLoreOptimizeMediaMemory==='function'){window.__banterLoreOptimizeMediaMemory(true);}}catch(e){}})()",
                         null
                 );
             } catch (Exception ignored) {}
@@ -572,15 +578,15 @@ public class WebRouteActivity extends AppCompatActivity {
         public void coldRestartForNewAccount() {
             onAccountSwitched();
             runOnUiThread(() -> {
+                try {
+                    com.banterlore.app.feed.FeedRotationManager.rotateSessionSeed();
+                } catch (Exception ignored) {}
                 Intent restart = new Intent(WebRouteActivity.this, MainActivity.class);
                 restart.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+                restart.putExtra("fresh_restart", true);
                 startActivity(restart);
-                finishAffinity();
-                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
-                    try {
-                        android.os.Process.killProcess(android.os.Process.myPid());
-                    } catch (Exception ignored) {}
-                }, 180L);
+                overridePendingTransition(0, 0);
+                finish();
             });
         }
 

@@ -1192,9 +1192,10 @@ private fun MessageBubble(
                     fontStyle = FontStyle.Italic
                 )
             } else if (msg.text.isNotBlank()) {
-                Text(
+                LinkifiedChatText(
                     text = msg.text,
-                    color = bodyColor,
+                    textColor = bodyColor,
+                    isMine = msg.isMine,
                     fontSize = 14.5.sp,
                     lineHeight = 20.sp
                 )

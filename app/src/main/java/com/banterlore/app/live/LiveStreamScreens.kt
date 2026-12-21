@@ -243,15 +243,6 @@ private fun SetupStep1ModePicker(
         )
 
         ModeOptionCard(
-            title = "Rooms (2-Person Live)",
-            subtitle = "Auto 50/50 split-screen pairing with another live creator. Tap Next anytime.",
-            badge = "SPLIT 1v1",
-            icon = Icons.Filled.Splitscreen,
-            tag = "mode_rooms_card",
-            onClick = { onSelectMode(LiveMode.ROOMS) }
-        )
-
-        ModeOptionCard(
             title = "Together (3–10 Spots)",
             subtitle = "Host a multi-guest stage and approve viewers to join on camera.",
             badge = "MULTI-GUEST",

@@ -147,6 +147,8 @@ public class MainActivity extends Activity {
     private BroadcastReceiver uploadProgressReceiver;
     private BroadcastReceiver directReplySentReceiver;
     private BroadcastReceiver alertsBadgeReceiver;
+    private BroadcastReceiver chatsBadgeReceiver;
+    private final java.util.concurrent.atomic.AtomicBoolean badgeSyncInFlight = new java.util.concurrent.atomic.AtomicBoolean(false);
     private android.window.OnBackInvokedCallback backInvokedCallback;
     private volatile boolean awaitingExternalOAuth = false;
     private kotlin.jvm.functions.Function1<com.banterlore.app.player.NativeAudioState, kotlin.Unit> nativeAudioStateListener;
@@ -249,6 +251,11 @@ public class MainActivity extends Activity {
 
         agoraVideoStage = findViewById(R.id.agoraVideoStage);
 
+        if (getIntent() != null && getIntent().getBooleanExtra("fresh_restart", false)) {
+            try {
+                com.banterlore.app.feed.FeedRotationManager.rotateSessionSeed();
+            } catch (Exception ignored) {}
+        }
         boolean webBundleChanged = refreshAndDetectWebBundleChange();
         int initialBgColor = "dark".equalsIgnoreCase(currentSystemTheme) ? Color.parseColor("#0A0A0A") : Color.WHITE;
         if (mainRoot != null) {
@@ -948,6 +955,176 @@ public class MainActivity extends Activity {
                 new IntentFilter("com.banterlore.app.ALERTS_BADGE_UPDATED"),
                 ContextCompat.RECEIVER_NOT_EXPORTED
         );
+        chatsBadgeReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent == null) return;
+                final int count = intent.getIntExtra("count", -1);
+                if (count < 0) return;
+                final String badgeUid = intent.getStringExtra("user_id");
+                com.banterlore.app.upload.SupabaseClient.init(MainActivity.this);
+                final String activeUid = com.banterlore.app.upload.SupabaseClient.getCurrentUserId();
+                if (badgeUid != null && !badgeUid.trim().isEmpty()
+                        && activeUid != null && !activeUid.trim().isEmpty()
+                        && !badgeUid.trim().equals(activeUid.trim())) {
+                    return;
+                }
+                final String safeUid = org.json.JSONObject.quote(badgeUid != null ? badgeUid.trim() : "");
+                runOnUiThread(() -> {
+                    if (webView == null) return;
+                    webView.evaluateJavascript(
+                            "try{if(window.__banterLoreSetChatsBadge){window.__banterLoreSetChatsBadge(" + count + "," + safeUid + ");}}catch(e){}",
+                            null
+                    );
+                });
+            }
+        };
+        ContextCompat.registerReceiver(
+                this,
+                chatsBadgeReceiver,
+                new IntentFilter("com.banterlore.app.CHATS_BADGE_UPDATED"),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+        );
+    }
+
+    private void syncUnreadBadgesAsync() {
+        if (!badgeSyncInFlight.compareAndSet(false, true)) return;
+        new Thread(() -> {
+            try {
+                SupabaseClient.init(MainActivity.this);
+                String uid = SupabaseClient.getCurrentUserId();
+                if (uid == null || uid.trim().isEmpty()) {
+                    uid = NotificationHelper.getCurrentAccountId(MainActivity.this);
+                }
+                String token = SupabaseClient.getCurrentUserToken();
+                if (uid == null || uid.trim().isEmpty() || token == null || token.trim().isEmpty()) {
+                    return;
+                }
+                okhttp3.OkHttpClient http = new okhttp3.OkHttpClient.Builder()
+                        .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                        .readTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+                        .build();
+
+                java.util.LinkedHashSet<String> idSet = new java.util.LinkedHashSet<>();
+                String cleanUid = uid.trim();
+                idSet.add(cleanUid);
+                try {
+                    String profUrl = SupabaseClient.SUPABASE_URL + "/rest/v1/profiles"
+                            + "?or=(id.eq." + cleanUid + ",user_id.eq." + cleanUid + ")"
+                            + "&select=id&limit=3";
+                    okhttp3.Request profReq = new okhttp3.Request.Builder()
+                            .url(profUrl)
+                            .addHeader("apikey", SupabaseClient.ANON_KEY)
+                            .addHeader("Authorization", "Bearer " + token)
+                            .build();
+                    try (okhttp3.Response pResp = http.newCall(profReq).execute()) {
+                        if (pResp.isSuccessful() && pResp.body() != null) {
+                            org.json.JSONArray pArr = new org.json.JSONArray(pResp.body().string());
+                            for (int i = 0; i < pArr.length(); i++) {
+                                org.json.JSONObject pRow = pArr.optJSONObject(i);
+                                String pid = pRow != null ? pRow.optString("id", "").trim() : "";
+                                if (!pid.isEmpty()) idSet.add(pid);
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {}
+                StringBuilder inBuf = new StringBuilder();
+                for (String id : idSet) {
+                    if (inBuf.length() > 0) inBuf.append(",");
+                    inBuf.append(id);
+                }
+                String idFilter = idSet.size() > 1 ? "in.(" + inBuf + ")" : "eq." + cleanUid;
+
+                // 1. Unread Direct Messages count
+                int unreadChats = -1;
+                try {
+                    String dmUrl = SupabaseClient.SUPABASE_URL + "/rest/v1/direct_messages"
+                            + "?receiver_id=" + idFilter
+                            + "&is_read=eq.false&select=id,sender_id&limit=200";
+                    okhttp3.Request dmReq = new okhttp3.Request.Builder()
+                            .url(dmUrl)
+                            .addHeader("apikey", SupabaseClient.ANON_KEY)
+                            .addHeader("Authorization", "Bearer " + token)
+                            .build();
+                    try (okhttp3.Response resp = http.newCall(dmReq).execute()) {
+                        if (resp.isSuccessful() && resp.body() != null) {
+                            org.json.JSONArray arr = new org.json.JSONArray(resp.body().string());
+                            int c = 0;
+                            for (int i = 0; i < arr.length(); i++) {
+                                org.json.JSONObject row = arr.optJSONObject(i);
+                                if (row == null) continue;
+                                String sid = row.optString("sender_id", "").trim();
+                                if (!sid.isEmpty() && idSet.contains(sid)) continue;
+                                c++;
+                            }
+                            unreadChats = c;
+                        }
+                    }
+                } catch (Exception ignored) {}
+
+                // 2. Unread Alerts count (excluding legacy "Time for a Laugh")
+                int unreadAlerts = -1;
+                try {
+                    String alertsUrl = SupabaseClient.SUPABASE_URL + "/rest/v1/user_notifications"
+                            + "?user_id=" + idFilter
+                            + "&is_read=eq.false&select=id,notifications(title,message)&limit=100";
+                    okhttp3.Request alertsReq = new okhttp3.Request.Builder()
+                            .url(alertsUrl)
+                            .addHeader("apikey", SupabaseClient.ANON_KEY)
+                            .addHeader("Authorization", "Bearer " + token)
+                            .build();
+                    try (okhttp3.Response resp = http.newCall(alertsReq).execute()) {
+                        if (resp.isSuccessful() && resp.body() != null) {
+                            org.json.JSONArray arr = new org.json.JSONArray(resp.body().string());
+                            int c = 0;
+                            for (int i = 0; i < arr.length(); i++) {
+                                org.json.JSONObject row = arr.optJSONObject(i);
+                                if (row == null) continue;
+                                org.json.JSONObject nObj = row.optJSONObject("notifications");
+                                String tl = nObj != null ? nObj.optString("title", "") : "";
+                                String ms = nObj != null ? nObj.optString("message", "") : "";
+                                if (NotificationHelper.isRemovedLaughNotification("", tl + " " + ms)) continue;
+                                c++;
+                            }
+                            unreadAlerts = c;
+                        }
+                    }
+                } catch (Exception ignored) {}
+
+                final int finalChats = unreadChats;
+                final int finalAlerts = unreadAlerts;
+                final String safeUid = org.json.JSONObject.quote(uid.trim());
+                if (finalChats >= 0) {
+                    getSharedPreferences("banterlore_native_chats_v2", MODE_PRIVATE)
+                            .edit()
+                            .putInt("last_chats_unread_count_" + uid.trim(), finalChats)
+                            .apply();
+                }
+                if (finalAlerts >= 0) {
+                    getSharedPreferences("banterlore_native_alerts_v2", MODE_PRIVATE)
+                            .edit()
+                            .putInt("last_alerts_unread_count_" + uid.trim(), finalAlerts)
+                            .apply();
+                }
+                runOnUiThread(() -> {
+                    if (webView == null) return;
+                    StringBuilder js = new StringBuilder("try{");
+                    if (finalChats >= 0) {
+                        js.append("if(window.__banterLoreSetChatsBadge){window.__banterLoreSetChatsBadge(")
+                                .append(finalChats).append(",").append(safeUid).append(");}");
+                    }
+                    if (finalAlerts >= 0) {
+                        js.append("if(window.__banterLoreSetAlertsBadge){window.__banterLoreSetAlertsBadge(")
+                                .append(finalAlerts).append(",").append(safeUid).append(");}");
+                    }
+                    js.append("}catch(e){}");
+                    webView.evaluateJavascript(js.toString(), null);
+                });
+            } catch (Exception ignored) {
+            } finally {
+                badgeSyncInFlight.set(false);
+            }
+        }, "bl-badge-sync").start();
     }
 
     private void sweepOrphanedUploadNotifications() {
@@ -3087,6 +3264,7 @@ public class MainActivity extends Activity {
                             "window.dispatchEvent(new CustomEvent('banterlore-pause-all-media'));" +
                             "window.dispatchEvent(new CustomEvent('banterlore-stop-all-media'));" +
                             "}" +
+                            "if(typeof window.__banterLoreOptimizeMediaMemory==='function'){window.__banterLoreOptimizeMediaMemory(true);}" +
                             "}catch(e){}})()",
                     null
             );
@@ -3244,6 +3422,10 @@ public class MainActivity extends Activity {
             deliverCompletedWorkUploads();
             sweepOrphanedUploadNotifications();
             BanterLoreMessagingService.syncStoredTokenAsync(MainActivity.this);
+            try {
+                com.banterlore.app.work.WorkUploadScheduler.triggerImmediateNotificationPoll(MainActivity.this);
+            } catch (Exception ignored) {}
+            syncUnreadBadgesAsync();
             try {
                 com.banterlore.app.recommendations.ContactRecommendationManager.INSTANCE.registerContactsObserver(MainActivity.this);
                 com.banterlore.app.work.WorkUploadScheduler.scheduleContactUriTrigger(MainActivity.this);
@@ -3415,8 +3597,12 @@ public class MainActivity extends Activity {
     private void trimWebViewMemory(boolean critical) {
         if (webView == null) return;
         try {
+            String aggressiveArg = critical ? "true" : "false";
             webView.evaluateJavascript(
-                    "(function(){try{if(typeof window.__banterLoreTrimMemory==='function'){window.__banterLoreTrimMemory();}}catch(e){}})()",
+                    "(function(){try{" +
+                            "if(typeof window.__banterLoreOptimizeMediaMemory==='function'){window.__banterLoreOptimizeMediaMemory(" + aggressiveArg + ");}" +
+                            "else if(typeof window.__banterLoreTrimMemory==='function'){window.__banterLoreTrimMemory(" + aggressiveArg + ");}" +
+                            "}catch(e){}})()",
                     null
             );
             if (critical) {
@@ -3496,6 +3682,12 @@ public class MainActivity extends Activity {
                 unregisterReceiver(alertsBadgeReceiver);
             } catch (Exception ignored) {}
             alertsBadgeReceiver = null;
+        }
+        if (chatsBadgeReceiver != null) {
+            try {
+                unregisterReceiver(chatsBadgeReceiver);
+            } catch (Exception ignored) {}
+            chatsBadgeReceiver = null;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
             try {
@@ -5969,6 +6161,11 @@ public class MainActivity extends Activity {
                         .edit()
                         .remove("last_alerts_unread_count")
                         .commit();
+                getSharedPreferences("banterlore_native_chats_v2", MODE_PRIVATE)
+                        .edit()
+                        .clear()
+                        .commit();
+                com.banterlore.app.feed.FeedRotationManager.rotateSessionSeed();
             } catch (Exception ignored) {}
         }
 
@@ -5978,7 +6175,7 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 try {
                     if (webView != null) {
-                        webView.evaluateJavascript("try{if(window.__banterLoreSetAlertsBadge){window.__banterLoreSetAlertsBadge(0,'');}}catch(e){}", null);
+                        webView.evaluateJavascript("try{if(window.__banterLoreSetAlertsBadge){window.__banterLoreSetAlertsBadge(0,'');}if(window.__banterLoreSetChatsBadge){window.__banterLoreSetChatsBadge(0,'');}}catch(e){}", null);
                         webView.clearHistory();
                         webView.clearCache(false);
                         webView.clearFormData();
@@ -6030,14 +6227,10 @@ public class MainActivity extends Activity {
                 try {
                     Intent restart = new Intent(MainActivity.this, MainActivity.class);
                     restart.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+                    restart.putExtra("fresh_restart", true);
                     startActivity(restart);
                     overridePendingTransition(0, 0);
-                    finishAffinity();
-                    new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
-                        try {
-                            android.os.Process.killProcess(android.os.Process.myPid());
-                        } catch (Exception ignored) {}
-                    }, 180L);
+                    finish();
                 } catch (Exception e) {
                     try {
                         if (webView != null) webView.loadUrl("https://appassets.androidplatform.net/assets/web/index.html");
@@ -6640,6 +6833,21 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void flushSeenItems() {
             com.banterlore.app.feed.FeedRotationManager.flushSyncAsync(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public String getLastFirstPostId() {
+            return com.banterlore.app.feed.FeedRotationManager.getLastFirstPostId(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void setLastFirstPostId(String itemId) {
+            com.banterlore.app.feed.FeedRotationManager.setLastFirstPostId(MainActivity.this, itemId);
+        }
+
+        @JavascriptInterface
+        public void requestUnreadBadgeSync() {
+            syncUnreadBadgesAsync();
         }
 
         @JavascriptInterface

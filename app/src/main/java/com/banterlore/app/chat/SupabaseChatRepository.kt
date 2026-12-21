@@ -4,9 +4,12 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import com.banterlore.app.upload.SupabaseClient
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -41,6 +44,7 @@ class SupabaseChatRepository(private val context: Context) {
     private val anonKey = SupabaseClient.ANON_KEY
     private val jsonMediaType = "application/json".toMediaType()
     private val signedUrlCache = ConcurrentHashMap<String, Pair<String, Long>>()
+    private val pushScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun getCurrentUserId(): String? {
         SupabaseClient.init(context)
@@ -835,50 +839,106 @@ class SupabaseChatRepository(private val context: Context) {
         )
     }
 
-    suspend fun joinGroup(groupId: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun joinGroup(groupId: String): Boolean = joinGroupDetailed(groupId).isSuccess
+
+    suspend fun joinGroupDetailed(groupId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val cleanGroupId = groupId.trim()
+        if (cleanGroupId.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid group."))
+        }
         val myIds = getMyAllIds()
-        if (myIds.isEmpty()) return@withContext false
+        if (myIds.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("Please sign in to join groups."))
+        }
+
+        // 1. Check if already a member under any of our IDs (mirrors working web join flow)
+        try {
+            val idFilter = if (myIds.size == 1) {
+                "user_id=eq.${encode(myIds.first())}"
+            } else {
+                "user_id=in.(${myIds.joinToString(",") { encode(it) }})"
+            }
+            val (exOk, exRes) = executeWithAuthRetry { tok ->
+                Request.Builder()
+                    .url("$supabaseUrl/rest/v1/group_members?select=id&group_id=eq.${encode(cleanGroupId)}&$idFilter&limit=1")
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $tok")
+                    .build()
+            }
+            if (exOk) {
+                val arr = try { JSONArray(exRes.second.ifBlank { "[]" }) } catch (_: Exception) { JSONArray() }
+                if (arr.length() > 0) {
+                    return@withContext Result.success(Unit)
+                }
+            }
+        } catch (_: Exception) {}
+
+        var lastCode = 0
+        var lastBody = ""
+
+        // 2. Plain POST insert (NO resolution=ignore-duplicates which breaks on tables without matching unique constraint)
         for (candidateId in myIds) {
-            val row = JSONObject()
-                .put("group_id", groupId)
-                .put("user_id", candidateId)
-                .put("role", "member")
-            val (ok, res) = executeWithAuthRetry { tok ->
-                Request.Builder()
-                    .url("$supabaseUrl/rest/v1/group_members")
-                    .addHeader("apikey", anonKey)
-                    .addHeader("Authorization", "Bearer $tok")
-                    .addHeader("Content-Type", "application/json")
-                    .addHeader("Prefer", "resolution=ignore-duplicates,return=minimal")
-                    .post(row.toString().toRequestBody(jsonMediaType))
-                    .build()
-            }
-            val lower = res.second.lowercase()
-            if (ok || res.first == 409 || lower.contains("23505") || lower.contains("duplicate")) {
-                return@withContext true
-            }
-            // Retry with profiles.id if FK or RLS rejected auth.users.id
-            if (lower.contains("23503") || lower.contains("42501") || lower.contains("foreign key") || lower.contains("row-level security")) {
-                continue
-            }
-            // Also retry without role column if schema differs
-            val rowMinimal = JSONObject().put("group_id", groupId).put("user_id", candidateId)
-            val (okMin, resMin) = executeWithAuthRetry { tok ->
-                Request.Builder()
-                    .url("$supabaseUrl/rest/v1/group_members")
-                    .addHeader("apikey", anonKey)
-                    .addHeader("Authorization", "Bearer $tok")
-                    .addHeader("Content-Type", "application/json")
-                    .addHeader("Prefer", "resolution=ignore-duplicates,return=minimal")
-                    .post(rowMinimal.toString().toRequestBody(jsonMediaType))
-                    .build()
-            }
-            val lowerMin = resMin.second.lowercase()
-            if (okMin || resMin.first == 409 || lowerMin.contains("23505") || lowerMin.contains("duplicate")) {
-                return@withContext true
+            val payloads = listOf(
+                JSONObject()
+                    .put("group_id", cleanGroupId)
+                    .put("user_id", candidateId)
+                    .put("role", "member"),
+                JSONObject()
+                    .put("group_id", cleanGroupId)
+                    .put("user_id", candidateId)
+            )
+            for (payload in payloads) {
+                val (ok, res) = executeWithAuthRetry { tok ->
+                    Request.Builder()
+                        .url("$supabaseUrl/rest/v1/group_members")
+                        .addHeader("apikey", anonKey)
+                        .addHeader("Authorization", "Bearer $tok")
+                        .addHeader("Content-Type", "application/json")
+                        .addHeader("Prefer", "return=minimal")
+                        .post(payload.toString().toRequestBody(jsonMediaType))
+                        .build()
+                }
+                val lower = res.second.lowercase()
+                if (ok || res.first == 409 || lower.contains("23505") || lower.contains("duplicate")) {
+                    return@withContext Result.success(Unit)
+                }
+                lastCode = res.first
+                lastBody = res.second
+                Log.w(TAG, "joinGroup insert failed (id=$candidateId, code=$lastCode): ${res.second.take(200)}")
             }
         }
-        false
+
+        // 3. RPC fallbacks for deployments using SECURITY DEFINER group join functions
+        val rpcTries = listOf(
+            "join_group" to JSONObject().put("p_group_id", cleanGroupId),
+            "join_public_group" to JSONObject().put("p_group_id", cleanGroupId),
+            "join_group" to JSONObject().put("group_id", cleanGroupId)
+        )
+        for ((rpcName, rpcBody) in rpcTries) {
+            val (rpcOk, rpcRes) = executeWithAuthRetry { tok ->
+                Request.Builder()
+                    .url("$supabaseUrl/rest/v1/rpc/$rpcName")
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $tok")
+                    .addHeader("Content-Type", "application/json")
+                    .post(rpcBody.toString().toRequestBody(jsonMediaType))
+                    .build()
+            }
+            if (rpcOk) {
+                return@withContext Result.success(Unit)
+            }
+            if (rpcRes.first != 404) {
+                Log.w(TAG, "joinGroup RPC $rpcName failed (${rpcRes.first}): ${rpcRes.second.take(200)}")
+            }
+        }
+
+        val hint = when {
+            lastCode == 401 || lastCode == 403 || lastBody.lowercase().contains("row-level security") ->
+                "Could not join group (permission denied). Please refresh and try again."
+            lastCode > 0 -> "Could not join group ($lastCode)."
+            else -> "Could not join group. Check your connection."
+        }
+        Result.failure(IllegalStateException(hint))
     }
 
     suspend fun loadGroupMessages(groupId: String): Result<List<ChatMessage>> = withContext(Dispatchers.IO) {
@@ -1003,10 +1063,10 @@ class SupabaseChatRepository(private val context: Context) {
                 } catch (_: Exception) {
                     null
                 }
-                val id = obj?.let { cleanStr(it, "id") }?.ifBlank { null } ?: "sent-${System.currentTimeMillis()}"
+                val id = obj?.let { cleanStr(it, "id") }?.ifBlank { null } ?: "sent-${UUID.randomUUID()}"
                 val at = obj?.let { cleanStr(it, "created_at") }?.ifBlank { null } ?: Instant.now().toString()
                 localStore.recordOptimisticGroupBump(groupId, preview, at)
-                dispatchGroupPush(uid, groupId, preview)
+                pushScope.launch { dispatchGroupPush(uid, groupId, preview) }
                 return@withContext Result.success(
                     ChatMessage(
                         id = id,
@@ -1275,11 +1335,12 @@ class SupabaseChatRepository(private val context: Context) {
     }
 
     fun mergeMessages(server: List<ChatMessage>, existing: List<ChatMessage>): List<ChatMessage> {
-        val serverIds = server.map { it.id }.toSet()
-        val pendingOrFailed = existing.filter {
+        val uniqueServer = dedupeMessagesById(server)
+        val serverIds = uniqueServer.map { it.id }.toSet()
+        val pendingOrFailed = dedupeMessagesById(existing).filter {
             it.deliveryState != MessageDeliveryState.SENT && it.id !in serverIds
         }
-        return if (pendingOrFailed.isEmpty()) server else server + pendingOrFailed
+        return if (pendingOrFailed.isEmpty()) uniqueServer else dedupeMessagesById(uniqueServer + pendingOrFailed)
     }
     // endregion
 
@@ -1588,20 +1649,28 @@ class SupabaseChatRepository(private val context: Context) {
                     } catch (_: Exception) {
                         null
                     }
-                    val savedId = row?.let { cleanStr(it, "id") }?.ifBlank { null } ?: "sent-${System.currentTimeMillis()}"
+                    val savedId = row?.let { cleanStr(it, "id") }?.ifBlank { null } ?: "sent-${UUID.randomUUID()}"
                     val savedAt = row?.let { cleanStr(it, "created_at") }?.ifBlank { null } ?: Instant.now().toString()
                     val pushPreview = formatDmPreview(cleanText, mediaType, mediaUrl)
                     try {
                         com.banterlore.app.NotificationHelper.markDmPartnerRepliedNow(context, partnerId)
                         com.banterlore.app.NotificationHelper.clearDmNotificationHistory(context, partnerId)
                     } catch (_: Exception) {}
-                    localStore.recordOptimisticConversationBump(
-                        partnerId = partnerId,
-                        lastMessage = pushPreview,
-                        lastMessageAt = savedAt,
-                        fromMe = true
-                    )
-                    dispatchDmPush(senderId, partnerId, pushPreview, savedId)
+                    try {
+                        localStore.recordOptimisticConversationBump(
+                            partnerId = partnerId,
+                            lastMessage = pushPreview,
+                            lastMessageAt = savedAt,
+                            fromMe = true
+                        )
+                    } catch (_: Exception) {}
+                    val targetIds = (listOf(partnerId, receiverId) + receiverCandidates)
+                        .map { it.trim() }
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                    pushScope.launch {
+                        dispatchDmPush(senderId, targetIds, pushPreview, savedId)
+                    }
                     return Pair(
                         Result.success(
                             ChatMessage(
@@ -1879,15 +1948,17 @@ class SupabaseChatRepository(private val context: Context) {
         return map
     }
 
-    private suspend fun dispatchDmPush(senderId: String, receiverId: String, preview: String, messageId: String) {
-        if (senderId == receiverId) return
+    private suspend fun dispatchDmPush(senderId: String, receiverIds: List<String>, preview: String, messageId: String) {
+        val targets = receiverIds.map { it.trim() }.filter { it.isNotBlank() && it != senderId }.distinct()
+        if (targets.isEmpty()) return
         try {
             val senderLabel = getMyDisplayName().takeIf { it.isNotBlank() && it != "You" } ?: "Someone"
+            val targetArr = JSONArray().apply { targets.forEach { put(it) } }
             val body = JSONObject().apply {
                 put("title", "New message from $senderLabel")
                 put("message", preview.trim().ifBlank { "Sent you a message" }.take(180))
                 put("targetType", "specific")
-                put("targetUserIds", JSONArray().put(receiverId))
+                put("targetUserIds", targetArr)
                 put("actionUrl", "/messages/$senderId")
                 put("eventType", "direct_message")
                 if (messageId.isNotBlank() && !messageId.startsWith("sent-") && !messageId.startsWith("temp-")) {
@@ -1895,7 +1966,7 @@ class SupabaseChatRepository(private val context: Context) {
                 }
                 put("dispatchFcm", true)
             }.toString()
-            executeWithAuthRetry { tok ->
+            val (ok, res) = executeWithAuthRetry { tok ->
                 Request.Builder()
                     .url("$supabaseUrl/functions/v1/send-notification")
                     .addHeader("apikey", anonKey)
@@ -1904,7 +1975,12 @@ class SupabaseChatRepository(private val context: Context) {
                     .post(body.toRequestBody(jsonMediaType))
                     .build()
             }
-        } catch (_: Exception) {}
+            if (!ok) {
+                Log.w(TAG, "dispatchDmPush HTTP ${res.first}: ${res.second.take(240)}")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "dispatchDmPush error: ${e.message}")
+        }
     }
 
     private suspend fun dispatchGroupPush(senderId: String, groupId: String, preview: String) {
@@ -1916,7 +1992,10 @@ class SupabaseChatRepository(private val context: Context) {
                     .addHeader("Authorization", "Bearer $tok")
                     .build()
             }
-            if (!okMem) return
+            if (!okMem) {
+                Log.w(TAG, "dispatchGroupPush members fetch HTTP ${resMem.first}: ${resMem.second.take(180)}")
+                return
+            }
             val memArr = JSONArray(resMem.second.ifBlank { "[]" })
             val targets = JSONArray()
             for (i in 0 until memArr.length()) {
@@ -1937,7 +2016,7 @@ class SupabaseChatRepository(private val context: Context) {
                 put("eventId", groupId)
                 put("dispatchFcm", true)
             }.toString()
-            executeWithAuthRetry { tok ->
+            val (ok, res) = executeWithAuthRetry { tok ->
                 Request.Builder()
                     .url("$supabaseUrl/functions/v1/send-notification")
                     .addHeader("apikey", anonKey)
@@ -1946,7 +2025,12 @@ class SupabaseChatRepository(private val context: Context) {
                     .post(body.toRequestBody(jsonMediaType))
                     .build()
             }
-        } catch (_: Exception) {}
+            if (!ok) {
+                Log.w(TAG, "dispatchGroupPush HTTP ${res.first}: ${res.second.take(240)}")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "dispatchGroupPush error: ${e.message}")
+        }
     }
 
     private suspend fun resolveChatMediaUrl(rawUrl: String): String {
@@ -2208,6 +2292,60 @@ class SupabaseChatRepository(private val context: Context) {
                 !mediaUrl.isNullOrBlank() -> "Sent an attachment"
                 else -> "Sent a message"
             }
+        }
+
+        @JvmStatic
+        fun dedupeMessagesById(list: List<ChatMessage>): List<ChatMessage> {
+            if (list.size <= 1) return list
+            val map = LinkedHashMap<String, ChatMessage>(list.size)
+            for (msg in list) {
+                val existing = map[msg.id]
+                if (existing == null) {
+                    map[msg.id] = msg
+                } else {
+                    // Prefer SENT over SENDING/FAILED and keep isRead = true once read
+                    val preferred = when {
+                        existing.deliveryState != MessageDeliveryState.SENT && msg.deliveryState == MessageDeliveryState.SENT -> msg
+                        existing.deliveryState == MessageDeliveryState.SENT && msg.deliveryState != MessageDeliveryState.SENT -> existing
+                        msg.isRead && !existing.isRead -> msg
+                        else -> msg.copy(isRead = existing.isRead || msg.isRead)
+                    }
+                    map[msg.id] = preferred
+                }
+            }
+            return map.values.toList()
+        }
+
+        @JvmStatic
+        fun reconcileSentMessage(
+            existing: List<ChatMessage>,
+            tempId: String,
+            result: Result<ChatMessage>
+        ): List<ChatMessage> {
+            val saved = result.getOrNull()
+            if (saved == null) {
+                return dedupeMessagesById(
+                    existing.map { m ->
+                        if (m.id == tempId) m.copy(deliveryState = MessageDeliveryState.FAILED) else m
+                    }
+                )
+            }
+            // If the polling loop already inserted the real server ID before send returned,
+            // remove the temp row cleanly instead of creating two items with the same LazyColumn key.
+            val alreadyHasRealId = existing.any { it.id == saved.id && it.id != tempId }
+            val updated = if (alreadyHasRealId) {
+                existing.filterNot { it.id == tempId }.map { m ->
+                    if (m.id == saved.id) m.copy(
+                        deliveryState = MessageDeliveryState.SENT,
+                        isRead = m.isRead || saved.isRead
+                    ) else m
+                }
+            } else {
+                existing.map { m ->
+                    if (m.id == tempId) saved else m
+                }
+            }
+            return dedupeMessagesById(updated)
         }
     }
 }

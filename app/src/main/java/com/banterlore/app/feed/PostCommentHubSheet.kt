@@ -118,6 +118,7 @@ fun PostCommentHubSheet(
     var showRecentPosts by remember { mutableStateOf(false) }
 
     var activeDrawerTab by remember { mutableStateOf<MediaDrawerTab?>(null) }
+    var liveViewsCount by remember(post.id, post.viewsCount) { mutableStateOf(post.viewsCount) }
 
     val currentUserDisplayName = remember {
         val raw = SupabaseClient.currentUserName?.takeIf { it.isNotBlank() }
@@ -169,7 +170,7 @@ fun PostCommentHubSheet(
         onCommentAdded()
         val isSongPost = post.postType == "song" || post.postType == "song_clip"
         coroutineScope.launch {
-            val saved = repository.addComment(post.id, text, isSong = isSongPost)
+            val saved = repository.addComment(post.id, text, isSong = isSongPost, ownerId = post.userId)
             comments = comments.map { if (it.id == optimisticId) saved else it }
             isSubmittingComment = false
         }
@@ -191,6 +192,10 @@ fun PostCommentHubSheet(
         val isSongPost = post.postType == "song" || post.postType == "song_clip"
         comments = repository.getComments(post.id, isSong = isSongPost)
         isLoadingComments = false
+        val refreshedViews = repository.fetchAccurateViewCount(post.id, post.postType)
+        if (refreshedViews > liveViewsCount) {
+            liveViewsCount = refreshedViews
+        }
         recentPosts = repository.getRecentPostsByCreator(post.userId, post.id)
     }
 
@@ -299,14 +304,14 @@ fun PostCommentHubSheet(
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium
                     )
-                    if (post.viewsCount > 0) {
+                    if (liveViewsCount > 0) {
                         Text(text = "•", color = Color(0xFFCBD5E1), fontSize = 13.sp)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.testTag("comments_views_count")
                         ) {
                             Text(
-                                text = "${formatCompactStat(post.viewsCount)} views",
+                                text = "${formatCompactStat(liveViewsCount)} views",
                                 color = Color(0xFF64748B),
                                 fontSize = 12.5.sp
                             )

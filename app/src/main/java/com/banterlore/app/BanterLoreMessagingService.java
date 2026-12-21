@@ -80,7 +80,6 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
                             appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                                     .edit()
                                     .putString(TOKEN_KEY, clean)
-                                    .putLong(TOKEN_SYNC_TS_KEY, System.currentTimeMillis())
                                     .apply();
                             TOKEN_SYNC_EXECUTOR.execute(() -> syncTokenToSupabase(appCtx, clean));
                         }
@@ -140,7 +139,8 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
             String handle = SupabaseClient.getCurrentUserHandle();
             String displayName = SupabaseClient.getCurrentUserName();
 
-            // 1. Upsert into user_fcm_tokens
+            // 1. Upsert into user_fcm_tokens (with plain POST fallback if unique constraint differs)
+            boolean primaryOk = false;
             try {
                 JSONObject body = new JSONObject();
                 body.put("user_id", uid);
@@ -158,24 +158,43 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
                         .header("Prefer", "resolution=merge-duplicates,return=minimal")
                         .build();
                 try (Response resp = http.newCall(req).execute()) {
-                    if (resp.code() == 401 || resp.code() == 403) {
+                    if (resp.isSuccessful()) {
+                        primaryOk = true;
+                        Log.d(TAG, "Background user_fcm_tokens sync HTTP " + resp.code());
+                    } else if (resp.code() == 401 || resp.code() == 403) {
                         String refreshed = SupabaseClient.refreshAccessTokenBlocking(context, true);
                         if (!TextUtils.isEmpty(refreshed)) {
                             jwt = refreshed;
                             Request retry = req.newBuilder().header("Authorization", "Bearer " + jwt).build();
                             try (Response retryResp = http.newCall(retry).execute()) {
+                                primaryOk = retryResp.isSuccessful();
                                 Log.d(TAG, "Background user_fcm_tokens retry HTTP " + retryResp.code());
                             }
                         }
                     } else {
-                        Log.d(TAG, "Background user_fcm_tokens sync HTTP " + resp.code());
+                        String errBody = resp.body() != null ? resp.body().string() : "";
+                        Log.w(TAG, "Background user_fcm_tokens sync HTTP " + resp.code() + ": " + errBody);
+                        if (resp.code() == 400 || resp.code() == 404 || resp.code() == 409) {
+                            Request plainReq = new Request.Builder()
+                                    .url(SupabaseClient.SUPABASE_URL + "/rest/v1/user_fcm_tokens")
+                                    .post(RequestBody.create(body.toString(), JSON_MEDIA_TYPE))
+                                    .header("apikey", SupabaseClient.ANON_KEY)
+                                    .header("Authorization", "Bearer " + jwt)
+                                    .header("Prefer", "return=minimal")
+                                    .build();
+                            try (Response plainResp = http.newCall(plainReq).execute()) {
+                                primaryOk = plainResp.isSuccessful() || plainResp.code() == 409;
+                                Log.d(TAG, "Background user_fcm_tokens plain insert HTTP " + plainResp.code());
+                            }
+                        }
                     }
                 }
             } catch (Exception e) {
                 Log.w(TAG, "Background user_fcm_tokens sync notice: " + e.getMessage());
             }
 
-            // 2. Upsert into fcm_tokens
+            // 2. Upsert into fcm_tokens (with plain POST fallback if unique constraint differs)
+            boolean secondaryOk = false;
             try {
                 JSONObject body2 = new JSONObject();
                 body2.put("user_id", uid);
@@ -191,21 +210,46 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
                         .header("Prefer", "resolution=merge-duplicates,return=minimal")
                         .build();
                 try (Response resp2 = http.newCall(req2).execute()) {
-                    if (resp2.code() == 401 || resp2.code() == 403) {
+                    if (resp2.isSuccessful()) {
+                        secondaryOk = true;
+                        Log.d(TAG, "Background fcm_tokens sync HTTP " + resp2.code());
+                    } else if (resp2.code() == 401 || resp2.code() == 403) {
                         String refreshed = SupabaseClient.refreshAccessTokenBlocking(context, true);
                         if (!TextUtils.isEmpty(refreshed)) {
                             jwt = refreshed;
                             Request retry2 = req2.newBuilder().header("Authorization", "Bearer " + jwt).build();
                             try (Response retryResp2 = http.newCall(retry2).execute()) {
+                                secondaryOk = retryResp2.isSuccessful();
                                 Log.d(TAG, "Background fcm_tokens retry HTTP " + retryResp2.code());
                             }
                         }
                     } else {
-                        Log.d(TAG, "Background fcm_tokens sync HTTP " + resp2.code());
+                        String errBody2 = resp2.body() != null ? resp2.body().string() : "";
+                        Log.w(TAG, "Background fcm_tokens sync HTTP " + resp2.code() + ": " + errBody2);
+                        if (resp2.code() == 400 || resp2.code() == 404 || resp2.code() == 409) {
+                            Request plainReq2 = new Request.Builder()
+                                    .url(SupabaseClient.SUPABASE_URL + "/rest/v1/fcm_tokens")
+                                    .post(RequestBody.create(body2.toString(), JSON_MEDIA_TYPE))
+                                    .header("apikey", SupabaseClient.ANON_KEY)
+                                    .header("Authorization", "Bearer " + jwt)
+                                    .header("Prefer", "return=minimal")
+                                    .build();
+                            try (Response plainResp2 = http.newCall(plainReq2).execute()) {
+                                secondaryOk = plainResp2.isSuccessful() || plainResp2.code() == 409;
+                                Log.d(TAG, "Background fcm_tokens plain insert HTTP " + plainResp2.code());
+                            }
+                        }
                     }
                 }
             } catch (Exception e) {
                 Log.w(TAG, "Background fcm_tokens sync notice: " + e.getMessage());
+            }
+
+            if (primaryOk || secondaryOk) {
+                context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                        .edit()
+                        .putLong(TOKEN_SYNC_TS_KEY, System.currentTimeMillis())
+                        .apply();
             }
         } catch (Exception e) {
             Log.w(TAG, "syncTokenToSupabase notice: " + e.getMessage());

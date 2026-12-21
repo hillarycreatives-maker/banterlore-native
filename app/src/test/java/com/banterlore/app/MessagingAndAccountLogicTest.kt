@@ -1,10 +1,15 @@
 package com.banterlore.app
 
 import com.banterlore.app.chat.ChatConversation
+import com.banterlore.app.chat.ChatLinkUtils
 import com.banterlore.app.chat.ChatLocalStore
+import com.banterlore.app.chat.ChatMessage
 import com.banterlore.app.chat.ChatPartner
 import com.banterlore.app.chat.InboxRow
+import com.banterlore.app.chat.MessageDeliveryState
 import com.banterlore.app.chat.SupabaseChatRepository
+import com.banterlore.app.feed.FeedRotationManager
+import com.banterlore.app.feed.SupabaseFeedRepository
 import com.banterlore.app.recommendations.ContactRecommendationManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -101,5 +106,140 @@ class MessagingAndAccountLogicTest {
         assertEquals("Sent a photo", SupabaseChatRepository.formatDmPreview("", "image/webp"))
         assertEquals("Sent a voice note", SupabaseChatRepository.formatDmPreview("", "audio/m4a"))
         assertEquals("Sent a video", SupabaseChatRepository.formatDmPreview("", "video/mp4"))
+    }
+
+    @Test
+    fun reconcileSentMessage_avoidsDuplicateKeyWhenPollInsertsSavedIdFirst() {
+        val older = ChatMessage(
+            id = "msg-1",
+            senderId = "u1",
+            receiverId = "u2",
+            text = "earlier",
+            createdAt = "2026-12-21T10:00:00Z",
+            isMine = true,
+            isRead = true,
+            deliveryState = MessageDeliveryState.SENT
+        )
+        val temp = ChatMessage(
+            id = "temp-uuid-123",
+            senderId = "u1",
+            receiverId = "u2",
+            text = "hello",
+            createdAt = "2026-12-21T10:01:00Z",
+            isMine = true,
+            isRead = false,
+            deliveryState = MessageDeliveryState.SENDING
+        )
+        val polledSaved = ChatMessage(
+            id = "server-42",
+            senderId = "u1",
+            receiverId = "u2",
+            text = "hello",
+            createdAt = "2026-12-21T10:01:01Z",
+            isMine = true,
+            isRead = false,
+            deliveryState = MessageDeliveryState.SENT
+        )
+
+        val result = SupabaseChatRepository.reconcileSentMessage(
+            existing = listOf(older, temp, polledSaved),
+            tempId = "temp-uuid-123",
+            result = Result.success(polledSaved)
+        )
+
+        assertEquals(listOf("msg-1", "server-42"), result.map { it.id })
+        assertEquals(result.size, result.map { it.id }.toSet().size)
+        assertEquals(MessageDeliveryState.SENT, result.last().deliveryState)
+        assertFalse(result.last().isRead)
+    }
+
+    @Test
+    fun dedupeMessagesById_prefersSentAndPreservesReadState() {
+        val sendingUnread = ChatMessage(
+            id = "server-99",
+            senderId = "u1",
+            receiverId = "u2",
+            text = "hey",
+            createdAt = "2026-12-21T10:02:00Z",
+            isMine = true,
+            isRead = false,
+            deliveryState = MessageDeliveryState.SENDING
+        )
+        val sentRead = sendingUnread.copy(
+            isRead = true,
+            deliveryState = MessageDeliveryState.SENT
+        )
+        val sentUnread = sendingUnread.copy(
+            isRead = false,
+            deliveryState = MessageDeliveryState.SENT
+        )
+
+        val deduped1 = SupabaseChatRepository.dedupeMessagesById(listOf(sendingUnread, sentUnread))
+        assertEquals(1, deduped1.size)
+        assertEquals(MessageDeliveryState.SENT, deduped1.first().deliveryState)
+        assertFalse(deduped1.first().isRead)
+
+        val deduped2 = SupabaseChatRepository.dedupeMessagesById(listOf(sentRead, sentUnread))
+        assertEquals(1, deduped2.size)
+        assertEquals(MessageDeliveryState.SENT, deduped2.first().deliveryState)
+        assertTrue(deduped2.first().isRead)
+    }
+
+    @Test
+    fun enforceFreshFirstItem_movesExcludedPostOutOfIndexZero() {
+        val items = listOf("post-a", "post-b", "post-c")
+        val rotated = FeedRotationManager.enforceFreshFirstItem(items, "post-a") { it }
+        assertNotEquals("post-a", rotated.first())
+        assertEquals(items.toSet(), rotated.toSet())
+        assertEquals(items.size, rotated.size)
+
+        val single = listOf("post-a")
+        assertEquals(single, FeedRotationManager.enforceFreshFirstItem(single, "post-a") { it })
+
+        val alreadyFresh = listOf("post-b", "post-a")
+        assertEquals(alreadyFresh, FeedRotationManager.enforceFreshFirstItem(alreadyFresh, "post-a") { it })
+    }
+
+    @Test
+    fun viewTrackingHelpers_normalizeTypesAndResolveHighestAuthenticCount() {
+        assertEquals("post", SupabaseFeedRepository.normalizeViewPostType("video"))
+        assertEquals("post", SupabaseFeedRepository.normalizeViewPostType("image"))
+        assertEquals("post", SupabaseFeedRepository.normalizeViewPostType("photo"))
+        assertEquals("post", SupabaseFeedRepository.normalizeViewPostType("post"))
+        assertEquals("post", SupabaseFeedRepository.normalizeViewPostType(null))
+        assertEquals("song", SupabaseFeedRepository.normalizeViewPostType("song"))
+        assertEquals("song", SupabaseFeedRepository.normalizeViewPostType("song_clip"))
+        assertEquals("song", SupabaseFeedRepository.normalizeViewPostType("audio"))
+
+        assertEquals(8, SupabaseFeedRepository.resolveBestViewsCount(columnViews = 1, postViewsRows = 8, videoViewRows = 3))
+        assertEquals(12, SupabaseFeedRepository.resolveBestViewsCount(columnViews = 1, postViewsRows = 4, videoViewRows = 12))
+        assertEquals(5, SupabaseFeedRepository.resolveBestViewsCount(columnViews = 5, postViewsRows = 2, videoViewRows = 0))
+        assertEquals(0, SupabaseFeedRepository.resolveBestViewsCount(columnViews = -1, postViewsRows = -2, videoViewRows = -3))
+
+        assertEquals(14, SupabaseFeedRepository.parseRpcViewCount("14"))
+        assertEquals(null, SupabaseFeedRepository.parseRpcViewCount("0"))
+        assertEquals(null, SupabaseFeedRepository.parseRpcViewCount("null"))
+        assertEquals(null, SupabaseFeedRepository.parseRpcViewCount(""))
+    }
+
+    @Test
+    fun chatLinkUtils_extractsAndNormalizesRealLinksOnly() {
+        val sample = "Check https://banterlore.app/post/123, www.example.com/a and banterlore.app/user/bob. Email me@example.com or v1.19!"
+        val links = ChatLinkUtils.extractLinks(sample)
+        assertEquals(
+            listOf(
+                "https://banterlore.app/post/123",
+                "https://www.example.com/a",
+                "https://banterlore.app/user/bob"
+            ),
+            links.map { it.normalizedUrl }
+        )
+
+        val parenLinks = ChatLinkUtils.extractLinks("See (https://en.wikipedia.org/wiki/Kotlin_(programming_language)).")
+        assertEquals(listOf("https://en.wikipedia.org/wiki/Kotlin_(programming_language)"), parenLinks.map { it.normalizedUrl })
+
+        assertTrue(ChatLinkUtils.isBanterLoreHost("https://banterlore.app/post/123"))
+        assertTrue(ChatLinkUtils.isBanterLoreHost("https://www.banterlore.app/messages/u1"))
+        assertFalse(ChatLinkUtils.isBanterLoreHost("https://example.com/banterlore.app"))
     }
 }

@@ -39,6 +39,7 @@ object FeedRotationManager {
     private const val KEY_PENDING_SYNC = "pending_sync_v1"
     private const val KEY_RECENT_SHOWN = "recent_shown_v1"
     private const val KEY_LAST_PULL_MS = "last_cloud_pull_ms"
+    private const val KEY_LAST_FIRST_POST_ID = "last_first_post_id_v1"
 
     const val COOLDOWN_MS: Long = 7L * 24L * 3600L * 1000L // 7 days
     const val FRESH_WINDOW_MS: Long = 72L * 3600L * 1000L // 72 hours
@@ -63,6 +64,8 @@ object FeedRotationManager {
     private val syncing = AtomicBoolean(false)
     private val lastFlushRequestMs = AtomicLong(0L)
     private val sessionSeedRef = AtomicLong(generateSeed())
+    @Volatile
+    private var lastFirstPostId: String = ""
     private val jsonMediaType = "application/json".toMediaType()
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -91,6 +94,8 @@ object FeedRotationManager {
         val appContext = context.applicationContext
         if (initialized.compareAndSet(false, true)) {
             loadLocal(appContext)
+            lastFirstPostId = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_LAST_FIRST_POST_ID, "").orEmpty()
             rotateSessionSeed()
             pullCloudSeenAsync(appContext, force = false)
         }
@@ -105,6 +110,47 @@ object FeedRotationManager {
 
     @JvmStatic
     fun getSessionSeed(): Long = sessionSeedRef.get()
+
+    @JvmStatic
+    fun getLastFirstPostId(context: Context): String {
+        if (lastFirstPostId.isBlank()) {
+            lastFirstPostId = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_LAST_FIRST_POST_ID, "").orEmpty()
+        }
+        return lastFirstPostId
+    }
+
+    @JvmStatic
+    fun setLastFirstPostId(context: Context, itemId: String?) {
+        val clean = itemId?.trim().orEmpty()
+        if (clean.isBlank() || clean.startsWith("bl_sug_")) return
+        lastFirstPostId = clean
+        try {
+            context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_LAST_FIRST_POST_ID, clean)
+                .apply()
+        } catch (_: Exception) {}
+    }
+
+    @JvmStatic
+    fun <T> enforceFreshFirstItem(
+        items: List<T>,
+        excludedFirstId: String?,
+        getId: (T) -> String
+    ): List<T> {
+        val ex = excludedFirstId?.trim().orEmpty()
+        if (ex.isEmpty() || items.size <= 1) return items
+        if (getId(items[0]).trim() != ex) return items
+        val swapIdx = items.indexOfFirst { getId(it).trim() != ex }
+        if (swapIdx <= 0) return items
+        val mutable = items.toMutableList()
+        val first = mutable.removeAt(0)
+        // Push the previous session's top post down so scrolling up feels truly fresh
+        val insertPos = minOf(swapIdx + 2, mutable.size)
+        mutable.add(insertPos, first)
+        return mutable
+    }
 
     @JvmStatic
     fun markSeen(
@@ -314,7 +360,8 @@ object FeedRotationManager {
         // NEVER replays the exact same oldest-seen-first loop on restart!
         recycledPool.sortByDescending { it.randTie * 4.0 + ((now - it.lastSeenMs).toDouble() / COOLDOWN_MS) }
         cooldownPool.sortByDescending { it.randTie * 3.5 + ((now - it.lastSeenMs).toDouble() / COOLDOWN_MS) }
-        justShownPool.sortBy { it.lastSeenMs }
+        // Shuffle justShown using sessionSeed so restarts NEVER replay the same oldest-seen post at index 0
+        justShownPool.sortByDescending { it.randTie * 3.0 - (it.lastSeenMs.toDouble() / maxOf(1.0, now.toDouble())) * 0.25 }
 
         // Interleave unseen pools fairly: Fresh + Low-view discovery + Trending
         val unseenBlended = mutableListOf<Scored<T>>()
@@ -357,7 +404,10 @@ object FeedRotationManager {
         drainWithSpacing(recycledPool)
         drainWithSpacing(cooldownPool)
         drainWithSpacing(justShownPool)
-        return out
+        val finalList = if (normType == "post") {
+            enforceFreshFirstItem(out, getLastFirstPostId(context), getId)
+        } else out
+        return finalList
     }
 
     @JvmStatic

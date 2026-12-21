@@ -100,7 +100,7 @@ class SupabaseProfileRepository(private val context: Context) {
                 val (followers, following) = countsDef.await()
                 val loadedPosts = postsDef.await()
                 val rpcViews = viewsDef.await()
-                val effectiveViews = if (rpcViews > 0L) rpcViews else loadedPosts.sumOf { it.viewsCount }
+                val effectiveViews = maxOf(rpcViews, loadedPosts.sumOf { it.viewsCount })
                 val summary = ProfileSummary(
                     id = row.optString("id", profileUserId),
                     userId = profileUserId,
@@ -239,7 +239,7 @@ class SupabaseProfileRepository(private val context: Context) {
                 "&user_id=in.($inClause)&or=(moderation_status.neq.deleted,moderation_status.is.null)&order=created_at.desc&limit=40"
         )
         if (!res.ok) return emptyList()
-        return parsePostCards(NativeSupabaseApi.parseJsonArray(res.body))
+        return hydratePostCardViews(parsePostCards(NativeSupabaseApi.parseJsonArray(res.body)))
     }
 
     private suspend fun fetchUserFavorites(userId: String): List<ProfilePostCard> {
@@ -253,7 +253,48 @@ class SupabaseProfileRepository(private val context: Context) {
                 "&id=in.(${pids.joinToString(",")})&or=(moderation_status.neq.deleted,moderation_status.is.null)"
         )
         if (!postsRes.ok) return emptyList()
-        return parsePostCards(NativeSupabaseApi.parseJsonArray(postsRes.body))
+        return hydratePostCardViews(parsePostCards(NativeSupabaseApi.parseJsonArray(postsRes.body)))
+    }
+
+    private suspend fun hydratePostCardViews(cards: List<ProfilePostCard>): List<ProfilePostCard> = coroutineScope {
+        if (cards.isEmpty()) return@coroutineScope cards
+        val pids = cards.map { it.id }.filter { it.isNotBlank() }.distinct()
+        if (pids.isEmpty()) return@coroutineScope cards
+        val inClause = pids.joinToString(",")
+        val pvDef = async {
+            val counts = HashMap<String, Int>()
+            val r = api.get("post_views?select=post_id&post_id=in.($inClause)&limit=1000")
+            if (r.ok) {
+                val arr = NativeSupabaseApi.parseJsonArray(r.body)
+                for (i in 0 until arr.length()) {
+                    val pid = arr.optJSONObject(i)?.optString("post_id", "").orEmpty()
+                    if (pid.isNotBlank()) counts[pid] = (counts[pid] ?: 0) + 1
+                }
+            }
+            counts
+        }
+        val vvDef = async {
+            val counts = HashMap<String, Int>()
+            val r = api.get("video_view_events?select=content_id&content_id=in.($inClause)&limit=1000")
+            if (r.ok) {
+                val arr = NativeSupabaseApi.parseJsonArray(r.body)
+                for (i in 0 until arr.length()) {
+                    val cid = arr.optJSONObject(i)?.optString("content_id", "").orEmpty()
+                    if (cid.isNotBlank()) counts[cid] = (counts[cid] ?: 0) + 1
+                }
+            }
+            counts
+        }
+        val pvCounts = pvDef.await()
+        val vvCounts = vvDef.await()
+        cards.map { c ->
+            val best = com.banterlore.app.feed.SupabaseFeedRepository.resolveBestViewsCount(
+                columnViews = c.viewsCount.toInt(),
+                postViewsRows = pvCounts[c.id] ?: 0,
+                videoViewRows = vvCounts[c.id] ?: 0
+            ).toLong()
+            if (best > c.viewsCount) c.copy(viewsCount = best) else c
+        }
     }
 
     private fun parsePostCards(arr: JSONArray): List<ProfilePostCard> {
@@ -319,7 +360,29 @@ class SupabaseProfileRepository(private val context: Context) {
                 JSONObject().put("follower_id", myUid).put("following_id", targetUserId),
                 prefer = "resolution=ignore-duplicates,return=minimal"
             )
-            if (r.ok) Result.success(true) else Result.failure(IllegalStateException("Could not follow"))
+            if (r.ok) {
+                if (targetUserId.isNotBlank() && targetUserId != myUid) {
+                    runCatching {
+                        val actor = com.banterlore.app.upload.SupabaseClient.currentUserName?.takeIf { it.isNotBlank() }
+                            ?: com.banterlore.app.upload.SupabaseClient.currentUserHandle?.takeIf { it.isNotBlank() }
+                            ?: "Someone"
+                        val pushBody = JSONObject()
+                            .put("title", "$actor started following you")
+                            .put("message", "Tap to view their profile")
+                            .put("targetType", "specific")
+                            .put("targetUserIds", org.json.JSONArray().put(targetUserId))
+                            .put("actionUrl", "/user/$myUid?actor=$myUid")
+                            .put("eventType", "follow")
+                            .put("eventId", targetUserId)
+                            .put("dispatchFcm", true)
+                        val fnRes = api.invokeEdgeFunction("send-notification", pushBody)
+                        if (!fnRes.ok) {
+                            android.util.Log.w("SupabaseProfile", "follow push HTTP ${fnRes.code}: ${fnRes.body.take(180)}")
+                        }
+                    }
+                }
+                Result.success(true)
+            } else Result.failure(IllegalStateException("Could not follow"))
         }
     }
 

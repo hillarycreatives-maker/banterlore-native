@@ -350,17 +350,16 @@ fun NativeGroupThreadScreen(
             mediaType = mediaType,
             deliveryState = MessageDeliveryState.SENDING
         )
-        messages = messages + optimistic
+        messages = SupabaseChatRepository.dedupeMessagesById(messages + optimistic)
         repository.localStore.saveCachedMessages("grp_${group.id}", messages)
         scope.launch {
-            if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+            runCatching {
+                if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+            }
             val res = repository.sendGroupMessage(group.id, text, url, mediaType)
-            if (res.isSuccess) {
-                messages = messages.map { m -> if (m.id == tempId) res.getOrThrow() else m }
-                repository.localStore.saveCachedMessages("grp_${group.id}", messages)
-            } else {
-                messages = messages.map { m -> if (m.id == tempId) m.copy(deliveryState = MessageDeliveryState.FAILED) else m }
-                repository.localStore.saveCachedMessages("grp_${group.id}", messages)
+            messages = SupabaseChatRepository.reconcileSentMessage(messages, tempId, res)
+            repository.localStore.saveCachedMessages("grp_${group.id}", messages)
+            if (res.isFailure) {
                 snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: "Could not send message")
             }
         }
@@ -623,7 +622,7 @@ fun NativeGroupThreadScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            items(messages, key = { it.id }) { msg ->
+                            items(SupabaseChatRepository.dedupeMessagesById(messages), key = { it.id }) { msg ->
                                 RichChatBubble(
                                     message = msg,
                                     showSenderName = true,
@@ -648,13 +647,15 @@ fun NativeGroupThreadScreen(
                         onClick = {
                             joiningBusy = true
                             scope.launch {
-                                val ok = repository.joinGroup(group.id)
+                                val joinRes = repository.joinGroupDetailed(group.id)
                                 joiningBusy = false
-                                if (ok) {
+                                if (joinRes.isSuccess) {
                                     group = group.copy(isMember = true, memberCount = group.memberCount + 1)
                                     snackbarHostState.showSnackbar("Joined ${group.name}")
                                 } else {
-                                    snackbarHostState.showSnackbar("Could not join group")
+                                    snackbarHostState.showSnackbar(
+                                        joinRes.exceptionOrNull()?.message ?: "Could not join group"
+                                    )
                                 }
                             }
                         },
@@ -1153,7 +1154,12 @@ fun NativeStarredMessagesScreen(
                                 Text(SupabaseChatRepository.formatInboxDate(r.createdAt), fontSize = 11.sp, color = ChatPalette.TextSecondary)
                             }
                             Spacer(modifier = Modifier.height(6.dp))
-                            Text(r.text.ifBlank { r.mediaType ?: "Attachment" }, fontSize = 14.sp, color = ChatPalette.TextPrimary)
+                            LinkifiedChatText(
+                                text = r.text.ifBlank { r.mediaType ?: "Attachment" },
+                                textColor = ChatPalette.TextPrimary,
+                                isMine = false,
+                                fontSize = 14.sp
+                            )
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                                 TextButton(onClick = {
                                     repository.localStore.toggleStarredMessage(r)

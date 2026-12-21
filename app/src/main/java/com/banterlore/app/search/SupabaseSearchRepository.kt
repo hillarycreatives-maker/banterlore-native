@@ -1029,6 +1029,8 @@ class SupabaseSearchRepository(private val context: Context) {
         val repostsMap = HashMap<String, Long>()
         val likedByMe = HashSet<String>()
         val repostedByMe = HashSet<String>()
+        val postViewsMap = HashMap<String, Int>()
+        val videoViewsMap = HashMap<String, Int>()
 
         coroutineScope {
             val profDef = async {
@@ -1061,6 +1063,14 @@ class SupabaseSearchRepository(private val context: Context) {
             val repostDef = async {
                 if (pids.isEmpty()) null
                 else api.get("reposts?select=post_id,user_id&post_id=in.(${buildInList(pids)})&limit=1000")
+            }
+            val postViewsDef = async {
+                if (pids.isEmpty()) null
+                else api.get("post_views?select=post_id&post_id=in.(${buildInList(pids)})&limit=1000")
+            }
+            val videoViewsDef = async {
+                if (pids.isEmpty()) null
+                else api.get("video_view_events?select=content_id&content_id=in.(${buildInList(pids)})&limit=1000")
             }
 
             profDef.await()?.takeIf { it.ok }?.let { r ->
@@ -1148,17 +1158,39 @@ class SupabaseSearchRepository(private val context: Context) {
                     }
                 }
             }
+            postViewsDef.await()?.takeIf { it.ok }?.let { r ->
+                val a = NativeSupabaseApi.parseJsonArray(r.body)
+                for (i in 0 until a.length()) {
+                    val o = a.optJSONObject(i) ?: continue
+                    val pid = cleanJsonStr(o, "post_id")
+                    if (pid.isNotBlank()) postViewsMap[pid] = (postViewsMap[pid] ?: 0) + 1
+                }
+            }
+            videoViewsDef.await()?.takeIf { it.ok }?.let { r ->
+                val a = NativeSupabaseApi.parseJsonArray(r.body)
+                for (i in 0 until a.length()) {
+                    val o = a.optJSONObject(i) ?: continue
+                    val cid = cleanJsonStr(o, "content_id")
+                    if (cid.isNotBlank()) videoViewsMap[cid] = (videoViewsMap[cid] ?: 0) + 1
+                }
+            }
         }
 
         return posts.map { p ->
             val info = authorMap[p.userId]
             val resolvedName = info?.first ?: cleanDisplayName(p.artistName ?: p.authorName, p.authorHandle)
+            val bestViews = com.banterlore.app.feed.SupabaseFeedRepository.resolveBestViewsCount(
+                columnViews = p.viewsCount.toInt(),
+                postViewsRows = postViewsMap[p.id] ?: 0,
+                videoViewRows = videoViewsMap[p.id] ?: 0
+            ).toLong()
             p.copy(
                 authorName = resolvedName,
                 authorHandle = info?.second ?: p.authorHandle,
                 authorAvatar = info?.third ?: p.authorAvatar,
                 isAuthorVerified = p.userId in verifiedSet,
                 isAuthorFollowing = p.userId in followingSet,
+                viewsCount = bestViews,
                 likesCount = likesMap[p.id] ?: 0L,
                 commentsCount = commentsMap[p.id] ?: 0L,
                 repostsCount = repostsMap[p.id] ?: 0L,

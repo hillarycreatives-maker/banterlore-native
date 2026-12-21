@@ -23,18 +23,28 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.foundation.shape.RoundedCornerShape
 import android.content.Context
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.banterlore.app.upload.SupabaseClient
 import com.banterlore.app.utils.FontScaleHelper
+
+private val BrandRed = Color(0xFFE11D48)
 
 /**
  * Pure Native Android Agora Livestream Activity — ZERO WebView compositing.
@@ -180,12 +190,6 @@ class LiveStreamActivity : ComponentActivity() {
                     viewModel.endBroadcast(showSummary = false)
                     finishWithStreamResult(null)
                 }
-                ui.role == LiveRole.VIEWER && ui.mode == LiveMode.TOGETHER -> {
-                    showViewerLeaveConfirm = true
-                }
-                ui.role == LiveRole.VIEWER && !ui.viewerHalfMode -> {
-                    viewModel.setViewerHalfMode(true)
-                }
                 ui.role == LiveRole.VIEWER -> {
                     showViewerLeaveConfirm = true
                 }
@@ -232,8 +236,8 @@ class LiveStreamActivity : ComponentActivity() {
                 ui.insufficientCoinsRequired != null -> viewModel.dismissInsufficientCoins()
                 showEndConfirm -> showEndConfirm = false
                 showViewerLeaveConfirm -> showViewerLeaveConfirm = false
-                ui.viewerHalfMode && ui.viewerHalfCommentsOpen -> viewModel.setViewerHalfCommentsOpen(false)
                 ui.streamEndedSummary -> finishWithStreamResult(ui.activeStream?.id)
+                ui.role == LiveRole.VIEWER -> showViewerLeaveConfirm = true
                 else -> handleReturnOrLeaveAction()
             }
         }
@@ -301,50 +305,71 @@ class LiveStreamActivity : ComponentActivity() {
                 else -> {
                     // ACTIVE LIVESTREAM SCREEN (Host or Viewer)
                     if (ui.role == LiveRole.VIEWER && ui.streamEndedByHostNotice) {
-                        // Livestream ended by host: automatically enter Half-Screen, hide all live buttons,
-                        // display clean ended notice above and suggested live cubes below. Back exits immediately.
                         Column(modifier = Modifier.fillMaxSize().background(Color.Black)) {
                             ViewerStreamEndedStage(
                                 ui = ui,
                                 modifier = Modifier.weight(0.36f)
                             )
-                            ViewerHalfModeRecommendations(
-                                recommended = ui.recommendedStreams,
-                                onSelectStream = viewModel::switchViewerStream,
-                                isStreamEnded = true,
-                                onBackToFeeds = { finishWithStreamResult(ui.activeStream?.id) },
-                                modifier = Modifier.weight(0.64f)
-                            )
-                        }
-                    } else if (ui.role == LiveRole.VIEWER && ui.mode != LiveMode.TOGETHER && ui.viewerHalfMode) {
-                        val density = LocalDensity.current
-                        var dragDeltaPx by remember(ui.activeStream?.id, ui.viewerHalfMode) { mutableFloatStateOf(0f) }
-                        val expandThresholdPx = remember(density) { with(density) { 68.dp.toPx() } }
-
-                        BoxWithConstraints(modifier = Modifier.fillMaxSize().background(Color(0xFF0A0B0F))) {
-                            val totalHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-                            val baseStageFraction = if (ui.mode == LiveMode.ROOMS) 0.42f else 0.40f
-                            val extraFraction = (dragDeltaPx / totalHeightPx).coerceIn(0f, 1f - baseStageFraction)
-                            val stageHeightDp = with(density) {
-                                (totalHeightPx * (baseStageFraction + extraFraction)).toDp()
-                            }
-
-                            Column(modifier = Modifier.fillMaxSize()) {
-                                // Top Half: Entire stream pushed cleanly upward (Left/Right side-by-side for Rooms!)
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(stageHeightDp)
-                                        .background(Color.Black)
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(0.64f)
+                                    .background(Color(0xFF0A0B0F))
+                                    .padding(20.dp)
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
+                                    Text(
+                                        "This livestream has ended.",
+                                        color = Color.White,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Button(
+                                        onClick = { showViewerLeaveConfirm = true },
+                                        colors = ButtonDefaults.buttonColors(containerColor = BrandRed, contentColor = Color.White),
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier.testTag("ended_exit_button")
+                                    ) {
+                                        Text("Exit Livestream", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                    }
+                                }
+                            }
+                        }
+                    } else if (ui.role == LiveRole.VIEWER) {
+                        val viewerStreams = remember(ui.activeStream, ui.recommendedStreams) {
+                            listOfNotNull(ui.activeStream) + ui.recommendedStreams.distinctBy { it.id }
+                        }
+                        val pagerState = androidx.compose.foundation.pager.rememberPagerState(
+                            pageCount = { viewerStreams.size.coerceAtLeast(1) }
+                        )
+
+                        LaunchedEffect(pagerState.currentPage, viewerStreams) {
+                            if (viewerStreams.isNotEmpty() && pagerState.currentPage < viewerStreams.size) {
+                                val target = viewerStreams[pagerState.currentPage]
+                                if (ui.activeStream?.id != target.id) {
+                                    viewModel.switchViewerStream(target)
+                                }
+                            }
+                        }
+
+                        androidx.compose.foundation.pager.VerticalPager(
+                            state = pagerState,
+                            modifier = Modifier.fillMaxSize().background(Color.Black)
+                        ) { pageIndex ->
+                            val stream = viewerStreams.getOrNull(pageIndex) ?: ui.activeStream
+                            if (stream != null) {
+                                Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
                                     ActiveLiveStage(
-                                        ui = ui,
+                                        ui = ui.copy(activeStream = stream),
                                         agora = agora,
                                         agoraController = viewModel.agoraController,
                                         onRequestSeat = viewModel::requestTogetherSeat,
                                         onDoubleTapLike = viewModel::sendLike,
-                                        onSingleTapStage = { viewModel.setViewerHalfMode(false) },
-                                        isHalfMode = true,
                                         modifier = Modifier.fillMaxSize()
                                     )
                                     FloatingHeartsLayer(
@@ -352,124 +377,40 @@ class LiveStreamActivity : ComponentActivity() {
                                         likeComboCount = ui.likeComboCount,
                                         likeComboVisible = ui.likeComboVisible
                                     )
-                                    LiveTopHud(
-                                        ui = ui,
-                                        agora = agora,
-                                        onNextPartner = viewModel::nextRoomsPartner,
-                                        onEndOrLeave = { handleReturnOrLeaveAction() },
-                                        onOpenMenu = { showOptionsSheet = true },
-                                        onOpenShare = { showShareOverlay = true },
-                                        onToggleHalfMode = viewModel::toggleViewerHalfMode,
-                                        onRetry = viewModel::retryCameraAndConnection
-                                    )
-                                }
-
-                                // Distinct separator/info bar with drag-down handle to restore fullscreen
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .pointerInput(expandThresholdPx) {
-                                            detectVerticalDragGestures(
-                                                onDragStart = { dragDeltaPx = 0f },
-                                                onVerticalDrag = { _, dragAmount ->
-                                                    dragDeltaPx = (dragDeltaPx + dragAmount).coerceAtLeast(0f)
-                                                },
-                                                onDragEnd = {
-                                                    if (dragDeltaPx >= expandThresholdPx) {
-                                                        dragDeltaPx = 0f
-                                                        viewModel.setViewerHalfMode(false)
-                                                    } else {
-                                                        dragDeltaPx = 0f
-                                                    }
-                                                },
-                                                onDragCancel = { dragDeltaPx = 0f }
-                                            )
-                                        }
-                                ) {
-                                    ViewerHalfModeStreamDetailsBar(
-                                        ui = ui,
-                                        onToggleFollow = viewModel::toggleFollowHost,
-                                        onToggleComments = viewModel::toggleViewerHalfComments,
-                                        onOpenGifts = {
-                                            viewModel.refreshWalletBalance()
-                                            showGiftSheet = true
-                                        },
-                                        onSendLike = viewModel::sendLike,
-                                        onOpenOptions = { showOptionsSheet = true },
-                                        onExpandFullscreen = { viewModel.setViewerHalfMode(false) },
-                                        dragProgress = (dragDeltaPx / expandThresholdPx).coerceIn(0f, 1f)
-                                    )
-                                }
-
-                                if (ui.viewerHalfCommentsOpen) {
-                                    ViewerHalfModeCommentsPanel(
-                                        ui = ui,
-                                        onSendChat = viewModel::sendChatMessage,
-                                        onSendLike = viewModel::sendLike,
-                                        onOpenGifts = {
-                                            viewModel.refreshWalletBalance()
-                                            showGiftSheet = true
-                                        },
-                                        onOpenShare = { showShareOverlay = true },
-                                        onCloseComments = { viewModel.setViewerHalfCommentsOpen(false) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                } else {
-                                    ViewerHalfModeRecommendations(
-                                        recommended = ui.recommendedStreams,
-                                        onSelectStream = viewModel::switchViewerStream,
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                    Box(modifier = Modifier.align(Alignment.TopCenter)) {
+                                        LiveTopHud(
+                                            ui = ui.copy(activeStream = stream),
+                                            agora = agora,
+                                            onNextPartner = viewModel::nextRoomsPartner,
+                                            onEndOrLeave = { handleReturnOrLeaveAction() },
+                                            onOpenMenu = { showOptionsSheet = true },
+                                            onOpenShare = { showShareOverlay = true },
+                                            onToggleHalfMode = { /* removed */ },
+                                            onRetry = viewModel::retryCameraAndConnection
+                                        )
+                                    }
+                                    Box(modifier = Modifier.align(Alignment.BottomCenter)) {
+                                        LiveBottomChatAndControls(
+                                            ui = ui.copy(activeStream = stream),
+                                            agora = agora,
+                                            onSendChat = viewModel::sendChatMessage,
+                                            onSendLike = viewModel::sendLike,
+                                            onFlipCamera = { viewModel.agoraController.flipCamera() },
+                                            onToggleMic = { viewModel.agoraController.setMicMuted(!agora.isMicMuted) },
+                                            onToggleCamera = { viewModel.agoraController.setCameraMuted(!agora.isCameraMuted) },
+                                            onToggleRemoteAudio = { viewModel.agoraController.setRemoteAudioMuted(!agora.isRemoteAudioMuted) },
+                                            onOpenGifts = {
+                                                viewModel.refreshWalletBalance()
+                                                showGiftSheet = true
+                                            },
+                                            onOpenShare = { showShareOverlay = true },
+                                            onRequestSeat = viewModel::requestTogetherSeat,
+                                            onVotePoll = viewModel::voteInPoll,
+                                            onClosePoll = viewModel::closeLivePoll
+                                        )
+                                    }
                                 }
                             }
-                        }
-                    } else if (ui.mode == LiveMode.TOGETHER) {
-                        Column(modifier = Modifier.fillMaxSize().background(Color(0xFF09090D))) {
-                            LiveTopHud(
-                                ui = ui,
-                                agora = agora,
-                                onNextPartner = viewModel::nextRoomsPartner,
-                                onEndOrLeave = { handleReturnOrLeaveAction() },
-                                onOpenMenu = { showOptionsSheet = true },
-                                onOpenShare = { showShareOverlay = true },
-                                onToggleHalfMode = viewModel::toggleViewerHalfMode,
-                                onRetry = viewModel::retryCameraAndConnection
-                            )
-
-                            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                                ActiveLiveStage(
-                                    ui = ui,
-                                    agora = agora,
-                                    agoraController = viewModel.agoraController,
-                                    onRequestSeat = viewModel::requestTogetherSeat,
-                                    onDoubleTapLike = viewModel::sendLike,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                                FloatingHeartsLayer(
-                                    hearts = ui.floatingHearts,
-                                    likeComboCount = ui.likeComboCount,
-                                    likeComboVisible = ui.likeComboVisible
-                                )
-                            }
-
-                            LiveBottomChatAndControls(
-                                ui = ui,
-                                agora = agora,
-                                onSendChat = viewModel::sendChatMessage,
-                                onSendLike = viewModel::sendLike,
-                                onFlipCamera = { viewModel.agoraController.flipCamera() },
-                                onToggleMic = { viewModel.agoraController.setMicMuted(!agora.isMicMuted) },
-                                onToggleCamera = { viewModel.agoraController.setCameraMuted(!agora.isCameraMuted) },
-                                onToggleRemoteAudio = { viewModel.agoraController.setRemoteAudioMuted(!agora.isRemoteAudioMuted) },
-                                onOpenGifts = {
-                                    viewModel.refreshWalletBalance()
-                                    showGiftSheet = true
-                                },
-                                onOpenShare = { showShareOverlay = true },
-                                onRequestSeat = viewModel::requestTogetherSeat,
-                                onVotePoll = viewModel::voteInPoll,
-                                onClosePoll = viewModel::closeLivePoll
-                            )
                         }
                     } else {
                         Box(modifier = Modifier.fillMaxSize()) {
@@ -496,7 +437,7 @@ class LiveStreamActivity : ComponentActivity() {
                                     onEndOrLeave = { handleReturnOrLeaveAction() },
                                     onOpenMenu = { showOptionsSheet = true },
                                     onOpenShare = { showShareOverlay = true },
-                                    onToggleHalfMode = viewModel::toggleViewerHalfMode,
+                                    onToggleHalfMode = { /* removed */ },
                                     onRetry = viewModel::retryCameraAndConnection
                                 )
                             }

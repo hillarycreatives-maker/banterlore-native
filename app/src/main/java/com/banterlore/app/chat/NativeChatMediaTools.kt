@@ -137,7 +137,7 @@ fun VerifiedBlueBadge(size: Dp = 15.dp) {
 @Composable
 fun EmeraldReadTick(isRead: Boolean, modifier: Modifier = Modifier) {
     Icon(
-        imageVector = Icons.Filled.DoneAll,
+        imageVector = if (isRead) Icons.Filled.DoneAll else Icons.Filled.Done,
         contentDescription = if (isRead) "Read" else "Sent",
         tint = if (isRead) ChatPalette.EmeraldBright else ChatPalette.TextMuted,
         modifier = modifier.size(16.dp)

@@ -139,7 +139,7 @@ fun FeedOverlay(
         // Supabase persistence
         coroutineScope.launch {
             val isSongPost = post.postType == "song" || post.postType == "song_clip"
-            repository.toggleLike(post.id, nextLiked, isSong = isSongPost)
+            repository.toggleLike(post.id, nextLiked, isSong = isSongPost, ownerId = post.userId)
         }
     }
 
@@ -179,7 +179,7 @@ fun FeedOverlay(
 
             coroutineScope.launch {
                 val isSongPost = post.postType == "song" || post.postType == "song_clip"
-                repository.toggleRepost(post.id, nextReposted, isSong = isSongPost)
+                repository.toggleRepost(post.id, nextReposted, isSong = isSongPost, ownerId = post.userId)
             }
         }
     }
