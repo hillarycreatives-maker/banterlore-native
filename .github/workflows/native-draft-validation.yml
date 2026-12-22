@@ -4,9 +4,6 @@ on:
   push:
     branches:
       - fix/native-dashboard-settings-monetization-20261222
-  pull_request:
-    branches:
-      - main
 
 permissions:
   contents: read
