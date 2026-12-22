@@ -1,4 +1,5 @@
 package com.banterlore.app.feed
+import android.os.SystemClock
 
 import android.view.LayoutInflater
 import android.view.TextureView
@@ -266,7 +267,7 @@ fun NativeFeedScreen(
             preloadManager.releaseInactivePlayers(pagerState.settledPage)
             val settledPost = posts.getOrNull(pagerState.settledPage)
             if (settledPost != null && settledPost.id.isNotBlank()) {
-                delay(400L)
+                delay(1_500L)
                 FeedRotationManager.markSeen(context, settledPost.postType, settledPost.id)
                 val updatedViews = repository.recordPostView(
                     postId = settledPost.id,
@@ -978,7 +979,8 @@ private fun NativeVideoPlayerSurface(
     isActive: Boolean,
     isAppResumed: Boolean,
     resumeEpoch: Int,
-    preloadManager: VideoPreloadManager
+    preloadManager: VideoPreloadManager,
+    repository: SupabaseFeedRepository
 ) {
     val videoUrl = post.mediaUrl.trim()
     var isUserPaused by remember(post.id) { mutableStateOf(false) }
@@ -1028,6 +1030,26 @@ private fun NativeVideoPlayerSurface(
 
     val exoPlayer = remember(videoUrl, resumeEpoch, retryEpoch) {
         preloadManager.getOrCreatePlayer(pageIndex, videoUrl)
+    }
+
+    var monetizablePlaybackRecorded by remember(post.id) { mutableStateOf(false) }
+    LaunchedEffect(exoPlayer, post.id, isActive, isUserPaused, isAppResumed) {
+        if (!isActive || !isAppResumed || isUserPaused || monetizablePlaybackRecorded) return@LaunchedEffect
+        var playedMs = 0L
+        var lastTick = SystemClock.elapsedRealtime()
+        while (playedMs < 30_000L && !monetizablePlaybackRecorded) {
+            delay(250L)
+            val now = SystemClock.elapsedRealtime()
+            val delta = (now - lastTick).coerceAtLeast(0L)
+            lastTick = now
+            if (isActive && isAppResumed && !isUserPaused && exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY) {
+                playedMs += delta
+            }
+        }
+        if (playedMs >= 30_000L && !monetizablePlaybackRecorded) {
+            monetizablePlaybackRecorded = true
+            repository.recordQualifiedVideoPlayback(post.id, post.postType, post.userId)
+        }
     }
 
     // Sync initial state cleanly in case the pooled player is already ready/playing when composed
