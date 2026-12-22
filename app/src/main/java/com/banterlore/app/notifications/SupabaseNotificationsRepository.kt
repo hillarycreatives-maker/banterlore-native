@@ -576,6 +576,8 @@ class SupabaseNotificationsRepository(private val context: Context) {
             val groupedMap = linkedMapOf<String, GroupAccumulator>()
             for (n in rawCombined) {
                 val category = NotificationCategory.fromMeta(n.rawType, n.title, n.message, n.actionUrl)
+                // Direct and group messages belong in push notifications only, never Activity history.
+                if (category == NotificationCategory.MESSAGE) continue
                 val postId = n.postId?.takeIf { it.isNotBlank() }
                 val cid = n.commentId?.takeIf { it.isNotBlank() }
                 val targetType = n.targetType ?: if (postId in songIdSet) "song" else "post"
