@@ -180,7 +180,7 @@ $$;
 REVOKE ALL ON FUNCTION public.claim_notification_push_outbox(integer) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.claim_notification_push_outbox(integer) TO service_role;
 
--- Retry missed kicks and transient FCM errors once per minute.
+-- Retry missed kicks and transient FCM errors every 30 seconds.
 DO $$
 DECLARE
   v_job_id bigint;
