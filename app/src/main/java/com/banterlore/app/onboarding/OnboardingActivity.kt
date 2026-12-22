@@ -693,6 +693,7 @@ class OnboardingActivity : ComponentActivity() {
                                 put("date_of_birth", dobFormatted)
                                 if (formattedPhone.length >= 6) put("phone_number", formattedPhone)
                                 put("primary_domain", normalizedDomain)
+                                put("selected_domains", JSONArray().put(normalizedDomain))
                                 put("niche", selectedInterests.firstOrNull() ?: normalizedDomain)
                                 put("specializations", JSONArray(selectedInterests))
                                 put("bio", bio.trim())

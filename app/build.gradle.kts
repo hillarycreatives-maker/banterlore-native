@@ -62,12 +62,6 @@ android {
                 keyPassword = ciKeyPassword
             }
         }
-        create("debugConfig") {
-            storeFile = file("${rootDir}/debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
-        }
     }
 
     defaultConfig {
@@ -84,7 +78,7 @@ android {
 
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("debugConfig")
+            // Use Android Gradle Plugin default debug signing; no checked-in keystore required.
         }
         release {
             isMinifyEnabled = true

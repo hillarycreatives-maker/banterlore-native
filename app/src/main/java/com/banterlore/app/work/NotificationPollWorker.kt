@@ -732,10 +732,30 @@ class NotificationPollWorker(
         }
     }
 
+    private fun canSendRecommendation(userId: String, now: Long): Boolean {
+        val prefs = applicationContext.getSharedPreferences(POLL_PREFS, Context.MODE_PRIVATE)
+        val latest = prefs.getLong("recommendation_latest_$userId", 0L)
+        val previous = prefs.getLong("recommendation_previous_$userId", 0L)
+        val windowStart = now - RECOMMENDATION_WINDOW_MS
+        val sentInWindow = listOf(latest, previous).count { it >= windowStart && it <= now }
+        if (sentInWindow >= MAX_RECOMMENDATIONS_PER_DAY) return false
+        return latest == 0L || now - latest >= RECOMMENDATION_MIN_SPACING_MS
+    }
+
+    private fun markRecommendationSent(userId: String, now: Long) {
+        val prefs = applicationContext.getSharedPreferences(POLL_PREFS, Context.MODE_PRIVATE)
+        val latest = prefs.getLong("recommendation_latest_$userId", 0L)
+        prefs.edit()
+            .putLong("recommendation_previous_$userId", latest)
+            .putLong("recommendation_latest_$userId", now)
+            .apply()
+    }
+
     private fun pollTrendingUnseenPost(userId: String, myIds: List<String>, token: String) {
         val prefs = applicationContext.getSharedPreferences(POLL_PREFS, Context.MODE_PRIVATE)
         val cooldownKey = "last_trend_post_$userId"
         val now = System.currentTimeMillis()
+        if (!canSendRecommendation(userId, now)) return
         if (now - prefs.getLong(cooldownKey, 0L) < TRENDING_POST_COOLDOWN_MS) return
 
         try {
@@ -780,6 +800,7 @@ class NotificationPollWorker(
 
                 NotificationHelper.markAsNotified(applicationContext, dedupKey)
                 prefs.edit().putLong(cooldownKey, now).apply()
+                markRecommendationSent(userId, now)
                 NotificationHelper.showNotification(
                     applicationContext,
                     "Trending on BanterLore",
@@ -804,6 +825,7 @@ class NotificationPollWorker(
         val prefs = applicationContext.getSharedPreferences(POLL_PREFS, Context.MODE_PRIVATE)
         val cooldownKey = "last_trend_topic_$userId"
         val now = System.currentTimeMillis()
+        if (!canSendRecommendation(userId, now)) return
         if (now - prefs.getLong(cooldownKey, 0L) < TRENDING_TOPIC_COOLDOWN_MS) return
 
         try {
@@ -867,6 +889,7 @@ class NotificationPollWorker(
 
                 NotificationHelper.markAsNotified(applicationContext, dedupKey)
                 prefs.edit().putLong(cooldownKey, now).apply()
+                markRecommendationSent(userId, now)
 
                 val encoded = Uri.encode(topic)
                 NotificationHelper.showNotification(
@@ -981,5 +1004,8 @@ class NotificationPollWorker(
         private const val POLL_PREFS = "banterlore_poll_cooldowns"
         private const val TRENDING_POST_COOLDOWN_MS = 6L * 60L * 60L * 1000L // 6 hours
         private const val TRENDING_TOPIC_COOLDOWN_MS = 8L * 60L * 60L * 1000L // 8 hours
+        private const val MAX_RECOMMENDATIONS_PER_DAY = 2
+        private const val RECOMMENDATION_WINDOW_MS = 24L * 60L * 60L * 1000L
+        private const val RECOMMENDATION_MIN_SPACING_MS = 6L * 60L * 60L * 1000L
     }
 }
