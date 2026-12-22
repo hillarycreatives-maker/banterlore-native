@@ -300,9 +300,14 @@ fun NativeDashboardScreen(
                         Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("Monetization Eligibility", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
-                                GoalProgressBar("Followers", b.followersCount.toFloat(), b.minFollowers.toFloat())
-                                GoalProgressBar("Subscribers", b.subscribersCount.toFloat(), b.minSubscribers.toFloat())
-                                GoalProgressBar("90d Watch Hours", b.watchHours90d.toFloat(), b.minWatchHours.toFloat())
+                                GoalProgressBar("Organic views (90 days)", b.organicViews90d.toFloat(), b.minOrganicViews.toFloat())
+                                GoalProgressBar("Lifetime followers", b.followersCount.toFloat(), b.minFollowers.toFloat())
+                                GoalProgressBar("Subscribers (last 30 days)", b.subscribers30d.toFloat(), b.minSubscribers.toFloat())
+                                if (b.isMonetizationEligible && b.monetizableViews != null) {
+                                    Text("Monetizable views: ${formatCompactCount(b.monetizableViews)}", color = BanterRed, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                                } else {
+                                    Text("Monetizable view reporting unlocks after all three eligibility requirements are met.", color = BanterMuted, fontSize = 12.sp)
+                                }
                             }
                         }
                     }
