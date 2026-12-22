@@ -1,0 +1,64 @@
+import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
+import { createClient } from "npm:@supabase/supabase-js@2";
+import { S3Client, PutObjectCommand, DeleteObjectCommand } from "npm:@aws-sdk/client-s3@3.362.0";
+import { getSignedUrl } from "npm:@aws-sdk/s3-request-presigner@3.362.0";
+
+const endpoint = Deno.env.get("R2_ENDPOINT") || "";
+const accessKeyId = Deno.env.get("R2_ACCESS_KEY_ID") || "";
+const secretAccessKey = Deno.env.get("R2_SECRET_ACCESS_KEY") || "";
+const bucket = Deno.env.get("R2_BUCKET_NAME") || "app-assets";
+const publicBase = (Deno.env.get("R2_PUBLIC_BASE_URL") || "https://assets.buzzbee.company").replace(/\/+$/, "");
+const s3 = new S3Client({ endpoint, region: "auto", credentials: { accessKeyId, secretAccessKey }, forcePathStyle: true });
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+
+function validOwnedKey(key: unknown, userId: string): key is string {
+  if (typeof key !== "string" || !key || key.length > 512 || key.startsWith("/") || key.includes("..") || key.includes("\\") || key.includes("?") || key.includes("#") || key.includes("\0")) return false;
+  const roots = [
+    `media-uploads/user-posts/${userId}/`, `media-uploads/user-posts/thumbnails/${userId}/`,
+    `audio-uploads/${userId}/`, `story-covers/${userId}/`, `character-images/${userId}/`,
+    `ai-generations/${userId}/`, `media-uploads/avatars/${userId}/`, `media-uploads/covers/${userId}/`,
+    `avatars/${userId}/`, `covers/${userId}/`,
+  ];
+  return roots.some(prefix => key.startsWith(prefix)) && key.split("/").every(part => !!part && part !== "." && part !== "..");
+}
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+  if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
+  if (!endpoint || !accessKeyId || !secretAccessKey) return json({ error: "R2 server configuration missing" }, 500);
+  try {
+    const authHeader = req.headers.get("Authorization") || "";
+    const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: authHeader } } });
+    const { data: { user }, error: authError } = await supabase.auth.getUser();
+    if (authError || !user) return json({ error: "Unauthorized" }, 401);
+    const body = await req.json().catch(() => ({}));
+    const action = typeof body.action === "string" ? body.action : "sign-upload";
+    if (action === "sign-uploads") {
+      if (!Array.isArray(body.files) || body.files.length < 1 || body.files.length > 20) return json({ error: "Provide 1 to 20 files" }, 400);
+      const uploads = [];
+      for (const item of body.files) {
+        if (!validOwnedKey(item?.key, user.id)) return json({ error: "Upload key is outside your permitted storage namespace" }, 403);
+        const contentType = typeof item.contentType === "string" ? item.contentType.slice(0, 120) : "application/octet-stream";
+        const cacheControl = typeof item.cacheControl === "string" ? item.cacheControl.slice(0, 160) : "public, max-age=31536000, immutable";
+        const uploadUrl = await getSignedUrl(s3, new PutObjectCommand({ Bucket: bucket, Key: item.key, ContentType: contentType, CacheControl: cacheControl }), { expiresIn: 900, signableHeaders: new Set(["host", "content-type", "cache-control"]) });
+        uploads.push({ uploadUrl, key: item.key, publicUrl: `${publicBase}/${item.key}` });
+      }
+      return json({ uploads });
+    }
+    const key = typeof body.key === "string" ? body.key : "";
+    if (!validOwnedKey(key, user.id)) return json({ error: "Storage key is outside your permitted namespace" }, 403);
+    if (action === "delete") {
+      await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
+      return json({ ok: true });
+    }
+    if (action === "sign-upload") {
+      const contentType = typeof body.contentType === "string" ? body.contentType.slice(0, 120) : "application/octet-stream";
+      const cacheControl = typeof body.cacheControl === "string" ? body.cacheControl.slice(0, 160) : "public, max-age=31536000, immutable";
+      const uploadUrl = await getSignedUrl(s3, new PutObjectCommand({ Bucket: bucket, Key: key, ContentType: contentType, CacheControl: cacheControl }), { expiresIn: 900, signableHeaders: new Set(["host", "content-type", "cache-control"]) });
+      return json({ uploadUrl, key, publicUrl: `${publicBase}/${key}`, expiresIn: 900 });
+    }
+    return json({ error: "Unknown action" }, 400);
+  } catch (error) {
+    console.error("r2-storage error:", error);
+    return json({ error: error instanceof Error ? error.message : "Storage operation failed" }, 500);
+  }
+});
