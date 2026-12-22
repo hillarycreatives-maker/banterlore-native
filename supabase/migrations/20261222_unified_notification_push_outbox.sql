@@ -217,7 +217,7 @@ BEGIN
     WHERE q.attempts < 10
       AND (
         (q.status = 'pending' AND q.next_attempt_at <= now()
-          AND q.created_at <= now() - interval '20 seconds')
+          AND q.created_at <= now() - interval '5 seconds')
         OR
         (q.status = 'processing' AND q.locked_at < now() - interval '5 minutes')
       )
@@ -245,7 +245,7 @@ $$;
 REVOKE ALL ON FUNCTION public.claim_notification_push_outbox(integer) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.claim_notification_push_outbox(integer) TO service_role;
 
--- Retry missed kicks and transient FCM errors every 30 seconds.
+-- Retry missed kicks and transient FCM errors every 10 seconds.
 DO $$
 DECLARE
   v_job_id bigint;
@@ -260,7 +260,7 @@ BEGIN
 
     PERFORM cron.schedule(
       'banterlore-notification-push-dispatch',
-      '30 seconds',
+      '10 seconds',
       'SELECT public.kick_notification_push_dispatch();'
     );
 
