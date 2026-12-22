@@ -58,7 +58,7 @@ DECLARE
   v_anon_key text;
   v_timestamp text;
   v_signature text;
-  v_payload jsonb := jsonb_build_object('batch_size', 500);
+  v_payload jsonb := jsonb_build_object('batch_size', 100);
 BEGIN
   IF to_regclass('vault.decrypted_secrets') IS NULL THEN
     RETURN;
