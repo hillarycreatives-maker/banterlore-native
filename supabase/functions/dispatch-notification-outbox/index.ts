@@ -22,7 +22,7 @@ function constantTimeEqual(a: string, b: string): boolean {
 }
 
 async function verifyDispatchSignature(secret: string, timestamp: string, rawBody: string, signature: string): Promise<boolean> {
-  if (!/^\\d{10,}$/.test(timestamp) || !/^[0-9a-f]{64}$/i.test(signature)) return false;
+  if (!/^\d{10,}$/.test(timestamp) || !/^[0-9a-f]{64}$/i.test(signature)) return false;
   const timestampSeconds = Number(timestamp);
   if (!Number.isFinite(timestampSeconds) || Math.abs(Date.now() / 1000 - timestampSeconds) > 300) return false;
   const key = await crypto.subtle.importKey(
