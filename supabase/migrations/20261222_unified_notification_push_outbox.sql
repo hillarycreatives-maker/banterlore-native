@@ -195,7 +195,7 @@ BEGIN
 
     PERFORM cron.schedule(
       'banterlore-notification-push-dispatch',
-      '* * * * *',
+      '30 seconds',
       'SELECT public.kick_notification_push_dispatch();'
     );
   END IF;
