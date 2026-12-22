@@ -36,6 +36,7 @@ class SupabaseFeedRepository(private val context: Context) {
         @Volatile private var cachedRankedPool: List<FeedPost> = emptyList()
         @Volatile private var cachedPoolSeed: Long = 0L
         @Volatile private var cachedPoolAtMs: Long = 0L
+        @Volatile private var cachedPoolAccountScope: String = ""
         private const val RANKED_POOL_TTL_MS = 5L * 60_000L
 
         @JvmStatic
@@ -330,7 +331,16 @@ class SupabaseFeedRepository(private val context: Context) {
             val safeLimit = limit.coerceAtLeast(1)
             val safeOffset = offset.coerceAtLeast(0)
             val seed = FeedRotationManager.getSessionSeed()
+            val accountScope = SupabaseClient.currentUserId?.takeIf { it.isNotBlank() } ?: "anonymous"
             val now = System.currentTimeMillis()
+
+            // A cached pool is valid only for the account and session that created it.
+            if (cachedPoolAccountScope != accountScope || cachedPoolSeed != seed) {
+                cachedRankedPool = emptyList()
+                cachedPoolSeed = 0L
+                cachedPoolAtMs = 0L
+                cachedPoolAccountScope = accountScope
+            }
 
             // Reuse the ranked pool for smooth in-session pagination with zero repeat jumps
             if (safeOffset > 0 && cachedPoolSeed == seed && now - cachedPoolAtMs < RANKED_POOL_TTL_MS && safeOffset < cachedRankedPool.size) {
@@ -386,7 +396,8 @@ class SupabaseFeedRepository(private val context: Context) {
                     getCreatedAtIso = { it.createdAt },
                     getViewsCount = { it.viewsCount.toLong() },
                     getLikesCount = { it.likesCount.toLong() },
-                    seedOverride = seed
+                    seedOverride = seed,
+                    getAffinityScore = { post -> if (post.isFollowing) 2.8 else 0.0 }
                 )
                 cachedRankedPool = ranked
                 cachedPoolSeed = seed
@@ -417,7 +428,8 @@ class SupabaseFeedRepository(private val context: Context) {
                 getCreatedAtIso = { it.createdAt },
                 getViewsCount = { it.viewsCount.toLong() },
                 getLikesCount = { it.likesCount.toLong() },
-                seedOverride = seed
+                seedOverride = seed,
+                getAffinityScore = { post -> if (post.isFollowing) 2.8 else 0.0 }
             )
             FeedLoadResult(posts = ranked, hasMore = jsonArray.length() >= safeLimit, errorMessage = null)
         } catch (e: Exception) {
