@@ -1,0 +1,2 @@
+[functions.dispatch-notification-outbox]
+verify_jwt = false
