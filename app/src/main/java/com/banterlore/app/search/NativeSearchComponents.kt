@@ -426,7 +426,7 @@ fun TrendingGroupCard(
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                text = group.description?.takeIf { it.isNotBlank() } ?: "Community group on BanterLore",
+                text = group.description?.takeIf { it.isNotBlank() } ?: "Active community group on BanterLore",
                 color = BanterMuted,
                 fontSize = 11.sp,
                 maxLines = 2,
@@ -434,17 +434,6 @@ fun TrendingGroupCard(
                 lineHeight = 14.sp,
                 modifier = Modifier.heightIn(min = 28.dp)
             )
-            group.recommendationReason?.takeIf { it.isNotBlank() }?.let { reason ->
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    text = reason,
-                    color = Color(0xFF059669),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
             Spacer(Modifier.height(8.dp))
             Box(
                 modifier = Modifier

@@ -303,7 +303,8 @@ object FeedRotationManager {
         getCreatedAtIso: (T) -> String?,
         getViewsCount: (T) -> Long,
         getLikesCount: (T) -> Long,
-        seedOverride: Long? = null
+        seedOverride: Long? = null,
+        getAffinityScore: (T) -> Double = { 0.0 }
     ): List<T> {
         init(context.applicationContext)
         if (items.size <= 1) return items
@@ -368,7 +369,8 @@ object FeedRotationManager {
                 else -> 0.2
             }
             val lowViewBoost = if (views <= 10L) 1.6 else if (views <= 30L) 0.9 else 0.0
-            val fairScore = freshnessBoost + lowViewBoost + engagement * 0.45 + randTie * 3.2
+            val affinityBoost = getAffinityScore(item).coerceIn(0.0, 5.0)
+            val fairScore = freshnessBoost + lowViewBoost + engagement * 0.45 + affinityBoost + randTie * 3.2
 
             val s = Scored(item, id, creator, ageMs, views, likes, lastSeenMs, seenCount, randTie, fairScore)
             val entryKey = mapKey(normType, id)

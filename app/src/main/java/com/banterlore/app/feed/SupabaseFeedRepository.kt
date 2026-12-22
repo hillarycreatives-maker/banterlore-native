@@ -414,7 +414,8 @@ class SupabaseFeedRepository(private val context: Context) {
                     getCreatedAtIso = { it.createdAt },
                     getViewsCount = { it.viewsCount.toLong() },
                     getLikesCount = { it.likesCount.toLong() },
-                    seedOverride = seed
+                    seedOverride = seed,
+                    getAffinityScore = { post -> if (post.isFollowing) 2.8 else 0.0 }
                 )
                 cachedRankedPool = ranked
                 cachedPoolSeed = seed
@@ -445,7 +446,8 @@ class SupabaseFeedRepository(private val context: Context) {
                 getCreatedAtIso = { it.createdAt },
                 getViewsCount = { it.viewsCount.toLong() },
                 getLikesCount = { it.likesCount.toLong() },
-                seedOverride = seed
+                seedOverride = seed,
+                getAffinityScore = { post -> if (post.isFollowing) 2.8 else 0.0 }
             )
             FeedLoadResult(posts = ranked, hasMore = jsonArray.length() >= safeLimit, errorMessage = null)
         } catch (e: Exception) {

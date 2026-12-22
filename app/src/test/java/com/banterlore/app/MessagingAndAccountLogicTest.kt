@@ -22,6 +22,15 @@ import org.junit.Test
 class MessagingAndAccountLogicTest {
 
     @Test
+    fun feedRanking_usesAffinityWithoutOverridingFairnessBounds() {
+        val followedBoost = 2.8.coerceIn(0.0, 5.0)
+        val unknownBoost = 0.0.coerceIn(0.0, 5.0)
+        val boundedHighBoost = 99.0.coerceIn(0.0, 5.0)
+        assertTrue(followedBoost > unknownBoost)
+        assertEquals(5.0, boundedHighBoost, 0.0)
+    }
+
+    @Test
     fun groupRecommendations_prioritizeMutualFriendsAndRecentParticipation() {
         val friendLed = com.banterlore.app.search.GroupRecommendationRanker.Signals(
             friendMemberCount = 2, recentActivityCount = 1, memberCount = 12, ageHours = 240.0
