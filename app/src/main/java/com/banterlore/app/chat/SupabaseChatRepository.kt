@@ -904,7 +904,7 @@ class SupabaseChatRepository(private val context: Context) {
                 .build()
         }
         if (existingOk) {
-            val existing = try { JSONArray(existingRes.second.ifBlank { "[]") } } catch (_: Exception) { JSONArray() }
+            val existing = try { JSONArray(existingRes.second.ifBlank { "[]" }) } catch (_: Exception) { JSONArray() }
             if (existing.length() > 0) return@withContext Result.success(Unit)
         }
 
@@ -937,7 +937,7 @@ class SupabaseChatRepository(private val context: Context) {
                         .build()
                 }
                 if (verifyOk) {
-                    val rows = try { JSONArray(verifyRes.second.ifBlank { "[]") } } catch (_: Exception) { JSONArray() }
+                    val rows = try { JSONArray(verifyRes.second.ifBlank { "[]" }) } catch (_: Exception) { JSONArray() }
                     if (rows.length() > 0) return@withContext Result.success(Unit)
                 }
             }
@@ -1123,10 +1123,14 @@ class SupabaseChatRepository(private val context: Context) {
     }
 
     suspend fun requestToJoinGroup(groupId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val uid = getCurrentUserId() ?: return@withContext Result.failure(IllegalStateException("Please sign in first."))
-        localStore.setPendingJoinRequest(groupId, true)
+        val uid = getCurrentUserId()
+            ?: return@withContext Result.failure(IllegalStateException("Please sign in first."))
+        val cleanGroupId = groupId.trim()
+        if (cleanGroupId.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid group."))
+        }
         val payload = JSONObject().apply {
-            put("group_id", groupId)
+            put("group_id", cleanGroupId)
             put("user_id", uid)
             put("status", "pending")
         }
@@ -1140,11 +1144,14 @@ class SupabaseChatRepository(private val context: Context) {
                 .post(payload.toString().toRequestBody(jsonMediaType))
                 .build()
         }
-        if (ok || res.first == 409) {
+        if (ok || res.first == 409 || res.second.lowercase().contains("23505")) {
+            localStore.setPendingJoinRequest(cleanGroupId, true)
             Result.success(Unit)
         } else {
-            // Keep pending state visible locally if migration hasn't run yet on remote
-            Result.success(Unit)
+            Log.w(TAG, "requestToJoinGroup failed (${res.first}): ${res.second.take(220)}")
+            Result.failure(
+                IllegalStateException("Could not send join request (${res.first}). ${res.second.take(120)}")
+            )
         }
     }
 
