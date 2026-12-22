@@ -549,10 +549,17 @@ async function sendFcmBackgroundPushes(params: {
   groupId?: string | null;
 }): Promise<void> {
   const rawSa = Deno.env.get("FCM_SERVICE_ACCOUNT_JSON");
-  if (!rawSa?.trim() || !params.recipientAuthIds.length) return;
+  if (!params.recipientAuthIds.length) return;
+  if (!rawSa?.trim()) {
+    console.warn("[send-notification] FCM skipped: FCM_SERVICE_ACCOUNT_JSON is not configured");
+    return;
+  }
   let sa: { project_id?: string; client_email?: string; private_key?: string; token_uri?: string };
   try { sa = JSON.parse(rawSa); } catch (e) { console.warn("[send-notification] Invalid FCM_SERVICE_ACCOUNT_JSON:", e); return; }
-  if (!sa.project_id || !sa.client_email || !sa.private_key) return;
+  if (!sa.project_id || !sa.client_email || !sa.private_key) {
+    console.warn("[send-notification] FCM skipped: service account is missing project_id, client_email, or private_key");
+    return;
+  }
 
   const targetIds = params.recipientAuthIds.slice(0, 500);
   const [{ data: primaryTokenRows }, { data: legacyTokenRows }, { data: profileRows }] = await Promise.all([
@@ -575,7 +582,10 @@ async function sendFcmBackgroundPushes(params: {
     seenTok.add(`${row.user_id}:${tk}`);
     tokenRows.push({ id: row.id, user_id: row.user_id, fcm_token: tk, account_email: "", account_handle: "", account_name: "", _source: "legacy" });
   }
-  if (!tokenRows.length) return;
+  if (!tokenRows.length) {
+    console.warn("[send-notification] FCM skipped: no registered device tokens for recipient IDs", targetIds);
+    return;
+  }
 
   const profileByUid = new Map<string, { username: string; display_name: string }>();
   for (const p of profileRows || []) {
