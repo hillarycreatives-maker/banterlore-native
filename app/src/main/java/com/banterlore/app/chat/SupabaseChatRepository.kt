@@ -1129,6 +1129,55 @@ class SupabaseChatRepository(private val context: Context) {
         if (cleanGroupId.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("Invalid group."))
         }
+
+        val rpcBody = JSONObject().put("p_group_id", cleanGroupId).toString()
+        val (rpcOk, rpcRes) = executeWithAuthRetry { tok ->
+            Request.Builder()
+                .url("$supabaseUrl/rest/v1/rpc/request_private_group_join")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $tok")
+                .addHeader("Content-Type", "application/json")
+                .post(rpcBody.toRequestBody(jsonMediaType))
+                .build()
+        }
+        if (rpcOk) {
+            val status = try {
+                val raw = rpcRes.second.trim()
+                val obj = when {
+                    raw.startsWith("{") -> JSONObject(raw)
+                    raw.startsWith("[") -> JSONArray(raw).optJSONObject(0)
+                    else -> null
+                }
+                obj?.optString("status").orEmpty()
+            } catch (_: Exception) { "" }
+            when (status) {
+                "already_member" -> {
+                    localStore.setPendingJoinRequest(cleanGroupId, false)
+                    return@withContext Result.failure(IllegalStateException("You are already a member of this group."))
+                }
+                "public_group" -> {
+                    return@withContext Result.failure(IllegalStateException("This group is public. Use Join Group instead."))
+                }
+                else -> {
+                    localStore.setPendingJoinRequest(cleanGroupId, true)
+                    return@withContext Result.success(Unit)
+                }
+            }
+        }
+
+        val rpcError = rpcRes.second.lowercase()
+        val rpcMissing = rpcRes.first == 404 ||
+            rpcError.contains("pgrst202") ||
+            rpcError.contains("could not find the function") ||
+            rpcError.contains("function public.request_private_group_join")
+        if (!rpcMissing) {
+            Log.w(TAG, "request_private_group_join RPC failed (${rpcRes.first}): ${rpcRes.second.take(220)}")
+            return@withContext Result.failure(
+                IllegalStateException("Could not send join request (${rpcRes.first}). ${rpcRes.second.take(120)}")
+            )
+        }
+
+        // Compatibility fallback for a backend that has not applied the RPC migration yet.
         val payload = JSONObject().apply {
             put("group_id", cleanGroupId)
             put("user_id", uid)
