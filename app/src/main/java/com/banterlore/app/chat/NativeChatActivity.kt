@@ -15,7 +15,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import com.banterlore.app.MainActivity
 import com.banterlore.app.NotificationHelper
-import com.banterlore.app.profile.NativeProfileActivity
+import com.banterlore.app.utils.openWebRouteFallback
 import com.banterlore.app.utils.BanterLoreTheme
 import com.banterlore.app.utils.FontScaleHelper
 
@@ -237,17 +237,14 @@ class NativeChatActivity : ComponentActivity() {
     }
 
     private fun openProfile(userId: String?) {
-        try {
-            val intent = if (userId.isNullOrBlank()) {
-                NativeProfileActivity.createOwnIntent(this)
-            } else {
-                NativeProfileActivity.createUserIntent(this, userId)
-            }
-            startActivity(intent)
-        } catch (_: Exception) {
-            if (userId.isNullOrBlank()) openInMainApp("banterlore://profile")
-            else openInMainApp("banterlore://profile/$userId")
+        // Every profile entry point must use BanterLore's canonical web profile.
+        // Never launch the retired secondary Compose profile.
+        val route = if (userId.isNullOrBlank()) {
+            "/profile?force_web=1"
+        } else {
+            "/user/${Uri.encode(userId)}?force_web=1"
         }
+        openWebRouteFallback(this, route, saveReturnOrigin = false)
     }
 
     private fun openInMainApp(deepLink: String) {
