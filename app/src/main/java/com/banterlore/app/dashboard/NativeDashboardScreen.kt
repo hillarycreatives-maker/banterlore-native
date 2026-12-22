@@ -1,6 +1,7 @@
 package com.banterlore.app.dashboard
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -18,6 +19,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -299,6 +303,32 @@ fun NativeDashboardScreen(
                     item {
                         Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Creator Analytics", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                                Text("Daily organic views • last 14 days", color = BanterMuted, fontSize = 12.sp)
+                                DailyAnalyticsChart(b.dailyAnalytics.takeLast(14))
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    val netFollowers = b.dailyAnalytics.sumOf { it.newFollowers }
+                                    val netSubscribers = b.dailyAnalytics.sumOf { it.newSubscribers }
+                                    Column {
+                                        Text("Net followers", color = BanterMuted, fontSize = 11.sp)
+                                        Text(formatCompactCount(netFollowers), color = BanterText, fontWeight = FontWeight.Medium)
+                                    }
+                                    Column {
+                                        Text("Net subscribers", color = BanterMuted, fontSize = 11.sp)
+                                        Text(formatCompactCount(netSubscribers), color = BanterText, fontWeight = FontWeight.Medium)
+                                    }
+                                    Column {
+                                        Text("Boosted views", color = BanterMuted, fontSize = 11.sp)
+                                        Text(formatCompactCount(b.dailyAnalytics.sumOf { it.boostedViews }), color = BanterText, fontWeight = FontWeight.Medium)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("Monetization Eligibility", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
                                 GoalProgressBar("Organic views (90 days)", b.organicViews90d.toFloat(), b.minOrganicViews.toFloat())
                                 GoalProgressBar("Lifetime followers", b.followersCount.toFloat(), b.minFollowers.toFloat())
@@ -370,6 +400,34 @@ fun NativeDashboardScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DailyAnalyticsChart(points: List<CreatorDailyMetric>) {
+    val maxValue = (points.maxOfOrNull { it.organicViews } ?: 0L).coerceAtLeast(1L).toFloat()
+    if (points.isEmpty()) {
+        Text("Analytics will appear as your views and audience activity are recorded.", color = BanterMuted, fontSize = 12.sp)
+        return
+    }
+    Canvas(Modifier.fillMaxWidth().height(112.dp)) {
+        val gap = 5.dp.toPx()
+        val barWidth = ((size.width - gap * (points.size - 1)) / points.size).coerceAtLeast(2.dp.toPx())
+        drawLine(BanterBorder, Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), strokeWidth = 1.dp.toPx())
+        points.forEachIndexed { index, point ->
+            val barHeight = (point.organicViews.toFloat() / maxValue) * (size.height - 8.dp.toPx())
+            val left = index * (barWidth + gap)
+            drawRoundRect(
+                color = BanterRed,
+                topLeft = Offset(left, size.height - barHeight),
+                size = Size(barWidth, barHeight.coerceAtLeast(2.dp.toPx())),
+                cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+            )
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(points.first().day.takeLast(5), color = BanterMuted, fontSize = 10.sp)
+        Text(points.last().day.takeLast(5), color = BanterMuted, fontSize = 10.sp)
     }
 }
 
