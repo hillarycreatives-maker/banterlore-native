@@ -14,6 +14,33 @@ const json = (body: Record<string, unknown>, status = 200) =>
     headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
   });
 
+function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+async function verifyDispatchSignature(secret: string, timestamp: string, rawBody: string, signature: string): Promise<boolean> {
+  if (!/^\\d{10,}$/.test(timestamp) || !/^[0-9a-f]{64}$/i.test(signature)) return false;
+  const timestampSeconds = Number(timestamp);
+  if (!Number.isFinite(timestampSeconds) || Math.abs(Date.now() / 1000 - timestampSeconds) > 300) return false;
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const digest = new Uint8Array(await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(`${timestamp}.${rawBody}`),
+  ));
+  const expected = Array.from(digest).map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return constantTimeEqual(expected, signature.toLowerCase());
+}
+
 function base64UrlEncode(value: string | Uint8Array): string {
   const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
   let binary = "";
@@ -72,16 +99,20 @@ async function getFcmAccessToken(sa: {
 
 serve(async (req: Request) => {
   if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
-  if (!DISPATCH_SECRET || req.headers.get("x-push-dispatch-secret") !== DISPATCH_SECRET) {
-    return json({ error: "Unauthorized dispatcher" }, 401);
-  }
   if (!SUPABASE_URL || !SERVICE_ROLE_KEY) {
     return json({ error: "Supabase service configuration is missing" }, 500);
   }
 
+  const timestamp = req.headers.get("x-timestamp") || "";
+  const signature = req.headers.get("x-signature") || "";
+  const rawBody = await req.text();
+  if (!DISPATCH_SECRET || !(await verifyDispatchSignature(DISPATCH_SECRET, timestamp, rawBody, signature))) {
+    return json({ error: "Unauthorized dispatcher" }, 401);
+  }
+
   let batchSize = 100;
   try {
-    const body = await req.json();
+    const body = JSON.parse(rawBody);
     batchSize = Math.max(1, Math.min(500, Number(body?.batch_size) || 100));
   } catch {
     // Empty body uses the safe default batch size.
