@@ -439,8 +439,24 @@ async function verifyEventAuthorization(params: {
         if (!ownerId || !caller.callerIds.includes(String(ownerId))) {
           return { ok: false, status: 403, error: "Only the post author may broadcast friend_post alerts to followers" };
         }
+        const candidateIds = Array.from(new Set(recipients.flatMap((r) => r.allIds)));
+        const { data: followRows, error: followErr } = await supabaseAdmin
+          .from("follows")
+          .select("follower_id")
+          .in("following_id", caller.callerIds)
+          .in("follower_id", candidateIds);
+        if (followErr) return { ok: false, status: 500, error: "Could not verify follower recipients" };
+        const followerIds = new Set((followRows || []).map((r: any) => String(r.follower_id || "")));
+        if (recipients.some((r) => !r.allIds.some((id) => followerIds.has(id)))) {
+          return { ok: false, status: 403, error: "Friend-post notifications may only target the author's followers" };
+        }
+        return {
+          ok: true,
+          canonicalActionUrl: actionUrl || (eventId && UUID_RE.test(eventId) ? (songRow ? `/post/${eventId}?type=song` : `/post/${eventId}`) : "/notifications"),
+          auditAction: null
+        };
       }
-      return { ok: true, canonicalActionUrl: actionUrl || (eventId && UUID_RE.test(eventId) ? `/post/${eventId}` : "/notifications"), auditAction: null };
+      return { ok: true, canonicalActionUrl: actionUrl || "/notifications", auditAction: null };
     }
 
     case "trend_alert": {
@@ -820,7 +836,30 @@ serve(async (req: Request) => {
       return jsonResponse({ error: "Specific notifications are capped at 50 recipients per request" }, 400);
     }
 
-    const resolvedRecipients = effectiveEventType === "admin_broadcast" ? [] : await resolveAndValidateRecipients(targetUserIdsInput);
+    let resolvedRecipients = effectiveEventType === "admin_broadcast" ? [] : await resolveAndValidateRecipients(targetUserIdsInput);
+
+    // Friend-post alerts are broadcast in safe batches. Resolve recipients to real followers
+    // server-side and exclude blocked pairs before event authorization and delivery.
+    if (effectiveEventType === "friend_post" && resolvedRecipients.length) {
+      const candidateIds = Array.from(new Set(resolvedRecipients.flatMap((r) => r.allIds)));
+      const { data: followRows, error: followErr } = await supabaseAdmin
+        .from("follows")
+        .select("follower_id")
+        .in("following_id", caller.callerIds)
+        .in("follower_id", candidateIds);
+      if (followErr) throw new Error(followErr.message || "Could not verify follower recipients");
+      const followerIds = new Set((followRows || []).map((r: any) => String(r.follower_id || "")));
+      const followerRecipients = resolvedRecipients.filter((r) => r.allIds.some((id) => followerIds.has(id)));
+      const allowedRecipients: ResolvedRecipient[] = [];
+      for (const recipient of followerRecipients) {
+        if (!(await isBlockedPair(caller.callerIds, recipient.allIds))) allowedRecipients.push(recipient);
+      }
+      resolvedRecipients = allowedRecipients;
+      if (!resolvedRecipients.length) {
+        return jsonResponse({ success: true, recipients: 0, sent: 0 });
+      }
+    }
+
     if (effectiveEventType !== "admin_broadcast" && !resolvedRecipients.length) {
       return jsonResponse({ error: "No valid recipient accounts found" }, 400);
     }
@@ -890,7 +929,7 @@ serve(async (req: Request) => {
     }
 
     const isRepeatableSocial = effectiveEventType === "follow" || effectiveEventType === "comment" || effectiveEventType === "comment_reply";
-    const isSocialBumpable = isRepeatableSocial || effectiveEventType === "like" || effectiveEventType === "comment_like" || effectiveEventType === "repost";
+    const isSocialBumpable = isRepeatableSocial || effectiveEventType === "like" || effectiveEventType === "comment_like" || effectiveEventType === "repost" || effectiveEventType === "friend_post";
 
     const rawDedupe =
       groupSummaryKey && finalTitle !== rawTitle
@@ -901,6 +940,8 @@ serve(async (req: Request) => {
         ? String(payload.dedupeKey).trim().slice(0, 120)
         : payload?.dedupe_key
         ? String(payload.dedupe_key).trim().slice(0, 120)
+        : effectiveEventType === "friend_post" && eventId
+        ? `friend_post:${caller.callerAuthId}:${eventId}`.slice(0, 200)
         : isRepeatableSocial
         ? `${effectiveEventType}:${caller.callerAuthId}:${eventId || recipientAuthIds[0]}:${Date.now()}`.slice(0, 200)
         : eventId
@@ -908,7 +949,7 @@ serve(async (req: Request) => {
         : null;
 
     // Reuse any matching social alert created within the last 30s by our SQL triggers (no duplicate Alert Center row!)
-    if (isSocialBumpable && recipientAuthIds.length === 1) {
+    if (isSocialBumpable && recipientAuthIds.length > 0) {
       const recentIso = new Date(Date.now() - 30 * 1000).toISOString();
       let recentQ = supabaseAdmin.from("notifications").select("id").eq("event_type", effectiveEventType).eq("sender_id", caller.callerAuthId).gte("created_at", recentIso).order("created_at", { ascending: false }).limit(1);
       if (effectiveEventType !== "follow" && eventId) recentQ = recentQ.eq("event_id", eventId);
@@ -916,7 +957,10 @@ serve(async (req: Request) => {
       if (recentTrg?.id) {
         const nowIso = new Date().toISOString();
         try {
-          await supabaseAdmin.from("user_notifications").upsert({ user_id: recipientAuthIds[0], notification_id: recentTrg.id, is_read: false, personalized_message: finalMessage, created_at: nowIso }, { onConflict: "notification_id,user_id" });
+          await supabaseAdmin.from("user_notifications").upsert(
+            recipientAuthIds.map((uid) => ({ user_id: uid, notification_id: recentTrg.id, is_read: false, personalized_message: finalMessage, created_at: nowIso })),
+            { onConflict: "notification_id,user_id" }
+          );
         } catch (_) {}
         await sendFcmBackgroundPushes({
           recipientAuthIds,
@@ -925,11 +969,11 @@ serve(async (req: Request) => {
           route: authz.canonicalActionUrl || "/notifications",
           eventType: effectiveEventType,
           notificationId: String(recentTrg.id),
-          dedupKey: `notif_${recentTrg.id}_${Date.now()}`,
+          dedupKey: `notif_${recentTrg.id}`,
           imageUrl: payload?.imageUrl ? String(payload.imageUrl) : null,
           actorId: caller.callerAuthId,
         });
-        return jsonResponse({ success: true, deduplicated: true, notificationId: recentTrg.id, recipients: 1, sent: 1 });
+        return jsonResponse({ success: true, deduplicated: true, notificationId: recentTrg.id, recipients: recipientAuthIds.length, sent: recipientAuthIds.length });
       }
     }
 
