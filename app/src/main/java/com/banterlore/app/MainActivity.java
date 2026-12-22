@@ -5005,7 +5005,7 @@ public class MainActivity extends Activity {
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
                     pendingPushAfterPerm = () -> NotificationHelper.showNotification(MainActivity.this, title, message, id, route, type, imageUrl, safeUid, null, null, null);
                     // Still save into Alert Center immediately even before user responds to system dialog
-                    NotificationHelper.saveNotificationRecord(MainActivity.this, "push_" + id, title, message, route, type, NotificationHelper.CHANNEL_CENTER, imageUrl);
+                    NotificationHelper.saveNotificationRecord(MainActivity.this, "push_" + id, title, message, route, type, NotificationHelper.CHANNEL_CENTER, imageUrl, safeUid);
                     requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, NOTIFICATION_PERMISSION_REQUEST);
                     return;
                 }
