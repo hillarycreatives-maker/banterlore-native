@@ -634,7 +634,8 @@ class NotificationPollWorker(
                 val dedupKey = "friend_post_${userId}_$postId"
                 val contactDedup = "contact_post_${userId}_$postId"
                 if (NotificationHelper.wasAlreadyNotified(applicationContext, dedupKey) ||
-                    NotificationHelper.wasAlreadyNotified(applicationContext, contactDedup)
+                    NotificationHelper.wasAlreadyNotified(applicationContext, contactDedup) ||
+                    NotificationHelper.wasAlreadyNotified(applicationContext, "friend_post_$postId")
                 ) continue
 
                 val (name, avatar) = fetchSenderProfile(authorId, token)
