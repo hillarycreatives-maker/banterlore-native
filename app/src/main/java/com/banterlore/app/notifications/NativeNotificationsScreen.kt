@@ -474,7 +474,7 @@ fun NativeNotificationsScreen(
                                 tint = palette.primary,
                                 modifier = Modifier.size(22.dp)
                             )
-                            Spacer(Modifier.width(10.dp))
+                            Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     "Turn on push alerts",
@@ -584,7 +584,7 @@ fun NativeNotificationsScreen(
                                             fontSize = 14.sp,
                                             letterSpacing = 0.9.sp
                                         )
-                                        Spacer(Modifier.height(6.dp))
+                                        Spacer(Modifier.height(4.dp))
                                         Text(
                                             text = if (activeTab == NotificationTab.FOLLOWERS)
                                                 "No new followers yet. Your saga continues..."
@@ -821,14 +821,14 @@ private fun NotificationRowCard(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(horizontal = 12.dp, vertical = 11.dp)
+                .padding(horizontal = 11.dp, vertical = 8.dp)
         ) {
             Row(verticalAlignment = Alignment.Top) {
                 // Avatar with BanterLore logo for official notices, network photo, or initial
                 Box(
                     modifier = Modifier
                         .padding(top = 2.dp)
-                        .size(40.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
                         .border(1.dp, palette.primary.copy(alpha = 0.25f), CircleShape)
                         .background(if (item.category == NotificationCategory.LIVE) palette.primarySoft else palette.surface),
@@ -902,8 +902,8 @@ private fun NotificationRowCard(
                     Text(
                         text = annotatedHeader,
                         inlineContent = inlineContent,
-                        fontSize = 13.5.sp,
-                        lineHeight = 18.sp
+                        fontSize = 13.sp,
+                        lineHeight = 17.sp
                     )
 
                     if (item.isOfficialNotice) {
