@@ -718,7 +718,8 @@ class SupabaseNotificationsRepository(private val context: Context) {
                         repliedOnce = !replyPreview.isNullOrBlank(),
                         isFollowingBack = firstActorId?.let { it in myFollowingSet } == true,
                         groupedCount = grp.totalCount,
-                        rawIds = grp.rawIds.distinct()
+                        rawIds = grp.rawIds.distinct(),
+                        unreadRawCount = grp.rawItems.count { !it.isRead }
                     )
                 }
 
