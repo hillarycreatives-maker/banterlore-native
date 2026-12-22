@@ -42,6 +42,10 @@ BEGIN
    WHERE user_id = v_uid
    LIMIT 1;
 
+  -- Serialize membership writes so this remains safe even on older databases
+  -- that do not yet have the (group_id, user_id) unique constraint.
+  LOCK TABLE public.group_members IN SHARE ROW EXCLUSIVE MODE;
+
   IF v_group.created_by = v_uid
      OR EXISTS (
        SELECT 1
@@ -53,8 +57,7 @@ BEGIN
   END IF;
 
   INSERT INTO public.group_members (group_id, user_id)
-  VALUES (p_group_id, v_uid)
-  ON CONFLICT (group_id, user_id) DO NOTHING;
+  VALUES (p_group_id, v_uid);
 
   RETURN jsonb_build_object('success', true, 'already_member', false, 'group_id', p_group_id);
 END;
