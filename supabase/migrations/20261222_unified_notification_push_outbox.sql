@@ -15,6 +15,7 @@ BEGIN;
 
 CREATE SCHEMA IF NOT EXISTS extensions;
 CREATE EXTENSION IF NOT EXISTS pg_net WITH SCHEMA extensions;
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
 CREATE EXTENSION IF NOT EXISTS pg_cron;
 
 ALTER TABLE public.user_notifications
@@ -55,6 +56,9 @@ AS $$
 DECLARE
   v_secret text;
   v_anon_key text;
+  v_timestamp text;
+  v_signature text;
+  v_payload jsonb := jsonb_build_object('batch_size', 100);
 BEGIN
   IF to_regclass('vault.decrypted_secrets') IS NULL THEN
     RETURN;
@@ -80,14 +84,21 @@ BEGIN
     RETURN;
   END IF;
 
+  v_timestamp := extract(epoch FROM now())::bigint::text;
+  v_signature := encode(
+    extensions.hmac(v_timestamp || '.' || v_payload::text, v_secret, 'sha256'),
+    'hex'
+  );
+
   PERFORM net.http_post(
     url := 'https://yjninmwqalgwkqbqythw.supabase.co/functions/v1/dispatch-notification-outbox',
     headers := jsonb_build_object(
       'Content-Type', 'application/json',
       'apikey', v_anon_key,
-      'x-push-dispatch-secret', v_secret
+      'x-timestamp', v_timestamp,
+      'x-signature', v_signature
     ),
-    body := jsonb_build_object('batch_size', 100),
+    body := v_payload,
     timeout_milliseconds := 5000
   );
 EXCEPTION WHEN OTHERS THEN
