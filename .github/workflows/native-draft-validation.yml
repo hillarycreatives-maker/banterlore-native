@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: native-draft-validation-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   android-check:
     name: Test and assemble debug APK (no publishing)
