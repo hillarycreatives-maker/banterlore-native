@@ -577,7 +577,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
             for (n in rawCombined) {
                 val category = NotificationCategory.fromMeta(n.rawType, n.title, n.message, n.actionUrl)
                 // Direct and group messages belong in push notifications only, never Activity history.
-                if (category == NotificationCategory.MESSAGE) continue
+                if (category == NotificationCategory.MESSAGE || n.rawType.contains("direct_message", true) || n.rawType.contains("group_message", true) || n.actionUrl.startsWith("/messages", true)) continue
                 val postId = n.postId?.takeIf { it.isNotBlank() }
                 val cid = n.commentId?.takeIf { it.isNotBlank() }
                 val targetType = n.targetType ?: if (postId in songIdSet) "song" else "post"
