@@ -483,7 +483,7 @@ fun NativeNotificationsScreen(
                                     fontSize = 13.sp
                                 )
                                 Text(
-                                    "Get DMs, follows & live alerts even when closed.",
+                                    "Get messages, follows, likes and other alerts even when the app is closed.",
                                     color = palette.muted,
                                     fontSize = 11.5.sp
                                 )
