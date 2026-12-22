@@ -420,6 +420,9 @@ fun NativeGroupThreadScreen(
             group = refreshed
         }
         if (!(group.isPrivate && !group.isMember)) {
+            if (messages.isNotEmpty()) {
+                runCatching { listState.scrollToItem(messages.lastIndex) }
+            }
             val res = repository.loadGroupMessages(group.id)
             if (res.isSuccess) {
                 messages = repository.mergeMessages(res.getOrThrow(), messages)
