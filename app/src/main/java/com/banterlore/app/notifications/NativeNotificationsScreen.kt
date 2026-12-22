@@ -197,8 +197,14 @@ fun NativeNotificationsScreen(
     }
 
     val ready = uiState as? NotificationsUiState.Ready
-    val activityUnread = ready?.activity?.count { !it.isRead } ?: 0
-    val followersUnread = ready?.followers?.count { !it.isRead } ?: 0
+    // Count underlying unread notification records, not only grouped cards.
+    // This keeps the feed bell count consistent with the server's unread user_notifications rows.
+    val activityUnread = ready?.activity?.sumOf { item ->
+        if (item.isRead) 0 else item.rawIds.distinct().size.coerceAtLeast(1)
+    } ?: 0
+    val followersUnread = ready?.followers?.sumOf { item ->
+        if (item.isRead) 0 else item.rawIds.distinct().size.coerceAtLeast(1)
+    } ?: 0
     val totalUnread = activityUnread + followersUnread
     val activeMuteCount = ready?.mutes?.size ?: 0
 
