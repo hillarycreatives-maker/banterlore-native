@@ -902,8 +902,8 @@ private fun NotificationRowCard(
                     Text(
                         text = annotatedHeader,
                         inlineContent = inlineContent,
-                        fontSize = 13.5.sp,
-                        lineHeight = 18.sp
+                        fontSize = 12.5.sp,
+                        lineHeight = 16.5.sp
                     )
 
                     if (item.isOfficialNotice) {
