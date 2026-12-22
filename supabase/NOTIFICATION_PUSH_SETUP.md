@@ -15,7 +15,7 @@ The project must already have the `FCM_SERVICE_ACCOUNT_JSON` Edge Function secre
 
 ## Configure the internal dispatch secret
 
-Generate a long random secret locally. Use the exact same value in Supabase Vault and as the Edge Function secret. Do not put it in the Android app, website bundle, or Git repository.
+Generate a long random secret locally (for example, run `openssl rand -hex 32`). Use the exact same value in Supabase Vault and as the Edge Function secret. Do not put it in the Android app, website bundle, or Git repository.
 
 In the Supabase SQL Editor, replace the placeholder and run:
 
