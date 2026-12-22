@@ -26,6 +26,7 @@ class SupabaseDashboardRepository(context: Context) {
                 val profDef = async { api.get("profiles?select=is_verified,subscription_price_ksh,subscribers_free_all_content&user_id=eq.$uid&limit=1") }
                 val statsDef = async { api.rpc("get_creator_90day_stats", JSONObject().put("_user_id", uid)) }
                 val monetizationDef = async { api.rpc("get_creator_monetizable_view_count", JSONObject()) }
+                val dailyAnalyticsDef = async { api.rpc("get_creator_daily_analytics", JSONObject().put("p_days", 30)) }
                 val criteriaDef = async { api.get("monetization_criteria?select=*&limit=1") }
                 val economyDef = async { api.get("platform_economy_settings?select=*&limit=1") }
                 val followDef = async { api.rpc("get_follow_counts", JSONObject().put("p_user_id", uid)) }
@@ -55,6 +56,24 @@ class SupabaseDashboardRepository(context: Context) {
                     }
                 }
                 val criteriaRow = criteriaDef.await().let { if (it.ok) NativeSupabaseApi.parseJsonArray(it.body).optJSONObject(0) else null }
+                val dailyAnalytics = mutableListOf<CreatorDailyMetric>()
+                dailyAnalyticsDef.await().let { response ->
+                    if (response.ok) {
+                        val rows = NativeSupabaseApi.parseJsonArray(response.body)
+                        for (i in 0 until rows.length()) {
+                            val row = rows.optJSONObject(i) ?: continue
+                            dailyAnalytics.add(
+                                CreatorDailyMetric(
+                                    day = row.optString("activity_day", ""),
+                                    organicViews = row.optLong("organic_views", 0L),
+                                    boostedViews = row.optLong("boosted_views", 0L),
+                                    newFollowers = row.optLong("new_followers", 0L),
+                                    newSubscribers = row.optLong("new_subscribers", 0L)
+                                )
+                            )
+                        }
+                    }
+                }
                 val monetizationObj = monetizationDef.await().let { r ->
                     if (!r.ok) null else when {
                         r.body.trim().startsWith("[") -> NativeSupabaseApi.parseJsonArray(r.body).optJSONObject(0)
@@ -172,7 +191,8 @@ class SupabaseDashboardRepository(context: Context) {
                         subscriptionPriceKsh = profRow?.optInt("subscription_price_ksh", 0) ?: 0,
                         subscribersFreeAllContent = profRow?.optBoolean("subscribers_free_all_content", false) ?: false,
                         topPosts = topPosts,
-                        withdrawals = withdrawals
+                        withdrawals = withdrawals,
+                        dailyAnalytics = dailyAnalytics
                     )
                 )
             }
