@@ -290,6 +290,11 @@ async function wipeSingleRecord(
     throw new Error(`R2 cleanup incomplete; content row retained for safe retry: ${r2Failed.join(", ")}`);
   }
 
+  if (storagePaths.length > 0) {
+    const { error: storageError } = await adminClient.storage.from("media-uploads").remove(storagePaths);
+    if (storageError) throw new Error(`Supabase Storage cleanup incomplete; content row retained for safe retry: ${storageError.message}`);
+  }
+
   // Remove all known dependent records. Any database error stops the parent deletion,
   // so callers never receive a false success while references remain.
   const cleanup = await Promise.all([
@@ -303,7 +308,6 @@ async function wipeSingleRecord(
     adminClient.from("reposts").delete().eq("song_id", id),
     adminClient.from("post_favorites").delete().eq("post_id", id),
     adminClient.from("post_hashtags").delete().eq("post_id", id),
-    adminClient.from("video_view_events").delete().eq("content_id", id),
   ]);
   const cleanupError = cleanup.find((result) => result.error)?.error;
   if (cleanupError) throw new Error(`Related-record cleanup failed: ${cleanupError.message}`);
