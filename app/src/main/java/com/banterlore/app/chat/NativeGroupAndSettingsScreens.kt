@@ -651,7 +651,9 @@ fun NativeGroupThreadScreen(
                                 val joinRes = repository.joinGroupDetailed(group.id)
                                 joiningBusy = false
                                 if (joinRes.isSuccess) {
-                                    group = group.copy(isMember = true, memberCount = group.memberCount + 1)
+                                    val refreshedGroup = repository.loadGroupById(group.id)
+                                    group = refreshedGroup?.copy(isMember = true)
+                                        ?: group.copy(isMember = true, memberCount = group.memberCount + 1)
                                     snackbarHostState.showSnackbar("Joined ${group.name}")
                                 } else {
                                     snackbarHostState.showSnackbar(
