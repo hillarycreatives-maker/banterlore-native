@@ -959,7 +959,7 @@ serve(async (req: Request) => {
         try {
           await supabaseAdmin.from("user_notifications").upsert(
             recipientAuthIds.map((uid) => ({ user_id: uid, notification_id: recentTrg.id, is_read: false, personalized_message: finalMessage, created_at: nowIso })),
-            { onConflict: "notification_id,user_id" }
+            { onConflict: "notification_id,user_id", ignoreDuplicates: effectiveEventType === "friend_post" }
           );
         } catch (_) {}
         await sendFcmBackgroundPushes({
