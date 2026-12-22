@@ -115,7 +115,7 @@ RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
-AS $
+AS $request$
 DECLARE
   v_uid uuid := auth.uid();
   v_profile_id uuid;
@@ -177,7 +177,7 @@ BEGIN
 
   RETURN jsonb_build_object('status', COALESCE(v_status, 'pending'));
 END;
-$;
+$request$;
 
 REVOKE ALL ON FUNCTION public.request_private_group_join(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.request_private_group_join(uuid) TO authenticated;
