@@ -27,7 +27,6 @@ class SupabaseSearchRepository(private val context: Context) {
     companion object {
         private const val TAG = "SupabaseSearchRepo"
         private const val PREFS_NAME = "banterlore_search_prefs"
-        private const val KEY_RECENT = "recent_searches_json"
         private const val KEY_RECENT_PREFIX = "recent_searches_json_"
         private const val MAX_RECENT = 12
         private const val POST_SELECT =
@@ -143,9 +142,9 @@ class SupabaseSearchRepository(private val context: Context) {
     // endregion
 
     // region Recent Searches
-    fun getRecentSearches(): List<String> {
+    private fun readRecentSearches(key: String): List<String> {
         return try {
-            val raw = prefs.getString(recentSearchesPrefsKey(), null) ?: return emptyList()
+            val raw = prefs.getString(key, null) ?: return emptyList()
             val arr = JSONArray(raw)
             (0 until arr.length())
                 .mapNotNull { arr.optString(it).trim().takeIf { s -> s.isNotEmpty() && !s.equals("null", true) } }
@@ -155,14 +154,17 @@ class SupabaseSearchRepository(private val context: Context) {
         }
     }
 
+    fun getRecentSearches(): List<String> = readRecentSearches(recentSearchesPrefsKey())
+
     fun saveRecentSearch(term: String): List<String> {
         val clean = term.trim()
-        if (clean.isEmpty()) return getRecentSearches()
-        val updated = (listOf(clean) + getRecentSearches().filterNot { it.equals(clean, ignoreCase = true) })
+        val key = recentSearchesPrefsKey()
+        if (clean.isEmpty()) return readRecentSearches(key)
+        val updated = (listOf(clean) + readRecentSearches(key).filterNot { it.equals(clean, ignoreCase = true) })
             .take(MAX_RECENT)
         val arr = JSONArray()
         updated.forEach { arr.put(it) }
-        prefs.edit().putString(recentSearchesPrefsKey(), arr.toString()).apply()
+        prefs.edit().putString(key, arr.toString()).apply()
         return updated
     }
 
@@ -188,7 +190,7 @@ class SupabaseSearchRepository(private val context: Context) {
                 trendingWords = trendingDef.await(),
                 groups = groupsDef.await(),
                 liveStreams = liveDef.await(),
-                recentSearches = recentSearches,
+                recentSearches = if (currentAccountScope() == accountScope) recentSearches else getRecentSearches(),
                 totalMemberCount = membersDef.await()
             )
             if (currentAccountScope() == accountScope) {

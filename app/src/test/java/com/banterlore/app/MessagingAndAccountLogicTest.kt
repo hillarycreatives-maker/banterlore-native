@@ -11,6 +11,7 @@ import com.banterlore.app.chat.SupabaseChatRepository
 import com.banterlore.app.feed.FeedRotationManager
 import com.banterlore.app.feed.SupabaseFeedRepository
 import com.banterlore.app.recommendations.ContactRecommendationManager
+import com.banterlore.app.profile.SupabaseProfileRepository
 import com.banterlore.app.search.SupabaseSearchRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -44,6 +45,22 @@ class MessagingAndAccountLogicTest {
         assertEquals("recent_searches_json_user-aaa-111", accountA)
         assertEquals("recent_searches_json_user-bbb-222", accountB)
         assertEquals("recent_searches_json_anon", anonymous)
+    }
+
+    @Test
+    fun profileIdentity_candidatesIncludeAuthAndLegacyProfileIdsWithoutDuplicates() {
+        assertEquals(
+            listOf("auth-user-id", "legacy-profile-id"),
+            SupabaseProfileRepository.resolveProfileCandidateIds("auth-user-id", "legacy-profile-id")
+        )
+        assertEquals(
+            listOf("auth-user-id"),
+            SupabaseProfileRepository.resolveProfileCandidateIds("auth-user-id", "auth-user-id")
+        )
+        assertEquals(
+            listOf("fallback-id"),
+            SupabaseProfileRepository.resolveProfileCandidateIds(null, null, "fallback-id")
+        )
     }
 
     @Test
