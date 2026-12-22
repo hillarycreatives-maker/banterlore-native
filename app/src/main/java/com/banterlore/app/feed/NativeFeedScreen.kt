@@ -278,7 +278,7 @@ fun NativeFeedScreen(
             preloadManager.releaseInactivePlayers(pagerState.settledPage)
             val settledPost = posts.getOrNull(pagerState.settledPage)
             if (settledPost != null && settledPost.id.isNotBlank()) {
-                delay(400L)
+                delay(1_500L)
                 FeedRotationManager.markSeen(context, settledPost.postType, settledPost.id)
                 val updatedViews = repository.recordPostView(
                     postId = settledPost.id,
