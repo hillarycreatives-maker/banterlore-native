@@ -215,10 +215,9 @@ fun NativeSearchScreen(
                     com.banterlore.app.feed.FeedRotationManager.flushSyncAsync(context)
                 }
                 Lifecycle.Event.ON_RESUME -> {
-                    if (stoppedOnce) {
-                        stoppedOnce = false
-                        resumeEpoch++
-                    }
+                    // Returning from a profile/post is not a new Search session.
+                    // Keep the current discovery list and its exact LazyListState position.
+                    stoppedOnce = false
                     transitioningPostId = null
                     // Ensure stuck autocomplete dropdown never lingers on return from a post
                     if (hasSubmittedQuery) {
@@ -262,24 +261,8 @@ fun NativeSearchScreen(
         loadingDiscovery = false
     }
 
-    // Returning to Search discovery starts a fresh, live-ranked session.
-    // Submitted search results are left untouched.
-    LaunchedEffect(resumeEpoch) {
-        if (resumeEpoch > 0 && !isShowingResults) {
-            com.banterlore.app.feed.FeedRotationManager.rotateSessionSeed()
-            discoveryListState.scrollToItem(0)
-            loadingDiscovery = true
-            val refreshedBundle = repository.loadDiscovery()
-            val refreshedFeed = repository.loadDiscoveryFeedPage(offset = 0, limit = 10)
-            discovery = refreshedBundle
-            if (refreshedFeed.isNotEmpty()) {
-                discoveryPosts = refreshedFeed
-                discoveryOffset = refreshedFeed.size.coerceAtLeast(10)
-                feedLoopCounter = 0
-            }
-            loadingDiscovery = false
-        }
-    }
+    // Search refreshes only when a genuinely new Search screen session is created.
+    // Child Activities (profiles/posts/messages) must never rotate or replace this feed.
 
     // Initial query support if launched with EXTRA_QUERY
     LaunchedEffect(initialQuery) {
