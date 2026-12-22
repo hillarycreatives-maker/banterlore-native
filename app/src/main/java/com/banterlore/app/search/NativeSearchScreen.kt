@@ -81,6 +81,8 @@ fun NativeSearchScreen(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    var stoppedOnce by remember { mutableStateOf(false) }
+    var resumeEpoch by remember { mutableIntStateOf(0) }
     val audioState by NativeAudioManager.state.collectAsStateWithLifecycle()
 
     // Single pooled fast-start ExoPlayer + SimpleCache preloader
@@ -209,9 +211,14 @@ fun NativeSearchScreen(
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                     videoPool.releaseDecoder()
+                    stoppedOnce = true
                     com.banterlore.app.feed.FeedRotationManager.flushSyncAsync(context)
                 }
                 Lifecycle.Event.ON_RESUME -> {
+                    if (stoppedOnce) {
+                        stoppedOnce = false
+                        resumeEpoch++
+                    }
                     transitioningPostId = null
                     // Ensure stuck autocomplete dropdown never lingers on return from a post
                     if (hasSubmittedQuery) {
@@ -253,6 +260,25 @@ fun NativeSearchScreen(
             discoveryOffset = initialFeed.size.coerceAtLeast(10)
         }
         loadingDiscovery = false
+    }
+
+    // Returning to Search discovery starts a fresh, live-ranked session.
+    // Submitted search results are left untouched.
+    LaunchedEffect(resumeEpoch) {
+        if (resumeEpoch > 0 && !isShowingResults) {
+            com.banterlore.app.feed.FeedRotationManager.rotateSessionSeed()
+            discoveryListState.scrollToItem(0)
+            loadingDiscovery = true
+            val refreshedBundle = repository.loadDiscovery()
+            val refreshedFeed = repository.loadDiscoveryFeedPage(offset = 0, limit = 10)
+            discovery = refreshedBundle
+            if (refreshedFeed.isNotEmpty()) {
+                discoveryPosts = refreshedFeed
+                discoveryOffset = refreshedFeed.size.coerceAtLeast(10)
+                feedLoopCounter = 0
+            }
+            loadingDiscovery = false
+        }
     }
 
     // Initial query support if launched with EXTRA_QUERY
