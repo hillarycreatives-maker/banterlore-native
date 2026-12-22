@@ -220,6 +220,20 @@ public class NotificationHelper {
             String channelId,
             String imageUrl
     ) {
+        saveNotificationRecord(context, id, title, message, route, type, channelId, imageUrl, null);
+    }
+
+    public static synchronized void saveNotificationRecord(
+            Context context,
+            String id,
+            String title,
+            String message,
+            String route,
+            String type,
+            String channelId,
+            String imageUrl,
+            String targetUserId
+    ) {
         try {
             android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
             String existingJson = prefs.getString(KEY_STORED_NOTIFS, "[]");
@@ -231,7 +245,7 @@ public class NotificationHelper {
             if ("Time for a laugh!".equalsIgnoreCase(cleanTitle)) {
                 cleanTitle = "Time for a Laugh on BanterLore";
             }
-            String activeUid = getCurrentAccountId(context);
+            String activeUid = !TextUtils.isEmpty(targetUserId) ? targetUserId.trim() : getCurrentAccountId(context);
             item.put("id", finalId);
             item.put("user_id", activeUid != null ? activeUid : "");
             item.put("title", cleanTitle);
@@ -1458,7 +1472,7 @@ public class NotificationHelper {
 
         // Store non-DM alerts in Notification Center history so users can revisit anytime
         if (!CHANNEL_MESSAGES.equals(channelId)) {
-            saveNotificationRecord(context, storedRecordId, title, message, route, isOfficialBanterLore ? "official" : rawType, channelId, isOfficialBanterLore ? "" : rawImageUrl);
+            saveNotificationRecord(context, storedRecordId, title, message, route, isOfficialBanterLore ? "official" : rawType, channelId, isOfficialBanterLore ? "" : rawImageUrl, targetUserId);
         }
     }
 
