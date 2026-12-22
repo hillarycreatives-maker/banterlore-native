@@ -985,7 +985,7 @@ serve(async (req: Request) => {
           try {
             await Promise.all([
               supabaseAdmin.from("notifications").update({ title: finalTitle, message: finalMessage, original_message: finalMessage, action_url: authz.canonicalActionUrl, sender_id: caller.callerAuthId, created_at: nowIso }).eq("id", existingNotif.id),
-              supabaseAdmin.from("user_notifications").upsert(recipientAuthIds.map((uid) => ({ user_id: uid, notification_id: existingNotif.id, is_read: false, personalized_message: finalMessage, created_at: nowIso })), { onConflict: "notification_id,user_id" }),
+              supabaseAdmin.from("user_notifications").upsert(recipientAuthIds.map((uid) => ({ user_id: uid, notification_id: existingNotif.id, is_read: false, personalized_message: finalMessage, created_at: nowIso })), { onConflict: "notification_id,user_id", ignoreDuplicates: effectiveEventType === "friend_post" }),
             ]);
           } catch (_) {}
         }
