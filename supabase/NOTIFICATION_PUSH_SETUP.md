@@ -24,11 +24,17 @@ select vault.create_secret(
   'push_dispatch_secret',
   'Internal authentication for BanterLore notification push dispatch'
 );
+
+select vault.create_secret(
+  'PASTE_YOUR_SUPABASE_ANON_OR_PUBLISHABLE_KEY_HERE',
+  'supabase_anon_key',
+  'Public API key used by pg_net when invoking the Edge Function'
+);
 ```
 
 If a secret with this name already exists, update or replace that Vault secret rather than creating several copies.
 
-Then set the Edge Function secret to the same value:
+Then set the Edge Function secret to the same random value (the publishable/anon key is stored only in Vault and is not an Edge Function secret):
 
 ```bash
 supabase secrets set PUSH_DISPATCH_SECRET='PASTE_THE_SAME_SECRET_HERE' --project-ref yjninmwqalgwkqbqythw
