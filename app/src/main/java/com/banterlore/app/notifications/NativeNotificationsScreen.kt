@@ -289,8 +289,8 @@ fun NativeNotificationsScreen(
                                 color = palette.primary,
                                 fontFamily = PlusJakartaFontFamily,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 20.sp,
-                                letterSpacing = 0.8.sp
+                                fontSize = 18.sp,
+                                letterSpacing = 0.6.sp
                             )
                             if (totalUnread > 0) {
                                 Spacer(Modifier.width(8.dp))
@@ -304,7 +304,7 @@ fun NativeNotificationsScreen(
                                         color = Color.White,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                                     )
                                 }
                             }
@@ -534,7 +534,7 @@ fun NativeNotificationsScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier.padding(24.dp)
                             ) {
-                                Icon(Icons.Filled.CloudOff, contentDescription = null, tint = palette.primary, modifier = Modifier.size(40.dp))
+                                Icon(Icons.Filled.CloudOff, contentDescription = null, tint = palette.primary, modifier = Modifier.size(34.dp))
                                 Spacer(Modifier.height(10.dp))
                                 Text(state.message, color = palette.text, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
                                 Spacer(Modifier.height(12.dp))
@@ -584,7 +584,7 @@ fun NativeNotificationsScreen(
                                             fontSize = 14.sp,
                                             letterSpacing = 0.9.sp
                                         )
-                                        Spacer(Modifier.height(6.dp))
+                                        Spacer(Modifier.height(4.dp))
                                         Text(
                                             text = if (activeTab == NotificationTab.FOLLOWERS)
                                                 "No new followers yet. Your saga continues..."
@@ -821,7 +821,7 @@ private fun NotificationRowCard(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(horizontal = 12.dp, vertical = 11.dp)
+                .padding(horizontal = 10.dp, vertical = 7.dp)
         ) {
             Row(verticalAlignment = Alignment.Top) {
                 // Avatar with BanterLore logo for official notices, network photo, or initial
@@ -902,8 +902,8 @@ private fun NotificationRowCard(
                     Text(
                         text = annotatedHeader,
                         inlineContent = inlineContent,
-                        fontSize = 13.5.sp,
-                        lineHeight = 18.sp
+                        fontSize = 12.5.sp,
+                        lineHeight = 16.sp
                     )
 
                     if (item.isOfficialNotice) {
