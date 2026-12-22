@@ -28,6 +28,7 @@ class SupabaseSearchRepository(private val context: Context) {
         private const val TAG = "SupabaseSearchRepo"
         private const val PREFS_NAME = "banterlore_search_prefs"
         private const val KEY_RECENT = "recent_searches_json"
+        private const val KEY_RECENT_PREFIX = "recent_searches_json_"
         private const val MAX_RECENT = 12
         private const val POST_SELECT =
             "id,user_id,post_type,caption,video_url,media_url,media_urls,audio_url,thumbnail_url,bg_color,created_at,views_count,shares_count,moderation_status"
@@ -60,14 +61,31 @@ class SupabaseSearchRepository(private val context: Context) {
         @Volatile private var cachedDiscoveryPool: List<SearchPostItem> = emptyList()
         @Volatile private var cachedDiscoverySeed: Long = 0L
         @Volatile private var cachedAtMs: Long = 0L
+        @Volatile private var cachedDiscoveryAccountScope: String = ""
+        @Volatile private var cachedDiscoveryPoolAccountScope: String = ""
+        @Volatile private var cachedDiscoveryPostsAccountScope: String = ""
+
+        @JvmStatic
+        fun resolveRecentSearchesPrefsKey(userId: String?): String =
+            KEY_RECENT_PREFIX + (userId?.trim()?.takeIf { it.isNotEmpty() } ?: "anon")
     }
 
+    private fun currentAccountScope(): String =
+        api.currentUserId()?.trim()?.takeIf { it.isNotEmpty() } ?: "anon"
+
+    private fun recentSearchesPrefsKey(): String = resolveRecentSearchesPrefsKey(api.currentUserId())
+
     fun getCachedDiscovery(): SearchDiscoveryBundle? =
-        cachedDiscovery?.takeIf { System.currentTimeMillis() - cachedAtMs < CACHE_TTL_MS }
+        cachedDiscovery?.takeIf {
+            cachedDiscoveryAccountScope == currentAccountScope() &&
+                System.currentTimeMillis() - cachedAtMs < CACHE_TTL_MS
+        }
 
     fun getCachedDiscoveryPosts(): List<SearchPostItem> {
         val seed = com.banterlore.app.feed.FeedRotationManager.getSessionSeed()
-        return if (cachedDiscoverySeed == seed && System.currentTimeMillis() - cachedAtMs < CACHE_TTL_MS) {
+        return if (cachedDiscoveryPostsAccountScope == currentAccountScope() &&
+            cachedDiscoverySeed == seed && System.currentTimeMillis() - cachedAtMs < CACHE_TTL_MS
+        ) {
             cachedDiscoveryPosts
         } else {
             emptyList()
@@ -127,7 +145,7 @@ class SupabaseSearchRepository(private val context: Context) {
     // region Recent Searches
     fun getRecentSearches(): List<String> {
         return try {
-            val raw = prefs.getString(KEY_RECENT, null) ?: return emptyList()
+            val raw = prefs.getString(recentSearchesPrefsKey(), null) ?: return emptyList()
             val arr = JSONArray(raw)
             (0 until arr.length())
                 .mapNotNull { arr.optString(it).trim().takeIf { s -> s.isNotEmpty() && !s.equals("null", true) } }
@@ -144,17 +162,19 @@ class SupabaseSearchRepository(private val context: Context) {
             .take(MAX_RECENT)
         val arr = JSONArray()
         updated.forEach { arr.put(it) }
-        prefs.edit().putString(KEY_RECENT, arr.toString()).apply()
+        prefs.edit().putString(recentSearchesPrefsKey(), arr.toString()).apply()
         return updated
     }
 
     fun clearRecentSearches() {
-        prefs.edit().remove(KEY_RECENT).apply()
+        prefs.edit().remove(recentSearchesPrefsKey()).apply()
     }
     // endregion
 
     // region Discovery (Trending Words + Live Streams + Public Groups + Infinite Feed)
     suspend fun loadDiscovery(): SearchDiscoveryBundle = withContext(Dispatchers.IO) {
+        val accountScope = currentAccountScope()
+        val recentSearches = getRecentSearches()
         coroutineScope {
             val trendingDef = async { loadQualityTrendingWords() }
             val groupsDef = async { loadTrendingGroups() }
@@ -168,11 +188,14 @@ class SupabaseSearchRepository(private val context: Context) {
                 trendingWords = trendingDef.await(),
                 groups = groupsDef.await(),
                 liveStreams = liveDef.await(),
-                recentSearches = getRecentSearches(),
+                recentSearches = recentSearches,
                 totalMemberCount = membersDef.await()
             )
-            cachedDiscovery = bundle
-            cachedAtMs = System.currentTimeMillis()
+            if (currentAccountScope() == accountScope) {
+                cachedDiscovery = bundle
+                cachedDiscoveryAccountScope = accountScope
+                cachedAtMs = System.currentTimeMillis()
+            }
             bundle
         }
     }
@@ -289,14 +312,15 @@ class SupabaseSearchRepository(private val context: Context) {
         val safeOffset = offset.coerceAtLeast(0)
         val safeLimit = limit.coerceAtLeast(1)
         val seed = com.banterlore.app.feed.FeedRotationManager.getSessionSeed()
+        val accountScope = currentAccountScope()
 
         // Smooth in-session pagination directly from the fair-ranked discovery pool
-        if (safeOffset > 0 && cachedDiscoverySeed == seed && cachedDiscoveryPool.isNotEmpty() && safeOffset < cachedDiscoveryPool.size) {
+        if (safeOffset > 0 && cachedDiscoveryPoolAccountScope == accountScope && cachedDiscoverySeed == seed && cachedDiscoveryPool.isNotEmpty() && safeOffset < cachedDiscoveryPool.size) {
             val slice = cachedDiscoveryPool.subList(safeOffset, minOf(safeOffset + safeLimit, cachedDiscoveryPool.size)).toList()
             return@withContext hydratePostsFull(slice)
         }
 
-        val rawPosts = if (safeOffset == 0 || cachedDiscoverySeed != seed) {
+        val rawPosts = if (safeOffset == 0 || cachedDiscoverySeed != seed || cachedDiscoveryPoolAccountScope != accountScope) {
             val pool = coroutineScope {
                 val trendDef = async {
                     api.get(
@@ -346,8 +370,11 @@ class SupabaseSearchRepository(private val context: Context) {
                 getLikesCount = { it.likesCount },
                 seedOverride = seed
             )
-            cachedDiscoveryPool = rankedPool
-            cachedDiscoverySeed = seed
+            if (currentAccountScope() == accountScope) {
+                cachedDiscoveryPool = rankedPool
+                cachedDiscoverySeed = seed
+                cachedDiscoveryPoolAccountScope = accountScope
+            }
             rankedPool.take(safeLimit)
         } else {
             val res = api.get(
@@ -392,8 +419,9 @@ class SupabaseSearchRepository(private val context: Context) {
             ).take(safeLimit)
         }
         val hydrated = hydratePostsFull(rawPosts)
-        if (safeOffset == 0 && hydrated.isNotEmpty()) {
+        if (safeOffset == 0 && hydrated.isNotEmpty() && currentAccountScope() == accountScope) {
             cachedDiscoveryPosts = hydrated
+            cachedDiscoveryPostsAccountScope = accountScope
             cachedAtMs = System.currentTimeMillis()
         }
         hydrated

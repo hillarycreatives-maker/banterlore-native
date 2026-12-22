@@ -11,6 +11,7 @@ import com.banterlore.app.chat.SupabaseChatRepository
 import com.banterlore.app.feed.FeedRotationManager
 import com.banterlore.app.feed.SupabaseFeedRepository
 import com.banterlore.app.recommendations.ContactRecommendationManager
+import com.banterlore.app.search.SupabaseSearchRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -30,6 +31,19 @@ class MessagingAndAccountLogicTest {
         assertTrue(prefsA.endsWith("user-aaa-111"))
         assertTrue(prefsB.endsWith("user-bbb-222"))
         assertTrue(prefsAnon.endsWith("anon"))
+    }
+
+    @Test
+    fun searchRecentHistory_usesIndependentStorageKeysPerAccount() {
+        val accountA = SupabaseSearchRepository.resolveRecentSearchesPrefsKey("user-aaa-111")
+        val accountB = SupabaseSearchRepository.resolveRecentSearchesPrefsKey("user-bbb-222")
+        val anonymous = SupabaseSearchRepository.resolveRecentSearchesPrefsKey(null)
+
+        assertNotEquals(accountA, accountB)
+        assertNotEquals(accountA, anonymous)
+        assertEquals("recent_searches_json_user-aaa-111", accountA)
+        assertEquals("recent_searches_json_user-bbb-222", accountB)
+        assertEquals("recent_searches_json_anon", anonymous)
     }
 
     @Test
