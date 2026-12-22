@@ -262,6 +262,19 @@ BEGIN
       '30 seconds',
       'SELECT public.kick_notification_push_dispatch();'
     );
+
+    FOR v_job_id IN
+      SELECT jobid FROM cron.job
+      WHERE jobname = 'banterlore-notification-push-outbox-cleanup'
+    LOOP
+      PERFORM cron.unschedule(v_job_id);
+    END LOOP;
+
+    PERFORM cron.schedule(
+      'banterlore-notification-push-outbox-cleanup',
+      '0 3 * * *',
+      'DELETE FROM public.push_notification_outbox WHERE status IN (''sent'',''skipped_no_token'',''skipped_already_sent'',''failed'') AND created_at < now() - interval ''30 days'';'
+    );
   END IF;
 END;
 $$;
