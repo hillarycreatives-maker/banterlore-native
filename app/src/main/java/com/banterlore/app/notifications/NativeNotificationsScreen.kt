@@ -821,14 +821,14 @@ private fun NotificationRowCard(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(horizontal = 12.dp, vertical = 11.dp)
+                .padding(horizontal = 10.dp, vertical = 8.dp)
         ) {
             Row(verticalAlignment = Alignment.Top) {
                 // Avatar with BanterLore logo for official notices, network photo, or initial
                 Box(
                     modifier = Modifier
                         .padding(top = 2.dp)
-                        .size(40.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
                         .border(1.dp, palette.primary.copy(alpha = 0.25f), CircleShape)
                         .background(if (item.category == NotificationCategory.LIVE) palette.primarySoft else palette.surface),
@@ -926,22 +926,22 @@ private fun NotificationRowCard(
                             border = BorderStroke(0.6.dp, palette.border),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 6.dp)
+                                .padding(top = 4.dp)
                         ) {
                             Text(
                                 text = "\"${item.commentText}\"",
                                 color = palette.text,
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp,
+                                fontSize = 11.5.sp,
+                                lineHeight = 15.sp,
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                             )
                         }
                     }
 
                     // Metadata row: timestamp, category / LIVE NOW pill, Reply toggle, Replied badge, UNREAD / Read
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(4.dp))
                     @OptIn(ExperimentalLayoutApi::class)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -950,8 +950,8 @@ private fun NotificationRowCard(
                         Text(
                             text = formatRelativeTime(item.createdAt).uppercase(),
                             color = palette.muted,
-                            fontSize = 10.sp,
-                            letterSpacing = 0.4.sp,
+                            fontSize = 9.5.sp,
+                            letterSpacing = 0.3.sp,
                             modifier = Modifier.align(Alignment.CenterVertically)
                         )
 
