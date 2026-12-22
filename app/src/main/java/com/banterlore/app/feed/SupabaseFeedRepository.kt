@@ -213,7 +213,7 @@ class SupabaseFeedRepository(private val context: Context) {
             // Photo and text views are already recorded by record_post_view above.
             val normalizedMediaType = postType.trim().lowercase()
             val shouldRecordVideoEvent = normalizedType == "song" ||
-                normalizedMediaType in setOf("video", "reel", "short", "clip", "livestream", "live")
+                normalizedMediaType in setOf("video", "reel", "short", "clip", "livestream", "live", "live_stream")
             if (shouldRecordVideoEvent) {
                 val videoRpcType = if (normalizedType == "song") "song" else normalizedMediaType
                 try {
