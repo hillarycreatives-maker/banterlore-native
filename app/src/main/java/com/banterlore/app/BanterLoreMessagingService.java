@@ -1,6 +1,7 @@
 package com.banterlore.app;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.text.TextUtils;
 import android.util.Log;
@@ -418,6 +419,14 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
                 targetHandle,
                 targetDisplayName
         );
+
+        // Keep the feed bell and message badge in sync when a push arrives while
+        // MainActivity is already running in the foreground.
+        try {
+            Intent badgeRefresh = new Intent("com.banterlore.app.ALERTS_BADGE_REFRESH_REQUESTED");
+            badgeRefresh.setPackage(getPackageName());
+            sendBroadcast(badgeRefresh);
+        } catch (Exception ignored) {}
     }
 
     public static String getStoredToken(Context context) {
