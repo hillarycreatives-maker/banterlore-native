@@ -275,7 +275,8 @@ async function wipeSingleRecord(
   row: Record<string, unknown>,
 ): Promise<{ deletedId: string; r2Deleted: string[]; r2Failed: string[] }> {
   const id = String(row.id);
-  const r2Keys = collectMediaKeysFromRow(row);\n  const storagePaths = collectSupabaseStoragePaths(row);
+  const r2Keys = collectMediaKeysFromRow(row);
+  const storagePaths = collectSupabaseStoragePaths(row);
   const r2Deleted: string[] = [];
   const r2Failed: string[] = [];
 
