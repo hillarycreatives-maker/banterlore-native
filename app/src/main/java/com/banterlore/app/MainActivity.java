@@ -1075,7 +1075,7 @@ public class MainActivity extends Activity {
                 try {
                     String alertsUrl = SupabaseClient.SUPABASE_URL + "/rest/v1/user_notifications"
                             + "?user_id=" + idFilter
-                            + "&is_read=eq.false&select=id,notifications(title,message)&limit=100";
+                            + "&is_read=eq.false&select=id,notifications(title,message)&limit=200";
                     okhttp3.Request alertsReq = new okhttp3.Request.Builder()
                             .url(alertsUrl)
                             .addHeader("apikey", SupabaseClient.ANON_KEY)
