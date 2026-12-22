@@ -244,6 +244,12 @@ public class NotificationHelper {
             String channelId,
             String imageUrl
     ) {
+        String normalizedType = type != null ? type.trim().toLowerCase(java.util.Locale.ROOT) : "";
+        String normalizedRoute = route != null ? route.trim().toLowerCase(java.util.Locale.ROOT) : "";
+        // Message alerts are delivered through Android push channels, not Notification Center history.
+        if (CHANNEL_MESSAGES.equals(channelId) || normalizedType.contains("message") || normalizedRoute.startsWith("/messages")) {
+            return;
+        }
         try {
             android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
             String existingJson = prefs.getString(KEY_STORED_NOTIFS, "[]");
