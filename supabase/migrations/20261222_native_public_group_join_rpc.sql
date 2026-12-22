@@ -106,15 +106,9 @@ GRANT EXECUTE ON FUNCTION public.join_public_group(uuid) TO authenticated;
 
 -- Private-group requests also use an authenticated RPC so a missing or stale
 -- client-side INSERT policy cannot silently make the Request to Join button fail.
-CREATE TABLE IF NOT EXISTS public.group_join_requests (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  group_id uuid NOT NULL REFERENCES public.groups(id) ON DELETE CASCADE,
-  user_id uuid NOT NULL,
-  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'declined', 'rejected')),
-  created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (group_id, user_id)
-);
+-- group_join_requests and its RLS policies are created by
+-- 20261220_public_groups_and_join_requests.sql. Do not create an unprotected
+-- fallback table here if that prerequisite migration has not been applied.
 
 CREATE OR REPLACE FUNCTION public.request_private_group_join(p_group_id uuid)
 RETURNS jsonb
@@ -144,6 +138,10 @@ BEGIN
 
   IF NOT v_is_private THEN
     RETURN jsonb_build_object('status', 'public_group');
+  END IF;
+
+  IF to_regclass('public.group_join_requests') IS NULL THEN
+    RAISE EXCEPTION 'Run the public-groups and join-requests migration first';
   END IF;
 
   SELECT p.id INTO v_profile_id
