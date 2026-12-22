@@ -31,6 +31,28 @@ object GroupRecommendationRanker {
             ln(1.0 + members) * 0.35 + freshness + smallCommunityBoost
     }
 
+    /** A group is discoverable only when it is explicitly not private and public. */
+    fun isPubliclyDiscoverable(isPrivate: Boolean, isPublic: Boolean): Boolean =
+        !isPrivate && isPublic
+
+    /**
+     * Count distinct mutual friends in a group's membership rows. Legacy profile IDs
+     * are mapped to auth user IDs before intersecting, preventing one person from
+     * being counted twice when both identifiers appear in the same group.
+     */
+    fun countMutualFriendMembers(
+        memberIds: Collection<String>,
+        mutualFriendIds: Set<String>,
+        canonicalByAlias: Map<String, String>
+    ): Int {
+        val canonicalMembers = memberIds.asSequence()
+            .map(String::trim)
+            .filter(String::isNotBlank)
+            .map { canonicalByAlias[it] ?: it }
+            .toSet()
+        return canonicalMembers.intersect(mutualFriendIds).size
+    }
+
     fun reason(friendCount: Int, recentActivityCount: Int, memberCount: Int): String = when {
         friendCount > 0 -> "${friendCount} people you follow are here"
         recentActivityCount >= 5 -> "Active discussions this week"
