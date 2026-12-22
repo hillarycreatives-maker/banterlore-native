@@ -108,3 +108,42 @@ drop trigger if exists clear_song_pin_after_delete on public.posted_songs;
 create trigger clear_song_pin_after_delete
 after delete on public.posted_songs
 for each row execute function public.clear_deleted_content_pin();
+
+-- Atomic owner-scoped replacement used by the profile pin UI.
+create or replace function public.set_profile_pinned_posts(p_post_ids uuid[])
+returns void
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  v_profile_id uuid;
+  v_ids uuid[];
+begin
+  select id into v_profile_id from public.profiles where user_id = auth.uid();
+  if v_profile_id is null then raise exception 'Profile not found'; end if;
+  v_ids := coalesce(p_post_ids, '{}'::uuid[]);
+  if cardinality(v_ids) > 3 then raise exception 'A profile can have at most three pinned posts'; end if;
+  if (select count(distinct x) from unnest(v_ids) x) <> cardinality(v_ids) then
+    raise exception 'Duplicate pinned posts are not allowed';
+  end if;
+  if exists (
+    select 1 from unnest(v_ids) x
+    where not exists (select 1 from public.user_posts p
+      where p.id = x and p.user_id = v_profile_id
+        and coalesce(p.moderation_status, 'approved') <> 'deleted')
+  ) then raise exception 'Only your existing posts can be pinned'; end if;
+
+  delete from public.profile_pinned_content
+  where profile_id = v_profile_id and content_type = 'post';
+  insert into public.profile_pinned_content(profile_id, content_id, content_type, position)
+  select v_profile_id, x, 'post', ordinality::smallint
+  from unnest(v_ids) with ordinality as t(x, ordinality);
+
+  update public.profiles
+  set pinned_content_id = v_ids[1],
+      pinned_content_type = case when cardinality(v_ids) > 0 then 'post' else null end
+  where id = v_profile_id;
+end;
+$$;
+grant execute on function public.set_profile_pinned_posts(uuid[]) to authenticated;
