@@ -176,8 +176,8 @@ BEGIN
         (q.status = 'processing' AND q.locked_at < now() - interval '5 minutes')
       )
     ORDER BY q.created_at ASC
-    FOR UPDATE SKIP LOCKED
     LIMIT GREATEST(1, LEAST(COALESCE(p_batch_size, 100), 500))
+    FOR UPDATE SKIP LOCKED
   ),
   claimed AS (
     UPDATE public.push_notification_outbox q
