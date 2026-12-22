@@ -584,7 +584,7 @@ fun NativeNotificationsScreen(
                                             fontSize = 14.sp,
                                             letterSpacing = 0.9.sp
                                         )
-                                        Spacer(Modifier.height(6.dp))
+                                        Spacer(Modifier.height(4.dp))
                                         Text(
                                             text = if (activeTab == NotificationTab.FOLLOWERS)
                                                 "No new followers yet. Your saga continues..."
@@ -821,7 +821,7 @@ private fun NotificationRowCard(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .padding(horizontal = 10.dp, vertical = 6.dp)
         ) {
             Row(verticalAlignment = Alignment.Top) {
                 // Avatar with BanterLore logo for official notices, network photo, or initial
@@ -1099,7 +1099,7 @@ private fun NotificationRowCard(
                     Spacer(Modifier.width(8.dp))
                     Box(
                         modifier = Modifier
-                            .size(56.dp)
+                            .size(44.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(palette.surfaceVariant)
                     ) {
@@ -1134,7 +1134,7 @@ private fun NotificationRowCard(
                         color = palette.surface,
                         shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(0.6.dp, palette.border),
-                        modifier = Modifier.size(56.dp)
+                        modifier = Modifier.size(44.dp)
                     ) {
                         Box(
                             modifier = Modifier.padding(5.dp),
