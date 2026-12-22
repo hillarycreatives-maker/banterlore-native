@@ -589,6 +589,7 @@ async function sendFcmBackgroundPushes(params: {
   const endpoint = `https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`;
   const stalePrimaryIds: string[] = [];
   const staleLegacyIds: string[] = [];
+  const successfulUserIds = new Set<string>();
 
   await Promise.all(
     tokenRows.map(async (row: any) => {
@@ -621,7 +622,9 @@ async function sendFcmBackgroundPushes(params: {
           headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
           body: JSON.stringify({ message: { token: row.fcm_token, android: { priority: "HIGH", ttl: androidTtl }, data: dataPayload } }),
         });
-        if (!resp.ok) {
+        if (resp.ok) {
+          successfulUserIds.add(uid);
+        } else {
           const errText = await resp.text();
           if (errText.includes("UNREGISTERED") || errText.includes("INVALID_ARGUMENT")) {
             (row._source === "legacy" ? staleLegacyIds : stalePrimaryIds).push(String(row.id));
@@ -637,6 +640,17 @@ async function sendFcmBackgroundPushes(params: {
 
   if (stalePrimaryIds.length) await supabaseAdmin.from("user_fcm_tokens").delete().in("id", stalePrimaryIds);
   if (staleLegacyIds.length) await supabaseAdmin.from("fcm_tokens").delete().in("id", staleLegacyIds);
+
+  // Mark only recipients with a confirmed FCM success. The database outbox uses
+  // this marker as a fallback guard, preventing duplicate push delivery.
+  if (params.notificationId && successfulUserIds.size > 0) {
+    const { error: markError } = await supabaseAdmin
+      .from("user_notifications")
+      .update({ push_dispatched_at: new Date().toISOString() })
+      .eq("notification_id", params.notificationId)
+      .in("user_id", Array.from(successfulUserIds));
+    if (markError) console.warn("[send-notification] Could not mark push delivery:", markError.message);
+  }
 }
 
 function formatGroupedActorsServer(names: string[], totalCount: number): string {
