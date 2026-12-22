@@ -185,6 +185,17 @@ BEGIN
     RETURN jsonb_build_object('success', false, 'error', 'Group not found');
   END IF;
 
+  PERFORM pg_advisory_xact_lock(hashtext(p_group_id::text), hashtext(v_uid::text));
+
+  IF EXISTS (
+    SELECT 1
+    FROM public.group_members gm
+    WHERE gm.group_id = p_group_id
+      AND gm.user_id = v_uid
+  ) THEN
+    RETURN jsonb_build_object('success', true, 'group_id', p_group_id, 'user_id', v_uid);
+  END IF;
+
   IF NOT v_is_public OR v_is_private OR v_requires_approval THEN
     RETURN jsonb_build_object(
       'success', false,
@@ -192,8 +203,6 @@ BEGIN
       'error', 'This group requires an approved join request'
     );
   END IF;
-
-  PERFORM pg_advisory_xact_lock(hashtext(p_group_id::text), hashtext(v_uid::text));
 
   IF NOT EXISTS (
     SELECT 1
