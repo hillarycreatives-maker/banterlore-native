@@ -624,13 +624,15 @@ class SupabaseSearchRepository(private val context: Context) {
                     if (!res.ok) {
                         res = api.get(
                             "posted_songs?select=id,title,artist_name,image_url,cover_art_url" +
-                                "&or=(title.ilike.$encPat,artist_name.ilike.$encPat)&audio_url=not.is.null&limit=3"
+                                "&and=(or(is_active.eq.true,is_active.is.null),or(title.ilike.$encPat,artist_name.ilike.$encPat))" +
+                                "&audio_url=not.is.null&limit=3"
                         )
                     }
                     if (!res.ok) {
                         res = api.get(
                             "posted_songs?select=id,title,style,image_url,cover_art_url" +
-                                "&or=(title.ilike.$encPat,style.ilike.$encPat)&limit=3"
+                                "&and=(or(is_active.eq.true,is_active.is.null),or(title.ilike.$encPat,style.ilike.$encPat))" +
+                                "&audio_url=not.is.null&limit=3"
                         )
                     }
                     if (res.ok) NativeSupabaseApi.parseJsonArray(res.body) else JSONArray()
