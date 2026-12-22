@@ -244,7 +244,7 @@ class NativeChatActivity : ComponentActivity() {
         try {
             val intent = Intent(this, MainActivity::class.java).apply {
                 putExtra("notification_route", route)
-                flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                flags = Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP
             }
             startActivity(intent)
         } catch (_: Exception) {
