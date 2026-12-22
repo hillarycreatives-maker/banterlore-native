@@ -334,7 +334,7 @@ fun NativeDashboardScreen(
                                 GoalProgressBar("Lifetime followers", b.followersCount.toFloat(), b.minFollowers.toFloat())
                                 GoalProgressBar("Subscribers (last 30 days)", b.subscribers30d.toFloat(), b.minSubscribers.toFloat())
                                 if (b.isMonetizationEligible && b.monetizableViews != null) {
-                                    Text("Monetizable views: ${formatCompactCount(b.monetizableViews)}", color = BanterRed, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                                    Text("Monetizable views: ${formatCompactCount(b.monetizableViews ?: 0L)}", color = BanterRed, fontWeight = FontWeight.Medium, fontSize = 14.sp)
                                 } else {
                                     Text("Monetizable view reporting unlocks after all three eligibility requirements are met.", color = BanterMuted, fontSize = 12.sp)
                                 }
