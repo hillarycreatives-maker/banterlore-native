@@ -276,8 +276,6 @@ async function wipeSingleRecord(
     adminClient.from("reposts").delete().eq("song_id", id),
     adminClient.from("post_favorites").delete().eq("post_id", id),
     adminClient.from("post_hashtags").delete().eq("post_id", id),
-    adminClient.from("shop_campaigns").delete().eq("video_post_id", id),
-    adminClient.from("content_reports").update({ status: "actioned", reviewed_at: new Date().toISOString(), admin_notes: "Content permanently removed" }).eq("content_id", id).eq("status", "pending"),
     adminClient.from("video_view_events").delete().eq("content_id", id),
   ]);
   const cleanupError = cleanup.find((result) => result.error)?.error;
