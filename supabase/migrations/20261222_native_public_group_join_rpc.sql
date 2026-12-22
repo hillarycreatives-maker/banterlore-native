@@ -7,6 +7,10 @@
 
 BEGIN;
 
+ALTER TABLE IF EXISTS public.groups
+  ADD COLUMN IF NOT EXISTS is_private boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS is_public boolean NOT NULL DEFAULT true;
+
 CREATE OR REPLACE FUNCTION public.join_public_group(p_group_id uuid)
 RETURNS jsonb
 LANGUAGE plpgsql
