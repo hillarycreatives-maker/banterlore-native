@@ -241,6 +241,9 @@ fun NativeChatThreadScreen(
                 val resAlt = repository.loadThread(loadedPartner.userId, loadedPartner.altId)
                 if (resAlt.isSuccess) {
                     messages = repository.mergeMessages(resAlt.getOrThrow(), messages)
+                    if (messages.isNotEmpty()) {
+                        runCatching { listState.scrollToItem(messages.lastIndex) }
+                    }
                     repository.markThreadRead(loadedPartner.userId, loadedPartner.altId)
                 }
             }
