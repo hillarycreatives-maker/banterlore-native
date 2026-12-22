@@ -821,14 +821,14 @@ private fun NotificationRowCard(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(horizontal = 12.dp, vertical = 11.dp)
+                .padding(horizontal = 10.dp, vertical = 7.dp)
         ) {
             Row(verticalAlignment = Alignment.Top) {
                 // Avatar with BanterLore logo for official notices, network photo, or initial
                 Box(
                     modifier = Modifier
                         .padding(top = 2.dp)
-                        .size(40.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
                         .border(1.dp, palette.primary.copy(alpha = 0.25f), CircleShape)
                         .background(if (item.category == NotificationCategory.LIVE) palette.primarySoft else palette.surface),
@@ -854,7 +854,7 @@ private fun NotificationRowCard(
                             text = initials,
                             color = palette.primary,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 15.sp
+                            fontSize = 13.5.sp
                         )
                     }
                 }
@@ -902,8 +902,8 @@ private fun NotificationRowCard(
                     Text(
                         text = annotatedHeader,
                         inlineContent = inlineContent,
-                        fontSize = 13.5.sp,
-                        lineHeight = 18.sp
+                        fontSize = 12.5.sp,
+                        lineHeight = 16.sp
                     )
 
                     if (item.isOfficialNotice) {
@@ -926,16 +926,16 @@ private fun NotificationRowCard(
                             border = BorderStroke(0.6.dp, palette.border),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 6.dp)
+                                .padding(top = 4.dp)
                         ) {
                             Text(
                                 text = "\"${item.commentText}\"",
                                 color = palette.text,
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp,
+                                fontSize = 11.5.sp,
+                                lineHeight = 15.sp,
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                             )
                         }
                     }
@@ -1070,8 +1070,8 @@ private fun NotificationRowCard(
                     Box(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(16.dp))
+                            .heightIn(min = 36.dp)
+                            .clip(RoundedCornerShape(14.dp))
                             .clickable(onClick = onToggleFollowBack)
                             .testTag("follow_back_button_${item.actorId}"),
                         contentAlignment = Alignment.Center
@@ -1079,7 +1079,7 @@ private fun NotificationRowCard(
                         Surface(
                             color = if (item.isFollowingBack) palette.surfaceVariant else palette.primary,
                             shape = RoundedCornerShape(15.dp),
-                            modifier = Modifier.height(32.dp)
+                            modifier = Modifier.height(28.dp)
                         ) {
                             Box(
                                 modifier = Modifier.padding(horizontal = 12.dp),
@@ -1088,7 +1088,7 @@ private fun NotificationRowCard(
                                 Text(
                                     text = if (item.isFollowingBack) "Following" else "Follow Back",
                                     color = if (item.isFollowingBack) palette.text else Color.White,
-                                    fontSize = 11.5.sp,
+                                    fontSize = 10.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1
                                 )
@@ -1099,7 +1099,7 @@ private fun NotificationRowCard(
                     Spacer(Modifier.width(8.dp))
                     Box(
                         modifier = Modifier
-                            .size(56.dp)
+                            .size(44.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(palette.surfaceVariant)
                     ) {
@@ -1134,7 +1134,7 @@ private fun NotificationRowCard(
                         color = palette.surface,
                         shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(0.6.dp, palette.border),
-                        modifier = Modifier.size(56.dp)
+                        modifier = Modifier.size(44.dp)
                     ) {
                         Box(
                             modifier = Modifier.padding(5.dp),
