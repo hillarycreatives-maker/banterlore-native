@@ -160,7 +160,7 @@ object FeedRotationManager {
         if (clean.isBlank() || clean.startsWith("bl_sug_")) return
         lastFirstPostId = clean
         try {
-            context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            context.applicationContext.getSharedPreferences(activePrefsName, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_LAST_FIRST_POST_ID, clean)
                 .apply()
@@ -513,14 +513,16 @@ object FeedRotationManager {
         val appContext = context.applicationContext
         init(appContext)
         val accountId = activeAccountId
-        val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = appContext.getSharedPreferences(activePrefsName, Context.MODE_PRIVATE)
         val lastPull = prefs.getLong(KEY_LAST_PULL_MS, 0L)
         if (!force && System.currentTimeMillis() - lastPull < CLOUD_PULL_MIN_INTERVAL_MS) return
+        val accountToken = SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() } ?: SupabaseClient.ANON_KEY
+        val accountDeviceHash = accountScopedDeviceHash(appContext, accountId)
 
         Thread {
             try {
-                val deviceHash = accountScopedDeviceHash(appContext, accountId)
-                val token = SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() } ?: SupabaseClient.ANON_KEY
+                val deviceHash = accountDeviceHash
+                val token = accountToken
                 val body = JSONObject()
                     .put("p_device_hash", deviceHash)
                     .put("p_days", 30)
@@ -572,7 +574,7 @@ object FeedRotationManager {
     }
 
     private fun loadLocal(context: Context) {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = context.getSharedPreferences(activePrefsName, Context.MODE_PRIVATE)
         try {
             val raw = prefs.getString(KEY_SEEN_MAP, null)
             if (!raw.isNullOrBlank()) {
@@ -662,7 +664,7 @@ object FeedRotationManager {
                     recentArr.put(k)
                 }
             }
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            context.getSharedPreferences(activePrefsName, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_SEEN_MAP, obj.toString())
                 .putString(KEY_PENDING_SYNC, pendObj.toString())
@@ -679,7 +681,7 @@ object FeedRotationManager {
             for ((k, v) in pendingSync) {
                 pendObj.put(k, JSONArray().put(v.seenCount).put(v.lastSeenAtMs))
             }
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            context.getSharedPreferences(activePrefsName, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_PENDING_SYNC, pendObj.toString())
                 .apply()
