@@ -138,8 +138,9 @@ fun NativeFeedScreen(
 
     val reloadFeed: () -> Unit = {
         coroutineScope.launch {
+            FeedRotationManager.init(context)
+            FeedRotationManager.rotateSessionSeed()
             if (posts.isEmpty()) isLoading = true
-            else FeedRotationManager.rotateSessionSeed()
             loadError = null
             val targetDeferred = if (!initialPostId.isNullOrBlank()) {
                 async { repository.getPostByIdFast(initialPostId) }
@@ -196,6 +197,9 @@ fun NativeFeedScreen(
             }
             if (combined.isNotEmpty() || posts.isEmpty()) {
                 posts = combined
+                if (pagerState.pageCount > 0) {
+                    pagerState.scrollToPage(0)
+                }
             }
             hasMore = res.hasMore
             if (posts.isEmpty()) {
@@ -207,6 +211,14 @@ fun NativeFeedScreen(
 
     LaunchedEffect(initialPostId) {
         reloadFeed()
+    }
+
+    // Returning from background starts a fresh discovery session instead of replaying
+    // the previous in-memory page and its old ranking order.
+    LaunchedEffect(resumeEpoch) {
+        if (resumeEpoch > 0) {
+            reloadFeed()
+        }
     }
 
     BackHandler(enabled = activeStory != null || activePhotoViewerPost != null || activeCommentsPost != null) {
