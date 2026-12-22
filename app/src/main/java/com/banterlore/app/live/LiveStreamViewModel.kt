@@ -473,9 +473,16 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
     private fun loadRecommendedStreams(excludeId: String) {
         val sessionEpoch = sessionGuard.current()
         viewModelScope.launch {
+            val state = _uiState.value
             val streams = supabase.fetchActiveStreams(excludeStreamId = excludeId)
+            val followedHosts = supabase.fetchFollowedHostIds(state.myUserId)
+            val rankedStreams = streams.sortedWith(
+                compareByDescending<LiveStreamRecord> { it.userId in followedHosts }
+                    .thenByDescending { it.viewerCount }
+                    .thenByDescending { it.updatedAtMs }
+            )
             if (sessionGuard.isCurrent(sessionEpoch) && _uiState.value.activeStream?.id == excludeId) {
-                _uiState.update { it.copy(recommendedStreams = streams) }
+                _uiState.update { it.copy(recommendedStreams = rankedStreams) }
             }
         }
     }

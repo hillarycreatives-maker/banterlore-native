@@ -123,6 +123,8 @@ fun NativeFeedScreen(
     var isLoadingMore by remember { mutableStateOf(false) }
     var hasMore by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
+    var hasResolvedFeedAccount by remember { mutableStateOf(false) }
+    var feedAccountId by remember { mutableStateOf("anonymous") }
 
     var stories by remember { mutableStateOf<List<Story>>(emptyList()) }
     var activeStory by remember { mutableStateOf<Story?>(null) }
@@ -138,8 +140,20 @@ fun NativeFeedScreen(
 
     val reloadFeed: () -> Unit = {
         coroutineScope.launch {
+            FeedRotationManager.init(context)
+            val activeAccountId = SupabaseClient.currentUserId?.takeIf { it.isNotBlank() } ?: "anonymous"
+            val accountChanged = hasResolvedFeedAccount && feedAccountId != activeAccountId
+            if (accountChanged) {
+                // Never leave the previous account's content visible while the new feed loads.
+                posts = emptyList()
+                hasMore = true
+                isLoadingMore = false
+                pagerState.scrollToPage(0)
+            }
+            feedAccountId = activeAccountId
+            hasResolvedFeedAccount = true
+            FeedRotationManager.rotateSessionSeed()
             if (posts.isEmpty()) isLoading = true
-            else FeedRotationManager.rotateSessionSeed()
             loadError = null
             val targetDeferred = if (!initialPostId.isNullOrBlank()) {
                 async { repository.getPostByIdFast(initialPostId) }
@@ -196,6 +210,9 @@ fun NativeFeedScreen(
             }
             if (combined.isNotEmpty() || posts.isEmpty()) {
                 posts = combined
+                if (pagerState.pageCount > 0) {
+                    pagerState.scrollToPage(0)
+                }
             }
             hasMore = res.hasMore
             if (posts.isEmpty()) {
@@ -207,6 +224,14 @@ fun NativeFeedScreen(
 
     LaunchedEffect(initialPostId) {
         reloadFeed()
+    }
+
+    // Returning from background starts a fresh discovery session instead of replaying
+    // the previous in-memory page and its old ranking order.
+    LaunchedEffect(resumeEpoch) {
+        if (resumeEpoch > 0) {
+            reloadFeed()
+        }
     }
 
     BackHandler(enabled = activeStory != null || activePhotoViewerPost != null || activeCommentsPost != null) {
@@ -266,7 +291,7 @@ fun NativeFeedScreen(
             preloadManager.releaseInactivePlayers(pagerState.settledPage)
             val settledPost = posts.getOrNull(pagerState.settledPage)
             if (settledPost != null && settledPost.id.isNotBlank()) {
-                delay(400L)
+                delay(1_500L)
                 FeedRotationManager.markSeen(context, settledPost.postType, settledPost.id)
                 val updatedViews = repository.recordPostView(
                     postId = settledPost.id,

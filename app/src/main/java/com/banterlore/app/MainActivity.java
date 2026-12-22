@@ -3379,7 +3379,8 @@ public class MainActivity extends Activity {
             webView.onResume();
             webView.resumeTimers();
             webViewPausedForBg = false;
-            boolean idleExpired = lastBackgroundedAtMs > 0L
+            boolean returnedAfterStop = lastBackgroundedAtMs > 0L;
+            boolean idleExpired = returnedAfterStop
                     && (System.currentTimeMillis() - lastBackgroundedAtMs) >= BACKGROUND_IDLE_REFRESH_MS;
             lastBackgroundedAtMs = 0L;
             if (idleExpired) {
@@ -3398,6 +3399,21 @@ public class MainActivity extends Activity {
                 );
             } else {
                 notifyWebViewAppForegrounded();
+                if (returnedAfterStop) {
+                    // Refresh whichever WebView feed tab was active, not just Explore.
+                    // Feed-specific listeners handle Explore, Music, Live and Shop.
+                    try {
+                        com.banterlore.app.feed.FeedRotationManager.rotateSessionSeed();
+                    } catch (Exception ignored) {}
+                    webView.evaluateJavascript(
+                            "(function(){try{" +
+                                    "if(window.__BL_UNIFIED_ROTATION&&typeof window.__BL_UNIFIED_ROTATION.rotateSeed==='function'){window.__BL_UNIFIED_ROTATION.rotateSeed();}" +
+                                    "var tab=window.__banterLoreActiveFeedTab||'home';" +
+                                    "window.dispatchEvent(new CustomEvent('banterlore:reload-active-feed',{detail:{tab:tab}}));" +
+                                    "}catch(e){}})()",
+                            null
+                    );
+                }
             }
             webView.getSettings().setTextZoom(FontScaleHelper.WEBVIEW_TEXT_ZOOM_PERCENT);
             boolean liveStageVisible = agoraVideoStage != null && agoraVideoStage.getVisibility() == View.VISIBLE;
@@ -6172,10 +6188,17 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void onAccountSwitched() {
             clearAllPerAccountCachesInternal();
+            try {
+                // Rebind the native rotation manager to the newly persisted Supabase account.
+                com.banterlore.app.feed.FeedRotationManager.init(MainActivity.this);
+                if (SupabaseClient.getCurrentUserId() != null && !SupabaseClient.getCurrentUserId().trim().isEmpty()) {
+                    com.banterlore.app.feed.FeedRotationManager.pullCloudSeenAsync(MainActivity.this, true);
+                }
+            } catch (Exception ignored) {}
             runOnUiThread(() -> {
                 try {
                     if (webView != null) {
-                        webView.evaluateJavascript("try{if(window.__banterLoreSetAlertsBadge){window.__banterLoreSetAlertsBadge(0,'');}if(window.__banterLoreSetChatsBadge){window.__banterLoreSetChatsBadge(0,'');}}catch(e){}", null);
+                        webView.evaluateJavascript("try{localStorage.removeItem('bl_seen_web_fallback_v1');localStorage.removeItem('bl_last_first_post_id_v1');if(window.__banterLoreSetAlertsBadge){window.__banterLoreSetAlertsBadge(0,'');}if(window.__banterLoreSetChatsBadge){window.__banterLoreSetChatsBadge(0,'');}}catch(e){}", null);
                         webView.clearHistory();
                         webView.clearCache(false);
                         webView.clearFormData();
