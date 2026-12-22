@@ -592,7 +592,9 @@ fun NativeGroupThreadScreen(
                                                 group = group.copy(hasPendingJoinRequest = true)
                                                 snackbarHostState.showSnackbar("Request sent")
                                             } else {
-                                                snackbarHostState.showSnackbar("Could not send join request")
+                                                snackbarHostState.showSnackbar(
+                                                    res.exceptionOrNull()?.message ?: "Could not send join request"
+                                                )
                                             }
                                         }
                                     },
