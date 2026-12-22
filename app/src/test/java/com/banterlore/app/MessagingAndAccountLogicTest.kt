@@ -50,6 +50,32 @@ class MessagingAndAccountLogicTest {
     }
 
     @Test
+    fun groupRecommendations_countEachMutualFriendOnlyOnceAcrossLegacyIds() {
+        val friendIds = setOf("auth-friend-1", "auth-friend-2")
+        val aliases = mapOf(
+            "auth-friend-1" to "auth-friend-1",
+            "profile-friend-1" to "auth-friend-1",
+            "auth-friend-2" to "auth-friend-2"
+        )
+        assertEquals(
+            2,
+            com.banterlore.app.search.GroupRecommendationRanker.countMutualFriendMembers(
+                memberIds = listOf("auth-friend-1", "profile-friend-1", "auth-friend-2", "stranger"),
+                mutualFriendIds = friendIds,
+                canonicalByAlias = aliases
+            )
+        )
+    }
+
+    @Test
+    fun groupRecommendations_excludePrivateAndNonPublicGroups() {
+        assertTrue(com.banterlore.app.search.GroupRecommendationRanker.isPubliclyDiscoverable(false, true))
+        assertFalse(com.banterlore.app.search.GroupRecommendationRanker.isPubliclyDiscoverable(true, true))
+        assertFalse(com.banterlore.app.search.GroupRecommendationRanker.isPubliclyDiscoverable(false, false))
+        assertFalse(com.banterlore.app.search.GroupRecommendationRanker.isPubliclyDiscoverable(true, false))
+    }
+
+    @Test
     fun chatLocalStore_scopesPrefsNamePerAccount() {
         val prefsA = ChatLocalStore.resolveAccountPrefsName("user-aaa-111")
         val prefsB = ChatLocalStore.resolveAccountPrefsName("user-bbb-222")
