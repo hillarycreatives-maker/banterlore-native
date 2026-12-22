@@ -83,7 +83,7 @@ function extractR2Key(rawUrl: unknown): string | null {
 
 function collectMediaKeysFromRow(row: Record<string, unknown>): string[] {
   const rawUrls: string[] = [];
-  for (const field of ["media_url", "thumbnail_url", "audio_url", "image_url"]) {
+  for (const field of ["media_url", "video_url", "thumbnail_url", "audio_url", "audio_snippet_url", "image_url", "cover_art_url", "full_audio_url", "preview_url", "storage_path"]) {
     const val = row[field];
     if (typeof val === "string" && val.trim()) rawUrls.push(val);
   }
@@ -259,19 +259,26 @@ async function wipeSingleRecord(
     else r2Failed.push(`${key} (${r.error || r.status})`);
   }
 
-  // Delete dependent rows first (best-effort across all linked tables)
-  await Promise.allSettled([
+  // Remove all known dependent records. Any database error stops the parent deletion,
+  // so callers never receive a false success while references remain.
+  const cleanup = await Promise.all([
     adminClient.from("reactions").delete().eq("content_id", id),
+    adminClient.from("reactions").delete().eq("post_id", id),
     adminClient.from("comments").delete().eq("media_id", id),
+    adminClient.from("comments").delete().eq("post_id", id),
+    adminClient.from("comments").delete().eq("song_id", id),
     adminClient.from("post_views").delete().eq("post_id", id),
     adminClient.from("reposts").delete().eq("post_id", id),
+    adminClient.from("reposts").delete().eq("song_id", id),
     adminClient.from("post_favorites").delete().eq("post_id", id),
     adminClient.from("post_hashtags").delete().eq("post_id", id),
     adminClient.from("notifications").delete().eq("post_id", id),
     adminClient.from("shop_campaigns").delete().eq("video_post_id", id),
-    adminClient.from("content_reports").update({ status: "actioned", reviewed_at: new Date().toISOString(), admin_notes: "Post permanently removed" }).eq("content_id", id).eq("status", "pending"),
+    adminClient.from("content_reports").update({ status: "actioned", reviewed_at: new Date().toISOString(), admin_notes: "Content permanently removed" }).eq("content_id", id).eq("status", "pending"),
     adminClient.from("video_view_events").delete().eq("content_id", id),
   ]);
+  const cleanupError = cleanup.find((result) => result.error)?.error;
+  if (cleanupError) throw new Error(`Related-record cleanup failed: ${cleanupError.message}`);
 
   const { error: deleteErr } = await adminClient.from(table).delete().eq("id", id);
   if (deleteErr) {
@@ -348,7 +355,7 @@ Deno.serve(async (req: Request) => {
     if (candidateIds.length > 0) {
       let q = adminClient
         .from("user_posts")
-        .select("id, user_id, media_url, thumbnail_url, audio_url, media_urls, moderation_status, caption")
+        .select("id, user_id, video_url, media_url, thumbnail_url, audio_url, audio_snippet_url, media_urls, moderation_status, caption")
         .in("id", candidateIds);
       if (!callerIsAdmin) q = q.eq("user_id", caller.id);
       const { data: matchedPosts } = await q;
@@ -385,7 +392,7 @@ Deno.serve(async (req: Request) => {
     if (candidateIds.length > 0) {
       let sq = adminClient
         .from("posted_songs")
-        .select("id, user_id, audio_url, image_url")
+        .select("id, user_id, audio_url, image_url, cover_art_url, storage_path, preview_url, full_audio_url")
         .in("id", candidateIds);
       if (!callerIsAdmin) sq = sq.eq("user_id", caller.id);
       const { data: matchedSongs } = await sq;
@@ -428,8 +435,8 @@ Deno.serve(async (req: Request) => {
   const table: "user_posts" | "posted_songs" = contentType === "song" ? "posted_songs" : "user_posts";
   const selectCols =
     table === "posted_songs"
-      ? "id, user_id, audio_url, image_url"
-      : "id, user_id, media_url, thumbnail_url, audio_url, media_urls";
+      ? "id, user_id, audio_url, image_url, cover_art_url, storage_path, preview_url, full_audio_url"
+      : "id, user_id, video_url, media_url, thumbnail_url, audio_url, audio_snippet_url, media_urls";
 
   const { data: existingRow, error: fetchErr } = await adminClient
     .from(table)
@@ -454,12 +461,17 @@ Deno.serve(async (req: Request) => {
 
   // Enforce strict ownership check (owner or admin only)
   const ownerId = String((existingRow as Record<string, unknown>).user_id || "");
-  if (ownerId !== caller.id && !callerIsAdmin) {
-    return jsonResponse(req, { success: false, error: "You do not have permission to delete this post" }, 403);
+  const { data: ownerProfile } = await adminClient.from("profiles").select("user_id").eq("id", ownerId).maybeSingle();
+  const isOwner = ownerId === caller.id || ownerProfile?.user_id === caller.id;
+  if (!isOwner && !callerIsAdmin) {
+    return jsonResponse(req, { success: false, error: "You do not have permission to delete this content" }, 403);
   }
 
   try {
     const result = await wipeSingleRecord(adminClient, table, existingRow as Record<string, unknown>);
+    if (result.r2Failed.length > 0) {
+      return jsonResponse(req, { success: false, error: "Database content was removed, but some R2 objects could not be confirmed deleted", ...result }, 502);
+    }
     return jsonResponse(req, { success: true, ...result });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to delete post";
