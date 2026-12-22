@@ -118,33 +118,77 @@ $$;
 REVOKE ALL ON FUNCTION public.kick_notification_push_dispatch() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.kick_notification_push_dispatch() TO service_role;
 
+-- Re-used grouped notification rows represent a new event when created_at
+-- advances. Reset the delivery marker so a fresh push can be attempted.
+CREATE OR REPLACE FUNCTION public.reset_notification_push_delivery_marker()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $
+BEGIN
+  IF NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    NEW.push_dispatched_at := NULL;
+  END IF;
+  RETURN NEW;
+END;
+$;
+
+DROP TRIGGER IF EXISTS trg_reset_notification_push_delivery_marker ON public.user_notifications;
+CREATE TRIGGER trg_reset_notification_push_delivery_marker
+  BEFORE UPDATE OF created_at ON public.user_notifications
+  FOR EACH ROW
+  EXECUTE FUNCTION public.reset_notification_push_delivery_marker();
+
 CREATE OR REPLACE FUNCTION public.enqueue_notification_push_outbox()
 RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
-AS $$
+AS $
 BEGIN
-  INSERT INTO public.push_notification_outbox (
-    user_notification_id,
-    user_id,
-    notification_id
-  )
-  VALUES (
-    NEW.id,
-    NEW.user_id,
-    NEW.notification_id
-  )
-  ON CONFLICT (user_notification_id) DO NOTHING;
+  IF TG_OP = 'INSERT' THEN
+    INSERT INTO public.push_notification_outbox (
+      user_notification_id,
+      user_id,
+      notification_id
+    )
+    VALUES (NEW.id, NEW.user_id, NEW.notification_id)
+    ON CONFLICT (user_notification_id) DO NOTHING;
+  ELSE
+    INSERT INTO public.push_notification_outbox (
+      user_notification_id,
+      user_id,
+      notification_id,
+      status,
+      attempts,
+      last_error,
+      next_attempt_at,
+      locked_at,
+      sent_at,
+      updated_at
+    )
+    VALUES (
+      NEW.id, NEW.user_id, NEW.notification_id,
+      'pending', 0, NULL, now(), NULL, NULL, now()
+    )
+    ON CONFLICT (user_notification_id) DO UPDATE
+      SET status = 'pending',
+          attempts = 0,
+          last_error = NULL,
+          next_attempt_at = now(),
+          locked_at = NULL,
+          sent_at = NULL,
+          updated_at = now();
+  END IF;
 
   PERFORM public.kick_notification_push_dispatch();
   RETURN NEW;
 END;
-$$;
+$;
 
 DROP TRIGGER IF EXISTS trg_enqueue_notification_push_outbox ON public.user_notifications;
 CREATE TRIGGER trg_enqueue_notification_push_outbox
-  AFTER INSERT ON public.user_notifications
+  AFTER INSERT OR UPDATE OF created_at ON public.user_notifications
   FOR EACH ROW
   EXECUTE FUNCTION public.enqueue_notification_push_outbox();
 
