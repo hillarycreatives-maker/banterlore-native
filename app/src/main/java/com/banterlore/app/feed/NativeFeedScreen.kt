@@ -709,7 +709,8 @@ fun NativeFeedScreen(
                                         isActive = isPageActive,
                                         isAppResumed = isAppResumed,
                                         resumeEpoch = resumeEpoch,
-                                        preloadManager = preloadManager
+                                        preloadManager = preloadManager,
+                                        repository = repository
                                     )
                                 }
 
