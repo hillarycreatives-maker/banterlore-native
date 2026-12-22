@@ -317,7 +317,7 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,artistName:artistNameProp,on
         const _ownerIds=Array.from(new Set([_owner,_profile&&_profile.id].filter(Boolean)));
         const{data:_follows}=await W.from("follows").select("follower_id").in("following_id",_ownerIds);
         const _targets=Array.from(new Set((_follows||[]).map(_r=>String(_r.follower_id||"").trim()).filter(_id=>_id&&_id!==_owner)));
-        const _creator=String((_profile&&(_profile.display_name||_profile.username))||resolvedArtist||"A creator");
+        const _creator=String((_profile&&(_profile.display_name||_profile.username))||resolvedArtist||"").trim()||"Someone";
         const _songTitle=String((_track&&_track.title)||"a new track");
         const _message=_creator+' released "'+_songTitle+'" on BanterLore. Tap to listen.';
         const _pushTitle=_creator+" released a new song";
