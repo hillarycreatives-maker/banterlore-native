@@ -22,24 +22,24 @@ class MessagingAndAccountLogicTest {
     @Test
     fun notificationRouting_keepsRecommendationsSilentAndMessagesPersonal() {
         assertEquals(
-            NotificationHelper.CHANNEL_RECOMMENDATIONS,
-            NotificationHelper.determineChannel("group_recommendation", "Groups you may like", "/groups/discover")
+            NotificationChannelRouter.CHANNEL_RECOMMENDATIONS,
+            NotificationChannelRouter.determineChannel("group_recommendation", "Groups you may like", "/groups/discover")
         )
         assertEquals(
-            NotificationHelper.CHANNEL_RECOMMENDATIONS,
-            NotificationHelper.determineChannel("creator_suggestion", "Creators to follow", "/discover")
+            NotificationChannelRouter.CHANNEL_RECOMMENDATIONS,
+            NotificationChannelRouter.determineChannel("creator_suggestion", "Creators to follow", "/discover")
         )
         assertEquals(
-            NotificationHelper.CHANNEL_MESSAGES,
-            NotificationHelper.determineChannel("new_group_message", "New group message", "/messages/groups/group-1")
+            NotificationChannelRouter.CHANNEL_MESSAGES,
+            NotificationChannelRouter.determineChannel("new_group_message", "New group message", "/messages/groups/group-1")
         )
         assertEquals(
-            NotificationHelper.CHANNEL_SOCIAL,
-            NotificationHelper.determineChannel("follow", "New follower", "/user/creator-1")
+            NotificationChannelRouter.CHANNEL_SOCIAL,
+            NotificationChannelRouter.determineChannel("follow", "New follower", "/user/creator-1")
         )
         assertEquals(
-            NotificationHelper.CHANNEL_LIVE,
-            NotificationHelper.determineChannel("live_reminder", "Going live soon", "/live/stream-1")
+            NotificationChannelRouter.CHANNEL_LIVE,
+            NotificationChannelRouter.determineChannel("live_reminder", "Going live soon", "/live/stream-1")
         )
     }
 

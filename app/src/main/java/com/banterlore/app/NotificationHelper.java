@@ -1495,65 +1495,8 @@ public class NotificationHelper {
         saveNotificationRecord(context, storedRecordId, title, message, route, isOfficialBanterLore ? "official" : rawType, channelId, isOfficialBanterLore ? "" : rawImageUrl);
     }
 
-    static String determineChannel(String type, String title, String route) {
-        String t = (type != null ? type : "").toLowerCase();
-        String titleLower = (title != null ? title : "").toLowerCase();
-        String routeLower = (route != null ? route : "").toLowerCase();
-
-        // Live reminders stay urgent, even when their copy contains recommendation language.
-        if (t.contains("live") || routeLower.startsWith("/live")
-                || titleLower.contains("going live") || titleLower.contains("livestream")) {
-            return CHANNEL_LIVE;
-        }
-
-        // Recommendations are quiet discovery alerts, including group suggestions.
-        if (t.contains("recommend") || t.contains("contact") || t.contains("suggest") || t.contains("trend")
-                || t.contains("group_recommend") || t.contains("group_suggest")
-                || titleLower.contains("contacts") || titleLower.contains("may know")
-                || titleLower.contains("profile you may know") || titleLower.contains("recommended for you")
-                || titleLower.contains("trending") || titleLower.contains("groups you may like")
-                || titleLower.contains("suggested groups") || titleLower.contains("recommended group")
-                || titleLower.contains("creators to follow")) {
-            return CHANNEL_RECOMMENDATIONS;
-        }
-
-        // Direct and group-chat messages remain personal, high-priority alerts.
-        if (t.contains("message") || t.contains("chat") || t.contains("dm")
-                || routeLower.startsWith("/messages")) {
-            return CHANNEL_MESSAGES;
-        }
-
-        // Tags, mentions, collaborator invites and group invitations are personal alerts.
-        if (t.contains("tag") || t.contains("collab") || t.contains("mention") || t.contains("invite")
-                || titleLower.contains("tagged") || titleLower.contains("collaborat")
-                || titleLower.contains("invited you as") || titleLower.contains("added you as")) {
-            return CHANNEL_COLLABORATIONS;
-        }
-
-        if (t.contains("friend") || t.contains("interact")
-                || titleLower.contains("just shared") || titleLower.contains("just posted")
-                || titleLower.contains("new post") || titleLower.contains("friend")
-                || (titleLower.contains("liked") && (t.contains("friend") || routeLower.contains("post")))) {
-            return CHANNEL_FRIENDS;
-        }
-
-        if (t.contains("like") || t.contains("comment") || t.contains("repost")
-                || t.contains("react") || t.contains("share")
-                || t.contains("follow") || t.contains("social")
-                || titleLower.contains("liked") || titleLower.contains("commented") || titleLower.contains("replied")
-                || titleLower.contains("reposted") || titleLower.contains("shared")
-                || titleLower.contains("started following") || routeLower.startsWith("/post/")
-                || routeLower.startsWith("/song/")) {
-            return CHANNEL_SOCIAL;
-        }
-
-        // 6. Daily Banter & Inspiration
-        if (t.contains("inspiration") || t.contains("daily") || t.contains("encourage")
-                || t.contains("joke") || titleLower.contains("laugh") || titleLower.contains("daily banter")) {
-            return CHANNEL_INSPIRATION;
-        }
-
-        return CHANNEL_CENTER;
+    private static String determineChannel(String type, String title, String route) {
+        return NotificationChannelRouter.determineChannel(type, title, route);
     }
 
     private static String determineSubText(String channelId, String type) {
