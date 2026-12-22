@@ -15,7 +15,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import com.banterlore.app.MainActivity
 import com.banterlore.app.NotificationHelper
-import com.banterlore.app.profile.NativeProfileActivity
 import com.banterlore.app.utils.BanterLoreTheme
 import com.banterlore.app.utils.FontScaleHelper
 
@@ -237,16 +236,19 @@ class NativeChatActivity : ComponentActivity() {
     }
 
     private fun openProfile(userId: String?) {
+        val route = if (userId.isNullOrBlank()) {
+            "/profile?force_web=1"
+        } else {
+            "/user/${Uri.encode(userId.trim())}?force_web=1"
+        }
         try {
-            val intent = if (userId.isNullOrBlank()) {
-                NativeProfileActivity.createOwnIntent(this)
-            } else {
-                NativeProfileActivity.createUserIntent(this, userId)
+            val intent = Intent(this, MainActivity::class.java).apply {
+                putExtra("notification_route", route)
+                flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             }
             startActivity(intent)
         } catch (_: Exception) {
-            if (userId.isNullOrBlank()) openInMainApp("banterlore://profile")
-            else openInMainApp("banterlore://profile/$userId")
+            openInMainApp("banterlore://profile")
         }
     }
 
