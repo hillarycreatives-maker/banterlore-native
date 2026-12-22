@@ -21,7 +21,8 @@ data class DashboardBundle(
     val subscriptionPriceKsh: Int,
     val subscribersFreeAllContent: Boolean,
     val topPosts: List<DashboardPostMetric>,
-    val withdrawals: List<WithdrawalHistoryItem>
+    val withdrawals: List<WithdrawalHistoryItem>,
+    val dailyAnalytics: List<CreatorDailyMetric> = emptyList()
 )
 
 data class DashboardPostMetric(
@@ -38,4 +39,13 @@ data class WithdrawalHistoryItem(
     val payoutMethod: String,
     val status: String,
     val createdAt: String
+)
+
+
+data class CreatorDailyMetric(
+    val day: String,
+    val organicViews: Long,
+    val boostedViews: Long,
+    val newFollowers: Long,
+    val newSubscribers: Long
 )
