@@ -41,7 +41,7 @@ const RATE_LIMITS: Record<string, { windowSeconds: number; maxRequests: number }
   gift: { windowSeconds: 60, maxRequests: 40 },
   song_request: { windowSeconds: 300, maxRequests: 10 },
   contact_match: { windowSeconds: 300, maxRequests: 30 },
-  friend_post: { windowSeconds: 300, maxRequests: 30 },
+  friend_post: { windowSeconds: 300, maxRequests: 100 },
   friend_activity: { windowSeconds: 300, maxRequests: 30 },
   trend_alert: { windowSeconds: 300, maxRequests: 25 },
   suggestion: { windowSeconds: 300, maxRequests: 25 },
@@ -999,7 +999,7 @@ serve(async (req: Request) => {
             route: authz.canonicalActionUrl || "/notifications",
             eventType: effectiveEventType,
             notificationId: String(existingNotif.id),
-            dedupKey: `notif_${existingNotif.id}_${Date.now()}`,
+            dedupKey: effectiveEventType === "friend_post" ? `notif_${existingNotif.id}` : `notif_${existingNotif.id}_${Date.now()}`,
             imageUrl: payload?.imageUrl ? String(payload.imageUrl) : null,
             actorId: caller.callerAuthId,
           });
