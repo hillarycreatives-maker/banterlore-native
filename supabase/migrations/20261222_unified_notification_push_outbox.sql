@@ -216,7 +216,7 @@ BEGIN
     WHERE q.attempts < 10
       AND (
         (q.status = 'pending' AND q.next_attempt_at <= now()
-          AND q.created_at <= now() - interval '12 seconds')
+          AND q.created_at <= now() - interval '20 seconds')
         OR
         (q.status = 'processing' AND q.locked_at < now() - interval '5 minutes')
       )
