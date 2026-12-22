@@ -4,9 +4,10 @@ The native Android app already registers Firebase Cloud Messaging tokens and can
 
 ## Deploy the dispatcher
 
-Deploy this function to the same Supabase project used by BanterLore:
+Deploy both notification functions to the same Supabase project used by BanterLore. Deploy the updated `send-notification` first so successful direct pushes are marked and are not sent a second time by the outbox:
 
 ```bash
+supabase functions deploy send-notification --project-ref yjninmwqalgwkqbqythw
 supabase functions deploy dispatch-notification-outbox --project-ref yjninmwqalgwkqbqythw
 ```
 
