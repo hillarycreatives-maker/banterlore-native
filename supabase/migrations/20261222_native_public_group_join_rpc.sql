@@ -104,4 +104,84 @@ $$;
 REVOKE ALL ON FUNCTION public.join_public_group(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.join_public_group(uuid) TO authenticated;
 
+-- Private-group requests also use an authenticated RPC so a missing or stale
+-- client-side INSERT policy cannot silently make the Request to Join button fail.
+CREATE TABLE IF NOT EXISTS public.group_join_requests (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  group_id uuid NOT NULL REFERENCES public.groups(id) ON DELETE CASCADE,
+  user_id uuid NOT NULL,
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'declined', 'rejected')),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (group_id, user_id)
+);
+
+CREATE OR REPLACE FUNCTION public.request_private_group_join(p_group_id uuid)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $
+DECLARE
+  v_uid uuid := auth.uid();
+  v_profile_id uuid;
+  v_is_private boolean;
+  v_status text;
+BEGIN
+  IF v_uid IS NULL THEN
+    RAISE EXCEPTION 'Authentication required' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT COALESCE(g.is_private, false)
+    INTO v_is_private
+  FROM public.groups g
+  WHERE g.id = p_group_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Group not found' USING ERRCODE = 'P0002';
+  END IF;
+
+  IF NOT v_is_private THEN
+    RETURN jsonb_build_object('status', 'public_group');
+  END IF;
+
+  SELECT p.id INTO v_profile_id
+  FROM public.profiles p
+  WHERE p.user_id = v_uid
+  LIMIT 1;
+
+  IF EXISTS (
+    SELECT 1 FROM public.group_members gm
+    WHERE gm.group_id = p_group_id
+      AND (gm.user_id = v_uid OR (v_profile_id IS NOT NULL AND gm.user_id = v_profile_id))
+  ) THEN
+    RETURN jsonb_build_object('status', 'already_member');
+  END IF;
+
+  SELECT r.status INTO v_status
+  FROM public.group_join_requests r
+  WHERE r.group_id = p_group_id AND r.user_id = v_uid
+  FOR UPDATE;
+
+  IF FOUND THEN
+    IF v_status IN ('declined', 'rejected') THEN
+      UPDATE public.group_join_requests
+      SET status = 'pending', updated_at = now()
+      WHERE group_id = p_group_id AND user_id = v_uid;
+      v_status := 'pending';
+    END IF;
+  ELSE
+    INSERT INTO public.group_join_requests (group_id, user_id, status)
+    VALUES (p_group_id, v_uid, 'pending')
+    RETURNING status INTO v_status;
+  END IF;
+
+  RETURN jsonb_build_object('status', COALESCE(v_status, 'pending'));
+END;
+$;
+
+REVOKE ALL ON FUNCTION public.request_private_group_join(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.request_private_group_join(uuid) TO authenticated;
+
 COMMIT;
