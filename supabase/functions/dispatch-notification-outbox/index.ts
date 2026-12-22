@@ -136,29 +136,56 @@ serve(async (req: Request) => {
   if (!jobs.length) return json({ success: true, claimed: 0, sent: 0 });
 
   const userNotificationIds = jobs.map((j) => j.user_notification_id);
-  const recipientIds = Array.from(new Set(jobs.map((j) => j.user_id)));
+  const notificationUserIds = Array.from(new Set(jobs.map((j) => j.user_id)));
 
   try {
-    const [{ data: alertRows, error: alertError }, { data: primaryTokens, error: primaryError },
-      { data: legacyTokens, error: legacyError }, { data: profiles, error: profileError }] = await Promise.all([
+    const [{ data: alertRows, error: alertError }, { data: profilesById, error: profileIdError },
+      { data: profilesByAuthId, error: profileAuthError }] = await Promise.all([
       supabaseAdmin.from("user_notifications")
         .select("id,user_id,notification_id,push_dispatched_at,personalized_message,notifications(id,title,message,action_url,event_type,event_id,sender_id)")
         .in("id", userNotificationIds),
-      supabaseAdmin.from("user_fcm_tokens")
-        .select("id,user_id,fcm_token,account_email,account_handle,account_name")
-        .in("user_id", recipientIds),
-      supabaseAdmin.from("fcm_tokens")
-        .select("id,user_id,token")
-        .in("user_id", recipientIds),
       supabaseAdmin.from("profiles")
-        .select("user_id,username,display_name")
-        .in("user_id", recipientIds),
+        .select("id,user_id,username,display_name")
+        .in("id", notificationUserIds),
+      supabaseAdmin.from("profiles")
+        .select("id,user_id,username,display_name")
+        .in("user_id", notificationUserIds),
     ]);
 
-    if (alertError || primaryError || legacyError || profileError) {
-      throw new Error(
-        alertError?.message || primaryError?.message || legacyError?.message || profileError?.message || "Database read failed",
-      );
+    if (alertError || profileIdError || profileAuthError) {
+      throw new Error(alertError?.message || profileIdError?.message || profileAuthError?.message || "Could not resolve notification recipients");
+    }
+
+    const profileRows = Array.from(new Map(
+      [...(profilesById || []), ...(profilesByAuthId || [])]
+        .filter((profile: any) => profile?.user_id)
+        .map((profile: any) => [String(profile.user_id), profile])
+    ).values()) as Array<any>;
+    const authIdByNotificationUserId = new Map<string, string>();
+    for (const profile of profileRows) {
+      const authId = String(profile.user_id);
+      authIdByNotificationUserId.set(authId, authId);
+      if (profile.id) authIdByNotificationUserId.set(String(profile.id), authId);
+    }
+    const recipientAuthIds = Array.from(new Set(
+      notificationUserIds.map((id) => authIdByNotificationUserId.get(id) || id),
+    ));
+
+    const [{ data: primaryTokens, error: primaryError },
+      { data: legacyTokens, error: legacyError }, { data: profiles, error: profileError }] = await Promise.all([
+      supabaseAdmin.from("user_fcm_tokens")
+        .select("id,user_id,fcm_token,account_email,account_handle,account_name")
+        .in("user_id", recipientAuthIds),
+      supabaseAdmin.from("fcm_tokens")
+        .select("id,user_id,token")
+        .in("user_id", recipientAuthIds),
+      supabaseAdmin.from("profiles")
+        .select("user_id,username,display_name")
+        .in("user_id", recipientAuthIds),
+    ]);
+
+    if (primaryError || legacyError || profileError) {
+      throw new Error(primaryError?.message || legacyError?.message || profileError?.message || "FCM token lookup failed");
     }
 
     const alertById = new Map<string, any>();
@@ -215,13 +242,14 @@ serve(async (req: Request) => {
       }
 
       const notification = alert.notifications;
-      const userTokens = tokenRows.filter((row) => String(row.user_id) === job.user_id);
+      const recipientAuthId = authIdByNotificationUserId.get(job.user_id) || job.user_id;
+      const userTokens = tokenRows.filter((row) => String(row.user_id) === recipientAuthId);
       if (!userTokens.length) {
         skippedNoToken.push(job.outbox_id);
         continue;
       }
 
-      const profile = profileByUid.get(job.user_id);
+      const profile = profileByUid.get(recipientAuthId);
       const title = String(notification.title || "BanterLore").trim().slice(0, 180);
       const message = String(alert.personalized_message || notification.message || "You have a new update.")
         .trim().slice(0, 1000);
@@ -242,7 +270,7 @@ serve(async (req: Request) => {
           body: message,
           route,
           type: eventType,
-          target_user_id: job.user_id,
+          target_user_id: recipientAuthId,
           notification_id: String(job.notification_id),
           dedup_key: dedupKey,
         };
