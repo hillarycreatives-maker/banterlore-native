@@ -851,7 +851,36 @@ class SupabaseChatRepository(private val context: Context) {
             return@withContext Result.failure(IllegalStateException("Please sign in to join groups."))
         }
 
-        // 1. Check if already a member under any of our IDs (mirrors working web join flow)
+        // Prefer the server-side SECURITY DEFINER join RPC. This avoids client INSERT
+        // failures caused by group_members RLS policies and makes the join idempotent.
+        val (joinRpcOk, joinRpcRes) = executeWithAuthRetry { tok ->
+            Request.Builder()
+                .url("$supabaseUrl/rest/v1/rpc/join_public_group")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $tok")
+                .addHeader("Content-Type", "application/json")
+                .post(JSONObject().put("p_group_id", cleanGroupId).toString().toRequestBody(jsonMediaType))
+                .build()
+        }
+        if (joinRpcOk) {
+            val rpcObj = runCatching { JSONObject(joinRpcRes.second) }.getOrNull()
+            if (rpcObj?.optBoolean("success", false) == true) {
+                return@withContext Result.success(Unit)
+            }
+            if (rpcObj?.optBoolean("requires_request", false) == true) {
+                return@withContext Result.failure(
+                    IllegalStateException("This group requires admin approval. Please send a join request.")
+                )
+            }
+            val rpcError = rpcObj?.optString("error").orEmpty()
+            if (rpcError.isNotBlank()) {
+                Log.w(TAG, "join_public_group returned: ${rpcError.take(180)}")
+            }
+        } else if (joinRpcRes.first != 404) {
+            Log.w(TAG, "join_public_group RPC failed (${joinRpcRes.first}): ${joinRpcRes.second.take(200)}")
+        }
+
+        // 1. Compatibility fallback for older deployments without join_public_group.
         try {
             val idFilter = if (myIds.size == 1) {
                 "user_id=eq.${encode(myIds.first())}"
