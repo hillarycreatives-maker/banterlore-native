@@ -278,20 +278,15 @@ class SupabaseSearchRepository(private val context: Context) {
     }
 
     private suspend fun loadTrendingGroups(): List<SearchGroupItem> {
-        // Public-only discovery: private groups and their membership never enter recommendations.
+        // Never broaden discovery to an ambiguous privacy state if a query fallback is needed.
         var res = api.get(
             "groups?select=id,name,description,avatar_url,image_url,is_private,is_public,created_by,created_at,group_members(user_id)" +
                 "&is_private=eq.false&is_public=eq.true&order=created_at.desc&limit=60"
         )
         if (!res.ok) {
             res = api.get(
-                "groups?select=id,name,description,avatar_url,is_private,created_by,created_at,group_members(user_id)" +
-                    "&is_private=eq.false&order=created_at.desc&limit=60"
-            )
-        }
-        if (!res.ok) {
-            res = api.get(
-                "groups?select=id,name,description,avatar_url,is_private,created_by&is_private=eq.false&limit=40"
+                "groups?select=id,name,description,avatar_url,image_url,is_private,is_public,created_by,group_members(user_id)" +
+                    "&is_private=eq.false&is_public=eq.true&limit=40"
             )
         }
         if (!res.ok) {
@@ -301,32 +296,48 @@ class SupabaseSearchRepository(private val context: Context) {
 
         val rows = NativeSupabaseApi.parseJsonArray(res.body)
         val parsed = parseGroupsWithState(rows)
-            .filter { !it.isPrivate && !it.isMember && !it.hasPendingJoinRequest }
+            .filter { group ->
+                !group.isMember &&
+                    !group.hasPendingJoinRequest &&
+                    GroupRecommendationRanker.isPubliclyDiscoverable(
+                        isPrivate = group.isPrivate,
+                        isPublic = rows.findGroupPublicFlag(group.id)
+                    )
+            }
         if (parsed.isEmpty()) return emptyList()
 
-        val friendIds = loadMutualFollowIds()
+        val friendIdentities = loadMutualFollowIds()
         val activityCounts = loadRecentPublicGroupActivityCounts()
         val signals = HashMap<String, GroupRecommendationRanker.Signals>()
         for (i in 0 until rows.length()) {
             val row = rows.optJSONObject(i) ?: continue
             val groupId = cleanJsonStr(row, "id")
             if (groupId.isBlank()) continue
+            // Treat missing public flags as non-discoverable: privacy must fail closed.
+            if (!GroupRecommendationRanker.isPubliclyDiscoverable(
+                    isPrivate = row.optBoolean("is_private", false),
+                    isPublic = row.optBoolean("is_public", false)
+                )) continue
             val members = row.optJSONArray("group_members")
             val memberIds = (0 until (members?.length() ?: 0)).mapNotNull { index ->
                 members?.optJSONObject(index)?.let { cleanJsonStr(it, "user_id").takeIf(String::isNotBlank) }
-            }.toSet()
+            }
             val createdAt = cleanJsonStr(row, "created_at")
             val createdMs = runCatching { java.time.OffsetDateTime.parse(createdAt).toInstant().toEpochMilli() }.getOrDefault(0L)
             val ageHours = if (createdMs > 0L) ((System.currentTimeMillis() - createdMs).coerceAtLeast(0L) / 3_600_000.0) else 24.0 * 30.0
             signals[groupId] = GroupRecommendationRanker.Signals(
-                friendMemberCount = memberIds.intersect(friendIds).size,
+                friendMemberCount = GroupRecommendationRanker.countMutualFriendMembers(
+                    memberIds = memberIds,
+                    mutualFriendIds = friendIdentities.canonicalIds,
+                    canonicalByAlias = friendIdentities.canonicalByAlias
+                ),
                 recentActivityCount = activityCounts[groupId] ?: 0,
                 memberCount = maxOf(row.optInt("member_count", 0), members?.length() ?: 0, 1),
                 ageHours = ageHours
             )
         }
 
-        return parsed.map { group ->
+        return parsed.filter { it.id in signals }.map { group ->
             val signal = signals[group.id] ?: GroupRecommendationRanker.Signals()
             group.copy(
                 friendMemberCount = signal.friendMemberCount,
@@ -341,14 +352,19 @@ class SupabaseSearchRepository(private val context: Context) {
         }.take(16)
     }
 
+    private data class FriendIdentitySet(
+        val canonicalIds: Set<String> = emptySet(),
+        val canonicalByAlias: Map<String, String> = emptyMap()
+    )
+
     // BanterLore defines friends as mutual follows (the same relationship used by Chats).
-    private suspend fun loadMutualFollowIds(): Set<String> {
+    private suspend fun loadMutualFollowIds(): FriendIdentitySet {
         val myIds = api.getMyAllIds().filter(String::isNotBlank).distinct()
-        if (myIds.isEmpty()) return emptySet()
+        if (myIds.isEmpty()) return FriendIdentitySet()
         val inList = buildInList(myIds)
         val outgoing = api.get("follows?select=following_id&follower_id=in.($inList)&limit=1000")
         val incoming = api.get("follows?select=follower_id&following_id=in.($inList)&limit=1000")
-        if (!outgoing.ok || !incoming.ok) return emptySet()
+        if (!outgoing.ok || !incoming.ok) return FriendIdentitySet()
         val following = NativeSupabaseApi.parseJsonArray(outgoing.body).let { arr ->
             (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let { o -> cleanJsonStr(o, "following_id") } }.toSet()
         }
@@ -381,12 +397,18 @@ class SupabaseSearchRepository(private val context: Context) {
         fun canonicalize(ids: Set<String>) = ids.map { canonicalByAlias[it] ?: it }.toSet()
         val mutualCanonical = canonicalize(following).intersect(canonicalize(followers)) -
             canonicalize(myIds.toSet())
-        if (mutualCanonical.isEmpty()) return emptySet()
-        // Return aliases too because legacy group_members rows may still use profile IDs.
-        return buildSet {
-            addAll(mutualCanonical)
-            canonicalByAlias.filterValues { it in mutualCanonical }.keys.forEach(::add)
+        return FriendIdentitySet(
+            canonicalIds = mutualCanonical,
+            canonicalByAlias = canonicalByAlias
+        )
+    }
+
+    private fun JSONArray.findGroupPublicFlag(groupId: String): Boolean {
+        for (index in 0 until length()) {
+            val row = optJSONObject(index) ?: continue
+            if (cleanJsonStr(row, "id") == groupId) return row.optBoolean("is_public", false)
         }
+        return false
     }
 
     // group_messages RLS exposes only public-group messages to discovery callers.
