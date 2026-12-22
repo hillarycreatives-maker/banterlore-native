@@ -607,7 +607,7 @@ class OnboardingActivity : ComponentActivity() {
                     color = ComposeColor.White
                 )
                 Text(
-                    text = "Tell the community what you create and love.",
+                    text = "Tell the community what you create and love. Your bio is optional and can be added later.",
                     fontSize = 13.sp,
                     color = ComposeColor.Gray,
                     modifier = Modifier.padding(top = 4.dp, bottom = 24.dp)
@@ -616,7 +616,7 @@ class OnboardingActivity : ComponentActivity() {
                 OutlinedTextField(
                     value = bio,
                     onValueChange = { if (it.length <= 250) bio = it },
-                    label = { Text("Short Bio") },
+                    label = { Text("Short Bio (optional)") },
                     placeholder = { Text("Afrobeats artist, comedy lover, creator on BanterLore...") },
                     minLines = 4,
                     maxLines = 6,
@@ -645,7 +645,7 @@ class OnboardingActivity : ComponentActivity() {
                 3 -> birthDateMillis != null && !isUnderageError
                 4 -> phoneNumber.trim().length >= 6
                 5 -> selectedInterests.size >= 3
-                6 -> bio.trim().isNotEmpty()
+                6 -> true
                 else -> false
             }
 
