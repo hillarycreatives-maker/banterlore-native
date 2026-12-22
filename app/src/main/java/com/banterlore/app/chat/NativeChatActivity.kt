@@ -15,7 +15,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import com.banterlore.app.MainActivity
 import com.banterlore.app.NotificationHelper
-import com.banterlore.app.profile.NativeProfileActivity
+import com.banterlore.app.WebRouteActivity
 import com.banterlore.app.utils.BanterLoreTheme
 import com.banterlore.app.utils.FontScaleHelper
 
@@ -237,16 +237,13 @@ class NativeChatActivity : ComponentActivity() {
     }
 
     private fun openProfile(userId: String?) {
+        // Use the same profile route and presentation as the regular BanterLore app,
+        // rather than the compact native profile implementation.
+        val route = if (userId.isNullOrBlank()) "/profile" else "/user/${Uri.encode(userId)}"
         try {
-            val intent = if (userId.isNullOrBlank()) {
-                NativeProfileActivity.createOwnIntent(this)
-            } else {
-                NativeProfileActivity.createUserIntent(this, userId)
-            }
-            startActivity(intent)
+            WebRouteActivity.open(this, route)
         } catch (_: Exception) {
-            if (userId.isNullOrBlank()) openInMainApp("banterlore://profile")
-            else openInMainApp("banterlore://profile/$userId")
+            openInMainApp("banterlore://open?route=${Uri.encode(route)}&force_web=1")
         }
     }
 
