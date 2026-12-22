@@ -178,6 +178,7 @@ BEGIN
           next_attempt_at = now(),
           locked_at = NULL,
           sent_at = NULL,
+          created_at = now(),
           updated_at = now();
   END IF;
 
