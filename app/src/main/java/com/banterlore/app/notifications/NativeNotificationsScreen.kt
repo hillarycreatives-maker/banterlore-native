@@ -200,10 +200,10 @@ fun NativeNotificationsScreen(
     // Count underlying unread notification records, not only grouped cards.
     // This keeps the feed bell count consistent with the server's unread user_notifications rows.
     val activityUnread = ready?.activity?.sumOf { item ->
-        if (item.isRead) 0 else item.rawIds.distinct().size.coerceAtLeast(1)
+        if (item.isRead) 0 else item.unreadRawCount.coerceAtLeast(1)
     } ?: 0
     val followersUnread = ready?.followers?.sumOf { item ->
-        if (item.isRead) 0 else item.rawIds.distinct().size.coerceAtLeast(1)
+        if (item.isRead) 0 else item.unreadRawCount.coerceAtLeast(1)
     } ?: 0
     val totalUnread = activityUnread + followersUnread
     val activeMuteCount = ready?.mutes?.size ?: 0
