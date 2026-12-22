@@ -228,7 +228,7 @@ object FeedRotationManager {
     fun markSeenBatchJson(context: Context, jsonArrayStr: String?) {
         if (jsonArrayStr.isNullOrBlank()) return
         val appContext = context.applicationContext
-        if (!initialized.get()) init(appContext)
+        init(appContext)
         try {
             val arr = JSONArray(jsonArrayStr)
             val now = System.currentTimeMillis()
@@ -276,7 +276,7 @@ object FeedRotationManager {
     @JvmStatic
     @JvmOverloads
     fun getSeenSnapshotJson(context: Context, itemType: String? = null): String {
-        if (!initialized.get()) init(context.applicationContext)
+        init(context.applicationContext)
         val filterType = itemType?.takeIf { it.isNotBlank() }?.let { normalizeType(it) }
         val obj = JSONObject()
         for ((k, v) in seenMap) {
@@ -305,8 +305,8 @@ object FeedRotationManager {
         getLikesCount: (T) -> Long,
         seedOverride: Long? = null
     ): List<T> {
+        init(context.applicationContext)
         if (items.size <= 1) return items
-        if (!initialized.get()) init(context.applicationContext)
 
         val now = System.currentTimeMillis()
         val seed = seedOverride ?: sessionSeedRef.get()
