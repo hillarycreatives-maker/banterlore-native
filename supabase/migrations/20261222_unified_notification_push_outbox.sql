@@ -85,10 +85,18 @@ BEGIN
   END IF;
 
   v_timestamp := extract(epoch FROM now())::bigint::text;
-  v_signature := encode(
-    extensions.hmac(v_timestamp || '.' || v_payload::text, v_secret, 'sha256'),
-    'hex'
-  );
+  IF to_regprocedure('extensions.hmac(text,text,text)') IS NOT NULL THEN
+    EXECUTE 'SELECT encode(extensions.hmac($1,$2,$3), ''hex'')'
+      INTO v_signature
+      USING v_timestamp || '.' || v_payload::text, v_secret, 'sha256';
+  ELSIF to_regprocedure('public.hmac(text,text,text)') IS NOT NULL THEN
+    EXECUTE 'SELECT encode(public.hmac($1,$2,$3), ''hex'')'
+      INTO v_signature
+      USING v_timestamp || '.' || v_payload::text, v_secret, 'sha256';
+  ELSE
+    RAISE WARNING 'BanterLore push dispatcher skipped: pgcrypto hmac function is unavailable';
+    RETURN;
+  END IF;
 
   PERFORM net.http_post(
     url := 'https://yjninmwqalgwkqbqythw.supabase.co/functions/v1/dispatch-notification-outbox',
