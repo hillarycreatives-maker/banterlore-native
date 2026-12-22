@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - "fix/**"
+      - "testing/**"
   workflow_dispatch:
 
 permissions:
