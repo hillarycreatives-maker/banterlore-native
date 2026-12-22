@@ -3401,7 +3401,7 @@ public class MainActivity extends Activity {
                 notifyWebViewAppForegrounded();
                 if (returnedAfterStop) {
                     // Refresh whichever WebView feed tab was active, not just Explore.
-                    // Feed-specific listeners handle Explore, Music, Live, Movies and Shop.
+                    // Feed-specific listeners handle Explore, Music, Live and Shop.
                     try {
                         com.banterlore.app.feed.FeedRotationManager.rotateSessionSeed();
                     } catch (Exception ignored) {}
