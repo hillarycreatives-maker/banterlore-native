@@ -1393,17 +1393,15 @@ class SupabaseSearchRepository(private val context: Context) {
         if (!res.ok) {
             res = api.get(
                 "posted_songs?select=$SONG_SELECT_MIN" +
-                    "&audio_url=not.is.null" +
-                    "&or=(title.ilike.$encPattern,style.ilike.$encPattern,caption.ilike.$encPattern)" +
-                    "&limit=25"
+                    "&and=(or(is_active.eq.true,is_active.is.null),or(title.ilike.$encPattern,style.ilike.$encPattern,caption.ilike.$encPattern))" +
+                    "&audio_url=not.is.null&limit=25"
             )
         }
         if (!res.ok) {
             res = api.get(
                 "posted_songs?select=$SONG_SELECT_FALLBACK" +
-                    "&audio_url=not.is.null" +
-                    "&or=(title.ilike.$encPattern,artist_name.ilike.$encPattern)" +
-                    "&limit=25"
+                    "&and=(or(is_active.eq.true,is_active.is.null),or(title.ilike.$encPattern,artist_name.ilike.$encPattern))" +
+                    "&audio_url=not.is.null&limit=25"
             )
         }
         if (!res.ok) {
@@ -1425,7 +1423,7 @@ class SupabaseSearchRepository(private val context: Context) {
         )
         if (!res.ok) {
             res = api.get(
-                "posted_songs?select=$SONG_SELECT_MIN&audio_url=not.is.null&user_id=in.($inU)&limit=25"
+                "posted_songs?select=$SONG_SELECT_MIN&and=(or(is_active.eq.true,is_active.is.null),user_id.in.($inU))&audio_url=not.is.null&limit=25"
             )
         }
         return if (res.ok) parseSongs(NativeSupabaseApi.parseJsonArray(res.body)) else emptyList()
