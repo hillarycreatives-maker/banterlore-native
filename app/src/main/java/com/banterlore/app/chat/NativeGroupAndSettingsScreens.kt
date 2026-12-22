@@ -396,6 +396,14 @@ fun NativeGroupThreadScreen(
         }
     }
 
+    // Keep cached group conversations anchored to the newest message on entry.
+    LaunchedEffect(initialGroup.id, initialCached.size) {
+        if (initialCached.isNotEmpty()) {
+            delay(32L)
+            runCatching { listState.scrollToItem(initialCached.lastIndex) }
+        }
+    }
+
     LaunchedEffect(isRecording) {
         while (isRecording) {
             delay(500L)
