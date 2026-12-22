@@ -259,6 +259,10 @@ async function wipeSingleRecord(
     else r2Failed.push(`${key} (${r.error || r.status})`);
   }
 
+  if (r2Failed.length > 0) {
+    throw new Error(`R2 cleanup incomplete; content row retained for safe retry: ${r2Failed.join(", ")}`);
+  }
+
   // Remove all known dependent records. Any database error stops the parent deletion,
   // so callers never receive a false success while references remain.
   const cleanup = await Promise.all([
@@ -272,7 +276,6 @@ async function wipeSingleRecord(
     adminClient.from("reposts").delete().eq("song_id", id),
     adminClient.from("post_favorites").delete().eq("post_id", id),
     adminClient.from("post_hashtags").delete().eq("post_id", id),
-    adminClient.from("notifications").delete().eq("post_id", id),
     adminClient.from("shop_campaigns").delete().eq("video_post_id", id),
     adminClient.from("content_reports").update({ status: "actioned", reviewed_at: new Date().toISOString(), admin_notes: "Content permanently removed" }).eq("content_id", id).eq("status", "pending"),
     adminClient.from("video_view_events").delete().eq("content_id", id),
@@ -357,7 +360,11 @@ Deno.serve(async (req: Request) => {
         .from("user_posts")
         .select("id, user_id, video_url, media_url, thumbnail_url, audio_url, audio_snippet_url, media_urls, moderation_status, caption")
         .in("id", candidateIds);
-      if (!callerIsAdmin) q = q.eq("user_id", caller.id);
+      if (!callerIsAdmin) {
+        const { data: callerProfile } = await adminClient.from("profiles").select("id").eq("user_id", caller.id).maybeSingle();
+        if (!callerProfile?.id) return jsonResponse(req, { success: false, error: "Profile not found" }, 404);
+        q = q.eq("user_id", callerProfile.id);
+      }
       const { data: matchedPosts } = await q;
       for (const row of matchedPosts || []) {
         postRowsMap.set(String(row.id), row as Record<string, unknown>);
@@ -370,7 +377,11 @@ Deno.serve(async (req: Request) => {
       .select("id, user_id, media_url, thumbnail_url, audio_url, media_urls, moderation_status, caption")
       .or("moderation_status.eq.deleted,caption.eq.[deleted]")
       .limit(100);
-    if (!callerIsAdmin) softQ = softQ.eq("user_id", caller.id);
+    if (!callerIsAdmin) {
+      const { data: callerProfile } = await adminClient.from("profiles").select("id").eq("user_id", caller.id).maybeSingle();
+      if (!callerProfile?.id) return jsonResponse(req, { success: false, error: "Profile not found" }, 404);
+      softQ = softQ.eq("user_id", callerProfile.id);
+    }
     const { data: softDeletedPosts } = await softQ;
     for (const row of softDeletedPosts || []) {
       postRowsMap.set(String(row.id), row as Record<string, unknown>);
@@ -394,7 +405,11 @@ Deno.serve(async (req: Request) => {
         .from("posted_songs")
         .select("id, user_id, audio_url, image_url, cover_art_url, storage_path, preview_url, full_audio_url")
         .in("id", candidateIds);
-      if (!callerIsAdmin) sq = sq.eq("user_id", caller.id);
+      if (!callerIsAdmin) {
+        const { data: callerProfile } = await adminClient.from("profiles").select("id").eq("user_id", caller.id).maybeSingle();
+        if (!callerProfile?.id) return jsonResponse(req, { success: false, error: "Profile not found" }, 404);
+        sq = sq.eq("user_id", callerProfile.id);
+      }
       const { data: matchedSongs } = await sq;
       for (const row of matchedSongs || []) {
         songRowsMap.set(String(row.id), row as Record<string, unknown>);
@@ -469,9 +484,6 @@ Deno.serve(async (req: Request) => {
 
   try {
     const result = await wipeSingleRecord(adminClient, table, existingRow as Record<string, unknown>);
-    if (result.r2Failed.length > 0) {
-      return jsonResponse(req, { success: false, error: "Database content was removed, but some R2 objects could not be confirmed deleted", ...result }, 502);
-    }
     return jsonResponse(req, { success: true, ...result });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to delete post";
