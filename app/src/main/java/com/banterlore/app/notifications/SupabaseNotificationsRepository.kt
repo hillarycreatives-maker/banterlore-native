@@ -1115,16 +1115,28 @@ class SupabaseNotificationsRepository(private val context: Context) {
             val tsIso = p.clean("created_at").ifBlank { Instant.now().toString() }
             val pTs = NotificationsSyncHelpers.parseIsoMillis(tsIso)
             val pTitleLow = title.lowercase(Locale.ROOT).trim()
+            val pPostId = NotificationsSyncHelpers.extractPostIdFromUrl(rt)
+            val pCommentId = NotificationsSyncHelpers.extractCommentIdFromUrl(rt)
+            val pActorId = NotificationsSyncHelpers.extractActorIdFromUrl(rt)
+            val pStreamId = NotificationsSyncHelpers.extractStreamIdFromUrl(rt)
             val duplicate = existingAll.any { ex ->
                 val eTitle = ex.title.lowercase(Locale.ROOT).trim()
                 val eRoute = ex.actionUrl.orEmpty().trim()
                 val eTs = NotificationsSyncHelpers.parseIsoMillis(ex.createdAt)
-                (eTitle == pTitleLow && abs(eTs - pTs) < 300_000L) ||
-                    (rt.isNotBlank() && rt != "/notifications" && eRoute == rt && abs(eTs - pTs) < 300_000L)
+                val closeInTime = abs(eTs - pTs) < 300_000L
+                val sameEvent = tp.isNotBlank() && ex.rawType.equals(tp, ignoreCase = true) && closeInTime && (
+                    (pPostId != null && ex.postId == pPostId) ||
+                        (pCommentId != null && ex.commentId == pCommentId) ||
+                        (pActorId != null && ex.actorId == pActorId) ||
+                        (pStreamId != null && ex.streamId == pStreamId)
+                    )
+                (eTitle == pTitleLow && closeInTime) ||
+                    (rt.isNotBlank() && rt != "/notifications" && eRoute == rt && closeInTime) ||
+                    sameEvent
             }
             if (duplicate) continue
 
-            val cid = NotificationsSyncHelpers.extractCommentIdFromUrl(rt)
+            val cid = pCommentId
             val cTxt = (cid?.let { commentById[it]?.content } ?: NotificationsSyncHelpers.extractQuotedComment(msg))
             val isRead = p.optBoolean("is_read", false) ||
                 p.optBoolean("read", false) ||
@@ -1141,13 +1153,13 @@ class SupabaseNotificationsRepository(private val context: Context) {
                     isRead = isRead,
                     createdAt = tsIso,
                     rawType = tp,
-                    actorId = NotificationsSyncHelpers.extractActorIdFromUrl(rt),
+                    actorId = pActorId,
                     actorAvatarUrl = p.clean("imageUrl").ifBlank { p.clean("image_url") }.ifBlank { null },
-                    postId = NotificationsSyncHelpers.extractPostIdFromUrl(rt),
+                    postId = pPostId,
                     targetType = NotificationsSyncHelpers.extractTargetTypeFromUrl(rt),
                     commentId = cid,
                     commentText = cTxt,
-                    streamId = NotificationsSyncHelpers.extractStreamIdFromUrl(rt)
+                    streamId = pStreamId
                 )
             )
         }
