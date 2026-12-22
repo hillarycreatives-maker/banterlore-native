@@ -104,7 +104,6 @@ serve(async (req: Request) => {
   }>;
   if (!jobs.length) return json({ success: true, claimed: 0, sent: 0 });
 
-  const outboxIds = jobs.map((j) => j.outbox_id);
   const userNotificationIds = jobs.map((j) => j.user_notification_id);
   const recipientIds = Array.from(new Set(jobs.map((j) => j.user_id)));
 
