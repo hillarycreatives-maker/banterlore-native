@@ -246,12 +246,15 @@ fun NativeChatThreadScreen(
             delay(1_800L)
             isLoading = false
         }
+        if (initialCached.isNotEmpty()) {
+            runCatching { listState.scrollToItem(initialCached.lastIndex) }
+        }
         val res = repository.loadThread(initialPartner.userId, initialPartner.altId)
         if (res.isSuccess) {
             val merged = repository.mergeMessages(res.getOrThrow(), messages)
             messages = merged
             repository.markThreadRead(initialPartner.userId, initialPartner.altId)
-            if (messages.isNotEmpty() && initialCached.isEmpty()) {
+            if (messages.isNotEmpty()) {
                 runCatching { listState.scrollToItem(messages.lastIndex) }
             }
         }
@@ -296,6 +299,7 @@ fun NativeChatThreadScreen(
                 .fillMaxSize()
                 .background(Color.White)
                 .padding(innerPadding)
+                .imePadding()
         ) {
             // Top bar
             Row(
