@@ -1700,20 +1700,25 @@ class SupabaseSearchRepository(private val context: Context) {
     }
 
     private suspend fun fetchGroups(encPattern: String): List<SearchGroupItem> {
+        // Search discovery must follow the same public-only rule as trending groups.
+        // Keep both privacy predicates on every schema-compatibility fallback; dropping
+        // selected columns must never broaden the result set to private/unknown groups.
+        val publicFilters = "&is_private=eq.false&is_public=eq.true"
+        val searchFilter = "&or=(name.ilike.$encPattern,description.ilike.$encPattern)&limit=15"
         var res = api.get(
             "groups?select=id,name,description,avatar_url,image_url,is_private,is_public,created_by,group_members(user_id)" +
-                "&or=(name.ilike.$encPattern,description.ilike.$encPattern)&limit=15"
+                publicFilters + searchFilter
         )
         if (!res.ok) {
             res = api.get(
                 "groups?select=id,name,description,avatar_url,is_private,created_by" +
-                    "&or=(name.ilike.$encPattern,description.ilike.$encPattern)&limit=15"
+                    publicFilters + searchFilter
             )
         }
         if (!res.ok) {
             res = api.get(
                 "groups?select=id,name,description,avatar_url" +
-                    "&or=(name.ilike.$encPattern,description.ilike.$encPattern)&limit=15"
+                    publicFilters + searchFilter
             )
         }
         if (!res.ok) {
