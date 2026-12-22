@@ -314,14 +314,16 @@ serve(async (req: Request) => {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error("[push-outbox] dispatch failed:", message);
-    await supabaseAdmin.from("push_notification_outbox")
-      .update({
-        status: "pending",
-        next_attempt_at: new Date(Date.now() + 60_000).toISOString(),
-        updated_at: new Date().toISOString(),
-        last_error: message.slice(0, 1000),
-      })
-      .in("id", outboxIds);
+    await Promise.all(jobs.map((job) =>
+      supabaseAdmin.from("push_notification_outbox")
+        .update({
+          status: job.attempts >= 10 ? "failed" : "pending",
+          next_attempt_at: new Date(Date.now() + 60_000).toISOString(),
+          updated_at: new Date().toISOString(),
+          last_error: message.slice(0, 1000),
+        })
+        .eq("id", job.outbox_id)
+    ));
     return json({ error: "Push dispatch failed", details: message }, 500);
   }
 });
