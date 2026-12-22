@@ -20,6 +20,30 @@ import org.junit.Test
 class MessagingAndAccountLogicTest {
 
     @Test
+    fun notificationRouting_keepsRecommendationsSilentAndMessagesPersonal() {
+        assertEquals(
+            NotificationHelper.CHANNEL_RECOMMENDATIONS,
+            NotificationHelper.determineChannel("group_recommendation", "Groups you may like", "/groups/discover")
+        )
+        assertEquals(
+            NotificationHelper.CHANNEL_RECOMMENDATIONS,
+            NotificationHelper.determineChannel("creator_suggestion", "Creators to follow", "/discover")
+        )
+        assertEquals(
+            NotificationHelper.CHANNEL_MESSAGES,
+            NotificationHelper.determineChannel("new_group_message", "New group message", "/messages/groups/group-1")
+        )
+        assertEquals(
+            NotificationHelper.CHANNEL_SOCIAL,
+            NotificationHelper.determineChannel("follow", "New follower", "/user/creator-1")
+        )
+        assertEquals(
+            NotificationHelper.CHANNEL_LIVE,
+            NotificationHelper.determineChannel("live_reminder", "Going live soon", "/live/stream-1")
+        )
+    }
+
+    @Test
     fun chatLocalStore_scopesPrefsNamePerAccount() {
         val prefsA = ChatLocalStore.resolveAccountPrefsName("user-aaa-111")
         val prefsB = ChatLocalStore.resolveAccountPrefsName("user-bbb-222")

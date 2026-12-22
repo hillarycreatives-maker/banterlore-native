@@ -78,6 +78,24 @@ fun NativeSettingsScreen(
         if (showSignOutConfirm) showSignOutConfirm = false else subPage = SettingsSubPage.MAIN
     }
 
+    // The settings screen can remain composed while account data finishes loading.
+    // Refresh form state whenever the repository supplies a newer profile snapshot.
+    LaunchedEffect(initialProfile) {
+        displayName = initialProfile.displayName
+        username = initialProfile.username
+        bio = initialProfile.bio
+        country = initialProfile.country
+        primaryDomain = initialProfile.primaryDomain.ifBlank { initialProfile.niche }
+        selectedDomainsText = initialProfile.selectedDomains.joinToString(", ")
+        specializationsText = initialProfile.specializations.joinToString(", ")
+        avatarUrl = initialProfile.avatarUrl
+        coverUrl = initialProfile.coverPhotoUrl
+        isPublic = initialProfile.isPublic
+        showEmail = initialProfile.showEmail
+        showPhone = initialProfile.showPhone
+        showFavorites = initialProfile.showFavorites
+    }
+
     LaunchedEffect(username) {
         val clean = username.trim().lowercase().removePrefix("@")
         if (clean.length < 3) {
