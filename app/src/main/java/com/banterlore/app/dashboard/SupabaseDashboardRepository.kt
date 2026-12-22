@@ -160,7 +160,7 @@ class SupabaseDashboardRepository(context: Context) {
                         views90d = effectiveViews,
                         organicViews90d = monetizationObj?.optLong("organic_views_90d", 0L) ?: 0L,
                         subscribers30d = monetizationObj?.optLong("subscribers_30d", 0L) ?: 0L,
-                        monetizableViews = if (monetizationObj?.optBoolean("is_eligible", false) == true && monetizationObj.has("monetizable_views") && !monetizationObj.isNull("monetizable_views")) monetizationObj.optLong("monetizable_views") else null,
+                        monetizableViews = if (monetizationObj?.optBoolean("is_eligible", false) == true && monetizationObj?.has("monetizable_views") == true && monetizationObj?.isNull("monetizable_views") == false) monetizationObj.optLong("monetizable_views") else null,
                         isMonetizationEligible = monetizationObj?.optBoolean("is_eligible", false) ?: false,
                         giftEarningsCoins = giftCoins,
                         songEarningsCoins = songCoins,
