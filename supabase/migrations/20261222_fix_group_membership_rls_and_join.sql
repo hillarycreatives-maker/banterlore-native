@@ -30,7 +30,7 @@ AS $$
 $$;
 
 REVOKE ALL ON FUNCTION public.is_current_user_group_member(uuid, text) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.is_current_user_group_member(uuid, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.is_current_user_group_member(uuid, text) TO authenticated, anon;
 
 DO $$
 BEGIN
