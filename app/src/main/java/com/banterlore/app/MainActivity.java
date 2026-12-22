@@ -6172,10 +6172,17 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void onAccountSwitched() {
             clearAllPerAccountCachesInternal();
+            try {
+                // Rebind the native rotation manager to the newly persisted Supabase account.
+                com.banterlore.app.feed.FeedRotationManager.init(MainActivity.this);
+                if (SupabaseClient.getCurrentUserId() != null && !SupabaseClient.getCurrentUserId().trim().isEmpty()) {
+                    com.banterlore.app.feed.FeedRotationManager.pullCloudSeenAsync(MainActivity.this, true);
+                }
+            } catch (Exception ignored) {}
             runOnUiThread(() -> {
                 try {
                     if (webView != null) {
-                        webView.evaluateJavascript("try{if(window.__banterLoreSetAlertsBadge){window.__banterLoreSetAlertsBadge(0,'');}if(window.__banterLoreSetChatsBadge){window.__banterLoreSetChatsBadge(0,'');}}catch(e){}", null);
+                        webView.evaluateJavascript("try{localStorage.removeItem('bl_seen_web_fallback_v1');localStorage.removeItem('bl_last_first_post_id_v1');if(window.__banterLoreSetAlertsBadge){window.__banterLoreSetAlertsBadge(0,'');}if(window.__banterLoreSetChatsBadge){window.__banterLoreSetChatsBadge(0,'');}}catch(e){}", null);
                         webView.clearHistory();
                         webView.clearCache(false);
                         webView.clearFormData();
