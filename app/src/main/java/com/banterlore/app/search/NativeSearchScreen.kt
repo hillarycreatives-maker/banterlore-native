@@ -81,8 +81,6 @@ fun NativeSearchScreen(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var stoppedOnce by remember { mutableStateOf(false) }
-    var resumeEpoch by remember { mutableIntStateOf(0) }
     val audioState by NativeAudioManager.state.collectAsStateWithLifecycle()
 
     // Single pooled fast-start ExoPlayer + SimpleCache preloader
@@ -211,13 +209,11 @@ fun NativeSearchScreen(
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                     videoPool.releaseDecoder()
-                    stoppedOnce = true
                     com.banterlore.app.feed.FeedRotationManager.flushSyncAsync(context)
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     // Returning from a profile/post is not a new Search session.
                     // Keep the current discovery list and its exact LazyListState position.
-                    stoppedOnce = false
                     transitioningPostId = null
                     // Ensure stuck autocomplete dropdown never lingers on return from a post
                     if (hasSubmittedQuery) {
