@@ -846,96 +846,109 @@ class SupabaseChatRepository(private val context: Context) {
         if (cleanGroupId.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("Invalid group."))
         }
-        val myIds = getMyAllIds()
-        if (myIds.isEmpty()) {
-            return@withContext Result.failure(IllegalStateException("Please sign in to join groups."))
+        val uid = getCurrentUserId()
+            ?: return@withContext Result.failure(IllegalStateException("Please sign in to join groups."))
+
+        // Preferred path: a SECURITY DEFINER RPC validates public/private state and inserts
+        // the canonical auth.uid() membership, avoiding client-side RLS/schema ambiguity.
+        val rpcBody = JSONObject().put("p_group_id", cleanGroupId).toString()
+        val (rpcOk, rpcRes) = executeWithAuthRetry { tok ->
+            Request.Builder()
+                .url("$supabaseUrl/rest/v1/rpc/join_public_group")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $tok")
+                .addHeader("Content-Type", "application/json")
+                .post(rpcBody.toRequestBody(jsonMediaType))
+                .build()
+        }
+        if (rpcOk) {
+            val status = try {
+                val raw = rpcRes.second.trim()
+                val obj = when {
+                    raw.startsWith("{") -> JSONObject(raw)
+                    raw.startsWith("[") -> JSONArray(raw).optJSONObject(0)
+                    else -> null
+                }
+                obj?.optString("status").orEmpty()
+            } catch (_: Exception) { "" }
+            if (status == "request_required") {
+                return@withContext Result.failure(
+                    IllegalStateException("This is a private group. Send a join request for admin approval.")
+                )
+            }
+            return@withContext Result.success(Unit)
         }
 
-        // 1. Check if already a member under any of our IDs (mirrors working web join flow)
-        try {
-            val idFilter = if (myIds.size == 1) {
-                "user_id=eq.${encode(myIds.first())}"
-            } else {
-                "user_id=in.(${myIds.joinToString(",") { encode(it) }})"
-            }
-            val (exOk, exRes) = executeWithAuthRetry { tok ->
-                Request.Builder()
-                    .url("$supabaseUrl/rest/v1/group_members?select=id&group_id=eq.${encode(cleanGroupId)}&$idFilter&limit=1")
-                    .addHeader("apikey", anonKey)
-                    .addHeader("Authorization", "Bearer $tok")
-                    .build()
-            }
-            if (exOk) {
-                val arr = try { JSONArray(exRes.second.ifBlank { "[]" }) } catch (_: Exception) { JSONArray() }
-                if (arr.length() > 0) {
-                    return@withContext Result.success(Unit)
-                }
-            }
-        } catch (_: Exception) {}
+        val rpcError = rpcRes.second.lowercase()
+        val rpcMissing = rpcRes.first == 404 ||
+            rpcError.contains("pgrst202") ||
+            rpcError.contains("could not find the function") ||
+            rpcError.contains("function public.join_public_group")
+        if (!rpcMissing) {
+            Log.w(TAG, "join_public_group RPC failed (${rpcRes.first}): ${rpcRes.second.take(240)}")
+            return@withContext Result.failure(
+                IllegalStateException("Could not join group (${rpcRes.first}). ${rpcRes.second.take(160)}")
+            )
+        }
 
+        // Compatibility fallback for a backend that has not applied the RPC migration yet.
+        // The canonical group_members.user_id is auth.uid(), not profiles.id.
         var lastCode = 0
         var lastBody = ""
-
-        // 2. Plain POST insert (NO resolution=ignore-duplicates which breaks on tables without matching unique constraint)
-        for (candidateId in myIds) {
-            val payloads = listOf(
-                JSONObject()
-                    .put("group_id", cleanGroupId)
-                    .put("user_id", candidateId)
-                    .put("role", "member"),
-                JSONObject()
-                    .put("group_id", cleanGroupId)
-                    .put("user_id", candidateId)
-            )
-            for (payload in payloads) {
-                val (ok, res) = executeWithAuthRetry { tok ->
-                    Request.Builder()
-                        .url("$supabaseUrl/rest/v1/group_members")
-                        .addHeader("apikey", anonKey)
-                        .addHeader("Authorization", "Bearer $tok")
-                        .addHeader("Content-Type", "application/json")
-                        .addHeader("Prefer", "return=minimal")
-                        .post(payload.toString().toRequestBody(jsonMediaType))
-                        .build()
-                }
-                val lower = res.second.lowercase()
-                if (ok || res.first == 409 || lower.contains("23505") || lower.contains("duplicate")) {
-                    return@withContext Result.success(Unit)
-                }
-                lastCode = res.first
-                lastBody = res.second
-                Log.w(TAG, "joinGroup insert failed (id=$candidateId, code=$lastCode): ${res.second.take(200)}")
-            }
+        val membershipUrl = "$supabaseUrl/rest/v1/group_members?select=id&group_id=eq.${encode(cleanGroupId)}&user_id=eq.${encode(uid)}&limit=1"
+        val (existingOk, existingRes) = executeWithAuthRetry { tok ->
+            Request.Builder()
+                .url(membershipUrl)
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $tok")
+                .build()
+        }
+        if (existingOk) {
+            val existing = try { JSONArray(existingRes.second.ifBlank { "[]") } } catch (_: Exception) { JSONArray() }
+            if (existing.length() > 0) return@withContext Result.success(Unit)
         }
 
-        // 3. RPC fallbacks for deployments using SECURITY DEFINER group join functions
-        val rpcTries = listOf(
-            "join_group" to JSONObject().put("p_group_id", cleanGroupId),
-            "join_public_group" to JSONObject().put("p_group_id", cleanGroupId),
-            "join_group" to JSONObject().put("group_id", cleanGroupId)
+        val payloads = listOf(
+            JSONObject().put("group_id", cleanGroupId).put("user_id", uid).put("role", "member"),
+            JSONObject().put("group_id", cleanGroupId).put("user_id", uid)
         )
-        for ((rpcName, rpcBody) in rpcTries) {
-            val (rpcOk, rpcRes) = executeWithAuthRetry { tok ->
+        for (payload in payloads) {
+            val (ok, res) = executeWithAuthRetry { tok ->
                 Request.Builder()
-                    .url("$supabaseUrl/rest/v1/rpc/$rpcName")
+                    .url("$supabaseUrl/rest/v1/group_members")
                     .addHeader("apikey", anonKey)
                     .addHeader("Authorization", "Bearer $tok")
                     .addHeader("Content-Type", "application/json")
-                    .post(rpcBody.toString().toRequestBody(jsonMediaType))
+                    .addHeader("Prefer", "return=minimal")
+                    .post(payload.toString().toRequestBody(jsonMediaType))
                     .build()
             }
-            if (rpcOk) {
-                return@withContext Result.success(Unit)
+            if (ok) return@withContext Result.success(Unit)
+
+            lastCode = res.first
+            lastBody = res.second
+            val lower = lastBody.lowercase()
+            if (lastCode == 409 || lower.contains("23505") || lower.contains("duplicate")) {
+                val (verifyOk, verifyRes) = executeWithAuthRetry { tok ->
+                    Request.Builder()
+                        .url(membershipUrl)
+                        .addHeader("apikey", anonKey)
+                        .addHeader("Authorization", "Bearer $tok")
+                        .build()
+                }
+                if (verifyOk) {
+                    val rows = try { JSONArray(verifyRes.second.ifBlank { "[]") } } catch (_: Exception) { JSONArray() }
+                    if (rows.length() > 0) return@withContext Result.success(Unit)
+                }
             }
-            if (rpcRes.first != 404) {
-                Log.w(TAG, "joinGroup RPC $rpcName failed (${rpcRes.first}): ${rpcRes.second.take(200)}")
-            }
+            if (lower.contains("role") && (lower.contains("column") || lower.contains("schema"))) continue
+            Log.w(TAG, "joinGroup insert failed (code=$lastCode): ${lastBody.take(220)}")
         }
 
         val hint = when {
             lastCode == 401 || lastCode == 403 || lastBody.lowercase().contains("row-level security") ->
-                "Could not join group (permission denied). Please refresh and try again."
-            lastCode > 0 -> "Could not join group ($lastCode)."
+                "Could not join group: the group membership rules need the latest BanterLore group-join migration."
+            lastCode > 0 -> "Could not join group ($lastCode). ${lastBody.take(120)}"
             else -> "Could not join group. Check your connection."
         }
         Result.failure(IllegalStateException(hint))
