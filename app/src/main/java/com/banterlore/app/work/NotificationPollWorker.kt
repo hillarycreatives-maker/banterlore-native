@@ -86,6 +86,17 @@ class NotificationPollWorker(
         return Result.success()
     }
 
+    // A fresh install starts a new push-delivery window. Server-side notification history remains intact.
+    private fun notificationInstallCutoffIso(): String {
+        val prefs = applicationContext.getSharedPreferences("banterlore_notification_delivery", Context.MODE_PRIVATE)
+        var cutoff = prefs.getLong("install_cutoff_ms", 0L)
+        if (cutoff <= 0L) {
+            cutoff = System.currentTimeMillis()
+            prefs.edit().putLong("install_cutoff_ms", cutoff).apply()
+        }
+        return java.time.Instant.ofEpochMilli(cutoff).toString()
+    }
+
     private fun isJwtExpiringSoon(jwt: String): Boolean {
         return try {
             val parts = jwt.split(".")
@@ -178,7 +189,7 @@ class NotificationPollWorker(
 
         fun fetchDmArray(filter: String): JSONArray? {
             val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/direct_messages" +
-                "?$filter&is_read=eq.false&order=created_at.desc&limit=15&select=id,sender_id,message,media_type,created_at"
+                "?$filter&is_read=eq.false&created_at=gte.${notificationInstallCutoffIso()}&order=created_at.desc&limit=15&select=id,sender_id,message,media_type,created_at"
             val req = Request.Builder()
                 .url(url)
                 .addHeader("apikey", SupabaseClient.ANON_KEY)
@@ -332,7 +343,7 @@ class NotificationPollWorker(
         }
         fun fetchRows(selectClause: String): JSONArray? {
             val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/user_notifications" +
-                "?$idFilter&is_read=eq.false&order=created_at.desc&limit=10&select=$selectClause"
+                "?$idFilter&is_read=eq.false&created_at=gte.${notificationInstallCutoffIso()}&order=created_at.desc&limit=10&select=$selectClause"
             val req = Request.Builder()
                 .url(url)
                 .addHeader("apikey", SupabaseClient.ANON_KEY)
@@ -592,7 +603,7 @@ class NotificationPollWorker(
     ) {
         if (followedIds.isEmpty()) return
         try {
-            val sinceIso = isoHoursAgo(24)
+            val sinceIso = maxOf(isoHoursAgo(24), notificationInstallCutoffIso())
             val idsParam = followedIds.take(60).joinToString(",")
             val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/user_posts" +
                 "?user_id=in.($idsParam)&created_at=gte.$sinceIso" +
