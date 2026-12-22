@@ -12,6 +12,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
 import java.util.Random
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -34,7 +35,25 @@ import kotlin.math.ln
  */
 object FeedRotationManager {
     private const val TAG = "FeedRotation"
-    private const val PREFS = "banterlore_feed_rotation_v1"
+    private const val PREFS_BASE = "banterlore_feed_rotation_v2"
+    @Volatile private var activePrefsName = "${PREFS_BASE}_anonymous"
+    @Volatile private var activeAccountId = ""
+    private val accountLock = Any()
+
+    private fun accountScopedPrefsName(accountId: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(accountId.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return "${PREFS_BASE}_${digest.take(20)}"
+    }
+
+    private fun accountScopedDeviceHash(context: Context, accountId: String): String {
+        val deviceHash = InstallReferrerHelper.getHashedDeviceId(context)
+        if (accountId == "anonymous") return deviceHash
+        return MessageDigest.getInstance("SHA-256")
+            .digest("${deviceHash}:${accountId}".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
     private const val KEY_SEEN_MAP = "seen_map_v1"
     private const val KEY_PENDING_SYNC = "pending_sync_v1"
     private const val KEY_RECENT_SHOWN = "recent_shown_v1"
@@ -91,13 +110,26 @@ object FeedRotationManager {
 
     @JvmStatic
     fun init(context: Context) {
+        ensureAccountScope(context.applicationContext)
+    }
+
+    private fun ensureAccountScope(context: Context) {
         val appContext = context.applicationContext
-        if (initialized.compareAndSet(false, true)) {
-            loadLocal(appContext)
-            lastFirstPostId = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .getString(KEY_LAST_FIRST_POST_ID, "").orEmpty()
-            rotateSessionSeed()
-            pullCloudSeenAsync(appContext, force = false)
+        SupabaseClient.init(appContext)
+        val accountId = SupabaseClient.currentUserId?.takeIf { it.isNotBlank() } ?: "anonymous"
+        synchronized(accountLock) {
+            if (activeAccountId != accountId || !initialized.get()) {
+                seenMap.clear()
+                pendingSync.clear()
+                synchronized(recentLock) { recentShownOrder.clear() }
+                activeAccountId = accountId
+                activePrefsName = accountScopedPrefsName(accountId)
+                loadLocal(appContext)
+                lastFirstPostId = appContext.getSharedPreferences(activePrefsName, Context.MODE_PRIVATE)
+                    .getString(KEY_LAST_FIRST_POST_ID, "").orEmpty()
+                rotateSessionSeed()
+                initialized.set(true)
+            }
         }
     }
 
@@ -113,8 +145,9 @@ object FeedRotationManager {
 
     @JvmStatic
     fun getLastFirstPostId(context: Context): String {
+        init(context)
         if (lastFirstPostId.isBlank()) {
-            lastFirstPostId = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            lastFirstPostId = context.applicationContext.getSharedPreferences(activePrefsName, Context.MODE_PRIVATE)
                 .getString(KEY_LAST_FIRST_POST_ID, "").orEmpty()
         }
         return lastFirstPostId
@@ -122,6 +155,7 @@ object FeedRotationManager {
 
     @JvmStatic
     fun setLastFirstPostId(context: Context, itemId: String?) {
+        init(context)
         val clean = itemId?.trim().orEmpty()
         if (clean.isBlank() || clean.startsWith("bl_sug_")) return
         lastFirstPostId = clean
@@ -162,7 +196,7 @@ object FeedRotationManager {
         val cleanId = itemId?.trim().orEmpty()
         if (cleanId.isBlank() || cleanId.startsWith("bl_sug_")) return
         val appContext = context.applicationContext
-        if (!initialized.get()) init(appContext)
+        init(appContext)
 
         val normType = normalizeType(itemType)
         val key = mapKey(normType, cleanId)
@@ -231,7 +265,7 @@ object FeedRotationManager {
 
     @JvmStatic
     fun getSeenEntry(context: Context, itemType: String, itemId: String): SeenEntry? {
-        if (!initialized.get()) init(context.applicationContext)
+        init(context.applicationContext)
         return seenMap[mapKey(itemType, itemId)]
     }
 
@@ -412,16 +446,19 @@ object FeedRotationManager {
 
     @JvmStatic
     fun flushSyncAsync(context: Context) {
+        val appContext = context.applicationContext
+        init(appContext)
         if (pendingSync.isEmpty()) return
         if (!syncing.compareAndSet(false, true)) return
-        val appContext = context.applicationContext
+        val accountId = activeAccountId
+        val accountDeviceHash = accountScopedDeviceHash(appContext, accountId)
+        val accountToken = SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() } ?: SupabaseClient.ANON_KEY
         lastFlushRequestMs.set(System.currentTimeMillis())
 
         Thread {
             try {
-                SupabaseClient.init(appContext)
-                val deviceHash = InstallReferrerHelper.getHashedDeviceId(appContext)
-                val token = SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() } ?: SupabaseClient.ANON_KEY
+                val deviceHash = accountDeviceHash
+                val token = accountToken
                 val snapshot = pendingSync.entries.toList().take(120)
                 if (snapshot.isEmpty()) return@Thread
 
@@ -450,7 +487,7 @@ object FeedRotationManager {
                     .build()
 
                 httpClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
+                    if (resp.isSuccessful && activeAccountId == accountId) {
                         for ((k, v) in snapshot) {
                             val current = pendingSync[k]
                             if (current != null && current.lastSeenAtMs <= v.lastSeenAtMs) {
@@ -474,14 +511,15 @@ object FeedRotationManager {
     @JvmOverloads
     fun pullCloudSeenAsync(context: Context, force: Boolean = false) {
         val appContext = context.applicationContext
+        init(appContext)
+        val accountId = activeAccountId
         val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val lastPull = prefs.getLong(KEY_LAST_PULL_MS, 0L)
         if (!force && System.currentTimeMillis() - lastPull < CLOUD_PULL_MIN_INTERVAL_MS) return
 
         Thread {
             try {
-                SupabaseClient.init(appContext)
-                val deviceHash = InstallReferrerHelper.getHashedDeviceId(appContext)
+                val deviceHash = accountScopedDeviceHash(appContext, accountId)
                 val token = SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() } ?: SupabaseClient.ANON_KEY
                 val body = JSONObject()
                     .put("p_device_hash", deviceHash)
@@ -499,6 +537,7 @@ object FeedRotationManager {
                 httpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@Thread
                     val text = resp.body?.string().orEmpty()
+                    if (activeAccountId != accountId) return@Thread
                     val arr = JSONArray(text.ifBlank { "[]" })
                     var merged = 0
                     for (i in 0 until arr.length()) {
