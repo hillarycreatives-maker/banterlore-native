@@ -929,6 +929,12 @@ public class MainActivity extends Activity {
             @Override
             public void onReceive(Context context, Intent intent) {
                 if (intent == null) return;
+                if ("com.banterlore.app.ALERTS_BADGE_REFRESH_REQUESTED".equals(intent.getAction())) {
+                    // A push can arrive while the app is already open on the feed.
+                    // Re-read the server's unread alert + DM counts immediately.
+                    syncUnreadBadgesAsync();
+                    return;
+                }
                 final int count = intent.getIntExtra("count", -1);
                 if (count < 0) return;
                 final String badgeUid = intent.getStringExtra("user_id");
@@ -949,10 +955,12 @@ public class MainActivity extends Activity {
                 });
             }
         };
+        IntentFilter alertsBadgeFilter = new IntentFilter("com.banterlore.app.ALERTS_BADGE_UPDATED");
+        alertsBadgeFilter.addAction("com.banterlore.app.ALERTS_BADGE_REFRESH_REQUESTED");
         ContextCompat.registerReceiver(
                 this,
                 alertsBadgeReceiver,
-                new IntentFilter("com.banterlore.app.ALERTS_BADGE_UPDATED"),
+                alertsBadgeFilter,
                 ContextCompat.RECEIVER_NOT_EXPORTED
         );
         chatsBadgeReceiver = new BroadcastReceiver() {
