@@ -92,6 +92,8 @@ class SupabaseProfileRepository(private val context: Context) {
                 val followingDef = async { if (!isOwn && !myUid.isNullOrBlank() && api.isAuthenticated()) fetchIsFollowing(myUid, allCandidateIds) else false }
                 val blockedDef = async { if (!isOwn && !myUid.isNullOrBlank() && api.isAuthenticated()) fetchIsBlocked(myUid, allCandidateIds) else false }
                 val adminDef = async { if (isOwn && !myUid.isNullOrBlank() && api.isAuthenticated()) checkIsAdmin(myUid) else false }
+                val dobDef = async { if (isOwn) fetchOwnPrivateField("get_own_date_of_birth") else null }
+                val phoneDef = async { if (isOwn) fetchOwnPrivateField("get_own_phone_number") else null }
                 val socialDef = async { fetchSocialLinks(profileUserId) }
                 val postsDef = async { fetchUserPosts(allCandidateIds) }
                 val songsDef = async { fetchUserSongs(allCandidateIds) }
@@ -127,7 +129,9 @@ class SupabaseProfileRepository(private val context: Context) {
                     isBlocked = blockedDef.await(),
                     isOwnProfile = isOwn,
                     isAdmin = adminDef.await(),
-                    socialLinks = socialDef.await()
+                    socialLinks = socialDef.await(),
+                    dateOfBirth = dobDef.await(),
+                    phoneNumber = phoneDef.await()
                 )
                 Result.success(
                     ProfileBundle(
@@ -141,6 +145,17 @@ class SupabaseProfileRepository(private val context: Context) {
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    private suspend fun fetchOwnPrivateField(functionName: String): String? {
+        val res = api.rpc(functionName, JSONObject())
+        if (!res.ok) return null
+        val raw = res.body.trim()
+        if (raw.isBlank() || raw == "null") return null
+        val value = if (raw.startsWith("\"")) {
+            try { org.json.JSONTokener(raw).nextValue()?.toString() } catch (_: Exception) { null }
+        } else raw.removeSurrounding("\"")
+        return value?.takeIf { it.isNotBlank() && it != "null" }
     }
 
     private suspend fun checkIsAdmin(userId: String): Boolean {
