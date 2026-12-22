@@ -21,7 +21,7 @@ import kotlin.math.ln
 
 /**
  * Single unified Seen-History & Fair-Shuffle Rotation Engine shared across ALL BanterLore feeds:
- * Explore (WebView), Music (WebView), Live (WebView), Movie (WebView), Shop (WebView),
+ * Home/Explore (WebView), Music (WebView), Live (WebView), Shop (WebView), movie-tagged posts,
  * Native Search pre-search recommendations, and Native Feed viewer.
  *
  * Rules:
