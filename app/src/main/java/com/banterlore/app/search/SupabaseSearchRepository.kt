@@ -355,7 +355,38 @@ class SupabaseSearchRepository(private val context: Context) {
         val followers = NativeSupabaseApi.parseJsonArray(incoming.body).let { arr ->
             (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let { o -> cleanJsonStr(o, "follower_id") } }.toSet()
         }
-        return following.intersect(followers) - myIds.toSet()
+        val aliases = (following + followers + myIds).filter(String::isNotBlank).distinct()
+        val aliasFilter = buildInList(aliases)
+        var profileRows = api.get(
+            "public_profiles?select=id,user_id&or=(id.in.($aliasFilter),user_id.in.($aliasFilter))"
+        )
+        if (!profileRows.ok) {
+            profileRows = api.get(
+                "profiles?select=id,user_id&or=(id.in.($aliasFilter),user_id.in.($aliasFilter))"
+            )
+        }
+        val canonicalByAlias = HashMap<String, String>()
+        if (profileRows.ok) {
+            val rows = NativeSupabaseApi.parseJsonArray(profileRows.body)
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                val id = cleanJsonStr(row, "id")
+                val userId = cleanJsonStr(row, "user_id")
+                if (userId.isNotBlank()) {
+                    canonicalByAlias[userId] = userId
+                    if (id.isNotBlank()) canonicalByAlias[id] = userId
+                }
+            }
+        }
+        fun canonicalize(ids: Set<String>) = ids.map { canonicalByAlias[it] ?: it }.toSet()
+        val mutualCanonical = canonicalize(following).intersect(canonicalize(followers)) -
+            canonicalize(myIds.toSet())
+        if (mutualCanonical.isEmpty()) return emptySet()
+        // Return aliases too because legacy group_members rows may still use profile IDs.
+        return buildSet {
+            addAll(mutualCanonical)
+            canonicalByAlias.filterValues { it in mutualCanonical }.keys.forEach(::add)
+        }
     }
 
     // group_messages RLS exposes only public-group messages to discovery callers.
