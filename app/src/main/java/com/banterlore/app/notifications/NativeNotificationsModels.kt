@@ -115,7 +115,8 @@ data class NativeNotificationItem(
     val repliedOnce: Boolean = false,
     val isFollowingBack: Boolean = false,
     val groupedCount: Int = 1,
-    val rawIds: List<String> = listOf(id)
+    val rawIds: List<String> = listOf(id),
+    val unreadRawCount: Int = if (isRead) 0 else 1
 )
 
 data class OfficialNoticeDetail(
