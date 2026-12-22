@@ -209,9 +209,14 @@ class SupabaseFeedRepository(private val context: Context) {
                 }
             }
 
-            // 3. Mirror web video_view_events logging so counts stay unified across native and web
-            val videoRpcType = if (normalizedType == "song") "song" else postType.trim().lowercase().ifBlank { "post" }
-            try {
+            // 3. Only video/reel/short/clip/livestream and songs belong in video watch analytics.
+            // Photo and text views are already recorded by record_post_view above.
+            val normalizedMediaType = postType.trim().lowercase()
+            val shouldRecordVideoEvent = normalizedType == "song" ||
+                normalizedMediaType in setOf("video", "reel", "short", "clip", "livestream", "live")
+            if (shouldRecordVideoEvent) {
+                val videoRpcType = if (normalizedType == "song") "song" else normalizedMediaType
+                try {
                 val vvRpcJson = JSONObject().apply {
                     put("p_content_id", postId)
                     put("p_content_type", videoRpcType)
@@ -248,7 +253,8 @@ class SupabaseFeedRepository(private val context: Context) {
                         }
                     }
                 }
-            } catch (_: Exception) {}
+                } catch (_: Exception) {}
+            }
         } catch (e: Exception) {
             Log.w("SupabaseFeed", "recordPostView warning: ${e.message}")
         }
