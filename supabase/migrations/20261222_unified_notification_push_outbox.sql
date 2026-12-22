@@ -182,7 +182,8 @@ BEGIN
           updated_at = now();
   END IF;
 
-  PERFORM public.kick_notification_push_dispatch();
+  -- The 30-second cron worker batches recipients; avoid one HTTP request
+  -- for every row when a single alert fans out to many followers.
   RETURN NEW;
 END;
 $enqueue$;
