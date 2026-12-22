@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: android-branch-test-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test_and_build:
     name: Run tests and build installable debug APK
