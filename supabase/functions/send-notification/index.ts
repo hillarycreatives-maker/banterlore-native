@@ -644,11 +644,20 @@ async function sendFcmBackgroundPushes(params: {
   // Mark only recipients with a confirmed FCM success. The database outbox uses
   // this marker as a fallback guard, preventing duplicate push delivery.
   if (params.notificationId && successfulUserIds.size > 0) {
+    const successfulAuthIds = Array.from(successfulUserIds);
+    const { data: profileAliases } = await supabaseAdmin
+      .from("profiles")
+      .select("id")
+      .in("user_id", successfulAuthIds);
+    const storageUserIds = Array.from(new Set([
+      ...successfulAuthIds,
+      ...(profileAliases || []).map((profile: any) => String(profile.id || "")).filter(Boolean),
+    ]));
     const { error: markError } = await supabaseAdmin
       .from("user_notifications")
       .update({ push_dispatched_at: new Date().toISOString() })
       .eq("notification_id", params.notificationId)
-      .in("user_id", Array.from(successfulUserIds));
+      .in("user_id", storageUserIds);
     if (markError) console.warn("[send-notification] Could not mark push delivery:", markError.message);
   }
 }
