@@ -283,7 +283,7 @@ fun NativeDashboardScreen(
                     item {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             KpiCard("Organic Views", formatCompactCount(b.organicViews90d), Modifier.weight(1f))
-                            KpiCard("Followers", formatCompactCount(b.followersCount), Modifier.weight(1f))
+                            KpiCard("Monetizable Views", b.monetizableViews?.let { formatCompactCount(it) } ?: "Locked", Modifier.weight(1f))
                             KpiCard("New Subscribers", formatCompactCount(b.subscribers30d), Modifier.weight(1f))
                         }
                     }
