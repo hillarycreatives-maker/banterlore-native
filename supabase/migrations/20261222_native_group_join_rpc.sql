@@ -2,6 +2,11 @@
 -- Uses the authenticated user ID and performs the membership write atomically.
 -- Private groups continue to use group_join_requests and admin approval.
 
+-- Keep the privacy columns present on older projects before compiling the RPC.
+ALTER TABLE public.groups
+  ADD COLUMN IF NOT EXISTS is_public boolean NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS is_private boolean NOT NULL DEFAULT false;
+
 CREATE OR REPLACE FUNCTION public.join_public_group(p_group_id uuid)
 RETURNS jsonb
 LANGUAGE plpgsql
