@@ -229,6 +229,10 @@ fun NativeChatThreadScreen(
     }
 
     LaunchedEffect(initialPartner.userId) {
+        // Cached conversations are chronological; open at the newest message, not the top of history.
+        if (initialCached.isNotEmpty()) {
+            runCatching { listState.scrollToItem(initialCached.lastIndex) }
+        }
         // Load partner profile concurrently so it NEVER blocks displaying messages
         launch {
             val loadedPartner = repository.loadPartnerProfile(initialPartner.userId)
@@ -251,7 +255,8 @@ fun NativeChatThreadScreen(
             val merged = repository.mergeMessages(res.getOrThrow(), messages)
             messages = merged
             repository.markThreadRead(initialPartner.userId, initialPartner.altId)
-            if (messages.isNotEmpty() && initialCached.isEmpty()) {
+            if (messages.isNotEmpty()) {
+                // Always land at the latest message after the server refresh, even when cache exists.
                 runCatching { listState.scrollToItem(messages.lastIndex) }
             }
         }
@@ -296,6 +301,7 @@ fun NativeChatThreadScreen(
                 .fillMaxSize()
                 .background(Color.White)
                 .padding(innerPadding)
+                .imePadding()
         ) {
             // Top bar
             Row(
