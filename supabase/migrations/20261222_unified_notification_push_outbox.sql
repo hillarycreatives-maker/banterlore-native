@@ -13,6 +13,9 @@
 -- ============================================================================
 BEGIN;
 
+CREATE EXTENSION IF NOT EXISTS pg_net;
+CREATE EXTENSION IF NOT EXISTS pg_cron;
+
 ALTER TABLE public.user_notifications
   ADD COLUMN IF NOT EXISTS push_dispatched_at timestamptz;
 
