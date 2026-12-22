@@ -461,6 +461,7 @@ fun NativeGroupThreadScreen(
                 .fillMaxSize()
                 .background(Color.White)
                 .padding(innerPadding)
+                .imePadding()
         ) {
             Row(
                 modifier = Modifier
