@@ -124,14 +124,14 @@ CREATE OR REPLACE FUNCTION public.reset_notification_push_delivery_marker()
 RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = public, pg_temp
-AS $
+AS $reset$
 BEGIN
   IF NEW.created_at IS DISTINCT FROM OLD.created_at THEN
     NEW.push_dispatched_at := NULL;
   END IF;
   RETURN NEW;
 END;
-$;
+$reset$;
 
 DROP TRIGGER IF EXISTS trg_reset_notification_push_delivery_marker ON public.user_notifications;
 CREATE TRIGGER trg_reset_notification_push_delivery_marker
@@ -144,7 +144,7 @@ RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
-AS $
+AS $enqueue$
 BEGIN
   IF TG_OP = 'INSERT' THEN
     INSERT INTO public.push_notification_outbox (
@@ -185,7 +185,7 @@ BEGIN
   PERFORM public.kick_notification_push_dispatch();
   RETURN NEW;
 END;
-$;
+$enqueue$;
 
 DROP TRIGGER IF EXISTS trg_enqueue_notification_push_outbox ON public.user_notifications;
 CREATE TRIGGER trg_enqueue_notification_push_outbox
