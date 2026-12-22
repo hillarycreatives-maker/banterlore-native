@@ -411,6 +411,10 @@ fun NativeGroupThreadScreen(
     }
 
     LaunchedEffect(initialGroup.id) {
+        // Cached group conversations are chronological; start at the newest message.
+        if (initialCached.isNotEmpty()) {
+            runCatching { listState.scrollToItem(initialCached.lastIndex) }
+        }
         launch {
             delay(1_800L)
             isLoading = false
@@ -423,7 +427,7 @@ fun NativeGroupThreadScreen(
             val res = repository.loadGroupMessages(group.id)
             if (res.isSuccess) {
                 messages = repository.mergeMessages(res.getOrThrow(), messages)
-                if (messages.isNotEmpty() && initialCached.isEmpty()) listState.scrollToItem(messages.lastIndex)
+                if (messages.isNotEmpty()) listState.scrollToItem(messages.lastIndex)
             }
         }
         isLoading = false
@@ -453,6 +457,7 @@ fun NativeGroupThreadScreen(
                 .fillMaxSize()
                 .background(Color.White)
                 .padding(innerPadding)
+                .imePadding()
         ) {
             Row(
                 modifier = Modifier
