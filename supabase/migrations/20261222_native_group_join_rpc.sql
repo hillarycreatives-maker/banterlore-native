@@ -52,8 +52,8 @@ BEGIN
     RETURN jsonb_build_object('success', true, 'already_member', true, 'group_id', p_group_id);
   END IF;
 
-  INSERT INTO public.group_members (group_id, user_id, role, is_admin)
-  VALUES (p_group_id, v_uid, 'member', false)
+  INSERT INTO public.group_members (group_id, user_id)
+  VALUES (p_group_id, v_uid)
   ON CONFLICT (group_id, user_id) DO NOTHING;
 
   RETURN jsonb_build_object('success', true, 'already_member', false, 'group_id', p_group_id);
