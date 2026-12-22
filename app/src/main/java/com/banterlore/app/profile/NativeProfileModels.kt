@@ -37,7 +37,12 @@ data class ProfileSummary(
     val isBlocked: Boolean,
     val isOwnProfile: Boolean,
     val isAdmin: Boolean,
-    val socialLinks: List<SocialLinkItem> = emptyList()
+    val socialLinks: List<SocialLinkItem> = emptyList(),
+    val dateOfBirth: String? = null,
+    val phoneNumber: String? = null,
+    val primaryDomain: String = "",
+    val selectedDomains: List<String> = emptyList(),
+    val specializations: List<String> = emptyList()
 )
 
 data class SocialLinkItem(

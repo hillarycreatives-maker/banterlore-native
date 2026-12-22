@@ -139,6 +139,34 @@ class SupabaseFeedRepository(private val context: Context) {
         return ids.distinct()
     }
 
+    suspend fun recordQualifiedVideoPlayback(postId: String, postType: String, ownerId: String?) = withContext(Dispatchers.IO) {
+        if (postId.isBlank()) return@withContext
+        try {
+            val token = authToken()
+            val viewerCandidates = getAllUserIds(token)
+            val primaryViewer = viewerCandidates.firstOrNull()
+            val deviceId = primaryViewer ?: "native_android_${android.os.Build.MODEL?.replace(Regex("[^a-zA-Z0-9_-]"), "_") ?: "device"}"
+            val payload = JSONObject().apply {
+                put("p_content_id", postId)
+                put("p_content_type", if (normalizeViewPostType(postType) == "song") "song" else postType.trim().lowercase().ifBlank { "post" })
+                put("p_watch_seconds", 30)
+                put("p_device_id", deviceId)
+                put("p_is_boosted", false)
+            }
+            val request = Request.Builder()
+                .url("$supabaseUrl/rest/v1/rpc/record_video_view")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $token")
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) Log.w("SupabaseFeed", "Qualified playback RPC failed (${response.code}) for $postId")
+            }
+        } catch (e: Exception) {
+            Log.w("SupabaseFeed", "Qualified playback tracking warning: ${e.message}")
+        }
+    }
+
     suspend fun recordPostView(
         postId: String,
         postType: String = "post",
@@ -209,52 +237,6 @@ class SupabaseFeedRepository(private val context: Context) {
                 }
             }
 
-            // 3. Only video/reel/short/clip/livestream and songs belong in video watch analytics.
-            // Photo and text views are already recorded by record_post_view above.
-            val normalizedMediaType = postType.trim().lowercase()
-            val shouldRecordVideoEvent = normalizedType == "song" ||
-                normalizedMediaType in setOf("video", "reel", "short", "clip", "livestream", "live", "live_stream")
-            if (shouldRecordVideoEvent) {
-                val videoRpcType = if (normalizedType == "song") "song" else normalizedMediaType
-                try {
-                val vvRpcJson = JSONObject().apply {
-                    put("p_content_id", postId)
-                    put("p_content_type", videoRpcType)
-                    put("p_watch_seconds", 1)
-                    put("p_device_id", deviceId)
-                    put("p_is_boosted", false)
-                }
-                val vvRpcReq = Request.Builder()
-                    .url("$supabaseUrl/rest/v1/rpc/record_video_view")
-                    .addHeader("apikey", anonKey)
-                    .addHeader("Authorization", "Bearer $token")
-                    .post(vvRpcJson.toString().toRequestBody(jsonMedia))
-                    .build()
-                val vvOk = client.newCall(vvRpcReq).execute().use { it.isSuccessful }
-                if (!vvOk) {
-                    val vvFallback = JSONObject().apply {
-                        put("viewer_id", primaryViewer ?: JSONObject.NULL)
-                        if (!ownerId.isNullOrBlank()) put("owner_id", ownerId)
-                        put("content_type", videoRpcType)
-                        put("content_id", postId)
-                        put("watch_seconds", 1)
-                        put("is_boosted", false)
-                    }
-                    val vvFbReq = Request.Builder()
-                        .url("$supabaseUrl/rest/v1/video_view_events")
-                        .addHeader("apikey", anonKey)
-                        .addHeader("Authorization", "Bearer $token")
-                        .addHeader("Prefer", "return=minimal")
-                        .post(vvFallback.toString().toRequestBody(jsonMedia))
-                        .build()
-                    client.newCall(vvFbReq).execute().use { resp ->
-                        if (!resp.isSuccessful && resp.code != 409) {
-                            Log.w("SupabaseFeed", "video_view_events fallback (${resp.code}) for $postId: ${resp.body?.string()?.take(180)}")
-                        }
-                    }
-                }
-                } catch (_: Exception) {}
-            }
         } catch (e: Exception) {
             Log.w("SupabaseFeed", "recordPostView warning: ${e.message}")
         }

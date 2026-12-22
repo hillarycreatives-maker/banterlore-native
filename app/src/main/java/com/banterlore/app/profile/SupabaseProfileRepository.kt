@@ -98,6 +98,8 @@ class SupabaseProfileRepository(private val context: Context) {
                 val followingDef = async { if (!isOwn && !myUid.isNullOrBlank() && api.isAuthenticated()) fetchIsFollowing(myUid, allCandidateIds) else false }
                 val blockedDef = async { if (!isOwn && !myUid.isNullOrBlank() && api.isAuthenticated()) fetchIsBlocked(myUid, allCandidateIds) else false }
                 val adminDef = async { if (isOwn && !myUid.isNullOrBlank() && api.isAuthenticated()) checkIsAdmin(myUid) else false }
+                val dobDef = async { if (isOwn) fetchOwnPrivateField("get_own_date_of_birth") else null }
+                val phoneDef = async { if (isOwn) fetchOwnPrivateField("get_own_phone_number") else null }
                 val socialDef = async { fetchSocialLinks(allCandidateIds) }
                 val postsDef = async { fetchUserPosts(allCandidateIds) }
                 val songsDef = async { fetchUserSongs(allCandidateIds) }
@@ -133,7 +135,12 @@ class SupabaseProfileRepository(private val context: Context) {
                     isBlocked = blockedDef.await(),
                     isOwnProfile = isOwn,
                     isAdmin = adminDef.await(),
-                    socialLinks = socialDef.await()
+                    socialLinks = socialDef.await(),
+                    dateOfBirth = dobDef.await(),
+                    phoneNumber = phoneDef.await(),
+                    primaryDomain = row.optString("primary_domain", "").takeIf { it != "null" } ?: "",
+                    selectedDomains = jsonArrayStrings(row.optJSONArray("selected_domains")),
+                    specializations = jsonArrayStrings(row.optJSONArray("specializations"))
                 )
                 Result.success(
                     ProfileBundle(
@@ -147,6 +154,24 @@ class SupabaseProfileRepository(private val context: Context) {
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    private fun jsonArrayStrings(array: JSONArray?): List<String> {
+        if (array == null) return emptyList()
+        return (0 until array.length()).mapNotNull { index ->
+            array.optString(index).trim().takeIf { it.isNotBlank() && it != "null" }
+        }.distinct()
+    }
+
+    private suspend fun fetchOwnPrivateField(functionName: String): String? {
+        val res = api.rpc(functionName, JSONObject())
+        if (!res.ok) return null
+        val raw = res.body.trim()
+        if (raw.isBlank() || raw == "null") return null
+        val value = if (raw.startsWith("\"")) {
+            try { org.json.JSONTokener(raw).nextValue()?.toString() } catch (_: Exception) { null }
+        } else raw.removeSurrounding("\"")
+        return value?.takeIf { it.isNotBlank() && it != "null" }
     }
 
     private suspend fun checkIsAdmin(userId: String): Boolean {
@@ -457,7 +482,10 @@ class SupabaseProfileRepository(private val context: Context) {
         isPublic: Boolean,
         showEmail: Boolean,
         showPhone: Boolean,
-        showFavorites: Boolean
+        showFavorites: Boolean,
+        primaryDomain: String = "",
+        selectedDomains: List<String> = emptyList(),
+        specializations: List<String> = emptyList()
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val myUid = api.currentUserId()
         if (myUid.isNullOrBlank() || !api.isAuthenticated()) return@withContext Result.failure(IllegalStateException("Sign in required"))
@@ -476,6 +504,10 @@ class SupabaseProfileRepository(private val context: Context) {
             put("show_email", showEmail)
             put("show_phone", showPhone)
             put("show_favorites", showFavorites)
+            put("primary_domain", primaryDomain.trim())
+            put("selected_domains", JSONArray(selectedDomains.map { it.trim() }.filter { it.isNotBlank() }.distinct()))
+            put("specializations", JSONArray(specializations.map { it.trim() }.filter { it.isNotBlank() }.distinct()))
+            put("niche", specializations.firstOrNull()?.trim()?.takeIf { it.isNotBlank() } ?: primaryDomain.trim())
         }
         val res = api.patch("profiles?user_id=eq.$myUid", payload, prefer = "return=representation")
         if (res.ok && NativeSupabaseApi.parseJsonArray(res.body).length() > 0) {

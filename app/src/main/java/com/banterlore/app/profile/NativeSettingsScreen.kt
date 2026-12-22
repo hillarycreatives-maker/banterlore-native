@@ -54,6 +54,9 @@ fun NativeSettingsScreen(
     var username by remember { mutableStateOf(initialProfile.username) }
     var bio by remember { mutableStateOf(initialProfile.bio) }
     var country by remember { mutableStateOf(initialProfile.country) }
+    var primaryDomain by remember { mutableStateOf(initialProfile.primaryDomain.ifBlank { initialProfile.niche }) }
+    var selectedDomainsText by remember { mutableStateOf(initialProfile.selectedDomains.joinToString(", ")) }
+    var specializationsText by remember { mutableStateOf(initialProfile.specializations.joinToString(", ")) }
     var avatarUrl by remember { mutableStateOf(initialProfile.avatarUrl) }
     var coverUrl by remember { mutableStateOf(initialProfile.coverPhotoUrl) }
     var isPublic by remember { mutableStateOf(initialProfile.isPublic) }
@@ -73,6 +76,24 @@ fun NativeSettingsScreen(
 
     BackHandler(enabled = subPage != SettingsSubPage.MAIN || showSignOutConfirm) {
         if (showSignOutConfirm) showSignOutConfirm = false else subPage = SettingsSubPage.MAIN
+    }
+
+    // The settings screen can remain composed while account data finishes loading.
+    // Refresh form state whenever the repository supplies a newer profile snapshot.
+    LaunchedEffect(initialProfile) {
+        displayName = initialProfile.displayName
+        username = initialProfile.username
+        bio = initialProfile.bio
+        country = initialProfile.country
+        primaryDomain = initialProfile.primaryDomain.ifBlank { initialProfile.niche }
+        selectedDomainsText = initialProfile.selectedDomains.joinToString(", ")
+        specializationsText = initialProfile.specializations.joinToString(", ")
+        avatarUrl = initialProfile.avatarUrl
+        coverUrl = initialProfile.coverPhotoUrl
+        isPublic = initialProfile.isPublic
+        showEmail = initialProfile.showEmail
+        showPhone = initialProfile.showPhone
+        showFavorites = initialProfile.showFavorites
     }
 
     LaunchedEffect(username) {
@@ -197,7 +218,10 @@ fun NativeSettingsScreen(
                                     saving = true
                                     repository.saveProfileSettings(
                                         displayName, username, bio, country,
-                                        avatarUrl, coverUrl, isPublic, showEmail, showPhone, showFavorites
+                                        avatarUrl, coverUrl, isPublic, showEmail, showPhone, showFavorites,
+                                        primaryDomain,
+                                        selectedDomainsText.split(",").map { it.trim() }.filter { it.isNotBlank() },
+                                        specializationsText.split(",").map { it.trim() }.filter { it.isNotBlank() }
                                     ).fold(
                                         onSuccess = {
                                             snackbarHostState.showSnackbar("Profile saved")
@@ -389,6 +413,50 @@ fun NativeSettingsScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    Text("Creator Profile", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                    OutlinedTextField(
+                        value = primaryDomain,
+                        onValueChange = { primaryDomain = it },
+                        label = { Text("Primary Creator Domain") },
+                        placeholder = { Text("Music, Comedy, Gaming...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("settings_primary_domain")
+                    )
+                    OutlinedTextField(
+                        value = selectedDomainsText,
+                        onValueChange = { selectedDomainsText = it },
+                        label = { Text("Selected Domains") },
+                        placeholder = { Text("Music, Comedy, Tech") },
+                        supportingText = { Text("Separate multiple domains with commas") },
+                        modifier = Modifier.fillMaxWidth().testTag("settings_selected_domains")
+                    )
+                    OutlinedTextField(
+                        value = specializationsText,
+                        onValueChange = { specializationsText = it },
+                        label = { Text("Interests & Specializations") },
+                        placeholder = { Text("Afrobeats, Hip Hop, Podcasts") },
+                        supportingText = { Text("Separate multiple interests with commas") },
+                        modifier = Modifier.fillMaxWidth().testTag("settings_specializations")
+                    )
+
+                    if (initialProfile.isOwnProfile) {
+                        Text("Personal Account Details", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                        Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Column {
+                                    Text("Date of Birth", color = BanterMuted, fontSize = 12.sp)
+                                    Text(initialProfile.dateOfBirth?.takeIf { it.isNotBlank() } ?: "Not available", color = BanterText, fontSize = 14.sp)
+                                }
+                                HorizontalDivider(color = BanterBorder)
+                                Column {
+                                    Text("Recovery Phone Number", color = BanterMuted, fontSize = 12.sp)
+                                    Text(initialProfile.phoneNumber?.takeIf { it.isNotBlank() } ?: "Not available", color = BanterText, fontSize = 14.sp)
+                                }
+                                Text("These details are private to your account.", color = BanterMuted, fontSize = 11.sp)
+                            }
+                        }
+                    }
 
                     Text("Privacy", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
                     Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {

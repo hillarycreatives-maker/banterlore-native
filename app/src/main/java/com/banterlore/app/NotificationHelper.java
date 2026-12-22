@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.media.AudioAttributes;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
@@ -35,15 +36,17 @@ public class NotificationHelper {
     private static final String TAG = "NotificationHelper";
 
     // Organized Notification Channels
-    public static final String CHANNEL_MESSAGES = "banterlore_messages_channel";
-    public static final String CHANNEL_SOCIAL = "banterlore_social_channel";
-    public static final String CHANNEL_FRIENDS = "banterlore_friends";
-    public static final String CHANNEL_COLLABORATIONS = "banterlore_collaborations";
-    public static final String CHANNEL_RECOMMENDATIONS = "banterlore_recommendations_high_v2";
+    public static final String CHANNEL_MESSAGES = "banterlore_messages_channel_v2";
+    public static final String CHANNEL_SOCIAL = "banterlore_social_channel_v2";
+    public static final String CHANNEL_FRIENDS = "banterlore_friends_v2";
+    public static final String CHANNEL_COLLABORATIONS = "banterlore_collaborations_v2";
+    public static final String CHANNEL_RECOMMENDATIONS = "banterlore_recommendations_silent_v3";
     private static final String CHANNEL_RECOMMENDATIONS_LEGACY = "banterlore_recommendations";
+    private static final String CHANNEL_RECOMMENDATIONS_PREVIOUS = "banterlore_recommendations_high_v2";
     public static final String CHANNEL_CENTER = "banterlore_center_channel";
-    public static final String CHANNEL_INSPIRATION = "banterlore_inspiration_channel";
-    public static final String CHANNEL_LIVE = "banterlore_live_channel_v1";
+    public static final String CHANNEL_INSPIRATION = "banterlore_inspiration_silent_v2";
+    private static final String CHANNEL_INSPIRATION_LEGACY = "banterlore_inspiration_channel";
+    public static final String CHANNEL_LIVE = "banterlore_live_channel_v2";
     public static final String CHANNEL_UPLOADS = "banterlore_uploads_progress_v1";
 
     // Legacy fallback channel ID
@@ -70,6 +73,17 @@ public class NotificationHelper {
         sOnNotificationSavedListener = listener;
     }
 
+    private static Uri getBanterLoreSoundUri(Context context) {
+        return Uri.parse("android.resource://" + context.getPackageName() + "/" + R.raw.banterlore_notification);
+    }
+
+    private static AudioAttributes getNotificationAudioAttributes() {
+        return new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build();
+    }
+
     public static void createNotificationChannels(Context context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationManager manager = context.getSystemService(NotificationManager.class);
@@ -82,6 +96,7 @@ public class NotificationHelper {
                     NotificationManager.IMPORTANCE_HIGH
             );
             messagesChannel.setDescription("Instant alerts for direct messages, mentions, and group conversations");
+            messagesChannel.setSound(getBanterLoreSoundUri(context), getNotificationAudioAttributes());
             messagesChannel.enableVibration(true);
             messagesChannel.setVibrationPattern(new long[]{0, 200, 100, 250});
             messagesChannel.enableLights(true);
@@ -96,6 +111,7 @@ public class NotificationHelper {
                     NotificationManager.IMPORTANCE_HIGH
             );
             friendsChannel.setDescription("Alerts when friends and creators you interact with share new posts or like content");
+            friendsChannel.setSound(getBanterLoreSoundUri(context), getNotificationAudioAttributes());
             friendsChannel.enableVibration(true);
             friendsChannel.setVibrationPattern(new long[]{0, 180, 100, 220});
             friendsChannel.enableLights(true);
@@ -110,6 +126,7 @@ public class NotificationHelper {
                     NotificationManager.IMPORTANCE_HIGH
             );
             collabChannel.setDescription("Alerts when you are tagged or invited as a collaborator on posts and tracks");
+            collabChannel.setSound(getBanterLoreSoundUri(context), getNotificationAudioAttributes());
             collabChannel.enableVibration(true);
             collabChannel.setVibrationPattern(new long[]{0, 200, 100, 250});
             collabChannel.enableLights(true);
@@ -124,6 +141,7 @@ public class NotificationHelper {
                     NotificationManager.IMPORTANCE_HIGH
             );
             socialChannel.setDescription("Alerts when creators like, comment, share, or repost your content");
+            socialChannel.setSound(getBanterLoreSoundUri(context), getNotificationAudioAttributes());
             socialChannel.enableVibration(true);
             socialChannel.setVibrationPattern(new long[]{0, 150, 80, 180});
             socialChannel.enableLights(true);
@@ -134,17 +152,18 @@ public class NotificationHelper {
             // 5. Recommendations & Contacts (High priority heads-up banner for contact discovery)
             try {
                 manager.deleteNotificationChannel(CHANNEL_RECOMMENDATIONS_LEGACY);
+                manager.deleteNotificationChannel(CHANNEL_RECOMMENDATIONS_PREVIOUS);
             } catch (Exception ignored) {}
             NotificationChannel recommendationsChannel = new NotificationChannel(
                     CHANNEL_RECOMMENDATIONS,
                     "Recommendations & Contacts",
-                    NotificationManager.IMPORTANCE_HIGH
+                    NotificationManager.IMPORTANCE_LOW
             );
             recommendationsChannel.setDescription("Recommended posts, trending creators, and profiles you may know from contacts");
-            recommendationsChannel.enableVibration(true);
-            recommendationsChannel.setVibrationPattern(new long[]{0, 220, 120, 220});
-            recommendationsChannel.enableLights(true);
-            recommendationsChannel.setLightColor(BRAND_COLOR_PRIMARY);
+            recommendationsChannel.enableVibration(false);
+            recommendationsChannel.setVibrationPattern(new long[]{0});
+            recommendationsChannel.setSound(null, null);
+            recommendationsChannel.enableLights(false);
             recommendationsChannel.setShowBadge(true);
             manager.createNotificationChannel(recommendationsChannel);
 
@@ -161,16 +180,20 @@ public class NotificationHelper {
             centerChannel.setShowBadge(true);
             manager.createNotificationChannel(centerChannel);
 
-            // 7. Daily Banter & Inspiration (Encouragement & jokes)
+            // 7. Daily Banter & Inspiration (quiet, non-urgent updates)
+            try {
+                manager.deleteNotificationChannel(CHANNEL_INSPIRATION_LEGACY);
+            } catch (Exception ignored) {}
             NotificationChannel inspirationChannel = new NotificationChannel(
                     CHANNEL_INSPIRATION,
                     "Daily Banter & Inspiration",
-                    NotificationManager.IMPORTANCE_DEFAULT
+                    NotificationManager.IMPORTANCE_LOW
             );
-            inspirationChannel.setDescription("Daily inspiration, trending memes, creator tips, and encouragement");
-            inspirationChannel.enableVibration(true);
-            inspirationChannel.enableLights(true);
-            inspirationChannel.setLightColor(BRAND_COLOR_PRIMARY);
+            inspirationChannel.setDescription("Silent daily inspiration, trending memes, creator tips, and encouragement");
+            inspirationChannel.enableVibration(false);
+            inspirationChannel.setVibrationPattern(new long[]{0});
+            inspirationChannel.setSound(null, null);
+            inspirationChannel.enableLights(false);
             manager.createNotificationChannel(inspirationChannel);
 
             // 8. Live Streams & Scheduled Live Reminders (High priority heads-up banner)
@@ -180,6 +203,7 @@ public class NotificationHelper {
                     NotificationManager.IMPORTANCE_HIGH
             );
             liveChannel.setDescription("Instant heads-up alerts for upcoming livestream reminders and live broadcasts");
+            liveChannel.setSound(getBanterLoreSoundUri(context), getNotificationAudioAttributes());
             liveChannel.enableVibration(true);
             liveChannel.setVibrationPattern(new long[]{0, 220, 120, 220});
             liveChannel.enableLights(true);
@@ -1136,7 +1160,6 @@ public class NotificationHelper {
                 : (optionalBitmap != null ? optionalBitmap : getBrandedLargeIcon(context));
         boolean isHighPriority = CHANNEL_MESSAGES.equals(channelId)
                 || CHANNEL_SOCIAL.equals(channelId)
-                || CHANNEL_RECOMMENDATIONS.equals(channelId)
                 || CHANNEL_FRIENDS.equals(channelId)
                 || CHANNEL_COLLABORATIONS.equals(channelId)
                 || CHANNEL_LIVE.equals(channelId);
@@ -1166,7 +1189,19 @@ public class NotificationHelper {
                 .setPriority(isHighPriority
                         ? NotificationCompat.PRIORITY_HIGH
                         : NotificationCompat.PRIORITY_DEFAULT)
-                .setDefaults(NotificationCompat.DEFAULT_ALL);
+                .setDefaults(0);
+
+        // Android 7.1 and earlier do not use notification channels; mirror the alert policy here.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            if (CHANNEL_RECOMMENDATIONS.equals(channelId) || CHANNEL_INSPIRATION.equals(channelId)) {
+                builder.setSound(null).setVibrate(new long[]{0});
+            } else if (CHANNEL_MESSAGES.equals(channelId) || CHANNEL_SOCIAL.equals(channelId)
+                    || CHANNEL_FRIENDS.equals(channelId) || CHANNEL_COLLABORATIONS.equals(channelId)
+                    || CHANNEL_LIVE.equals(channelId)) {
+                builder.setSound(getBanterLoreSoundUri(context))
+                        .setVibrate(new long[]{0, 180, 90, 220});
+            }
+        }
 
         if (!isOfficialBanterLore) {
             builder.setStyle(new NotificationCompat.BigTextStyle()
@@ -1457,69 +1492,11 @@ public class NotificationHelper {
         }
 
         // Store non-DM alerts in Notification Center history so users can revisit anytime
-        if (!CHANNEL_MESSAGES.equals(channelId)) {
-            saveNotificationRecord(context, storedRecordId, title, message, route, isOfficialBanterLore ? "official" : rawType, channelId, isOfficialBanterLore ? "" : rawImageUrl);
-        }
+        saveNotificationRecord(context, storedRecordId, title, message, route, isOfficialBanterLore ? "official" : rawType, channelId, isOfficialBanterLore ? "" : rawImageUrl);
     }
 
     private static String determineChannel(String type, String title, String route) {
-        String t = (type != null ? type : "").toLowerCase();
-        String titleLower = (title != null ? title : "").toLowerCase();
-        String routeLower = (route != null ? route : "").toLowerCase();
-
-        // 1. Direct & Group Messages
-        if (t.contains("message") || t.contains("chat") || t.contains("dm") || t.contains("group")
-                || routeLower.startsWith("/messages")) {
-            return CHANNEL_MESSAGES;
-        }
-
-        // 1b. Live Streams & Upcoming Live Reminders
-        if (t.contains("live") || routeLower.startsWith("/live")
-                || titleLower.contains("going live") || titleLower.contains("livestream")) {
-            return CHANNEL_LIVE;
-        }
-
-        // 2. BanterLore Friends (Friends or interacted creators posting or liking)
-        if (t.contains("friend") || t.contains("interact")
-                || titleLower.contains("just shared") || titleLower.contains("just posted")
-                || titleLower.contains("new post") || titleLower.contains("friend")
-                || (titleLower.contains("liked") && (t.contains("friend") || routeLower.contains("post")))) {
-            return CHANNEL_FRIENDS;
-        }
-
-        // 3. Tags & Collaborations (Tags, mentions, collaborator invites on posts/songs)
-        if (t.contains("tag") || t.contains("collab") || t.contains("mention")
-                || titleLower.contains("tagged") || titleLower.contains("collaborat")
-                || titleLower.contains("invited you as") || titleLower.contains("added you as")) {
-            return CHANNEL_COLLABORATIONS;
-        }
-
-        // 4. Recommendations & Contacts (Profiles you may know from contacts, recommended posts)
-        if (t.contains("recommend") || t.contains("contact") || t.contains("suggest") || t.contains("trend")
-                || titleLower.contains("contacts") || titleLower.contains("may know")
-                || titleLower.contains("profile you may know") || titleLower.contains("recommended for you")
-                || titleLower.contains("trending")) {
-            return CHANNEL_RECOMMENDATIONS;
-        }
-
-        // 5. Social & Post Activity (General likes, comments, reposts, follows)
-        if (t.contains("like") || t.contains("comment") || t.contains("repost")
-                || t.contains("react") || t.contains("share")
-                || t.contains("follow") || t.contains("social")
-                || titleLower.contains("liked") || titleLower.contains("commented") || titleLower.contains("replied")
-                || titleLower.contains("reposted") || titleLower.contains("shared")
-                || titleLower.contains("started following") || routeLower.startsWith("/post/")
-                || routeLower.startsWith("/song/")) {
-            return CHANNEL_SOCIAL;
-        }
-
-        // 6. Daily Banter & Inspiration
-        if (t.contains("inspiration") || t.contains("daily") || t.contains("encourage")
-                || t.contains("joke") || titleLower.contains("laugh") || titleLower.contains("daily banter")) {
-            return CHANNEL_INSPIRATION;
-        }
-
-        return CHANNEL_CENTER;
+        return NotificationChannelRouter.determineChannel(type, title, route);
     }
 
     private static String determineSubText(String channelId, String type) {

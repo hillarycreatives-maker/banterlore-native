@@ -1106,7 +1106,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
 
             val rt = p.clean("action_url").ifBlank { p.clean("route") }.ifBlank { "/notifications" }
             val tp = p.clean("type").lowercase(Locale.ROOT)
-            if (tp == "message" || rt.startsWith("/messages")) continue
+            // Keep message pushes in the local tray so the in-app notification center mirrors OS alerts.
             val title = p.clean("title").ifBlank { "BanterLore" }
             val msg = p.clean("message")
             if (NotificationsSyncHelpers.isRemovedLaughNotif(title, msg, tp)) continue
