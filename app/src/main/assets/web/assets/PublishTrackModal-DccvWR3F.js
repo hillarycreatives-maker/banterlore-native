@@ -309,6 +309,23 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,artistName:artistNameProp,on
       }
       if(!_saved&&_lastErr)throw _lastErr;
 
+      (async()=>{try{
+        const _owner=String((_saved&&_saved.user_id)||_ids[0]||"");
+        const _songId=String((_saved&&_saved.id)||_sid||"");
+        if(!_owner||!_songId)return;
+        const{data:_profile}=await W.from("profiles").select("id,display_name,username").eq("user_id",_owner).maybeSingle();
+        const _ownerIds=Array.from(new Set([_owner,_profile&&_profile.id].filter(Boolean)));
+        const{data:_follows}=await W.from("follows").select("follower_id").in("following_id",_ownerIds);
+        const _targets=Array.from(new Set((_follows||[]).map(_r=>String(_r.follower_id||"").trim()).filter(_id=>_id&&_id!==_owner)));
+        const _creator=String((_profile&&(_profile.display_name||_profile.username))||resolvedArtist||"A creator");
+        const _songTitle=String((_track&&_track.title)||"a new track");
+        const _message=_creator+' released "'+_songTitle+'" on BanterLore. Tap to listen.';
+        const _pushTitle=_creator+" released a new song";
+        for(let _offset=0;_offset<_targets.length;_offset+=50){
+          await W.functions.invoke("send-notification",{body:{title:_pushTitle,message:_message,targetType:"specific",targetUserIds:_targets.slice(_offset,_offset+50),actionUrl:"/post/"+_songId+"?type=song",eventType:"friend_post",eventId:_songId,dedupeKey:"friend_post:"+_owner+":"+_songId,dispatchFcm:!0}});
+        }
+      }catch(_pushErr){console.warn("[FollowerContentPush] song push skipped:",_pushErr)}})();
+
       pr.completeExternalUpload(upId);
       try{window.__banterLoreClearFeedCaches&&window.__banterLoreClearFeedCaches();}catch{}
       window.dispatchEvent(new CustomEvent("banterlore:refresh-artist-catalog",{detail:{silent:!0}}));
