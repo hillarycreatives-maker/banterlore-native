@@ -1033,20 +1033,21 @@ private fun NativeVideoPlayerSurface(
     }
 
     var monetizablePlaybackRecorded by remember(post.id) { mutableStateOf(false) }
-    LaunchedEffect(exoPlayer, post.id, isActive, isUserPaused, isAppResumed) {
-        if (!isActive || !isAppResumed || isUserPaused || monetizablePlaybackRecorded) return@LaunchedEffect
-        var playedMs = 0L
+    var accumulatedPlaybackMs by remember(post.id) { mutableStateOf(0L) }
+    LaunchedEffect(exoPlayer, post.id) {
         var lastTick = SystemClock.elapsedRealtime()
-        while (playedMs < 30_000L && !monetizablePlaybackRecorded) {
+        while (!monetizablePlaybackRecorded && accumulatedPlaybackMs < 30_000L) {
             delay(250L)
             val now = SystemClock.elapsedRealtime()
             val delta = (now - lastTick).coerceAtLeast(0L)
             lastTick = now
-            if (isActive && isAppResumed && !isUserPaused && exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY) {
-                playedMs += delta
+            if (currentIsActive && currentIsAppResumed && !currentIsUserPaused &&
+                exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY
+            ) {
+                accumulatedPlaybackMs += delta
             }
         }
-        if (playedMs >= 30_000L && !monetizablePlaybackRecorded) {
+        if (accumulatedPlaybackMs >= 30_000L && !monetizablePlaybackRecorded) {
             monetizablePlaybackRecorded = true
             repository.recordQualifiedVideoPlayback(post.id, post.postType, post.userId)
         }
