@@ -42,7 +42,7 @@ supabase secrets set PUSH_DISPATCH_SECRET='PASTE_THE_SAME_SECRET_HERE' --project
 
 ## Apply the migration
 
-Apply `supabase/migrations/20261222_unified_notification_push_outbox.sql` after deploying the function and configuring the secret. The migration adds an outbox trigger and a one-minute retry schedule. Each new `user_notifications` row remains the source of truth for the in-app Notification Center; the dispatcher sends its FCM push and records successful delivery.
+Apply `supabase/migrations/20261222_unified_notification_push_outbox.sql` after deploying the function and configuring the secret. The migration adds an outbox trigger and a 30-second retry schedule. Each new `user_notifications` row remains the source of truth for the in-app Notification Center; the dispatcher sends its FCM push and records successful delivery.
 
 The existing `send-notification` function still sends its immediate FCM push. It now records successful recipients in `user_notifications.push_dispatched_at`; the outbox sends only notifications that did not already receive a confirmed push.
 
