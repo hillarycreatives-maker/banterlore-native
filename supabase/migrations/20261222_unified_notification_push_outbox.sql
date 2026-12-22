@@ -13,7 +13,8 @@
 -- ============================================================================
 BEGIN;
 
-CREATE EXTENSION IF NOT EXISTS pg_net;
+CREATE SCHEMA IF NOT EXISTS extensions;
+CREATE EXTENSION IF NOT EXISTS pg_net WITH SCHEMA extensions;
 CREATE EXTENSION IF NOT EXISTS pg_cron;
 
 ALTER TABLE public.user_notifications
@@ -53,6 +54,7 @@ SET search_path = public, net, vault, pg_temp
 AS $$
 DECLARE
   v_secret text;
+  v_anon_key text;
 BEGIN
   IF to_regclass('vault.decrypted_secrets') IS NULL THEN
     RETURN;
@@ -68,10 +70,21 @@ BEGIN
     RETURN;
   END IF;
 
+  SELECT decrypted_secret
+  INTO v_anon_key
+  FROM vault.decrypted_secrets
+  WHERE name = 'supabase_anon_key'
+  LIMIT 1;
+
+  IF NULLIF(trim(COALESCE(v_anon_key, '')), '') IS NULL THEN
+    RETURN;
+  END IF;
+
   PERFORM net.http_post(
     url := 'https://yjninmwqalgwkqbqythw.supabase.co/functions/v1/dispatch-notification-outbox',
     headers := jsonb_build_object(
       'Content-Type', 'application/json',
+      'apikey', v_anon_key,
       'x-push-dispatch-secret', v_secret
     ),
     body := jsonb_build_object('batch_size', 100),
