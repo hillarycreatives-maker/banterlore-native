@@ -423,7 +423,7 @@ fun NativeGroupThreadScreen(
             val res = repository.loadGroupMessages(group.id)
             if (res.isSuccess) {
                 messages = repository.mergeMessages(res.getOrThrow(), messages)
-                if (messages.isNotEmpty() && initialCached.isEmpty()) listState.scrollToItem(messages.lastIndex)
+                if (messages.isNotEmpty()) listState.scrollToItem(messages.lastIndex)
             }
         }
         isLoading = false
@@ -453,6 +453,7 @@ fun NativeGroupThreadScreen(
                 .fillMaxSize()
                 .background(Color.White)
                 .padding(innerPadding)
+                .imePadding()
         ) {
             Row(
                 modifier = Modifier
