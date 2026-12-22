@@ -123,6 +123,8 @@ fun NativeFeedScreen(
     var isLoadingMore by remember { mutableStateOf(false) }
     var hasMore by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
+    var hasResolvedFeedAccount by remember { mutableStateOf(false) }
+    var feedAccountId by remember { mutableStateOf("anonymous") }
 
     var stories by remember { mutableStateOf<List<Story>>(emptyList()) }
     var activeStory by remember { mutableStateOf<Story?>(null) }
@@ -139,6 +141,17 @@ fun NativeFeedScreen(
     val reloadFeed: () -> Unit = {
         coroutineScope.launch {
             FeedRotationManager.init(context)
+            val activeAccountId = SupabaseClient.currentUserId?.takeIf { it.isNotBlank() } ?: "anonymous"
+            val accountChanged = hasResolvedFeedAccount && feedAccountId != activeAccountId
+            if (accountChanged) {
+                // Never leave the previous account's content visible while the new feed loads.
+                posts = emptyList()
+                hasMore = true
+                isLoadingMore = false
+                pagerState.scrollToPage(0)
+            }
+            feedAccountId = activeAccountId
+            hasResolvedFeedAccount = true
             FeedRotationManager.rotateSessionSeed()
             if (posts.isEmpty()) isLoading = true
             loadError = null
