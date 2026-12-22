@@ -846,6 +846,23 @@ serve(async (req: Request) => {
     });
     if (!recipientAuthIds.length) return jsonResponse({ success: true, muted: true, recipients: 0, sent: 0 });
 
+    // DMs and group messages are push-only: never create Notification Center rows.
+    if (effectiveEventType === "direct_message" || effectiveEventType === "group_message") {
+      if (!eventId) return jsonResponse({ error: "Message notifications require an eventId" }, 400);
+      await sendFcmBackgroundPushes({
+        recipientAuthIds,
+        title: rawTitle,
+        body: rawMessage,
+        route: authz.canonicalActionUrl || (effectiveEventType === "direct_message" ? "/messages" : "/groups"),
+        eventType: effectiveEventType,
+        dedupKey: (effectiveEventType === "direct_message" ? "dm_" : "group_") + eventId,
+        actorId: caller.callerAuthId,
+        groupId: effectiveEventType === "group_message" ? eventId : null,
+        imageUrl: payload?.imageUrl ? String(payload.imageUrl) : null,
+      });
+      return jsonResponse({ success: true, pushOnly: true, recipients: recipientAuthIds.length, sent: recipientAuthIds.length });
+    }
+
     let finalTitle = rawTitle;
     let finalMessage = rawMessage;
     let groupSummaryKey: string | null = null;
@@ -880,7 +897,7 @@ serve(async (req: Request) => {
             route: authz.canonicalActionUrl || "/notifications",
             eventType: effectiveEventType,
             notificationId: String(existingGroupNotif.id),
-            dedupKey: `group_${groupSummaryKey}_${Date.now()}`,
+            dedupKey: `group_${groupSummaryKey}`,
             imageUrl: payload?.imageUrl ? String(payload.imageUrl) : null,
             actorId: caller.callerAuthId,
           });
@@ -925,7 +942,7 @@ serve(async (req: Request) => {
           route: authz.canonicalActionUrl || "/notifications",
           eventType: effectiveEventType,
           notificationId: String(recentTrg.id),
-          dedupKey: `notif_${recentTrg.id}_${Date.now()}`,
+          dedupKey: `notif_${recentTrg.id}`,
           imageUrl: payload?.imageUrl ? String(payload.imageUrl) : null,
           actorId: caller.callerAuthId,
         });
@@ -955,7 +972,7 @@ serve(async (req: Request) => {
             route: authz.canonicalActionUrl || "/notifications",
             eventType: effectiveEventType,
             notificationId: String(existingNotif.id),
-            dedupKey: `notif_${existingNotif.id}_${Date.now()}`,
+            dedupKey: `notif_${existingNotif.id}`,
             imageUrl: payload?.imageUrl ? String(payload.imageUrl) : null,
             actorId: caller.callerAuthId,
           });
