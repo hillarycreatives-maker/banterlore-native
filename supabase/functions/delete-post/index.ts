@@ -81,6 +81,32 @@ function extractR2Key(rawUrl: unknown): string | null {
   return cleaned;
 }
 
+function collectSupabaseStoragePaths(row: Record<string, unknown>): string[] {
+  const values: string[] = [];
+  for (const field of ["media_url", "video_url", "thumbnail_url", "audio_url", "audio_snippet_url", "image_url", "cover_art_url", "full_audio_url", "preview_url", "storage_path"]) {
+    const value = row[field];
+    if (typeof value === "string" && value.trim()) values.push(value.trim());
+  }
+  const many = row.media_urls;
+  if (Array.isArray(many)) for (const value of many) if (typeof value === "string") values.push(value);
+  if (typeof many === "string" && many.trim().startsWith("[")) {
+    try { const parsed = JSON.parse(many); if (Array.isArray(parsed)) for (const value of parsed) if (typeof value === "string") values.push(value); } catch { /* ignore malformed legacy JSON */ }
+  }
+  const paths = new Set<string>();
+  for (const value of values) {
+    try {
+      const url = new URL(value);
+      const marker = "/storage/v1/object/";
+      const at = url.pathname.indexOf(marker);
+      if (at < 0) continue;
+      const tail = decodeURIComponent(url.pathname.slice(at + marker.length));
+      const match = tail.match(/^(?:public|sign|authenticated)\/media-uploads\/(.+)$/);
+      if (match?.[1] && !match[1].split("/").includes("..")) paths.add(match[1]);
+    } catch { /* not a URL; legacy storage paths handled below */ }
+  }
+  return [...paths];
+}
+
 function collectMediaKeysFromRow(row: Record<string, unknown>): string[] {
   const rawUrls: string[] = [];
   for (const field of ["media_url", "video_url", "thumbnail_url", "audio_url", "audio_snippet_url", "image_url", "cover_art_url", "full_audio_url", "preview_url", "storage_path"]) {
@@ -249,7 +275,7 @@ async function wipeSingleRecord(
   row: Record<string, unknown>,
 ): Promise<{ deletedId: string; r2Deleted: string[]; r2Failed: string[] }> {
   const id = String(row.id);
-  const r2Keys = collectMediaKeysFromRow(row);
+  const r2Keys = collectMediaKeysFromRow(row);\n  const storagePaths = collectSupabaseStoragePaths(row);
   const r2Deleted: string[] = [];
   const r2Failed: string[] = [];
 
