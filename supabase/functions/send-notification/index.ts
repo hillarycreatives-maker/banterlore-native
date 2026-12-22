@@ -1014,7 +1014,7 @@ serve(async (req: Request) => {
           route: authz.canonicalActionUrl || "/notifications",
           eventType: effectiveEventType,
           notificationId: fcmNotificationId,
-          dedupKey: effectiveEventType === "direct_message" && eventId ? `dm_${eventId}` : fcmNotificationId ? `notif_${fcmNotificationId}` : rawDedupe,
+          dedupKey: effectiveEventType === "direct_message" && eventId ? `dm_${eventId}` : effectiveEventType === "friend_post" && eventId ? `friend_post_${eventId}` : fcmNotificationId ? `notif_${fcmNotificationId}` : rawDedupe,
           imageUrl: payload?.imageUrl ? String(payload.imageUrl) : null,
           actorId: caller.callerAuthId,
           groupId: effectiveEventType === "group_message" ? eventId : null,
