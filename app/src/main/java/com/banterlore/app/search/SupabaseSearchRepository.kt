@@ -278,22 +278,101 @@ class SupabaseSearchRepository(private val context: Context) {
     }
 
     private suspend fun loadTrendingGroups(): List<SearchGroupItem> {
+        // Public-only discovery: private groups and their membership never enter recommendations.
         var res = api.get(
-            "groups?select=id,name,description,avatar_url,image_url,is_private,is_public,created_by,group_members(user_id)&order=created_at.desc&limit=16"
+            "groups?select=id,name,description,avatar_url,image_url,is_private,is_public,created_by,created_at,group_members(user_id)" +
+                "&is_private=eq.false&is_public=eq.true&order=created_at.desc&limit=60"
         )
         if (!res.ok) {
             res = api.get(
-                "groups?select=id,name,description,avatar_url,is_private,created_by&limit=12"
+                "groups?select=id,name,description,avatar_url,is_private,created_by,created_at,group_members(user_id)" +
+                    "&is_private=eq.false&order=created_at.desc&limit=60"
             )
         }
         if (!res.ok) {
-            res = api.get("groups?select=id,name,description,avatar_url&limit=12")
+            res = api.get(
+                "groups?select=id,name,description,avatar_url,is_private,created_by&is_private=eq.false&limit=40"
+            )
         }
         if (!res.ok) {
             Log.w(TAG, "loadTrendingGroups failed (${res.code}): ${res.body.take(180)}")
             return emptyList()
         }
-        return parseGroupsWithState(NativeSupabaseApi.parseJsonArray(res.body))
+
+        val rows = NativeSupabaseApi.parseJsonArray(res.body)
+        val parsed = parseGroupsWithState(rows)
+            .filter { !it.isPrivate && !it.isMember && !it.hasPendingJoinRequest }
+        if (parsed.isEmpty()) return emptyList()
+
+        val friendIds = loadMutualFollowIds()
+        val activityCounts = loadRecentPublicGroupActivityCounts()
+        val signals = HashMap<String, GroupRecommendationRanker.Signals>()
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val groupId = cleanJsonStr(row, "id")
+            if (groupId.isBlank()) continue
+            val members = row.optJSONArray("group_members")
+            val memberIds = (0 until (members?.length() ?: 0)).mapNotNull { index ->
+                members?.optJSONObject(index)?.let { cleanJsonStr(it, "user_id").takeIf(String::isNotBlank) }
+            }.toSet()
+            val createdAt = cleanJsonStr(row, "created_at")
+            val createdMs = runCatching { java.time.OffsetDateTime.parse(createdAt).toInstant().toEpochMilli() }.getOrDefault(0L)
+            val ageHours = if (createdMs > 0L) ((System.currentTimeMillis() - createdMs).coerceAtLeast(0L) / 3_600_000.0) else 24.0 * 30.0
+            signals[groupId] = GroupRecommendationRanker.Signals(
+                friendMemberCount = memberIds.intersect(friendIds).size,
+                recentActivityCount = activityCounts[groupId] ?: 0,
+                memberCount = maxOf(row.optInt("member_count", 0), members?.length() ?: 0, 1),
+                ageHours = ageHours
+            )
+        }
+
+        return parsed.map { group ->
+            val signal = signals[group.id] ?: GroupRecommendationRanker.Signals()
+            group.copy(
+                friendMemberCount = signal.friendMemberCount,
+                recentActivityCount = signal.recentActivityCount,
+                recommendationReason = GroupRecommendationRanker.reason(
+                    signal.friendMemberCount, signal.recentActivityCount, signal.memberCount
+                )
+            )
+        }.sortedByDescending { group ->
+            val signal = signals[group.id] ?: GroupRecommendationRanker.Signals()
+            GroupRecommendationRanker.score(signal)
+        }.take(16)
+    }
+
+    // BanterLore defines friends as mutual follows (the same relationship used by Chats).
+    private suspend fun loadMutualFollowIds(): Set<String> {
+        val myIds = api.getMyAllIds().filter(String::isNotBlank).distinct()
+        if (myIds.isEmpty()) return emptySet()
+        val inList = buildInList(myIds)
+        val outgoing = api.get("follows?select=following_id&follower_id=in.($inList)&limit=1000")
+        val incoming = api.get("follows?select=follower_id&following_id=in.($inList)&limit=1000")
+        if (!outgoing.ok || !incoming.ok) return emptySet()
+        val following = NativeSupabaseApi.parseJsonArray(outgoing.body).let { arr ->
+            (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let { o -> cleanJsonStr(o, "following_id") } }.toSet()
+        }
+        val followers = NativeSupabaseApi.parseJsonArray(incoming.body).let { arr ->
+            (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let { o -> cleanJsonStr(o, "follower_id") } }.toSet()
+        }
+        return following.intersect(followers) - myIds.toSet()
+    }
+
+    // group_messages RLS exposes only public-group messages to discovery callers.
+    private suspend fun loadRecentPublicGroupActivityCounts(): Map<String, Int> {
+        val result = api.get("group_messages?select=group_id,created_at&order=created_at.desc&limit=500")
+        if (!result.ok) return emptyMap()
+        val cutoff = System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L
+        val counts = HashMap<String, Int>()
+        val rows = NativeSupabaseApi.parseJsonArray(result.body)
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val groupId = cleanJsonStr(row, "group_id")
+            val createdAt = cleanJsonStr(row, "created_at")
+            val createdMs = runCatching { java.time.OffsetDateTime.parse(createdAt).toInstant().toEpochMilli() }.getOrDefault(0L)
+            if (groupId.isNotBlank() && createdMs >= cutoff) counts[groupId] = (counts[groupId] ?: 0) + 1
+        }
+        return counts
     }
 
     private fun isFreshPost(createdAt: String): Boolean {
@@ -1540,11 +1619,22 @@ class SupabaseSearchRepository(private val context: Context) {
                 viewerCount = o.optLong("viewer_count", 1L).coerceAtLeast(1L),
                 modeLabel = modeLabel
             )
-        }.sortedByDescending { it.viewerCount }
+        }
 
         val q = query.trim().lowercase()
         if (q.isEmpty()) {
-            items.take(10)
+            val myIds = api.getMyAllIds().filter(String::isNotBlank).distinct()
+            val followedIds = if (myIds.isEmpty()) emptySet() else {
+                val follows = api.get("follows?select=following_id&follower_id=in.(${buildInList(myIds)})&limit=1000")
+                if (follows.ok) {
+                    val arr = NativeSupabaseApi.parseJsonArray(follows.body)
+                    (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let { o -> cleanJsonStr(o, "following_id") } }.toSet()
+                } else emptySet()
+            }
+            items.sortedWith(
+                compareByDescending<SearchLiveStreamItem> { it.userId in followedIds }
+                    .thenByDescending { it.viewerCount }
+            ).take(10)
         } else {
             items.filter { st ->
                 st.displayName.lowercase().contains(q) ||

@@ -22,6 +22,25 @@ import org.junit.Test
 class MessagingAndAccountLogicTest {
 
     @Test
+    fun groupRecommendations_prioritizeMutualFriendsAndRecentParticipation() {
+        val friendLed = com.banterlore.app.search.GroupRecommendationRanker.Signals(
+            friendMemberCount = 2, recentActivityCount = 1, memberCount = 12, ageHours = 240.0
+        )
+        val active = com.banterlore.app.search.GroupRecommendationRanker.Signals(
+            friendMemberCount = 0, recentActivityCount = 18, memberCount = 240, ageHours = 72.0
+        )
+        val dormant = com.banterlore.app.search.GroupRecommendationRanker.Signals(
+            friendMemberCount = 0, recentActivityCount = 0, memberCount = 900, ageHours = 720.0
+        )
+        assertTrue(com.banterlore.app.search.GroupRecommendationRanker.score(friendLed) >
+            com.banterlore.app.search.GroupRecommendationRanker.score(dormant))
+        assertTrue(com.banterlore.app.search.GroupRecommendationRanker.score(active) >
+            com.banterlore.app.search.GroupRecommendationRanker.score(dormant))
+        assertEquals("2 people you follow are here", com.banterlore.app.search.GroupRecommendationRanker.reason(2, 1, 12))
+        assertEquals("Active discussions this week", com.banterlore.app.search.GroupRecommendationRanker.reason(0, 8, 12))
+    }
+
+    @Test
     fun chatLocalStore_scopesPrefsNamePerAccount() {
         val prefsA = ChatLocalStore.resolveAccountPrefsName("user-aaa-111")
         val prefsB = ChatLocalStore.resolveAccountPrefsName("user-bbb-222")

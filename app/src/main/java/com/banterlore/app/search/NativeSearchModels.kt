@@ -209,7 +209,10 @@ data class SearchGroupItem(
     val isPrivate: Boolean = false,
     val isMember: Boolean = false,
     val memberCount: Int = 1,
-    val hasPendingJoinRequest: Boolean = false
+    val hasPendingJoinRequest: Boolean = false,
+    val friendMemberCount: Int = 0,
+    val recentActivityCount: Int = 0,
+    val recommendationReason: String? = null
 )
 
 data class TrendingTopic(
