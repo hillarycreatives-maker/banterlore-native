@@ -390,6 +390,24 @@ fun NativeSettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
+                    if (initialProfile.isOwnProfile) {
+                        Text("Personal Account Details", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                        Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Column {
+                                    Text("Date of Birth", color = BanterMuted, fontSize = 12.sp)
+                                    Text(initialProfile.dateOfBirth?.takeIf { it.isNotBlank() } ?: "Not available", color = BanterText, fontSize = 14.sp)
+                                }
+                                HorizontalDivider(color = BanterBorder)
+                                Column {
+                                    Text("Recovery Phone Number", color = BanterMuted, fontSize = 12.sp)
+                                    Text(initialProfile.phoneNumber?.takeIf { it.isNotBlank() } ?: "Not available", color = BanterText, fontSize = 14.sp)
+                                }
+                                Text("These details are private to your account.", color = BanterMuted, fontSize = 11.sp)
+                            }
+                        }
+                    }
+
                     Text("Privacy", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
                     Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
