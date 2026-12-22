@@ -410,10 +410,11 @@ private fun DailyAnalyticsChart(points: List<CreatorDailyMetric>) {
         Text("Analytics will appear as your views and audience activity are recorded.", color = BanterMuted, fontSize = 12.sp)
         return
     }
+    val chartBorderColor = BanterBorder
     Canvas(Modifier.fillMaxWidth().height(112.dp)) {
         val gap = 5.dp.toPx()
         val barWidth = ((size.width - gap * (points.size - 1)) / points.size).coerceAtLeast(2.dp.toPx())
-        drawLine(BanterBorder, Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), strokeWidth = 1.dp.toPx())
+        drawLine(chartBorderColor, Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), strokeWidth = 1.dp.toPx())
         points.forEachIndexed { index, point ->
             val barHeight = (point.organicViews.toFloat() / maxValue) * (size.height - 8.dp.toPx())
             val left = index * (barWidth + gap)
