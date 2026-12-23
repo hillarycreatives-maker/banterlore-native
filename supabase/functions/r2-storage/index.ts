@@ -53,6 +53,9 @@ function privateKeyFrom(value: unknown): string | null {
 
 type UploadPolicy = { maxBytes: number; allowedMimes?: string[]; requiresDeclaredSize: boolean };
 function uploadPolicyForKey(key: string): UploadPolicy {
+  if (/^audio-uploads\/[^/]+\/artist-previews\//.test(key)) {
+    return { maxBytes: 20 * 1024 * 1024, allowedMimes: ["audio/mpeg", "audio/mp4", "audio/aac"], requiresDeclaredSize: true };
+  }
   if (/^audio-uploads\/[^/]+\/artist-tracks\//.test(key)) {
     return { maxBytes: 250 * 1024 * 1024, allowedMimes: ["audio/mpeg", "audio/mp4", "audio/aac", "audio/wav", "audio/ogg", "audio/flac", "audio/opus"], requiresDeclaredSize: true };
   }
@@ -176,6 +179,11 @@ Deno.serve(async (req) => {
       }
       if (!isOwner && !isAdmin && !(isPublished && isApproved && isUnlocked)) {
         return json({ error: "Unlock or purchase this release before requesting full playback" }, 403);
+      }
+      try {
+        await s3.send(new HeadObjectCommand({ Bucket: privateMusicBucket, Key: privateKey }));
+      } catch {
+        return json({ error: "Protected master is missing from private storage" }, 404);
       }
       const signedUrl = await getSignedUrl(s3, new GetObjectCommand({ Bucket: privateMusicBucket, Key: privateKey }), { expiresIn: 300 });
       return json({ success: true, signedUrl, full_audio_url: signedUrl, expiresIn: 300, expiresAt: new Date(Date.now() + 300000).toISOString() });
