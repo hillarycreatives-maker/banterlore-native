@@ -104,6 +104,20 @@ Deno.serve(async (req) => {
     return json({ error: "Unknown action" }, 400);
   } catch (error) {
     console.error("r2-storage error:", error);
-    return json({ error: error instanceof Error ? error.message : "Storage operation failed" }, 500);
+    const storageError = error as {
+      name?: string;
+      Code?: string;
+      code?: string;
+      $metadata?: { httpStatusCode?: number };
+      message?: string;
+    };
+    const errorCode = String(storageError?.name || storageError?.Code || storageError?.code || "");
+    const httpStatus = Number(storageError?.$metadata?.httpStatusCode || 0);
+    const isMissingStorageResource = httpStatus === 404 ||
+      /NoSuchUpload|NoSuchKey|NotFound/i.test(errorCode);
+    return json(
+      { error: error instanceof Error ? error.message : "Storage operation failed" },
+      isMissingStorageResource ? 404 : 500
+    );
   }
 });
