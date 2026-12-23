@@ -1,289 +1,261 @@
-import React, { useState, useEffect } from "react";
-import { Gift, CheckCircle2, Copy, Check, ShieldCheck, ExternalLink, Lock, Sparkles, Clock } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { Gift, Copy, Check, ShieldCheck, Trophy, Clock, BadgeCheck, Upload, ExternalLink } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
 
-const PAYSTACK_PUBLIC_KEY = "pk_live_f89823f669e46a78ea330a113f3807530666060c";
+const PRIZES = [
+  { rank: 1, amount: 18000 },
+  { rank: 2, amount: 13000 },
+  { rank: 3, amount: 9000 },
+  { rank: 4, amount: 5000 },
+  { rank: 5, amount: 5000 },
+];
 
-const COUNTRY_TO_PAYSTACK: Record<string, { currency: string; ratePerKsh: number; symbol: string }> = {
-  KE: { currency: "KES", ratePerKsh: 1.0, symbol: "KSh" },
-  NG: { currency: "NGN", ratePerKsh: 12.4, symbol: "₦" },
-  GH: { currency: "GHS", ratePerKsh: 0.12, symbol: "GH₵" },
-  ZA: { currency: "ZAR", ratePerKsh: 0.14, symbol: "R" },
-  DEFAULT: { currency: "KES", ratePerKsh: 1.0, symbol: "KSh" },
-};
+const money = (value) => "KSh " + Number(value || 0).toLocaleString("en-KE");
 
-const DISPLAY_RATE_MAP: Record<string, { symbol: string; ratePerKsh: number }> = {
-  KES: { symbol: "KSh", ratePerKsh: 1.0 },
-  NGN: { symbol: "₦", ratePerKsh: 12.4 },
-  GHS: { symbol: "GH₵", ratePerKsh: 0.12 },
-  ZAR: { symbol: "R", ratePerKsh: 0.14 },
-  UGX: { symbol: "USh", ratePerKsh: 28.6 },
-  TZS: { symbol: "TSh", ratePerKsh: 20.8 },
-  RWF: { symbol: "RF", ratePerKsh: 10.6 },
-  USD: { symbol: "$", ratePerKsh: 0.00775 },
-  GBP: { symbol: "£", ratePerKsh: 0.0061 },
-  EUR: { symbol: "€", ratePerKsh: 0.00715 },
-  CAD: { symbol: "C$", ratePerKsh: 0.0108 },
-  AUD: { symbol: "A$", ratePerKsh: 0.0118 },
-  INR: { symbol: "₹", ratePerKsh: 0.655 },
-};
-
-function loadPaystackInline(): Promise<any> {
-  return new Promise((resolve, reject) => {
-    if (typeof window !== "undefined" && (window as any).PaystackPop) {
-      resolve((window as any).PaystackPop);
-      return;
-    }
-    const existing = document.querySelector('script[src*="js.paystack.co/v1/inline.js"]') as HTMLScriptElement | null;
-    if (existing) {
-      existing.addEventListener("load", () => resolve((window as any).PaystackPop));
-      existing.addEventListener("error", () => reject(new Error("Unable to load Paystack")));
-      return;
-    }
-    const s = document.createElement("script");
-    s.src = "https://js.paystack.co/v1/inline.js";
-    s.async = true;
-    s.onload = () => resolve((window as any).PaystackPop);
-    s.onerror = () => reject(new Error("Unable to load Paystack checkout"));
-    document.head.appendChild(s);
-  });
-}
-
-export default function InviteStatusCard({ userId, userEmail, isVerified: propIsVerified }: any) {
+export default function InviteStatusCard({ userId, userEmail, isVerified: propIsVerified }) {
   const { toast } = useToast();
-  const [status, setStatus] = useState<any>({
-    valid_invites_count: 0,
-    pending_invites_count: 0,
-    target_invites: 10,
-    can_claim_badge: false,
-    is_verified: propIsVerified || false,
-    cooldown_remaining_days: 0,
-    is_name_locked: false,
-  });
+  const [dashboard, setDashboard] = useState(null);
+  const [pricing, setPricing] = useState(null);
+  const [profile, setProfile] = useState({});
+  const [identity, setIdentity] = useState(null);
+  const [order, setOrder] = useState(null);
+  const [subscription, setSubscription] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [paying, setPaying] = useState(false);
-  const [legalNameInput, setLegalNameInput] = useState("");
-  const [payCountry, setPayCountry] = useState("GLOBAL");
+  const [showTop100, setShowTop100] = useState(false);
+  const [phone, setPhone] = useState("");
+  const [legalName, setLegalName] = useState("");
+  const [dateOfBirth, setDateOfBirth] = useState("");
+  const [documentType, setDocumentType] = useState("national_id");
+  const [documentFile, setDocumentFile] = useState(null);
+  const [message, setMessage] = useState("");
 
-  const inviteUrl = `https://banterlore.app/join?ref=${userId}`;
+  const inviteUrl = useMemo(() => "https://banterlore.app/join?ref=" + encodeURIComponent(userId || ""), [userId]);
 
-  const fetchInviteStatus = async () => {
-    if (!userId) return;
+  const refresh = useCallback(async () => {
+    if (!userId) { setLoading(false); return; }
     try {
-      let { data, error } = await (supabase as any).rpc("get_invite_status", { p_user_id: userId });
-      if (error) {
-        const alt = await (supabase as any).rpc("get_user_invite_progress", { p_user_id: userId });
-        if (!alt.error) data = alt.data;
-      }
-      if (data) {
-        setStatus({
-          valid_invites_count: Number(data.valid_invites_count || 0),
-          pending_invites_count: Number(data.pending_invites_count || 0),
-          target_invites: Number(data.target_invites || 10),
-          can_claim_badge: Boolean(data.can_claim_badge),
-          is_verified: Boolean(data.is_verified || propIsVerified),
-          cooldown_remaining_days: Number(data.cooldown_remaining_days || 0),
-          is_name_locked: Boolean(data.is_name_locked),
-        });
-      }
-    } catch (err) {
-      console.error("Failed to fetch invite status:", err);
+      const { data: auth } = await supabase.auth.getUser();
+      if (!auth?.user || auth.user.id !== userId) { setLoading(false); return; }
+      const [d, p, pr, ia, ord, sub, badge] = await Promise.all([
+        supabase.rpc("invite_win_get_dashboard"),
+        supabase.from("profiles").select("username,display_name,date_of_birth").eq("user_id", userId).maybeSingle(),
+        supabase.from("badge_pricing_settings").select("permanent_price_kes,monthly_price_kes,monthly_enabled").eq("id", true).maybeSingle(),
+        supabase.from("badge_identity_applications").select("status,payment_name_match,submitted_at,reviewer_notes").eq("user_id", userId).order("submitted_at", { ascending: false }).limit(1),
+        supabase.from("badge_purchase_orders").select("plan,status,amount_kes,created_at").eq("user_id", userId).order("created_at", { ascending: false }).limit(1),
+        supabase.from("badge_subscriptions").select("status,current_period_end,renewal_channel,cancel_at_period_end").eq("user_id", userId).order("created_at", { ascending: false }).limit(1),
+        supabase.from("verification_badges").select("entitlement_type,expires_at").eq("user_id", userId).limit(1).maybeSingle(),
+      ]);
+      if (d.data) setDashboard(d.data);
+      if (p.data) { setProfile({ ...p.data, active_badge: badge.data || null }); setDateOfBirth(p.data.date_of_birth || ""); }
+      if (pr.data) setPricing(pr.data);
+      setIdentity(ia.data?.[0] || null);
+      setOrder(ord.data?.[0] || null);
+      setSubscription(sub.data?.[0] || null);
+    } catch (error) {
+      console.error("Invite & Win refresh failed", error);
     } finally {
       setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    fetchInviteStatus();
-    if (!userId) return;
-    const channel = (supabase as any)
-      .channel(`invites_${userId}`)
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "invites", filter: `inviter_id=eq.${userId}` },
-        () => fetchInviteStatus()
-      )
-      .subscribe();
-    return () => {
-      (supabase as any).removeChannel(channel);
-    };
   }, [userId]);
 
-  const handleCopyInvite = () => {
-    try {
-      if ((window as any).AndroidBridge?.copyToClipboard) {
-        (window as any).AndroidBridge.copyToClipboard(inviteUrl);
-      } else {
-        navigator.clipboard.writeText(inviteUrl);
-      }
-    } catch (_) {}
-    setCopied(true);
-    toast({ title: "Invite link copied!", description: "Share with friends on another device to earn your Verification Badge." });
-    setTimeout(() => setCopied(false), 2500);
-  };
+  useEffect(() => {
+    refresh();
+    const timer = window.setInterval(refresh, 30000);
+    return () => window.clearInterval(timer);
+  }, [refresh]);
 
-  const handleClaimVerification = async () => {
-    setPaying(true);
+  const copyInvite = async () => {
     try {
-      const PaystackPop = await loadPaystackInline();
-      const targetCfg = COUNTRY_TO_PAYSTACK[payCountry] || COUNTRY_TO_PAYSTACK.DEFAULT;
-      const amountSubunit = Math.max(
-        targetCfg.currency === "KES" ? 100 : targetCfg.currency === "NGN" ? 1300 : targetCfg.currency === "GHS" ? 12 : 14,
-        Math.round(targetCfg.ratePerKsh * 100)
-      );
-
-      const handler = PaystackPop.setup({
-        key: PAYSTACK_PUBLIC_KEY,
-        email: userEmail || `${userId}@banterlore.app`,
-        amount: amountSubunit,
-        currency: targetCfg.currency,
-        channels: ["card", "mobile_money", "bank", "ussd", "qr", "bank_transfer", "eft"],
-        metadata: {
-          user_id: userId,
-          type: "badge_verification",
-          source: "invite_progress_bar",
-          legal_name: legalNameInput.trim() || undefined,
-          expected_ksh: 1,
-        },
-        callback: async (response: any) => {
-          try {
-            const verifyRes = await (supabase as any).functions.invoke("paystack-badge-webhook", {
-              body: {
-                action: "verify_reference",
-                reference: response.reference,
-                user_id: userId,
-                full_name: legalNameInput.trim() || undefined,
-              },
-            });
-            const verifiedName = verifyRes?.data?.verified_name || legalNameInput.trim();
-            if (!verifyRes?.data?.success && verifiedName) {
-              await (supabase as any).rpc("apply_verified_identity", {
-                p_user_id: userId,
-                p_legal_name: verifiedName,
-                p_paystack_reference: response.reference,
-                p_customer_code: null,
-                p_raw_payload: response,
-              });
-            }
-            window.dispatchEvent(
-              new CustomEvent("banterlore-profile-cache-updated", {
-                detail: { profile: { user_id: userId, is_verified: true, ...(verifiedName ? { display_name: verifiedName } : {}) } },
-              })
-            );
-            toast({ title: "Verified!", description: "Your Verification Badge is now active." });
-            fetchInviteStatus();
-          } catch (e: any) {
-            toast({ title: "Verification updating", description: e.message || "Payment received; syncing badge.", variant: "default" });
-          } finally {
-            setPaying(false);
-          }
-        },
-        onClose: () => setPaying(false),
-      });
-      handler.openIframe();
-    } catch (err: any) {
-      setPaying(false);
-      toast({ title: "Checkout Error", description: err.message || "Could not launch Paystack checkout.", variant: "destructive" });
+      if (window.AndroidBridge?.copyToClipboard) window.AndroidBridge.copyToClipboard(inviteUrl);
+      else await navigator.clipboard.writeText(inviteUrl);
+      setCopied(true);
+      toast({ title: "Invite link copied", description: "Share it with someone who has never had a BanterLore account." });
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setMessage("Could not copy the invite link.");
     }
   };
 
-  if (loading) {
-    return (
-      <div className="bg-card border border-border rounded-2xl p-4 animate-pulse">
-        <div className="h-4 w-1/2 bg-muted rounded mb-3" />
-        <div className="h-8 w-full bg-muted rounded" />
-      </div>
-    );
-  }
+  const checkout = async (plan, renewalChannel) => {
+    if (busy) return;
+    if (renewalChannel === "mpesa_manual" && !phone.trim()) {
+      setMessage("Enter the Kenyan M-Pesa phone number for the STK prompt.");
+      return;
+    }
+    setBusy(true);
+    setMessage("");
+    try {
+      const { data, error } = await supabase.functions.invoke("badge-checkout", {
+        body: { plan, renewal_channel: renewalChannel, phone: phone.trim() },
+      });
+      if (error) throw error;
+      if (!data?.success) throw new Error(data?.error || "Could not start checkout.");
+      if (data.requires_action) {
+        setMessage(data.display_text || "Check your phone and approve the M-Pesa STK prompt. Your badge updates after Paystack confirms payment.");
+        window.setTimeout(refresh, 15000);
+      } else if (data.authorization_url) {
+        if (window.AndroidBridge?.openExternalBrowser) window.AndroidBridge.openExternalBrowser(data.authorization_url);
+        else window.location.assign(data.authorization_url);
+      } else {
+        throw new Error("Paystack did not return a checkout instruction.");
+      }
+    } catch (error) {
+      setMessage(error.message || "Checkout could not be started.");
+    } finally {
+      setBusy(false);
+    }
+  };
 
-  const valid = status.valid_invites_count || 0;
-  const pending = status.pending_invites_count || 0;
-  const target = status.target_invites || 10;
-  const progressPercent = Math.min(100, Math.round((valid / target) * 100));
+  const cancelAutoRenew = async () => {
+    if (busy) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const { data, error } = await supabase.functions.invoke("badge-subscription-manage", { body: { action: "cancel" } });
+      if (error) throw error;
+      if (!data?.success) throw new Error(data?.error || "Could not cancel automatic renewal.");
+      setMessage(data.message);
+      await refresh();
+    } catch (error) {
+      setMessage(error.message || "Subscription cancellation failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitIdentity = async () => {
+    if (busy) return;
+    if (!legalName.trim() || !dateOfBirth || !documentFile) {
+      setMessage("Enter your legal name and date of birth, then select an identity document.");
+      return;
+    }
+    const birth = new Date(dateOfBirth);
+    const today = new Date();
+    let age = today.getFullYear() - birth.getFullYear();
+    if (today.getMonth() < birth.getMonth() || (today.getMonth() === birth.getMonth() && today.getDate() < birth.getDate())) age--;
+    if (age < 18) { setMessage("Verification is available only to people aged 18 or older."); return; }
+    if (documentFile.size > 10 * 1024 * 1024) { setMessage("Identity document must be 10 MB or smaller."); return; }
+
+    setBusy(true);
+    setMessage("");
+    try {
+      const { error: dobError } = await supabase.from("profiles").update({ date_of_birth: dateOfBirth }).eq("user_id", userId);
+      if (dobError) throw new Error("Save your date of birth in your profile before submitting identity verification.");
+
+      const { data: signed, error: signError } = await supabase.functions.invoke("badge-identity-storage", {
+        body: { action: "sign-upload", content_type: documentFile.type, size_bytes: documentFile.size },
+      });
+      if (signError) throw signError;
+      if (!signed?.upload_url || !signed?.object_key) throw new Error("Could not prepare secure identity upload.");
+
+      const upload = await fetch(signed.upload_url, {
+        method: "PUT",
+        headers: { "Content-Type": documentFile.type, "x-amz-meta-owner": userId },
+        body: documentFile,
+      });
+      if (!upload.ok) throw new Error("Identity document upload failed.");
+
+      const { data: submitted, error: submitError } = await supabase.functions.invoke("badge-identity-storage", {
+        body: {
+          action: "submit-application",
+          object_key: signed.object_key,
+          legal_name: legalName.trim(),
+          date_of_birth: dateOfBirth,
+          handle: profile.username || "",
+          document_type: documentType,
+        },
+      });
+      if (submitError) throw submitError;
+      if (!submitted?.success) throw new Error(submitted?.error || "Identity application could not be submitted.");
+      setMessage(submitted.payment_name_match
+        ? "Identity application submitted. Your legal name matches your payment identity and is awaiting review."
+        : "Identity application submitted. The review team will compare your document with your payment identity.");
+      setDocumentFile(null);
+      await refresh();
+    } catch (error) {
+      setMessage(error.message || "Identity application could not be submitted.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (loading) return <div className="rounded-2xl border border-border bg-card p-4 animate-pulse"><div className="h-4 w-1/2 rounded bg-muted mb-3" /><div className="h-8 w-full rounded bg-muted" /></div>;
+  if (!dashboard && !profile.username) return null;
+
+  const campaign = dashboard?.campaign;
+  const referrals = Number(dashboard?.referral_count || 0);
+  const leaderboard = Array.isArray(dashboard?.leaderboard) ? dashboard.leaderboard : [];
+  const winners = Array.isArray(dashboard?.winners) ? dashboard.winners : [];
+  const badge = profile.active_badge;
+  const qualified = referrals >= 5;
+  const daysLeft = campaign?.ends_at ? Math.max(0, Math.ceil((new Date(campaign.ends_at).getTime() - Date.now()) / 86400000)) : null;
 
   return (
-    <div className="bg-card border border-border rounded-2xl p-4 shadow-sm space-y-3">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <div className="p-2 rounded-xl bg-primary/10 text-primary">
-            {status.is_verified ? <ShieldCheck className="w-5 h-5 text-blue-500" /> : <Gift className="w-5 h-5" />}
-          </div>
-          <div>
-            <h3 className="font-bold text-sm text-foreground flex items-center gap-1.5">
-              {status.is_verified ? "Verified Identity Active" : "Invite 10 Friends & Win"}
-            </h3>
-            <p className="text-xs text-muted-foreground">
-              {status.is_verified
-                ? "Your official Verification Badge is active"
-                : `${valid} of ${target} valid referrals (${target - valid} left for badge)`}
-            </p>
-          </div>
+    <div className="rounded-2xl border border-border bg-card p-4 shadow-sm space-y-4">
+      <section className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2"><Gift className="h-5 w-5 text-primary" /><div><h3 className="font-bold text-sm">Invite & Win</h3><p className="text-xs text-muted-foreground">60-day global competition</p></div></div>
+          <span className="rounded-full bg-primary/10 px-3 py-1 text-xs font-bold text-primary">{referrals}/5 referrals</span>
         </div>
-        <span className="text-xs font-bold text-primary bg-primary/10 px-2.5 py-1 rounded-full">
-          {valid}/{target}
-        </span>
-      </div>
-
-      {!status.is_verified && (
-        <>
-          <div className="w-full h-2.5 bg-muted rounded-full overflow-hidden">
-            <div
-              className="h-full bg-gradient-to-r from-primary to-amber-500 rounded-full transition-all duration-500"
-              style={{ width: `${Math.max(4, progressPercent)}%` }}
-            />
-          </div>
-          {pending > 0 && (
-            <p className="text-[11px] text-amber-500 flex items-center gap-1 font-medium">
-              <Clock className="w-3.5 h-3.5" /> {pending} invited friend(s) joined — awaiting their first post.
-            </p>
-          )}
-        </>
-      )}
-
-      <div className="bg-muted/50 border border-border rounded-xl p-2.5 flex items-center justify-between gap-2">
-        <div className="truncate text-xs text-muted-foreground font-mono flex-1">{inviteUrl}</div>
-        <button
-          onClick={handleCopyInvite}
-          className="px-3 py-1.5 bg-background border border-border hover:bg-muted text-xs font-semibold rounded-lg flex items-center gap-1.5"
-        >
-          {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-          {copied ? "Copied" : "Copy"}
-        </button>
-      </div>
-
-      {status.can_claim_badge && !status.is_verified && (
-        <div className="space-y-2 pt-1">
-          <input
-            type="text"
-            value={legalNameInput}
-            onChange={(e) => setLegalNameInput(e.target.value)}
-            placeholder="Legal Full Name (for Verification Badge)"
-            className="w-full px-3 py-2 text-xs rounded-xl border border-border bg-background text-foreground"
-          />
-          <select
-            value={payCountry}
-            onChange={(e) => setPayCountry(e.target.value)}
-            className="w-full px-3 py-2 text-xs rounded-xl border border-border bg-background text-foreground"
-          >
-            <option value="GLOBAL">All Countries — International Card / Global (≈ KSh 1)</option>
-            <option value="KE">Kenya — M-Pesa / Card (KSh 1)</option>
-            <option value="NG">Nigeria — NGN Card / Transfer (≈ ₦13 / KSh 1)</option>
-            <option value="GH">Ghana — GHS Mobile Money / Card (≈ GH₵0.12 / KSh 1)</option>
-            <option value="ZA">South Africa — ZAR Card / EFT (≈ R0.14 / KSh 1)</option>
-          </select>
-          <button
-            onClick={handleClaimVerification}
-            disabled={paying}
-            className="w-full py-2.5 bg-gradient-to-r from-primary to-amber-500 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-2 shadow-md"
-          >
-            <Sparkles className="w-4 h-4" />
-            {paying ? "Connecting to Paystack..." : "Claim Verification Badge (KSh 1 Worldwide)"}
-            <ExternalLink className="w-3.5 h-3.5" />
-          </button>
+        <div className="grid grid-cols-2 gap-2">
+          <div className="rounded-xl bg-muted/50 p-3"><p className="text-[10px] text-muted-foreground">TOTAL PRIZES</p><p className="text-xl font-bold text-amber-500">KSh 50,000</p></div>
+          <div className="rounded-xl bg-muted/50 p-3"><p className="text-[10px] text-muted-foreground">YOUR POSITION</p><p className="text-xl font-bold">{dashboard?.rank ? "#" + dashboard.rank : "—"}</p></div>
         </div>
-      )}
+        <div className="h-2.5 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-gradient-to-r from-primary to-amber-500" style={{ width: Math.min(100, referrals / 5 * 100) + "%" }} /></div>
+        <p className="text-xs text-muted-foreground">{campaign ? (daysLeft === 0 ? "Competition ended" : daysLeft + " days remaining") : "The competition opens when BanterLore publishes it."}</p>
+        <p className="text-xs">{qualified ? "You have met the five-referral minimum to qualify." : (5 - referrals) + " more genuine referrals needed to qualify."}</p>
+        <div className="flex items-center gap-2 rounded-xl border border-border bg-muted/30 p-2">
+          <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-muted-foreground">{inviteUrl}</span>
+          <button onClick={copyInvite} className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-3 py-2 text-xs font-semibold">{copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}{copied ? "Copied" : "Copy"}</button>
+        </div>
+        <details className="rounded-xl border border-border p-3">
+          <summary className="cursor-pointer text-xs font-semibold">Prize distribution and leaderboard</summary>
+          <div className="mt-3 grid grid-cols-5 gap-1">
+            {PRIZES.map((p) => <div key={p.rank} className="rounded-lg bg-muted p-2 text-center"><p className="text-[10px] text-muted-foreground">{p.rank}{p.rank===1?"st":p.rank===2?"nd":p.rank===3?"rd":"th"}</p><p className="text-[10px] font-bold">{money(p.amount)}</p></div>)}
+          </div>
+          <p className="my-3 text-[11px] leading-relaxed text-muted-foreground">A referral counts only after a first-time Play Store install passes Play Integrity and the new user registers on that same eligible device. Reinstalls, existing accounts, duplicate devices and self-referrals do not count. No first post is required. Tied positions share the combined prize for the positions they occupy.</p>
+          <div className="mb-2 flex items-center justify-between"><h4 className="text-xs font-bold">Global leaderboard</h4><button onClick={() => setShowTop100((v) => !v)} className="text-xs text-primary">{showTop100 ? "Top 10" : "Top 100"}</button></div>
+          <div className="space-y-2">{(showTop100 ? leaderboard : leaderboard.slice(0, 10)).map((entry, index) => <div key={entry.user_id || index} className="flex justify-between gap-2 border-b border-border pb-1 text-xs"><span className="truncate">{entry.rank || index + 1}. {entry.display_name || entry.username || "Creator"}</span><strong>{entry.referrals} referrals</strong></div>)}</div>
+          {winners.length > 0 && <div className="mt-3 space-y-1"><h4 className="text-xs font-bold">Confirmed winners</h4>{winners.map((winner) => <p key={winner.user_id} className="text-xs">#{winner.rank} · {money(winner.prize_kes)} · {winner.payout_status}</p>)}</div>}
+        </details>
+      </section>
+
+      <section className="space-y-3 border-t border-border pt-4">
+        <div className="flex items-center justify-between gap-2"><div className="flex items-center gap-2"><BadgeCheck className="h-5 w-5 text-blue-500" /><div><h3 className="text-sm font-bold">Verification badge</h3><p className="text-xs text-muted-foreground">One identical badge for both plans</p></div></div><span className="text-[10px] font-bold">{badge ? "VERIFIED" : "NOT VERIFIED"}</span></div>
+        <p className="text-xs text-muted-foreground">{badge?.entitlement_type === "permanent" ? "Permanent verification active." : badge?.entitlement_type === "monthly" ? "Monthly verification active until " + new Date(badge.expires_at).toLocaleDateString() : "No active paid verification badge."}</p>
+        {subscription?.renewal_channel === "card" && subscription?.status === "active" && !subscription?.cancel_at_period_end && <button onClick={cancelAutoRenew} disabled={busy} className="w-full rounded-xl border border-border px-3 py-2 text-xs font-semibold">Cancel automatic monthly renewal</button>}
+        {subscription?.cancel_at_period_end && <p className="text-xs text-muted-foreground">Automatic renewal is cancelled. Your badge remains active until the paid period ends.</p>}
+        {subscription?.renewal_channel === "mpesa_manual" && subscription?.status === "active" && <p className="text-xs text-muted-foreground">M-Pesa renewal is manual; no automatic charge will be made.</p>}
+        {identity && <p className="rounded-lg bg-muted/50 p-2 text-xs">Identity application: {identity.status.replaceAll("_", " ")} · {identity.payment_name_match ? "payment name matched" : "payment name review required"}</p>}
+        {order?.status === "paid_pending_identity" && <p className="text-xs font-medium text-amber-500">Payment received. Submit your identity document to complete verification.</p>}
+        {!badge && <>
+          <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="M-Pesa phone (e.g. 0712345678)" inputMode="tel" className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs" />
+          <div className="grid grid-cols-2 gap-2">
+            <button onClick={() => checkout("permanent", "card")} disabled={busy} className="rounded-xl bg-primary px-3 py-2.5 text-xs font-bold text-primary-foreground">Permanent · Card · KSh 500</button>
+            <button onClick={() => checkout("permanent", "mpesa_manual")} disabled={busy} className="rounded-xl border border-border px-3 py-2.5 text-xs font-bold">Permanent · M-Pesa</button>
+            <p className="col-span-2 text-[10px] text-muted-foreground">Only 500 permanent badges are available. Permanent purchase includes 30 days of Creator Onboarding.</p>
+            {pricing?.monthly_enabled && pricing?.monthly_price_kes ? <>
+              <button onClick={() => checkout("monthly", "card")} disabled={busy} className="rounded-xl border border-border px-3 py-2.5 text-xs font-bold">Monthly · {money(pricing.monthly_price_kes)} (auto-renew)</button>
+              <button onClick={() => checkout("monthly", "mpesa_manual")} disabled={busy} className="rounded-xl border border-border px-3 py-2.5 text-xs font-bold">Monthly · M-Pesa manual</button>
+            </> : <p className="col-span-2 text-[10px] text-muted-foreground">Monthly price will appear when configured.</p>}
+          </div>
+        </>}
+        {!badge && <div className="space-y-2 rounded-xl bg-muted/40 p-3">
+          <h4 className="text-xs font-bold">Identity verification · 18+</h4>
+          <p className="text-[11px] leading-relaxed text-muted-foreground">Upload a government-issued ID using private Cloudflare R2 storage. The legal name must match the payment identity. The badge activates only after an administrator reviews and approves the application.</p>
+          <input value={legalName} onChange={(e) => setLegalName(e.target.value)} placeholder="Full legal name as shown on ID" className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs" />
+          <label className="block text-[11px] text-muted-foreground">Date of birth</label>
+          <input type="date" value={dateOfBirth} onChange={(e) => setDateOfBirth(e.target.value)} className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs" />
+          <select value={documentType} onChange={(e) => setDocumentType(e.target.value)} className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs"><option value="national_id">National ID</option><option value="passport">Passport</option><option value="drivers_license">Driver’s licence</option></select>
+          <input type="file" accept="image/jpeg,image/png,application/pdf" onChange={(e) => setDocumentFile(e.target.files?.[0] || null)} className="w-full text-xs" />
+          <button onClick={submitIdentity} disabled={busy} className="w-full rounded-xl border border-border px-3 py-2 text-xs font-bold">{busy ? "Submitting securely…" : "Submit identity for review"}</button>
+        </div>}
+        {message && <p className="text-xs leading-relaxed text-amber-500">{message}</p>}
+        <p className="text-[10px] leading-relaxed text-muted-foreground">Monthly subscribers have their handle locked while the subscription is active. Permanent badge holders use supervised handle-change assistance. Permanent purchase includes 30 days of Creator Onboarding with originality, watermark and AI-content declarations.</p>
+      </section>
     </div>
   );
 }
