@@ -125,7 +125,7 @@ Deno.serve(async (req) => {
         const fileSize = Number(item.fileSize);
         const uploadValidation = validateUpload(item.key, contentType, fileSize);
         if (uploadValidation) return json({ error: uploadValidation.error }, uploadValidation.status);
-        const uploadUrl = await getSignedUrl(s3, new PutObjectCommand({ Bucket: bucket, Key: item.key, ContentType: contentType, CacheControl: cacheControl, ...(Number.isSafeInteger(fileSize) ? { ContentLength: fileSize } : {}) }), { expiresIn: 900, signableHeaders: new Set(["host", "content-type", "cache-control"]) });
+        const uploadUrl = await getSignedUrl(s3, new PutObjectCommand({ Bucket: bucket, Key: item.key, ContentType: contentType, CacheControl: cacheControl, ...(Number.isSafeInteger(fileSize) ? { ContentLength: fileSize } : {}) }), { expiresIn: 900, signableHeaders: new Set(["host", "content-type", "cache-control", "content-length"]) });
         uploads.push({ uploadUrl, key: item.key, publicUrl: `${publicBase}/${item.key}` });
       }
       return json({ uploads });
@@ -142,7 +142,7 @@ Deno.serve(async (req) => {
       const fileSize = Number(body.fileSize);
       const uploadValidation = validateUpload(key, contentType, fileSize);
       if (uploadValidation) return json({ error: uploadValidation.error }, uploadValidation.status);
-      const uploadUrl = await getSignedUrl(s3, new PutObjectCommand({ Bucket: bucket, Key: key, ContentType: contentType, CacheControl: cacheControl, ...(Number.isSafeInteger(fileSize) ? { ContentLength: fileSize } : {}) }), { expiresIn: 900, signableHeaders: new Set(["host", "content-type", "cache-control"]) });
+      const uploadUrl = await getSignedUrl(s3, new PutObjectCommand({ Bucket: bucket, Key: key, ContentType: contentType, CacheControl: cacheControl, ...(Number.isSafeInteger(fileSize) ? { ContentLength: fileSize } : {}) }), { expiresIn: 900, signableHeaders: new Set(["host", "content-type", "cache-control", "content-length"]) });
       return json({ uploadUrl, key, publicUrl: `${publicBase}/${key}`, expiresIn: 900 });
     }
     return json({ error: "Unknown action" }, 400);
