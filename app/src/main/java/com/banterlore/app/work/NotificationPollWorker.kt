@@ -519,13 +519,32 @@ class NotificationPollWorker(
                     arr.optJSONObject(it)?.optString("id", "")?.trim()?.takeIf { id -> id.isNotEmpty() }
                 }
             }
-            if (postIds.isEmpty()) return
+            val songsUrl = "${SupabaseClient.SUPABASE_URL}/rest/v1/posted_songs" +
+                "?user_id=in.(" + myIds.joinToString(",") + ")&is_active=eq.true&select=id&limit=10"
+            val songReq = Request.Builder()
+                .url(songsUrl)
+                .addHeader("apikey", SupabaseClient.ANON_KEY)
+                .addHeader("Authorization", "Bearer $token")
+                .build()
+            val songIds = client.newCall(songReq).execute().use { resp ->
+                if (!resp.isSuccessful) emptyList()
+                else {
+                    val arr = JSONArray(resp.body?.string() ?: "[]")
+                    (0 until arr.length()).mapNotNull {
+                        arr.optJSONObject(it)?.optString("id", "")?.trim()?.takeIf { id -> id.isNotEmpty() }
+                    }
+                }
+            }
+            val contentIds = (postIds + songIds).distinct()
+            if (contentIds.isEmpty()) return
 
             val sinceIso = isoHoursAgo(2)
-            val idsParam = postIds.joinToString(",")
+            val idsParam = contentIds.joinToString(",")
             fun queryComments(col: String): JSONArray? {
+                val selectedColumns = if (col == "song_id") "id,song_id,user_id,content,created_at"
+                    else "id,$col,song_id,user_id,content,created_at"
                 val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/comments" +
-                    "?$col=in.($idsParam)&created_at=gte.$sinceIso&order=created_at.desc&limit=10&select=id,$col,song_id,user_id,content,created_at"
+                    "?$col=in.($idsParam)&created_at=gte.$sinceIso&order=created_at.desc&limit=10&select=$selectedColumns"
                 val req = Request.Builder()
                     .url(url)
                     .addHeader("apikey", SupabaseClient.ANON_KEY)
