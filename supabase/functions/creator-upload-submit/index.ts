@@ -67,6 +67,8 @@ Deno.serve(async (req) => {
     const objectPath = decodeURIComponent(new URL(mediaUrl).pathname).replace(/^\/+/, "");
     const object = await r2.send(new HeadObjectCommand({ Bucket: r2Bucket, Key: objectPath }));
     if (!object.ContentLength || object.ContentLength <= 0) throw new Error("Uploaded media object is empty");
+    const maxBytes = expected === "video" ? 150 * 1024 * 1024 : 25 * 1024 * 1024;
+    if (object.ContentLength > maxBytes) throw new Error("Uploaded media exceeds the creator upload size limit");
     const mime = (object.ContentType || "").toLowerCase();
     if (expected === "video" && mime !== "video/mp4") throw new Error("Video object is not an MP4");
     if (expected === "image" && !mime.startsWith("image/")) throw new Error("Carousel object is not an image");
