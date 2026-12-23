@@ -126,6 +126,7 @@ declare
   v_user_id text;
   v_active boolean;
   v_status text;
+  v_audio_url text;
 begin
   if p_song_id is null or nullif(trim(p_song_id), '') is null
      or to_regclass('public.posted_songs') is null then
@@ -150,7 +151,8 @@ begin
 
   v_active := coalesce((v_rec->>'is_active')::boolean, false);
   v_status := coalesce(v_rec->>'moderation_status', 'approved');
-  if not v_active or v_status <> 'approved' then
+  v_audio_url := v_rec->>'audio_url';
+  if not v_active or v_status <> 'approved' or nullif(trim(coalesce(v_audio_url, '')), '') is null then
     return false;
   end if;
 
