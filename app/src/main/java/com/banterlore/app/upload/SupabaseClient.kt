@@ -884,20 +884,50 @@ object SupabaseClient {
                 prefs.edit().putString(stateKey, multipartId).putString(stateKey + "_key", r2Key).commit()
             }
 
-            val listPayload = JSONObject().apply {
+            var listPayload = JSONObject().apply {
                 put("action", "list-multipart")
                 put("key", r2Key)
                 put("uploadId", multipartId)
             }
-            val (listCode, listJson) = callStorage(listPayload)
+            var listResponse = callStorage(listPayload)
+            var listCode = listResponse.first
+            var listJson = listResponse.second
             if (listCode == 404) {
                 val headPayload = JSONObject().apply { put("action", "head-object"); put("key", r2Key) }
                 val (headCode, headJson) = callStorage(headPayload)
                 if (headCode in 200..299 && headJson?.optBoolean("exists") == true) {
-                    val recoveredUrl = normalizeR2PublicUrl(headJson?.optString("publicUrl", publicUrl) ?: publicUrl, cleanBucket, cleanPath)
+                    val recoveredUrl = normalizeR2PublicUrl(headJson.optString("publicUrl", publicUrl), cleanBucket, cleanPath)
                     prefs.edit().remove(stateKey).remove(stateKey + "_key").putString(stateKey + "_completed", recoveredUrl).commit()
                     onProgress?.invoke(100)
                     return@withContext UploadResult(recoveredUrl, 200, false, null)
+                }
+                if (headCode == 404 || (headCode in 200..299 && headJson?.optBoolean("exists") == false)) {
+                    // R2 may have expired or an earlier cancellation may have aborted this
+                    // multipart ID. Start a fresh session rather than treating a recoverable
+                    // stale checkpoint as a permanent upload failure.
+                    prefs.edit().remove(stateKey).remove(stateKey + "_key").remove(stateKey + "_completed").commit()
+                    val createPayload = JSONObject().apply {
+                        put("action", "create-multipart")
+                        put("key", r2Key)
+                        put("contentType", mimeType)
+                        put("cacheControl", cacheControl)
+                    }
+                    val (createCode, createJson) = callStorage(createPayload)
+                    val freshMultipartId = createJson?.optString("uploadId", "")?.takeIf { it.isNotBlank() }
+                    if (createCode !in 200..299 || freshMultipartId.isNullOrBlank()) {
+                        return@withContext UploadResult(null, createCode, createCode in 400..499 && createCode != 408 && createCode != 429, createJson?.optString("error") ?: "Could not restart resumable upload.")
+                    }
+                    multipartId = freshMultipartId
+                    publicUrl = createJson.optString("publicUrl", publicUrl)
+                    prefs.edit().putString(stateKey, multipartId).putString(stateKey + "_key", r2Key).commit()
+                    listPayload = JSONObject().apply {
+                        put("action", "list-multipart")
+                        put("key", r2Key)
+                        put("uploadId", multipartId)
+                    }
+                    listResponse = callStorage(listPayload)
+                    listCode = listResponse.first
+                    listJson = listResponse.second
                 }
             }
             if (listCode !in 200..299 || listJson == null) {
