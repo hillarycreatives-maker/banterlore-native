@@ -154,6 +154,62 @@ with check (
   )
 );
 
+-- Keep direct table writes subject to the same ownership, status, and song-active checks.
+create or replace function public.validate_profile_pinned_content()
+returns trigger
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  v_owner uuid;
+  v_exists boolean;
+  v_count integer;
+begin
+  select p.user_id into v_owner
+  from public.profiles p
+  where p.id = new.profile_id;
+
+  if v_owner is null or v_owner <> auth.uid() then
+    raise exception 'You can only pin content to your own profile';
+  end if;
+
+  if new.content_type = 'post' then
+    select exists(
+      select 1 from public.user_posts up
+      where up.id = new.content_id
+        and up.user_id = new.profile_id
+        and coalesce(up.moderation_status, 'approved') <> 'deleted'
+    ) into v_exists;
+  elsif new.content_type = 'song' then
+    select exists(
+      select 1 from public.posted_songs ps
+      where ps.id = new.content_id
+        and ps.user_id = new.profile_id
+        and coalesce(ps.moderation_status, 'approved') <> 'deleted'
+        and coalesce(ps.is_active, true) = true
+    ) into v_exists;
+  else
+    v_exists := false;
+  end if;
+
+  if not v_exists then
+    raise exception 'Only your existing, available content can be pinned';
+  end if;
+
+  select count(*) into v_count
+  from public.profile_pinned_content x
+  where x.profile_id = new.profile_id
+    and not (x.content_id = new.content_id and x.content_type = new.content_type)
+    and (tg_op = 'INSERT' or x.id <> new.id);
+
+  if v_count >= 3 then
+    raise exception 'A profile can have at most three pinned items';
+  end if;
+  return new;
+end;
+$$;
+
 -- Atomic, owner-scoped replacement for up to three ordered post/song pins.
 -- Existing post-only callers remain compatible through set_profile_pinned_posts.
 create or replace function public.set_profile_pinned_content(p_items jsonb)
@@ -220,6 +276,7 @@ begin
         where s.id = v_content_id
           and s.user_id = v_profile_id
           and coalesce(s.moderation_status, 'approved') <> 'deleted'
+          and coalesce(s.is_active, true) = true
       ) then
         raise exception 'Only your existing, non-deleted songs can be pinned';
       end if;
