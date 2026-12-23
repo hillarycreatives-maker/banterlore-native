@@ -53,7 +53,7 @@ The **Invite & Win** tab and **Badge Sales** tab provide:
 - creator onboarding assessment;
 - supervised permanent-badge handle-change approval;
 - purchase, subscription, payment-history and refund ledgers;
-- a Badge Sales integration-health check for Play Integrity configuration, Paystack secret presence and live access to the private EU R2 bucket.
+- a Badge Sales integration-health check for Play Integrity configuration, Paystack API credential validity and live access to the private EU R2 bucket.
 
 The legacy invitation progress bar, coin reward controls, old invite modal and legacy invite RPCs have been retired. The old device ledger remains read-inaccessible for historical preservation; the new system does not write to it.
 
