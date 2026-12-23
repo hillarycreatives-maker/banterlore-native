@@ -3409,22 +3409,10 @@ public class MainActivity extends Activity {
                         null
                 );
             } else {
+                // A brief app background/return (including opening a profile route) must
+                // preserve the current screen and feed position. Only the explicit idle
+                // timeout above rotates and reloads feed content.
                 notifyWebViewAppForegrounded();
-                if (returnedAfterStop) {
-                    // Refresh whichever WebView feed tab was active, not just Explore.
-                    // Feed-specific listeners handle Explore, Music, Live and Shop.
-                    try {
-                        com.banterlore.app.feed.FeedRotationManager.rotateSessionSeed();
-                    } catch (Exception ignored) {}
-                    webView.evaluateJavascript(
-                            "(function(){try{" +
-                                    "if(window.__BL_UNIFIED_ROTATION&&typeof window.__BL_UNIFIED_ROTATION.rotateSeed==='function'){window.__BL_UNIFIED_ROTATION.rotateSeed();}" +
-                                    "var tab=window.__banterLoreActiveFeedTab||'home';" +
-                                    "window.dispatchEvent(new CustomEvent('banterlore:reload-active-feed',{detail:{tab:tab}}));" +
-                                    "}catch(e){}})()",
-                            null
-                    );
-                }
             }
             webView.getSettings().setTextZoom(FontScaleHelper.WEBVIEW_TEXT_ZOOM_PERCENT);
             boolean liveStageVisible = agoraVideoStage != null && agoraVideoStage.getVisibility() == View.VISIBLE;
