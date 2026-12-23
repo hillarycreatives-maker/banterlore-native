@@ -1,6 +1,10 @@
 name: Android branch test APK
+# Keep JVM regression tests and a debug APK build on all repair PRs.
+# Validate account-switch, mute, and profile-pin regression coverage on this branch.
 
 on:
+  pull_request:
+    # Validate every PR, including feature branches, before merge.
   push:
     branches:
       - "fix/**"
