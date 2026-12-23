@@ -163,7 +163,9 @@ object WorkUploadScheduler {
         tagsJson: String,
         soundId: String?,
         trimStartMs: Long,
-        trimEndMs: Long
+        trimEndMs: Long,
+        clipStart: Double,
+        clipEnd: Double
     ): String {
         return try {
             if (hasActivePostUpload(context)) {
@@ -212,6 +214,8 @@ object WorkUploadScheduler {
                 .putString(UploadWorker.KEY_SOUND_ID, soundId ?: "")
                 .putLong(UploadWorker.KEY_TRIM_START_MS, trimStartMs.coerceAtLeast(0L))
                 .putLong(UploadWorker.KEY_TRIM_END_MS, trimEndMs.coerceAtLeast(0L))
+                .putDouble(UploadWorker.KEY_CLIP_START_SECONDS, clipStart.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0)
+                .putDouble(UploadWorker.KEY_CLIP_END_SECONDS, clipEnd.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 30.0)
                 .build()
 
             markPostUploadActive(context, uploadId)
