@@ -149,7 +149,7 @@ Deno.serve(async (req) => {
     if (insertError?.code === "23505") {
       const { data: duplicate } = await admin.from("user_posts")
         .select("id,user_id,post_type,media_url,media_urls,video_url,thumbnail_url,caption,bg_color,tags,specialization_tags,sound_id,clip_start,clip_end,moderation_status,is_published,created_at")
-        .eq("user_id", user.id).eq("creator_upload_id", uploadId).maybeSingle();
+        .eq("user_id", postOwnerId).eq("creator_upload_id", uploadId).maybeSingle();
       if (duplicate) return reply({ ok: true, duplicate: true, post: duplicate });
     }
     console.error("creator-upload-submit insert failed", insertError);
