@@ -343,7 +343,7 @@ async function verifyEventAuthorization(params: {
       if (!streamRow || !caller.callerIds.includes(String(streamRow.user_id || ""))) {
         if (!caller.isPlatformAdmin) return { ok: false, status: 403, error: "Only the stream host may send live_started alerts" };
       } else {
-        const followerCheck = await verifyRecipientsFollowAuthor(recipients, [String(streamRow.user_id)]);
+        const followerCheck = await verifyRecipientsFollowAuthor(recipients, caller.callerIds);
         if (followerCheck.unavailable) return { ok: false, status: 503, error: "Could not verify live alert recipients" };
         if (!followerCheck.ok) return { ok: false, status: 403, error: "Live alerts may only target followers of the stream host" };
       }
