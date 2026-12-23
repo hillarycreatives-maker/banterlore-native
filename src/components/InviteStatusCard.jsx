@@ -286,6 +286,10 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
         {subscription?.renewal_channel === "card" && subscription?.status === "active" && !subscription?.cancel_at_period_end && <button onClick={cancelAutoRenew} disabled={busy} className="w-full rounded-xl border border-border px-3 py-2 text-xs font-semibold">Cancel automatic monthly renewal</button>}
         {subscription?.cancel_at_period_end && <p className="text-xs text-muted-foreground">Automatic renewal is cancelled. Your badge remains active until the paid period ends.</p>}
         {subscription?.renewal_channel === "mpesa_manual" && subscription?.status === "active" && <p className="text-xs text-muted-foreground">M-Pesa renewal is manual; no automatic charge will be made.</p>}
+        {badge?.entitlement_type === "monthly" && subscription?.status === "active" && subscription?.renewal_channel === "mpesa_manual" && subscription?.current_period_end && new Date(subscription.current_period_end).getTime() - Date.now() < 5 * 86400000 && <div className="space-y-2 rounded-xl border border-border p-3">
+          <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="M-Pesa phone (e.g. 0712345678)" inputMode="tel" className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs" />
+          <button onClick={() => checkout("monthly", "mpesa_manual")} disabled={busy} className="w-full rounded-xl border border-border px-3 py-2 text-xs font-bold">Renew monthly badge with M-Pesa</button>
+        </div>}
         {subscriptionPayments.length > 0 && <details className="rounded-xl border border-border p-3">
           <summary className="cursor-pointer text-xs font-semibold">Monthly payment history</summary>
           <div className="mt-2 space-y-2">{subscriptionPayments.map((payment) => <div key={payment.paystack_reference} className="flex justify-between text-xs"><span className="text-muted-foreground">{new Date(payment.paid_at).toLocaleDateString()}</span><strong>{money(payment.amount_kes)}</strong></div>)}</div>
