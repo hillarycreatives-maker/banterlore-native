@@ -53,7 +53,7 @@ The private bucket contains three full-master objects for the two database relea
 ## Security corrections completed in this continuation
 
 1. **Live function drift corrected:** the repository already contained private-music routing and signed-download logic, but the live `r2-storage` function was still on an older version. Deployed version 29 with JWT verification enabled.
-2. **Deletion path checked:** deployed `delete-post` is version 10 with private-bucket routing for protected music objects.
+2. **Deletion path checked:** deployed `delete-post` is version 11 with private-bucket routing and linked-video dependency cleanup for protected music objects.
 3. **Legacy public masters removed:** three old public master objects were found in `app-assets`. Each had a matching private copy (matching ETag and size). The three public objects were deleted and their `assets.buzzbee.company` CDN URLs were purged. The private copies remain intact. The unrelated public cover image was retained.
 4. **Public catalogue RLS tightened:** public reads now independently require `is_active = true`, `moderation_status = 'approved'`, and a non-empty audio URL. Owner and admin access remains covered by their own policies.
 5. **Song visibility helper hardened:** `can_view_song(text)` now runs as SECURITY INVOKER instead of SECURITY DEFINER. Anonymous visibility was checked: all three approved releases remain visible, and a nonexistent ID returns false. The helper no longer appears in the music-specific SECURITY DEFINER advisor findings.
@@ -66,7 +66,7 @@ The private bucket contains three full-master objects for the two database relea
 - New artist releases are forced inactive/pending by the database-side moderation protections; creators cannot approve their own releases by setting `is_active`.
 - Admin-only read/update/delete policies permit review of pending releases.
 - The unlock RPC is transactional and handles wallet locking, existing entitlements, and artist/app share accounting.
-- The admin-only `get_music_distribution_admin_report()` RPC reports release states, video states, private/unprotected master references, unlock totals, and recent audit events.
+- The admin-only `get_music_distribution_admin_report()` RPC reports release states, video states, private/unprotected master references, unlock totals, and recent audit events. Linked video posts are audited separately from their parent audio releases.
 - The report RPC exists in production, but the current Admin Artist Hub bundle does not yet render a dedicated visual distribution-report panel. This remains a music-side Admin Center UI task; the current report is available through the backend RPC and this audit.
 
 ## Remaining music-side work
@@ -85,7 +85,7 @@ The private bucket contains three full-master objects for the two database relea
 | Function | Live version | JWT verification |
 |---|---:|---|
 | `r2-storage` | 29 | Enabled |
-| `delete-post` | 10 | Enabled |
+| `delete-post` | 11 | Enabled |
 | `creator-upload-submit` | 15 | Enabled |
 
 Applied music migrations now include:
