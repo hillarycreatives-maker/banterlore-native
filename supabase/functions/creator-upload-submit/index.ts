@@ -93,7 +93,7 @@ Deno.serve(async (req) => {
     .select("id").eq("user_id", user.id).maybeSingle();
   if (profileError || !profile?.id) return reply({ error: "Creator profile is not ready for publishing" }, 409);
   const postOwnerId = profile.id as string;
-  let sound: { id: string; artist_user_id: string | null; clip_start: number; clip_end: number; audio_url: string } | null = null;
+  let sound: { id: string; artist_user_id: string | null; clip_start: number; clip_end: number; audio_url: string | null } | null = null;
   const soundId = typeof body.soundId === "string" ? body.soundId.trim() : "";
   if (postType === "text" && soundId) return reply({ error: "Text posts cannot attach audio files" }, 400);
   if (soundId) {
@@ -118,7 +118,7 @@ Deno.serve(async (req) => {
   const uploadId = typeof body.uploadId === "string" ? body.uploadId.trim() : "";
   if (!uploadId || uploadId.length > 160 || !/^[a-zA-Z0-9_-]+$/.test(uploadId)) return reply({ error: "A valid upload ID is required" }, 400);
   const { data: existing } = await admin.from("user_posts")
-    .select("id,user_id,post_type,media_url,media_urls,video_url,thumbnail_url,caption,bg_color,tags,specialization_tags,sound_id,clip_start,clip_end,moderation_status,is_published,created_at")
+    .select("id,user_id,post_type,media_url,media_urls,video_url,thumbnail_url,audio_url,caption,bg_color,tags,specialization_tags,sound_id,clip_start,clip_end,moderation_status,is_published,created_at")
     .eq("user_id", postOwnerId).eq("creator_upload_id", uploadId).maybeSingle();
   if (existing) return reply({ ok: true, duplicate: true, post: existing });
 
@@ -145,11 +145,11 @@ Deno.serve(async (req) => {
     moderation_status: "pending",
     is_published: false,
   };
-  const { data: post, error: insertError } = await admin.from("user_posts").insert(row).select("id,user_id,post_type,media_url,media_urls,video_url,thumbnail_url,caption,bg_color,tags,specialization_tags,sound_id,clip_start,clip_end,moderation_status,is_published,created_at").single();
+  const { data: post, error: insertError } = await admin.from("user_posts").insert(row).select("id,user_id,post_type,media_url,media_urls,video_url,thumbnail_url,audio_url,caption,bg_color,tags,specialization_tags,sound_id,clip_start,clip_end,moderation_status,is_published,created_at").single();
   if (insertError || !post) {
     if (insertError?.code === "23505") {
       const { data: duplicate } = await admin.from("user_posts")
-        .select("id,user_id,post_type,media_url,media_urls,video_url,thumbnail_url,caption,bg_color,tags,specialization_tags,sound_id,clip_start,clip_end,moderation_status,is_published,created_at")
+        .select("id,user_id,post_type,media_url,media_urls,video_url,thumbnail_url,audio_url,caption,bg_color,tags,specialization_tags,sound_id,clip_start,clip_end,moderation_status,is_published,created_at")
         .eq("user_id", postOwnerId).eq("creator_upload_id", uploadId).maybeSingle();
       if (duplicate) return reply({ ok: true, duplicate: true, post: duplicate });
     }
