@@ -945,9 +945,13 @@ class SupabaseFeedRepository(private val context: Context) {
                     actionUrl = "/$routePrefix/$postId?openComments=1"
                 )
             }
+            if (!saved) {
+                throw IllegalStateException("Your comment could not be saved. Please try again.")
+            }
             recordPostView(postId, if (isSong) "song" else "post", ownerId = ownerId)
         } catch (e: Exception) {
             Log.e("SupabaseFeed", "Failed to insert comment into Supabase: ${e.message}")
+            throw e
         }
 
         comment
