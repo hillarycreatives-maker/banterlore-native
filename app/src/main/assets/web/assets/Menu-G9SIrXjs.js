@@ -113,7 +113,7 @@ const MenuInviteProgressCard = ({ userId, userEmail, isVerified, isFromMenu = fa
       h("div",{style:{background:"#20202A",borderRadius:11,padding:10}},h("div",{style:{fontSize:10,color:"#A1A1AA"}},"YOUR REFERRALS"),h("div",{style:{fontSize:18,fontWeight:800}} ,referrals+" / 5"))
     ),
     h("div",{style:{height:7,background:"#30303A",borderRadius:20,overflow:"hidden",marginTop:9}},h("div",{style:{width:Math.min(100,referrals/5*100)+"%",height:"100%",background:"#E8A84C"}})),
-    h("div",{style:{fontSize:11,color:"#A1A1AA",marginTop:7}},campaign?(daysLeft===0?"Competition ended":daysLeft+" days remaining"): "The competition will open when BanterLore publishes it."),
+    h("div",{style:{fontSize:11,color:"#A1A1AA",marginTop:7}},campaign?(campaign.status==="paused"?"Competition paused by BanterLore":(campaign.status==="completed"||daysLeft===0?"Competition ended":daysLeft+" days remaining")): "The competition will open when BanterLore publishes it."),
     h("div",{style:{fontSize:12,fontWeight:700,marginTop:6}},rankText),
     h("div",{style:{display:"flex",gap:7,marginTop:10}},h("div",{style:{flex:1,minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",fontSize:10,fontFamily:"monospace",padding:"9px",background:"#0E0E13",borderRadius:8}},inviteUrl),h("button",{style:button,onClick:copyLink},copied?"Copied":"Copy link")),
     expanded?h("div",{style:{marginTop:12}},
