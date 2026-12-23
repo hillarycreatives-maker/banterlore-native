@@ -44,25 +44,30 @@ Deno.serve(async (req) => {
 
   const body = await req.json().catch(() => null);
   if (!body || typeof body !== "object") return reply({ error: "Invalid request body" }, 400);
-  const postType = body.postType === "video" ? "video" : body.postType === "photo" ? "photo" : "";
-  if (!postType) return reply({ error: "Post type must be photo or video" }, 400);
+  const postType = body.postType === "video" ? "video" : body.postType === "photo" ? "photo" : body.postType === "text" ? "text" : "";
+  if (!postType) return reply({ error: "Post type must be text, photo, or video" }, 400);
   const mediaUrls = Array.isArray(body.mediaUrls) ? body.mediaUrls : [];
-  if (!mediaUrls.length || mediaUrls.length > 20) return reply({ error: "A post must contain 1 to 20 media files" }, 400);
-  if (postType === "video" && mediaUrls.length !== 1) return reply({ error: "A video post must contain exactly one rendered video" }, 400);
-  if (postType === "photo" && mediaUrls.some((v: unknown) => typeof v === "string" && /\.(mp4|mov|webm)(\?|$)/i.test(v))) {
-    return reply({ error: "Photo carousels cannot contain video files" }, 400);
+  if (postType === "text") {
+    if (mediaUrls.length) return reply({ error: "Text posts cannot contain media files" }, 400);
+    if (typeof body.caption !== "string" || !body.caption.trim()) return reply({ error: "Text post content is required" }, 400);
+  } else {
+    if (!mediaUrls.length || mediaUrls.length > 20) return reply({ error: "A post must contain 1 to 20 media files" }, 400);
+    if (postType === "video" && mediaUrls.length !== 1) return reply({ error: "A video post must contain exactly one rendered video" }, 400);
+    if (postType === "photo" && mediaUrls.some((v: unknown) => typeof v === "string" && /\.(mp4|mov|webm)(\?|$)/i.test(v))) {
+      return reply({ error: "Photo carousels cannot contain video files" }, 400);
+    }
+    if (!mediaUrls.every((v: unknown) => validMediaUrl(v, user.id))) return reply({ error: "Media URL is outside the authenticated creator's storage namespace" }, 403);
+    const mediaExtensionsValid = mediaUrls.every((value: string) => {
+      try {
+        const pathname = new URL(value).pathname.toLowerCase();
+        return postType === "video" ? pathname.endsWith(".mp4") : /\.(webp|gif|jpg|jpeg|png)$/.test(pathname);
+      } catch { return false; }
+    });
+    if (!mediaExtensionsValid) return reply({ error: postType === "video" ? "Video posts must use the optimized MP4 rendition" : "Photo posts may contain images only" }, 400);
   }
-  if (!mediaUrls.every((v: unknown) => validMediaUrl(v, user.id))) return reply({ error: "Media URL is outside the authenticated creator's storage namespace" }, 403);
-  const mediaExtensionsValid = mediaUrls.every((value: string) => {
-    try {
-      const pathname = new URL(value).pathname.toLowerCase();
-      return postType === "video" ? pathname.endsWith(".mp4") : /\.(webp|gif|jpg|jpeg|png)$/.test(pathname);
-    } catch { return false; }
-  });
-  if (!mediaExtensionsValid) return reply({ error: postType === "video" ? "Video posts must use the optimized MP4 rendition" : "Photo posts may contain images only" }, 400);
   const thumbnailUrl = body.thumbnailUrl == null ? null : body.thumbnailUrl;
-  if (thumbnailUrl !== null && !validMediaUrl(thumbnailUrl, user.id)) return reply({ error: "Invalid thumbnail URL" }, 403);
-  if (!r2) return reply({ error: "R2 verification is not configured" }, 500);
+  if (thumbnailUrl !== null && (postType === "text" || !validMediaUrl(thumbnailUrl, user.id))) return reply({ error: "Invalid thumbnail URL" }, 403);
+  if (postType !== "text" && !r2) return reply({ error: "R2 verification is not configured" }, 500);
   const verifyObject = async (mediaUrl: string, expected: "video" | "image") => {
     const objectPath = decodeURIComponent(new URL(mediaUrl).pathname).replace(/^\/+/, "");
     const object = await r2.send(new HeadObjectCommand({ Bucket: r2Bucket, Key: objectPath }));
@@ -73,17 +78,20 @@ Deno.serve(async (req) => {
     if (expected === "video" && mime !== "video/mp4") throw new Error("Video object is not an MP4");
     if (expected === "image" && !mime.startsWith("image/")) throw new Error("Carousel object is not an image");
   };
-  try {
-    for (const mediaUrl of mediaUrls as string[]) await verifyObject(mediaUrl, postType === "video" ? "video" : "image");
-    if (thumbnailUrl) await verifyObject(thumbnailUrl, "image");
-  } catch (error) {
-    console.warn("creator-upload-submit media verification failed", error);
-    return reply({ error: "Uploaded media could not be verified in R2" }, 400);
+  if (postType !== "text") {
+    try {
+      for (const mediaUrl of mediaUrls as string[]) await verifyObject(mediaUrl, postType === "video" ? "video" : "image");
+      if (thumbnailUrl) await verifyObject(thumbnailUrl, "image");
+    } catch (error) {
+      console.warn("creator-upload-submit media verification failed", error);
+      return reply({ error: "Uploaded media could not be verified in R2" }, 400);
+    }
   }
 
   const admin = createClient(url, service, { auth: { persistSession: false } });
   let sound: { id: string; artist_user_id: string | null; clip_start: number; clip_end: number } | null = null;
   const soundId = typeof body.soundId === "string" ? body.soundId.trim() : "";
+  if (postType === "text" && soundId) return reply({ error: "Text posts cannot attach audio files" }, 400);
   if (soundId) {
     const { data, error } = await admin.from("sounds")
       .select("id,artist_user_id,clip_start,clip_end,duration,is_banterlore_catalogue,moderation_status,rights_confirmed")
@@ -118,10 +126,11 @@ Deno.serve(async (req) => {
     creator_upload_id: uploadId,
     user_id: user.id,
     post_type: postType,
-    media_url: mediaUrls[0],
+    media_url: mediaUrls[0] ?? null,
     media_urls: postType === "photo" ? mediaUrls : null,
     video_url: postType === "video" ? mediaUrls[0] : null,
     thumbnail_url: thumbnailUrl,
+    bg_color: postType === "text" && typeof body.bgColor === "string" ? body.bgColor.slice(0, 40) : null,
     caption: typeof body.caption === "string" ? body.caption.slice(0, 5000) : null,
     tags,
     specialization_tags: specializationTags,
