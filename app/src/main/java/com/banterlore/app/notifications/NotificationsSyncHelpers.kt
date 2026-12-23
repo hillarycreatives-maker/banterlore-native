@@ -82,6 +82,10 @@ internal object NotificationsSyncHelpers {
         val isStillLive: Boolean
     )
 
+    fun isSongContent(contentType: String?, contentId: String?, songIds: Set<String>): Boolean =
+        contentType.equals("song", ignoreCase = true) ||
+            (!contentId.isNullOrBlank() && contentId in songIds)
+
     fun stripEmoji(text: String?): String =
         EMOJI_REGEX.replace(text.orEmpty(), "").replace(Regex("\\s+"), " ").trim()
 
