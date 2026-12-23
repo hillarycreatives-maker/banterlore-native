@@ -197,6 +197,7 @@ data class SearchLiveStreamItem(
     val username: String,
     val avatarUrl: String?,
     val thumbnailUrl: String?,
+    val playbackUrl: String? = null,
     val viewerCount: Long = 1L,
     val modeLabel: String = "Single Stream"
 )
