@@ -48,7 +48,7 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
       if (!auth?.user || auth.user.id !== userId) { setLoading(false); return; }
       const [d, p, pr, ia, ord, sub, badge, onb, handleReq] = await Promise.all([
         supabase.rpc("invite_win_get_dashboard"),
-        supabase.from("profiles").select("username,display_name,date_of_birth").eq("user_id", userId).maybeSingle(),
+        supabase.rpc("get_own_private_profile"),
         supabase.from("badge_pricing_settings").select("permanent_price_kes,monthly_price_kes,monthly_enabled").eq("id", true).maybeSingle(),
         supabase.from("badge_identity_applications").select("status,payment_name_match,submitted_at,reviewer_notes").eq("user_id", userId).order("submitted_at", { ascending: false }).limit(1),
         supabase.from("badge_purchase_orders").select("plan,status,amount_kes,created_at").eq("user_id", userId).order("created_at", { ascending: false }).limit(1),
