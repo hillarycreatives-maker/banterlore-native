@@ -2754,7 +2754,7 @@ const BL_InviteWinBadgeAdmin=()=>{
     ):n.createElement("p",{className:"text-xs text-muted-foreground"},"Winners appear after the campaign is completed and finalized.")),
     panel("Verification badge pricing",n.createElement("div",{className:"space-y-2"},
       n.createElement("p",{className:"text-xs"},"Permanent badge: "+money(pricing?.permanent_price_kes||500)+" · limited to 500 permanent purchases."),
-      n.createElement("p",{className:"text-[10px] text-muted-foreground"},"Monthly price was left unset until an administrator chooses the amount. Card payments auto-renew; M-Pesa payments are manual."),
+      n.createElement("p",{className:"text-[10px] text-muted-foreground"},pricing?.monthly_enabled?"Monthly checkout enabled at "+money(pricing.monthly_price_kes)+". Card payments auto-renew; M-Pesa payments are manual.":"Monthly checkout is disabled. Choose a price and enable it when ready. Card payments auto-renew; M-Pesa payments are manual."),
       field(monthlyPrice,setMonthlyPrice,"Monthly price in KSh"),
       n.createElement("label",{className:"flex items-center gap-2 text-xs"},n.createElement("input",{type:"checkbox",checked:monthlyEnabled,onChange:e=>setMonthlyEnabled(e.target.checked)}),"Enable monthly badge checkout"),
       button("Save monthly pricing",()=>run("price",()=>m.rpc("badge_admin_set_monthly_price",{p_price_kes:monthlyPrice?Number(monthlyPrice):null,p_enabled:monthlyEnabled})),!!busy.price,"default")
