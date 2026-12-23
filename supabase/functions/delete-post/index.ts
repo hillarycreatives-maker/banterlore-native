@@ -392,18 +392,24 @@ Deno.serve(async (req: Request) => {
 
     // 1. Find posts in user_posts matching deletedIds OR soft-deleted status
     const postRowsMap = new Map<string, Record<string, unknown>>();
+    const reconcileErrors: string[] = [];
+    let callerProfileId: string | null = null;
+    if (!callerIsAdmin) {
+      const { data: callerProfile, error: profileError } = await adminClient
+        .from("profiles").select("id").eq("user_id", caller.id).maybeSingle();
+      if (profileError) return jsonResponse(req, { success: false, error: "Unable to verify profile ownership" }, 500);
+      if (!callerProfile?.id) return jsonResponse(req, { success: false, error: "Profile not found" }, 404);
+      callerProfileId = String(callerProfile.id);
+    }
 
     if (candidateIds.length > 0) {
       let q = adminClient
         .from("user_posts")
         .select("id, user_id, video_url, media_url, thumbnail_url, audio_url, audio_snippet_url, media_urls, moderation_status, caption")
         .in("id", candidateIds);
-      if (!callerIsAdmin) {
-        const { data: callerProfile } = await adminClient.from("profiles").select("id").eq("user_id", caller.id).maybeSingle();
-        if (!callerProfile?.id) return jsonResponse(req, { success: false, error: "Profile not found" }, 404);
-        q = q.eq("user_id", callerProfile.id);
-      }
-      const { data: matchedPosts } = await q;
+      if (callerProfileId) q = q.eq("user_id", callerProfileId);
+      const { data: matchedPosts, error: matchedPostsError } = await q;
+      if (matchedPostsError) reconcileErrors.push(`Unable to load candidate posts: ${matchedPostsError.message}`);
       for (const row of matchedPosts || []) {
         postRowsMap.set(String(row.id), row as Record<string, unknown>);
       }
@@ -412,15 +418,12 @@ Deno.serve(async (req: Request) => {
     // Also pick up any leftover soft-deleted rows ("deleted" / "[deleted]") still sitting on the website
     let softQ = adminClient
       .from("user_posts")
-      .select("id, user_id, media_url, thumbnail_url, audio_url, media_urls, moderation_status, caption")
+      .select("id, user_id, video_url, media_url, thumbnail_url, audio_url, audio_snippet_url, media_urls, moderation_status, caption")
       .or("moderation_status.eq.deleted,caption.eq.[deleted]")
       .limit(100);
-    if (!callerIsAdmin) {
-      const { data: callerProfile } = await adminClient.from("profiles").select("id").eq("user_id", caller.id).maybeSingle();
-      if (!callerProfile?.id) return jsonResponse(req, { success: false, error: "Profile not found" }, 404);
-      softQ = softQ.eq("user_id", callerProfile.id);
-    }
-    const { data: softDeletedPosts } = await softQ;
+    if (callerProfileId) softQ = softQ.eq("user_id", callerProfileId);
+    const { data: softDeletedPosts, error: softPostsError } = await softQ;
+    if (softPostsError) reconcileErrors.push(`Unable to load soft-deleted posts: ${softPostsError.message}`);
     for (const row of softDeletedPosts || []) {
       postRowsMap.set(String(row.id), row as Record<string, unknown>);
     }
@@ -432,6 +435,8 @@ Deno.serve(async (req: Request) => {
         r2DeletedTotal.push(...res.r2Deleted);
         r2FailedTotal.push(...res.r2Failed);
       } catch (e) {
+        const message = e instanceof Error ? e.message : "Unknown post cleanup failure";
+        reconcileErrors.push(`Post ${String(row.id)}: ${message}`);
         console.error("[delete-post reconcile] post wipe error:", e);
       }
     }
@@ -443,12 +448,9 @@ Deno.serve(async (req: Request) => {
         .from("posted_songs")
         .select("id, user_id, audio_url, image_url, cover_art_url, storage_path, preview_url, full_audio_url")
         .in("id", candidateIds);
-      if (!callerIsAdmin) {
-        const { data: callerProfile } = await adminClient.from("profiles").select("id").eq("user_id", caller.id).maybeSingle();
-        if (!callerProfile?.id) return jsonResponse(req, { success: false, error: "Profile not found" }, 404);
-        sq = sq.eq("user_id", callerProfile.id);
-      }
-      const { data: matchedSongs } = await sq;
+      if (callerProfileId) sq = sq.eq("user_id", callerProfileId);
+      const { data: matchedSongs, error: matchedSongsError } = await sq;
+      if (matchedSongsError) reconcileErrors.push(`Unable to load candidate songs: ${matchedSongsError.message}`);
       for (const row of matchedSongs || []) {
         songRowsMap.set(String(row.id), row as Record<string, unknown>);
       }
@@ -461,17 +463,21 @@ Deno.serve(async (req: Request) => {
         r2DeletedTotal.push(...res.r2Deleted);
         r2FailedTotal.push(...res.r2Failed);
       } catch (e) {
+        const message = e instanceof Error ? e.message : "Unknown song cleanup failure";
+        reconcileErrors.push(`Song ${String(row.id)}: ${message}`);
         console.error("[delete-post reconcile] song wipe error:", e);
       }
     }
 
     return jsonResponse(req, {
-      success: true,
+      success: reconcileErrors.length === 0 && r2FailedTotal.length === 0,
+      partial: reconcileErrors.length > 0 || r2FailedTotal.length > 0,
       purgedPostIds,
       purgedSongIds,
       r2DeletedCount: r2DeletedTotal.length,
       r2FailedCount: r2FailedTotal.length,
-    });
+      errors: reconcileErrors,
+    }, reconcileErrors.length === 0 && r2FailedTotal.length === 0 ? 200 : 207);
   }
 
   // ---------------------------------------------------------------------------
@@ -514,7 +520,11 @@ Deno.serve(async (req: Request) => {
 
   // Enforce strict ownership check (owner or admin only)
   const ownerId = String((existingRow as Record<string, unknown>).user_id || "");
-  const { data: ownerProfile } = await adminClient.from("profiles").select("user_id").eq("id", ownerId).maybeSingle();
+  const { data: ownerProfile, error: ownerProfileError } = await adminClient
+    .from("profiles").select("user_id").eq("id", ownerId).maybeSingle();
+  if (ownerProfileError) {
+    return jsonResponse(req, { success: false, error: "Unable to verify content ownership" }, 500);
+  }
   const isOwner = ownerId === caller.id || ownerProfile?.user_id === caller.id;
   if (!isOwner && !callerIsAdmin) {
     return jsonResponse(req, { success: false, error: "You do not have permission to delete this content" }, 403);
