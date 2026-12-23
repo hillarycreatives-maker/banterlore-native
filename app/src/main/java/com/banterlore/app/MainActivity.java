@@ -11,6 +11,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
+import android.text.TextUtils;
 import android.widget.Toast;
 import android.app.DownloadManager;
 import android.os.Bundle;
@@ -1356,6 +1357,16 @@ public class MainActivity extends Activity {
         if (route == null || route.trim().isEmpty()) return;
 
         pendingNotificationTargetUserId = intent.getStringExtra("target_user_id");
+        String openedPushRecordId = intent.getStringExtra("native_push_record_id");
+        String openedServerNotificationId = intent.getStringExtra("server_notification_id");
+        if (!TextUtils.isEmpty(openedPushRecordId)) {
+            NotificationHelper.markNotificationAsRead(this, openedPushRecordId);
+        }
+        if (!TextUtils.isEmpty(openedServerNotificationId) && !TextUtils.isEmpty(pendingNotificationTargetUserId)) {
+            NotificationHelper.markServerNotificationAsRead(this, openedServerNotificationId, pendingNotificationTargetUserId);
+        }
+        intent.removeExtra("native_push_record_id");
+        intent.removeExtra("server_notification_id");
         pendingNotificationTargetEmail = intent.getStringExtra("target_email");
         pendingNotificationTargetHandle = intent.getStringExtra("target_handle");
         pendingNotificationTargetDisplayName = intent.getStringExtra("target_display_name");
@@ -1473,6 +1484,11 @@ public class MainActivity extends Activity {
         if (route == null) return false;
         String clean = route.trim();
         if (clean.contains("force_web=1")) return false;
+        if (clean.equals("/dashboard") || clean.startsWith("/dashboard?")) {
+            if (!isAuthed) return false;
+            startActivity(com.banterlore.app.dashboard.NativeDashboardActivity.createIntent(this));
+            return true;
+        }
 
         if (clean.startsWith("/search")) {
             String q = "";
@@ -3427,22 +3443,10 @@ public class MainActivity extends Activity {
                         null
                 );
             } else {
+                // A brief app background/return (including opening a profile route) must
+                // preserve the current screen and feed position. Only the explicit idle
+                // timeout above rotates and reloads feed content.
                 notifyWebViewAppForegrounded();
-                if (returnedAfterStop) {
-                    // Refresh whichever WebView feed tab was active, not just Explore.
-                    // Feed-specific listeners handle Explore, Music, Live and Shop.
-                    try {
-                        com.banterlore.app.feed.FeedRotationManager.rotateSessionSeed();
-                    } catch (Exception ignored) {}
-                    webView.evaluateJavascript(
-                            "(function(){try{" +
-                                    "if(window.__BL_UNIFIED_ROTATION&&typeof window.__BL_UNIFIED_ROTATION.rotateSeed==='function'){window.__BL_UNIFIED_ROTATION.rotateSeed();}" +
-                                    "var tab=window.__banterLoreActiveFeedTab||'home';" +
-                                    "window.dispatchEvent(new CustomEvent('banterlore:reload-active-feed',{detail:{tab:tab}}));" +
-                                    "}catch(e){}})()",
-                            null
-                    );
-                }
             }
             webView.getSettings().setTextZoom(FontScaleHelper.WEBVIEW_TEXT_ZOOM_PERCENT);
             boolean liveStageVisible = agoraVideoStage != null && agoraVideoStage.getVisibility() == View.VISIBLE;
@@ -5203,7 +5207,8 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void openNativeSettings() {
-            runOnUiThread(() -> executeRouteNavigation("/profile?force_web=1"));
+            runOnUiThread(() -> startActivity(
+                    com.banterlore.app.profile.NativeProfileActivity.createSettingsIntent(MainActivity.this)));
         }
 
         @JavascriptInterface
@@ -5218,7 +5223,8 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void openNativeDashboard() {
-            runOnUiThread(() -> executeRouteNavigation("/dashboard?force_web=1"));
+            runOnUiThread(() -> startActivity(
+                    com.banterlore.app.dashboard.NativeDashboardActivity.createIntent(MainActivity.this)));
         }
 
         @JavascriptInterface
