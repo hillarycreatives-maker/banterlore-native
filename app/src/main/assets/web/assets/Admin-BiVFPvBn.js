@@ -227,7 +227,7 @@ const Un=n.forwardRef(({className:i,...l},N)=>e.jsxDEV("div",{className:"relativ
       const safeQ=async q=>{try{const res=await q;return res.data||[]}catch{return[]}};
       const [postsData,songsData,commentsData,msgsData,livesData,streamsData,storiesData]=await Promise.all([
         uniq(postIds).length?safeQ(m.from("user_posts").select("id, user_id, caption, media_url, media_type, post_type, thumbnail_url, likes_count, views_count, created_at").in("id",uniq(postIds))):[],
-        uniq(songIds).length?safeQ(m.from("posted_songs").select("id, user_id, title, artist_name, cover_url, audio_url, video_url, created_at").in("id",uniq(songIds))):[],
+        uniq(songIds).length?safeQ(m.from("posted_songs").select("id, user_id, title, artist_name, image_url, cover_art_url, audio_url, full_audio_url, preview_url, video_url, moderation_status, created_at").in("id",uniq(songIds))):[],
         uniq(commentIds).length?safeQ(m.from("comments").select("id, user_id, content, post_id, media_id, created_at").in("id",uniq(commentIds))):[],
         uniq(msgIds).length?safeQ(m.from("direct_messages").select("id, sender_id, receiver_id, message, media_url, media_type, created_at").in("id",uniq(msgIds))):[],
         uniq(liveIds).length?safeQ(m.from("live_streams").select("id, host_id, title, description, thumbnail_url, status, viewer_count, created_at").in("id",uniq(liveIds))):[],
