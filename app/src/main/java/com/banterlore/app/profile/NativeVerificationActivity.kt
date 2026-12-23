@@ -14,7 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -25,7 +25,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.Color
 import com.banterlore.app.network.NativeSupabaseApi
-import com.banterlore.app.upload.SupabaseClient
 import com.banterlore.app.utils.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -63,6 +62,10 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
     var monthlyPrice by remember { mutableStateOf(200.0) }
     var monthlyEnabled by remember { mutableStateOf(true) }
     var isVerified by remember { mutableStateOf(false) }
+    var hasPermanentBadge by remember { mutableStateOf(false) }
+    var monthlyRenewalAvailable by remember { mutableStateOf(false) }
+    var hasPaidOrder by remember { mutableStateOf(false) }
+    var identityPending by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
     var working by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
@@ -73,7 +76,6 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
     var documentType by remember { mutableStateOf("national_id") }
     var documentUri by remember { mutableStateOf<Uri?>(null) }
     var documentName by remember { mutableStateOf("") }
-    var paymentPrompt by remember { mutableStateOf("") }
     var lastOrderReference by remember { mutableStateOf("") }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -100,7 +102,21 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
             }
             if (!uid.isNullOrBlank()) {
                 val badge = api.get("verification_badges?select=id,entitlement_type,expires_at&user_id=eq.$uid&limit=1")
-                isVerified = badge.ok && runCatching { JSONArray(badge.body).length() > 0 }.getOrDefault(false)
+                val badgeRow = if (badge.ok) runCatching { JSONArray(badge.body).optJSONObject(0) }.getOrNull() else null
+                isVerified = badgeRow != null
+                hasPermanentBadge = badgeRow?.optString("entitlement_type") == "permanent"
+                val subscription = api.get("badge_subscriptions?select=status,renewal_channel,current_period_end,cancel_at_period_end&user_id=eq.$uid&order=created_at.desc&limit=1")
+                val subscriptionRow = if (subscription.ok) runCatching { JSONArray(subscription.body).optJSONObject(0) }.getOrNull() else null
+                val endMs = runCatching { java.time.Instant.parse(subscriptionRow?.optString("current_period_end")).toEpochMilli() }.getOrNull()
+                val inFinalFiveDays = endMs != null && endMs > System.currentTimeMillis() && endMs <= System.currentTimeMillis() + 5L * 24L * 60L * 60L * 1000L
+                monthlyRenewalAvailable = badgeRow?.optString("entitlement_type") == "monthly" && inFinalFiveDays &&
+                    (subscriptionRow?.optString("renewal_channel") == "mpesa_manual" ||
+                     subscriptionRow?.optBoolean("cancel_at_period_end", false) == true ||
+                     subscriptionRow?.optString("status") == "cancelled")
+                val orders = api.get("badge_purchase_orders?select=id,status&user_id=eq.$uid&status=eq.paid_pending_identity&limit=1")
+                hasPaidOrder = orders.ok && runCatching { JSONArray(orders.body).length() > 0 }.getOrDefault(false)
+                val applications = api.get("badge_identity_applications?select=id,status&user_id=eq.$uid&status=in.(pending,under_review)&limit=1")
+                identityPending = applications.ok && runCatching { JSONArray(applications.body).length() > 0 }.getOrDefault(false)
                 val profile = api.get("profiles?select=username&user_id=eq.$uid&limit=1")
                 if (profile.ok) {
                     val username = runCatching { JSONArray(profile.body).optJSONObject(0)?.optString("username").orEmpty() }.getOrDefault("")
@@ -118,9 +134,15 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
             message = "Enter the M-Pesa phone number first."
             return
         }
+        if (dateOfBirth.isBlank()) {
+            message = "Enter your date of birth first. Verification purchases are restricted to people aged 18 or older."
+            return
+        }
         working = true
         message = ""
         try {
+            val dobResult = api.rpc("badge_update_own_date_of_birth", JSONObject().put("p_date_of_birth", dateOfBirth.trim()))
+            if (!dobResult.ok) throw IllegalStateException(NativeSupabaseApi.extractErrorMessage(dobResult.body, "Could not save your date of birth."))
             val body = JSONObject().put("plan", plan).put("renewal_channel", channel)
             if (channel == "mpesa_manual") body.put("phone", phone.trim())
             val response = api.invokeEdgeFunction("badge-checkout", body)
@@ -136,8 +158,7 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                         message = "Complete payment in the secure Paystack page. Return here after payment confirmation."
                     } else message = "Paystack did not return a checkout link."
                 } else {
-                    paymentPrompt = result.optString("display_text", "Check your phone and approve the M-Pesa prompt.")
-                    message = paymentPrompt
+                    message = result.optString("display_text", "Check your phone and approve the M-Pesa prompt.")
                 }
             }
         } catch (e: Exception) {
@@ -149,6 +170,14 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
 
     suspend fun submitIdentity() {
         val uri = documentUri
+        if (!hasPaidOrder) {
+            message = "Complete a badge payment first, then refresh this screen before submitting identity."
+            return
+        }
+        if (identityPending) {
+            message = "Your identity application is already awaiting administrator review."
+            return
+        }
         if (legalName.isBlank() || dateOfBirth.isBlank() || handle.isBlank() || uri == null) {
             message = "Complete your legal name, date of birth, handle and identity document."
             return
@@ -201,6 +230,8 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
             }
             documentUri = null
             documentName = ""
+            hasPaidOrder = false
+            identityPending = true
             message = "Identity application submitted securely. Your badge activates after administrator approval."
         } catch (e: Exception) {
             message = e.message ?: "Identity submission failed."
@@ -229,11 +260,11 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                 Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Filled.Verified, contentDescription = null, tint = BanterRed)
+                            Icon(Icons.Filled.Check, contentDescription = null, tint = BanterRed)
                             Text(if (isVerified) "Your account is verified" else "Get your BanterLore verification badge", color = BanterText, fontWeight = FontWeight.SemiBold)
                         }
                         Text("Permanent verification is a one-time purchase. Monthly verification renews automatically by card or manually by M-Pesa.", color = BanterMuted, fontSize = 12.sp)
-                        Button(enabled = !working && !isVerified, onClick = { scope.launch { beginCheckout("permanent", "card") } }, modifier = Modifier.fillMaxWidth()) {
+                        Button(enabled = !working && !hasPermanentBadge, onClick = { scope.launch { beginCheckout("permanent", "card") } }, modifier = Modifier.fillMaxWidth()) {
                             Text("Permanent • KSh ${permanentPrice.toLong()}")
                         }
                         if (monthlyEnabled) {
@@ -243,15 +274,17 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                         }
                         OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("M-Pesa phone number") }, placeholder = { Text("0712345678") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(enabled = !working && !isVerified, onClick = { scope.launch { beginCheckout("permanent", "mpesa_manual") } }, modifier = Modifier.weight(1f)) { Text("Permanent M-Pesa") }
-                            if (monthlyEnabled) OutlinedButton(enabled = !working && !isVerified, onClick = { scope.launch { beginCheckout("monthly", "mpesa_manual") } }, modifier = Modifier.weight(1f)) { Text("Monthly M-Pesa") }
+                            OutlinedButton(enabled = !working && !hasPermanentBadge, onClick = { scope.launch { beginCheckout("permanent", "mpesa_manual") } }, modifier = Modifier.weight(1f)) { Text("Permanent M-Pesa") }
+                            if (monthlyEnabled) OutlinedButton(enabled = !working && (!isVerified || monthlyRenewalAvailable), onClick = { scope.launch { beginCheckout("monthly", "mpesa_manual") } }, modifier = Modifier.weight(1f)) { Text(if (monthlyRenewalAvailable) "Renew with M-Pesa" else "Monthly M-Pesa") }
                         }
                     }
                 }
                 Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Identity verification", color = BanterText, fontWeight = FontWeight.SemiBold)
-                        Text("Submit your legal identity details and a JPG, PNG or PDF document (maximum 10 MB). Your document is stored privately and reviewed by BanterLore administrators.", color = BanterMuted, fontSize = 12.sp)
+                        Text("Submit your legal identity details and a JPG, PNG or PDF document (maximum 10 MB). Your document is stored privately and reviewed by BanterLore administrators. Payment must be confirmed before submission.", color = BanterMuted, fontSize = 12.sp)
+                        if (!hasPaidOrder && !identityPending) Text("Complete a badge purchase and tap Refresh payment / badge status before submitting your documents.", color = BanterMuted, fontSize = 11.sp)
+                        if (identityPending) Text("Your identity application is awaiting administrator review.", color = BanterMuted, fontSize = 12.sp)
                         OutlinedTextField(value = legalName, onValueChange = { legalName = it }, label = { Text("Full legal name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(value = dateOfBirth, onValueChange = { dateOfBirth = it }, label = { Text("Date of birth (YYYY-MM-DD)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(value = handle, onValueChange = { handle = it.removePrefix("@") }, label = { Text("BanterLore username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -264,7 +297,7 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                         OutlinedButton(enabled = !working, onClick = { picker.launch(arrayOf("image/jpeg", "image/png", "application/pdf")) }, modifier = Modifier.fillMaxWidth()) {
                             Text(if (documentName.isBlank()) "Choose identity document" else documentName)
                         }
-                        Button(enabled = !working && !isVerified, onClick = { scope.launch { submitIdentity() } }, modifier = Modifier.fillMaxWidth()) {
+                        Button(enabled = !working && hasPaidOrder && !identityPending, onClick = { scope.launch { submitIdentity() } }, modifier = Modifier.fillMaxWidth()) {
                             Text(if (working) "Please wait…" else "Submit identity for review")
                         }
                     }
