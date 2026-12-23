@@ -243,15 +243,7 @@ class NotificationPollWorker(
 
             val senderProfile = fetchSenderProfileFull(senderId, token)
             val senderIds = senderProfile.allIds
-            val mutedByCategory = NotificationsSyncHelpers.isMutedByRules(
-                NotificationCategory.MESSAGE, null, null, emptyList(), mutes
-            )
-            val mutedBySender = senderIds.any { senderAlias ->
-                NotificationsSyncHelpers.isMutedByRules(
-                    NotificationCategory.MESSAGE, null, null, listOf(senderAlias), mutes
-                )
-            }
-            if (mutedByCategory || mutedBySender) {
+            if (isMutedForActor(NotificationCategory.MESSAGE, null, null, senderIds, mutes)) {
                 NotificationHelper.markAsNotified(applicationContext, dedupKey)
                 continue
             }
@@ -397,6 +389,19 @@ class NotificationPollWorker(
         }
     }
 
+    private fun isMutedForActor(
+        category: NotificationCategory,
+        postId: String?,
+        commentId: String?,
+        actorIds: List<String>,
+        mutes: List<NotificationMuteItem>
+    ): Boolean {
+        if (NotificationsSyncHelpers.isMutedByRules(category, postId, commentId, emptyList(), mutes)) return true
+        return actorIds.any { actorId ->
+            NotificationsSyncHelpers.isMutedByRules(category, postId, commentId, listOf(actorId), mutes)
+        }
+    }
+
     private fun pollUnreadUserNotifications(userId: String, myIds: List<String>, token: String) {
         val mutes = fetchNotificationMutes(myIds, token) ?: return
         val idFilter = if (myIds.size > 1) {
@@ -455,9 +460,8 @@ class NotificationPollWorker(
                     ?: NotificationsSyncHelpers.extractActorIdFromUrl(actionUrl)
                 val postId = NotificationsSyncHelpers.extractPostIdFromUrl(actionUrl)
                 val commentId = NotificationsSyncHelpers.extractCommentIdFromUrl(actionUrl)
-                val muted = NotificationsSyncHelpers.isMutedByRules(
-                    category, postId, commentId, listOfNotNull(actorId), mutes
-                )
+                val actorIds = actorId?.let { fetchSenderProfileFull(it, token).allIds }.orEmpty()
+                val muted = isMutedForActor(category, postId, commentId, actorIds.ifEmpty { listOfNotNull(actorId) }, mutes)
                 if (muted) {
                     NotificationHelper.markAsNotified(applicationContext, dedupKey)
                     continue
@@ -575,10 +579,8 @@ class NotificationPollWorker(
                 if (cmtId.isEmpty() || postId.isEmpty() || actorId.isEmpty() || myIds.contains(actorId)) continue
 
                 val dedupKey = "cmt_eng_${userId}_$cmtId"
-                if (NotificationsSyncHelpers.isMutedByRules(
-                        NotificationCategory.COMMENT, postId, cmtId, listOf(actorId), mutes
-                    )
-                ) {
+                val actorProfile = fetchSenderProfileFull(actorId, token)
+                if (isMutedForActor(NotificationCategory.COMMENT, postId, cmtId, actorProfile.allIds, mutes)) {
                     NotificationHelper.markAsNotified(applicationContext, dedupKey)
                     continue
                 }
@@ -587,8 +589,8 @@ class NotificationPollWorker(
                     NotificationHelper.wasAlreadyNotified(applicationContext, "cmt_$cmtId")
                 ) continue
 
-                val (actorName, avatar) = fetchSenderProfile(actorId, token)
-                val displayName = actorName ?: "Someone"
+                val displayName = actorProfile.name ?: "Someone"
+                val avatar = actorProfile.avatar
                 val preview = if (content.isNotEmpty()) {
                     "\"" + (if (content.length > 110) content.take(107) + "..." else content) + "\""
                 } else {
@@ -752,10 +754,8 @@ class NotificationPollWorker(
 
                 val dedupKey = "friend_post_${userId}_$postId"
                 val contactDedup = "contact_post_${userId}_$postId"
-                if (NotificationsSyncHelpers.isMutedByRules(
-                        NotificationCategory.FRIEND, postId, null, listOf(authorId), mutes
-                    )
-                ) {
+                val authorProfile = fetchSenderProfileFull(authorId, token)
+                if (isMutedForActor(NotificationCategory.FRIEND, postId, null, authorProfile.allIds, mutes)) {
                     NotificationHelper.markAsNotified(applicationContext, dedupKey)
                     continue
                 }
@@ -763,8 +763,8 @@ class NotificationPollWorker(
                     NotificationHelper.wasAlreadyNotified(applicationContext, contactDedup)
                 ) continue
 
-                val (name, avatar) = fetchSenderProfile(authorId, token)
-                val displayName = name ?: "Your friend"
+                val displayName = authorProfile.name ?: "Your friend"
+                val avatar = authorProfile.avatar
                 val caption = post.optString("caption", "").ifBlank { post.optString("title", "") }.trim()
                 val preview = if (caption.isNotEmpty()) {
                     if (caption.length > 90) caption.take(87) + "..." else caption
@@ -845,17 +845,15 @@ class NotificationPollWorker(
                 if (freshnessMs <= 0L || (nowMs - freshnessMs) > maxHeartbeatAgeMs) continue
 
                 val dedupKey = "live_circle_${userId}_$streamId"
-                if (NotificationsSyncHelpers.isMutedByRules(
-                        NotificationCategory.LIVE, null, null, listOf(hostId), mutes
-                    )
-                ) {
+                val hostProfile = fetchSenderProfileFull(hostId, token)
+                if (isMutedForActor(NotificationCategory.LIVE, null, null, hostProfile.allIds, mutes)) {
                     NotificationHelper.markAsNotified(applicationContext, dedupKey)
                     continue
                 }
                 if (NotificationHelper.wasAlreadyNotified(applicationContext, dedupKey)) continue
 
-                val (name, avatar) = fetchSenderProfile(hostId, token)
-                val hostName = name ?: "A creator you follow"
+                val hostName = hostProfile.name ?: "A creator you follow"
+                val avatar = hostProfile.avatar
                 val streamTitle = stream.optString("title", "").trim().ifBlank { "Live now on BanterLore" }
                 val thumb = stream.optString("thumbnail_url", "").takeIf { it.isNotBlank() && it != "null" } ?: avatar
 
@@ -937,16 +935,15 @@ class NotificationPollWorker(
                 if (views < 5 && i > 0) continue
 
                 val dedupKey = "trend_post_${userId}_$postId"
-                if (NotificationsSyncHelpers.isMutedByRules(
-                        NotificationCategory.TREND, postId, null, listOfNotNull(authorId.takeIf { it.isNotBlank() }), mutes
-                    )
-                ) {
+                val authorProfile = if (authorId.isNotEmpty()) fetchSenderProfileFull(authorId, token) else SenderProfile(null, null, emptyList())
+                if (isMutedForActor(NotificationCategory.TREND, postId, null, authorProfile.allIds, mutes)) {
                     NotificationHelper.markAsNotified(applicationContext, dedupKey)
                     continue
                 }
                 if (NotificationHelper.wasAlreadyNotified(applicationContext, dedupKey)) continue
 
-                val (name, avatar) = if (authorId.isNotEmpty()) fetchSenderProfile(authorId, token) else Pair(null, null)
+                val name = authorProfile.name
+                val avatar = authorProfile.avatar
                 val caption = post.optString("caption", "").ifBlank { post.optString("title", "") }.trim()
                 val preview = when {
                     caption.isNotEmpty() && !name.isNullOrBlank() -> "$name: ${caption.take(80)}"
