@@ -285,7 +285,7 @@ BEGIN
   GET DIAGNOSTICS v_count=ROW_COUNT;
   RETURN v_count;
 END;
-$$
+$;
 REVOKE ALL ON FUNCTION public.expire_monthly_badge_entitlements() FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.expire_monthly_badge_entitlements() TO service_role;
 COMMIT;
