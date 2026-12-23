@@ -369,6 +369,7 @@ object BanterLoreMediaCache {
                 }
                 activeCacheWriters.clear()
                 activePreCacheJobs.clear()
+                BanterLoreWebMediaProxy.clearRamVideoHeads()
                 simpleCacheInstance?.release()
                 simpleCacheInstance = null
                 val cacheDir = File(context.cacheDir, "banterlore_media_cache")
