@@ -155,6 +155,8 @@ class UploadWorker(
         val tagsJsonStr = inputData.getString(KEY_TAGS_JSON) ?: "[]"
         val soundId = inputData.getString(KEY_SOUND_ID)?.trim() ?: ""
         val safeUploadId = uploadId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(120)
+        val trimStartMs = inputData.getLong(KEY_TRIM_START_MS, 0L).coerceAtLeast(0L)
+        val trimEndMs = inputData.getLong(KEY_TRIM_END_MS, 0L).coerceAtLeast(0L)
         val isVideo = mediaType.equals("video", ignoreCase = true)
 
         val (cachedUrls, cachedThumbUrl) = loadCachedUploadState(uploadId)
@@ -180,6 +182,8 @@ class UploadWorker(
                     context = applicationContext,
                     inputFile = rawMediaFile,
                     uploadId = uploadId,
+                    trimStartMs = trimStartMs,
+                    trimEndMs = trimEndMs,
                     onProgress = { pct ->
                         val scaled = 5 + ((pct * 27) / 100)
                         broadcastProgress(uploadId, "profile", mediaType, caption, scaled.coerceIn(5, 32), "uploading", stage = "optimizing")
@@ -1045,6 +1049,8 @@ class UploadWorker(
         const val KEY_CAPTION = "caption"
         const val KEY_TAGS_JSON = "tags_json"
         const val KEY_SOUND_ID = "sound_id"
+        const val KEY_TRIM_START_MS = "trim_start_ms"
+        const val KEY_TRIM_END_MS = "trim_end_ms"
 
         const val KEY_AUDIO_PATH = "audio_path"
         const val KEY_VIDEO_PATH = "video_path"
