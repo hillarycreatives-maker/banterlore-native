@@ -42,7 +42,7 @@ The private bucket contains three full-master objects for the two database relea
 - Android app Supabase URL points to project `yjninmwqalgwkqbqythw`.
 - Public previews and covers use the public `app-assets` bucket.
 - Protected full masters use `banterlore-music-private`; it has no custom domain and its managed public domain is disabled.
-- Private-bucket CORS allows the Banterlore app/WebView origins for GET, HEAD and PUT and exposes range/ETag headers needed for playback and resumable transfer.
+- Private-bucket CORS allows the Banterlore app/WebView origins for GET, HEAD, PUT and POST and exposes range/ETag headers needed for playback and multipart transfer.
 - The web Publish Track flow writes full masters under `audio-uploads/{userId}/artist-tracks/...`; its public preview remains a separate `artist-previews/...` object.
 - Native upload code uses the private music path families under `media-uploads/songs/masters/{userId}/...` and `media-uploads/songs/videos/{userId}/...`. These native paths are implemented, but there are currently no live video master objects to demonstrate a completed video upload.
 - Android WebView uploads use the native multipart bridge. Standalone desktop-browser uploads still use a single signed PUT.
