@@ -30,9 +30,10 @@ This document describes the replacement referral competition and paid verificati
 
 - Date of birth is written through the authenticated private-profile RPC; direct client updates to DOB and device/verification metadata are blocked by the profile guard; trusted server-side flows use the private RPCs.
 - Identity documents are uploaded to the private EU Cloudflare R2 bucket `banterlore-private-identity`.
-- The bucket's public managed domain is disabled. Upload and download access uses short-lived signed URLs.
+- The bucket's public managed domain is disabled and it has no custom public domains. Browser CORS is limited to BanterLore web/native origins and signed upload/download methods. Upload and download access uses short-lived signed URLs.
 - Administrators open identity documents from the new Invite & Win / Verification panel. The private storage function checks admin authorization before signing an admin download.
 - Payment-name mismatches require an administrator's documented manual identity confirmation before badge activation.
+- Authenticated clients can read only the billing fields needed by their account screens. Paystack authorization codes, subscription/customer tokens, internal metadata and transaction IDs remain server-side.
 
 ## Permanent Creator Onboarding and monetization
 
