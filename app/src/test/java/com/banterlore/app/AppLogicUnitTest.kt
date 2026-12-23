@@ -111,6 +111,57 @@ class AppLogicUnitTest {
     }
 
     @Test
+    fun syntheticNotifications_onlyCreateGenuineRecentOrPostReadEvents() {
+        val now = java.time.Instant.parse("2026-12-23T00:00:00Z").toEpochMilli()
+        val recent = java.time.Instant.ofEpochMilli(now - 2L * 24L * 60L * 60L * 1000L).toString()
+        val old = java.time.Instant.ofEpochMilli(now - 45L * 24L * 60L * 60L * 1000L).toString()
+        val beforeSeen = java.time.Instant.ofEpochMilli(now - 10_000L).toString()
+        val afterSeen = java.time.Instant.ofEpochMilli(now + 10_000L).toString()
+
+        assertTrue(NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification(recent, 0L, now))
+        assertFalse(NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification(old, 0L, now))
+        assertFalse(NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification(beforeSeen, now, now))
+        assertTrue(NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification(afterSeen, now, now))
+        assertFalse(NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification("", 0L, now))
+        assertFalse(
+            NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification(
+                java.time.Instant.ofEpochMilli(now + 10L * 60L * 1000L).toString(), 0L, now
+            )
+        )
+    }
+
+    @Test
+    fun pushNotificationDeduplication_matchesEventIdentityNotJustTitleAndTime() {
+        val first = NotificationsSyncHelpers.RawAlertRecord(
+            id = "push-1",
+            notificationId = "notif-1",
+            title = "New Like",
+            message = "Alex liked your post",
+            actionUrl = "/post/post-1?actor=alex",
+            isRead = false,
+            createdAt = "2026-12-23T00:00:00Z",
+            rawType = "like",
+            actorId = "alex",
+            postId = "post-1"
+        )
+        val secondActor = first.copy(
+            id = "push-2",
+            notificationId = "notif-2",
+            message = "Blair liked your post",
+            actionUrl = "/post/post-1?actor=blair",
+            actorId = "blair"
+        )
+        assertFalse(NotificationsSyncHelpers.isDuplicatePushEvent(secondActor, listOf(first)))
+        assertTrue(NotificationsSyncHelpers.isDuplicatePushEvent(first.copy(id = "db-row"), listOf(first)))
+        assertTrue(
+            NotificationsSyncHelpers.isDuplicatePushEvent(
+                first.copy(id = "push-retry", notificationId = "notif-1"),
+                listOf(first)
+            )
+        )
+    }
+
+    @Test
     fun installReferrerHelper_normalizesInviteAndDeepLinkRoutesSafely() {
         val joinRoute = com.banterlore.app.utils.InstallReferrerHelper.normalizeRoute(
             "/join?ref=inviter-uuid-1234"

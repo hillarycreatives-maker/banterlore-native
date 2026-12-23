@@ -382,6 +382,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
             }
 
             val syntheticRows = mutableListOf<RawAlertRecord>()
+            val syntheticNowMs = System.currentTimeMillis()
 
             // Synthetic self verification notice if verified and not already in DB/dismissed
             if (isSelfVerified && "verif" !in existingKeys) {
@@ -406,6 +407,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
             // Synthetic follows
             for (fl in validFollows) {
                 if (fl.followerId.isBlank() || isSelfId(fl.followerId)) continue
+                if (!NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification(fl.createdAt, seenAtMs, syntheticNowMs)) continue
                 val fid = "synth_follow_${fl.followerId}"
                 if (fid in localDismissed || "follow:${fl.followerId}" in existingKeys) continue
                 existingKeys.add("follow:${fl.followerId}")
@@ -433,6 +435,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
             for (rx in activity.reactions) {
                 val pid = rx.contentId
                 if (pid.isBlank() || rx.userId.isBlank() || isSelfId(rx.userId)) continue
+                if (!NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification(rx.createdAt, seenAtMs, syntheticNowMs)) continue
                 val lid = "synth_like_${pid}_${rx.userId}"
                 if (lid in localDismissed || "like:$pid:${rx.userId}" in existingKeys) continue
                 existingKeys.add("like:$pid:${rx.userId}")
@@ -462,6 +465,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
             for (cm in activity.comments) {
                 val pid = cm.targetId
                 if (pid.isBlank() || cm.userId.isBlank() || isSelfId(cm.userId)) continue
+                if (!NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification(cm.createdAt, seenAtMs, syntheticNowMs)) continue
                 val cidKey = cm.id.ifBlank { "${pid}_${cm.userId}_${cm.createdAt}" }
                 val sid = "synth_comment_$cidKey"
                 if (sid in localDismissed || (cm.id.isNotBlank() && "comment:${cm.id}" in existingKeys)) continue
@@ -496,6 +500,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
             // Synthetic reposts on user's posts & songs
             for (rp in activity.reposts) {
                 if (rp.postId.isBlank() || rp.userId.isBlank() || isSelfId(rp.userId)) continue
+                if (!NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification(rp.createdAt, seenAtMs, syntheticNowMs)) continue
                 val rid = "synth_repost_${rp.postId}_${rp.userId}"
                 if (rid in localDismissed || "repost:${rp.postId}:${rp.userId}" in existingKeys) continue
                 existingKeys.add("repost:${rp.postId}:${rp.userId}")
@@ -543,7 +548,10 @@ class SupabaseNotificationsRepository(private val context: Context) {
             val rawCombined = (resolvedDbRows + nativePushRows + syntheticRows)
                 .filter {
                     !NotificationsSyncHelpers.isRemovedLaughNotif(it.title, it.message, it.rawType) &&
-                        !NotificationsSyncHelpers.isRecoveryPhoneNotif(it.title, it.actionUrl)
+                        !NotificationsSyncHelpers.isRecoveryPhoneNotif(it.title, it.actionUrl) &&
+                        NotificationCategory.isVisibleInNotificationCenter(
+                            it.rawType, it.title, it.message, it.actionUrl
+                        )
                 }
                 .sortedByDescending { NotificationsSyncHelpers.parseIsoMillis(it.createdAt) }
 
@@ -1109,7 +1117,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
 
             val rt = p.clean("action_url").ifBlank { p.clean("route") }.ifBlank { "/notifications" }
             val tp = p.clean("type").lowercase(Locale.ROOT)
-            // Keep message pushes in the local tray so the in-app notification center mirrors OS alerts.
+            // Preserve OS push records locally; message categories are filtered from the in-app center.
             val title = p.clean("title").ifBlank { "BanterLore" }
             val msg = p.clean("message")
             if (NotificationsSyncHelpers.isRemovedLaughNotif(title, msg, tp)) continue
@@ -1117,42 +1125,31 @@ class SupabaseNotificationsRepository(private val context: Context) {
 
             val tsIso = p.clean("created_at").ifBlank { Instant.now().toString() }
             val pTs = NotificationsSyncHelpers.parseIsoMillis(tsIso)
-            val pTitleLow = title.lowercase(Locale.ROOT).trim()
-            val duplicate = existingAll.any { ex ->
-                val eTitle = ex.title.lowercase(Locale.ROOT).trim()
-                val eRoute = ex.actionUrl.orEmpty().trim()
-                val eTs = NotificationsSyncHelpers.parseIsoMillis(ex.createdAt)
-                (eTitle == pTitleLow && abs(eTs - pTs) < 300_000L) ||
-                    (rt.isNotBlank() && rt != "/notifications" && eRoute == rt && abs(eTs - pTs) < 300_000L)
-            }
-            if (duplicate) continue
-
             val cid = NotificationsSyncHelpers.extractCommentIdFromUrl(rt)
             val cTxt = (cid?.let { commentById[it]?.content } ?: NotificationsSyncHelpers.extractQuotedComment(msg))
             val isRead = p.optBoolean("is_read", false) ||
                 p.optBoolean("read", false) ||
                 id in localRead ||
                 (seenAtMs > 0L && pTs in 1L..seenAtMs)
-
-            out.add(
-                RawAlertRecord(
-                    id = id,
-                    notificationId = id,
-                    title = title,
-                    message = msg,
-                    actionUrl = rt,
-                    isRead = isRead,
-                    createdAt = tsIso,
-                    rawType = tp,
-                    actorId = NotificationsSyncHelpers.extractActorIdFromUrl(rt),
-                    actorAvatarUrl = p.clean("imageUrl").ifBlank { p.clean("image_url") }.ifBlank { null },
-                    postId = NotificationsSyncHelpers.extractPostIdFromUrl(rt),
-                    targetType = NotificationsSyncHelpers.extractTargetTypeFromUrl(rt),
-                    commentId = cid,
-                    commentText = cTxt,
-                    streamId = NotificationsSyncHelpers.extractStreamIdFromUrl(rt)
-                )
+            val candidate = RawAlertRecord(
+                id = id,
+                notificationId = p.clean("notification_id").ifBlank { id },
+                title = title,
+                message = msg,
+                actionUrl = rt,
+                isRead = isRead,
+                createdAt = tsIso,
+                rawType = tp,
+                actorId = NotificationsSyncHelpers.extractActorIdFromUrl(rt),
+                actorAvatarUrl = p.clean("imageUrl").ifBlank { p.clean("image_url") }.ifBlank { null },
+                postId = NotificationsSyncHelpers.extractPostIdFromUrl(rt),
+                targetType = NotificationsSyncHelpers.extractTargetTypeFromUrl(rt),
+                commentId = cid,
+                commentText = cTxt,
+                streamId = NotificationsSyncHelpers.extractStreamIdFromUrl(rt)
             )
+            if (NotificationsSyncHelpers.isDuplicatePushEvent(candidate, existingAll)) continue
+            out.add(candidate)
         }
         return out
     }
