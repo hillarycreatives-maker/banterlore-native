@@ -96,6 +96,8 @@ Applied music migrations now include:
 - `music_video_feed_integration`
 - `music_distribution_private_masters_admin_report`
 - `music_distribution_report_linked_video_fix`
+- `music_video_audit_linked_releases`
+- `music_video_delete_integrity`
 - `music_distribution_public_approval_policy`
 - `music_can_view_song_invoker`
 - `music_can_view_song_invoker_auth_guard`
