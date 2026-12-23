@@ -7,6 +7,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Response
@@ -1080,17 +1081,16 @@ object SupabaseClient {
                         .addHeader("Content-Type", "application/json")
                         .post(payload.toString().toRequestBody("application/json".toMediaType()))
                         .build()
-                    httpClient.newCall(request).execute().use { response ->
-                        lastCode = response.code
-                        if (response.isSuccessful || response.code == 404) {
-                            aborted = true
-                        } else if ((response.code == 401 || response.code == 403) && attempt == 0) {
-                            val refreshed = refreshAccessToken(context)
-                            if (!refreshed.isNullOrBlank() && refreshed != token) {
-                                token = refreshed
-                            } else {
-                                lastCode = response.code
-                            }
+                    val response = withTimeout(15_000L) { httpClient.executeSnapshot(request) }
+                    lastCode = response.code
+                    if (response.isSuccessful || response.code == 404) {
+                        aborted = true
+                    } else if ((response.code == 401 || response.code == 403) && attempt == 0) {
+                        val refreshed = refreshAccessToken(context)
+                        if (!refreshed.isNullOrBlank() && refreshed != token) {
+                            token = refreshed
+                        } else {
+                            lastCode = response.code
                         }
                     }
                     if (aborted) break
