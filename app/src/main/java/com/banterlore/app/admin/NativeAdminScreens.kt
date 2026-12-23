@@ -638,7 +638,10 @@ private fun InviteWinAdminPanel(
     val canStart = campaign != null && status == "draft" && campaignId.isNotBlank()
     val canResume = campaign != null && status == "paused" && campaignId.isNotBlank()
     val canPause = campaign != null && status == "published" && campaignId.isNotBlank()
-    val canFinalize = campaign != null && status == "completed" &&
+    val attributionsForReview = overview?.optJSONArray("attributions")
+    val unresolvedReviewCount = if (attributionsForReview == null) 0 else
+        (0 until attributionsForReview.length()).count { attributionsForReview.optJSONObject(it)?.optString("status") == "under_review" }
+    val canFinalize = campaign != null && status == "completed" && unresolvedReviewCount == 0 &&
         campaign.optString("finalized_at").let { it.isBlank() || it == "null" } && campaignId.isNotBlank()
 
     if (payoutWinner != null) {
@@ -832,6 +835,8 @@ private fun InviteWinAdminPanel(
                     Text("This locks referral decisions and creates the final prize ledger.", color = BanterMuted, fontSize = 11.sp)
                 } else if (status == "published") {
                     Text("Competition is live. Its countdown is already running.", color = Color(0xFF16A34A), fontWeight = FontWeight.Medium)
+                } else if (status == "completed" && unresolvedReviewCount > 0) {
+                    Text("Resolve $unresolvedReviewCount referrals under review before finalizing winners.", color = BanterRed, fontSize = 12.sp)
                 } else if (campaign?.optString("finalized_at").let { !it.isNullOrBlank() && it != "null" }) {
                     Text("Winner results are finalized and locked.", color = Color(0xFF16A34A), fontWeight = FontWeight.Medium)
                 } else {
