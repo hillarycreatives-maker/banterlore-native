@@ -169,7 +169,10 @@ Deno.serve(async (req) => {
     tags,
     specialization_tags: specializationTags,
     sound_id: sound?.id ?? null,
-    audio_url: sound?.audio_url ?? null,
+    // Video edits already contain the soundtrack in their rendered audio mix.
+    // Preserve sound_id and clip metadata for rights attribution, but avoid a
+    // second independent audio stream during feed playback.
+    audio_url: sound && !(postType === "video" && body.musicEmbedded === true) ? sound.audio_url : null,
     clip_start: sound?.clip_start ?? 0,
     clip_end: sound?.clip_end ?? 30,
     moderation_status: "pending",

@@ -78,12 +78,18 @@ class UploadWorker(
             Log.e(TAG, "Unexpected error in UploadWorker ($kind)", e)
             val message = e.message ?: ""
             if (e is IllegalArgumentException || message.contains("must be converted to H.264/AAC MP4", ignoreCase = true)) {
+                if (kind in UPLOAD_KINDS_WITH_STAGED_MEDIA) {
+                    withContext(NonCancellable) { cleanupTerminalUpload(uploadId, authToken) }
+                }
                 WorkUploadScheduler.clearPostUploadActive(applicationContext, uploadId)
                 notifyFailure(uploadId, message.ifBlank { "The selected video edit could not be prepared." })
                 Result.failure()
             } else if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
                 Result.retry()
             } else {
+                if (kind in UPLOAD_KINDS_WITH_STAGED_MEDIA) {
+                    withContext(NonCancellable) { cleanupTerminalUpload(uploadId, authToken) }
+                }
                 WorkUploadScheduler.clearPostUploadActive(applicationContext, uploadId)
                 notifyFailure(uploadId, "Unable to complete background upload. Please try again.")
                 Result.failure()
@@ -469,6 +475,10 @@ class UploadWorker(
             put("postType", if (isVideo) "video" else "photo")
             put("mediaUrls", JSONArray(uploadedUrls))
             put("thumbnailUrl", publicThumbUrl ?: JSONObject.NULL)
+            // The editor renders the selected catalogue clip into the MP4 itself.
+            // Keep soundId for attribution/usage accounting, but don't ask feed playback
+            // to mix the same track a second time through user_posts.audio_url.
+            put("musicEmbedded", isVideo && soundId.isNotEmpty())
             put("caption", caption)
             put("tags", hashtagsArray)
             put("specializationTags", specTagsArray)
