@@ -180,7 +180,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                 val pid = rx.contentId
                 if (pid.isBlank() || rx.userId.isBlank() || isSelfId(rx.userId)) continue
                 actorIdsToFetch.add(rx.userId)
-                if (rx.contentType == "song" || pid in songIdSet) songIdsToFetch.add(pid) else postIdsToFetch.add(pid)
+                if (NotificationsSyncHelpers.isSongContent(rx.contentType, pid, songIdSet)) songIdsToFetch.add(pid) else postIdsToFetch.add(pid)
                 val list = likesByPost.getOrPut(pid) { mutableListOf() }
                 if (rx.userId !in list) list.add(rx.userId)
             }
@@ -192,7 +192,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                 }
                 if (pid.isBlank() || cm.userId.isBlank() || isSelfId(cm.userId)) continue
                 actorIdsToFetch.add(cm.userId)
-                if (cm.isSong || pid in songIdSet) songIdsToFetch.add(pid) else postIdsToFetch.add(pid)
+                if (NotificationsSyncHelpers.isSongContent(if (cm.isSong) "song" else null, pid, songIdSet)) songIdsToFetch.add(pid) else postIdsToFetch.add(pid)
                 val list = commentsByPost.getOrPut(pid) { mutableListOf() }
                 if (cm.userId !in list) list.add(cm.userId)
                 if (cm.content.isNotBlank()) {
@@ -204,7 +204,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
             for (rp in activity.reposts) {
                 if (rp.postId.isBlank() || rp.userId.isBlank() || isSelfId(rp.userId)) continue
                 actorIdsToFetch.add(rp.userId)
-                if (rp.postId in songIdSet) songIdsToFetch.add(rp.postId) else postIdsToFetch.add(rp.postId)
+                if (NotificationsSyncHelpers.isSongContent(null, rp.postId, songIdSet)) songIdsToFetch.add(rp.postId) else postIdsToFetch.add(rp.postId)
             }
 
             // Extra comments referenced by DB notifications' action_url (?comment=...)
@@ -250,7 +250,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                         if (matchRx != null) {
                             if (mPost.isNullOrBlank()) mPost = matchRx.contentId
                             if (mActor.isNullOrBlank()) mActor = matchRx.userId
-                            if (mType.isNullOrBlank() && (matchRx.contentType == "song" || matchRx.contentId in songIdSet)) {
+                            if (mType.isNullOrBlank() && (NotificationsSyncHelpers.isSongContent(matchRx.contentType, matchRx.contentId, songIdSet))) {
                                 mType = "song"
                             }
                         }
@@ -263,7 +263,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                             if (mActor.isNullOrBlank()) mActor = matchCm.userId
                             if (mCid.isNullOrBlank()) mCid = matchCm.id
                             if (mCtxt.isBlank()) mCtxt = matchCm.content
-                            if (mType.isNullOrBlank() && (matchCm.isSong || matchCm.targetId in songIdSet)) {
+                            if (mType.isNullOrBlank() && (NotificationsSyncHelpers.isSongContent(if (matchCm.isSong) "song" else null, matchCm.targetId, songIdSet))) {
                                 mType = "song"
                             }
                         }
@@ -286,7 +286,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                 parsedActors.names.filter { !isSelfName(it) }.forEach { actorNamesToLookup.add(it) }
                 if (!firstActorName.isNullOrBlank() && !isSelfName(firstActorName)) actorNamesToLookup.add(firstActorName)
                 if (!mPost.isNullOrBlank()) {
-                    if (mType == "song" || (mPost != null && mPost in songIdSet)) songIdsToFetch.add(mPost) else postIdsToFetch.add(mPost)
+                    if (NotificationsSyncHelpers.isSongContent(mType, mPost, songIdSet)) songIdsToFetch.add(mPost) else postIdsToFetch.add(mPost)
                 }
 
                 row.copy(
@@ -296,7 +296,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                     parsedNames = parsedActors.names.filter { !isSelfName(it) },
                     parsedTotalCount = parsedActors.totalCount,
                     postId = mPost,
-                    targetType = mType ?: if (mPost != null && mPost in songIdSet) "song" else "post",
+                    targetType = mType ?: if (NotificationsSyncHelpers.isSongContent(null, mPost, songIdSet)) "song" else "post",
                     commentId = mCid,
                     commentText = mCtxt,
                     isFollow = isFollow
@@ -437,7 +437,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                 if (lid in localDismissed || "like:$pid:${rx.userId}" in existingKeys) continue
                 existingKeys.add("like:$pid:${rx.userId}")
                 val nm = resolveName(rx.userId)
-                val tp = if (rx.contentType == "song" || pid in songIdSet) "song" else "post"
+                val tp = if (NotificationsSyncHelpers.isSongContent(rx.contentType, pid, songIdSet)) "song" else "post"
                 syntheticRows.add(
                     RawAlertRecord(
                         id = lid,
@@ -467,7 +467,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                 if (sid in localDismissed || (cm.id.isNotBlank() && "comment:${cm.id}" in existingKeys)) continue
                 if (cm.id.isNotBlank()) existingKeys.add("comment:${cm.id}")
                 val nm = resolveName(cm.userId)
-                val tp = if (cm.isSong || pid in songIdSet) "song" else "post"
+                val tp = if (NotificationsSyncHelpers.isSongContent(if (cm.isSong) "song" else null, pid, songIdSet)) "song" else "post"
                 val snippet = cm.content.trim().take(180)
                 val quotePart = if (snippet.isNotBlank()) ": \"$snippet\"" else ""
                 val cidParam = if (cm.id.isNotBlank()) "&comment=${Uri.encode(cm.id)}" else ""
@@ -500,7 +500,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                 if (rid in localDismissed || "repost:${rp.postId}:${rp.userId}" in existingKeys) continue
                 existingKeys.add("repost:${rp.postId}:${rp.userId}")
                 val nm = resolveName(rp.userId)
-                val tp = if (rp.postId in songIdSet) "song" else "post"
+                val tp = if (NotificationsSyncHelpers.isSongContent(null, rp.postId, songIdSet)) "song" else "post"
                 syntheticRows.add(
                     RawAlertRecord(
                         id = rid,
@@ -535,7 +535,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
             // Collect any additional post/song IDs from synthetic/native push rows
             for (row in nativePushRows) {
                 if (!row.postId.isNullOrBlank()) {
-                    if (row.targetType == "song" || row.postId in songIdSet) songIdsToFetch.add(row.postId)
+                    if (NotificationsSyncHelpers.isSongContent(row.targetType, row.postId, songIdSet)) songIdsToFetch.add(row.postId)
                     else postIdsToFetch.add(row.postId)
                 }
             }
@@ -578,7 +578,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                 val category = NotificationCategory.fromMeta(n.rawType, n.title, n.message, n.actionUrl)
                 val postId = n.postId?.takeIf { it.isNotBlank() }
                 val cid = n.commentId?.takeIf { it.isNotBlank() }
-                val targetType = n.targetType ?: if (postId != null && postId in songIdSet) "song" else "post"
+                val targetType = n.targetType ?: if (NotificationsSyncHelpers.isSongContent(null, postId, songIdSet)) "song" else "post"
                 val actorId = n.actorId?.takeIf { it.isNotBlank() }
                 val actorName = n.actorName?.takeIf { it.isNotBlank() }
                     ?: NotificationsSyncHelpers.parseGroupedMessageActors(n.message).names.firstOrNull()
