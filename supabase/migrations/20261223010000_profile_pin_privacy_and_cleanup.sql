@@ -265,6 +265,87 @@ begin
 end;
 $$;
 
+-- Preserve existing song pins when the legacy post-only UI updates its post list.
+create or replace function public.set_profile_pinned_posts(p_post_ids uuid[])
+returns void
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  v_profile_id uuid;
+  v_ids uuid[];
+  v_song_ids uuid[];
+begin
+  select id into v_profile_id
+  from public.profiles
+  where user_id = auth.uid()
+  for update;
+
+  if v_profile_id is null then
+    raise exception 'Profile not found';
+  end if;
+
+  v_ids := coalesce(p_post_ids, '{}'::uuid[]);
+  if cardinality(v_ids) > 3 then
+    raise exception 'A profile can have at most three pinned items';
+  end if;
+  if (select count(distinct x) from unnest(v_ids) x) <> cardinality(v_ids) then
+    raise exception 'Duplicate pinned posts are not allowed';
+  end if;
+  if exists (
+    select 1 from unnest(v_ids) x
+    where not exists (
+      select 1 from public.user_posts p
+      where p.id = x
+        and p.user_id = v_profile_id
+        and coalesce(p.moderation_status, 'approved') <> 'deleted'
+    )
+  ) then
+    raise exception 'Only your existing posts can be pinned';
+  end if;
+
+  select coalesce(array_agg(pin.content_id order by pin.position), '{}'::uuid[])
+  into v_song_ids
+  from public.profile_pinned_content pin
+  join public.posted_songs song
+    on song.id = pin.content_id
+   and song.user_id = v_profile_id
+  where pin.profile_id = v_profile_id
+    and pin.content_type = 'song'
+    and coalesce(song.is_active, true) = true
+    and coalesce(song.moderation_status, 'approved') <> 'deleted';
+
+  if cardinality(v_ids) + cardinality(v_song_ids) > 3 then
+    raise exception 'Posts and songs combined cannot exceed three pinned items';
+  end if;
+
+  delete from public.profile_pinned_content
+  where profile_id = v_profile_id;
+
+  insert into public.profile_pinned_content(profile_id, content_id, content_type, position)
+  select v_profile_id, post_id, 'post', ordinality::smallint
+  from unnest(v_ids) with ordinality as posts(post_id, ordinality);
+
+  insert into public.profile_pinned_content(profile_id, content_id, content_type, position)
+  select v_profile_id, song_id, 'song', (cardinality(v_ids) + ordinality)::smallint
+  from unnest(v_song_ids) with ordinality as songs(song_id, ordinality);
+
+  update public.profiles
+  set pinned_content_id = case
+        when cardinality(v_ids) > 0 then v_ids[1]
+        when cardinality(v_song_ids) > 0 then v_song_ids[1]
+        else null
+      end,
+      pinned_content_type = case
+        when cardinality(v_ids) > 0 then 'post'
+        when cardinality(v_song_ids) > 0 then 'song'
+        else null
+      end
+  where id = v_profile_id;
+end;
+$$;
+
 -- Atomic, owner-scoped replacement for up to three ordered post/song pins.
 -- Existing post-only callers remain compatible through set_profile_pinned_posts.
 create or replace function public.set_profile_pinned_content(p_items jsonb)
