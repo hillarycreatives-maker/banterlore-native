@@ -957,6 +957,7 @@ object SupabaseClient {
                         put("action", "create-multipart")
                         put("key", r2Key)
                         put("contentType", mimeType)
+                        put("fileSize", file.length())
                         put("cacheControl", cacheControl)
                     }
                     val (createCode, createJson) = callStorage(createPayload)
