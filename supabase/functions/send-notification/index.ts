@@ -132,6 +132,25 @@ async function resolveAndValidateRecipients(rawIds: string[]): Promise<ResolvedR
   return Array.from(deduped.values());
 }
 
+async function verifyRecipientsFollowAuthor(
+  recipients: ResolvedRecipient[],
+  authorIds: string[],
+): Promise<{ ok: boolean; unavailable?: boolean }> {
+  if (!recipients.length) return { ok: false };
+  const recipientAliases = [...new Set(recipients.flatMap((recipient) => recipient.allIds))];
+  const { data, error } = await supabaseAdmin
+    .from("follows")
+    .select("follower_id")
+    .in("follower_id", recipientAliases)
+    .in("following_id", authorIds);
+  if (error) {
+    console.error("[send-notification] follower recipient check failed:", error.message);
+    return { ok: false, unavailable: true };
+  }
+  const followerIds = new Set((data || []).map((row) => String(row.follower_id)));
+  return { ok: recipients.every((recipient) => recipient.allIds.some((id) => followerIds.has(id))) };
+}
+
 async function isBlockedPair(callerIds: string[], targetIds: string[]): Promise<boolean> {
   const [aRes, bRes] = await Promise.all([
     supabaseAdmin.from("blocked_users").select("id").in("blocker_id", targetIds).in("blocked_id", callerIds).limit(1).maybeSingle(),
@@ -223,6 +242,22 @@ async function verifyEventAuthorization(params: {
     }
 
     case "moderation_report": {
+      if (!caller.isModerator && !caller.isPlatformAdmin) {
+        return { ok: false, status: 403, error: "Moderator privileges required for moderation reports" };
+      }
+      if (!recipients.length) return { ok: false, status: 400, error: "At least one moderation recipient is required" };
+      const recipientAliases = [...new Set(recipients.flatMap((recipient) => recipient.allIds))];
+      const { data: roleRows, error: roleError } = await supabaseAdmin
+        .from("user_roles")
+        .select("user_id, role")
+        .in("user_id", recipientAliases);
+      if (roleError) return { ok: false, status: 503, error: "Could not verify moderation recipients" };
+      const moderatorIds = new Set((roleRows || [])
+        .filter((row) => MODERATOR_ROLES.has(String(row.role || "").toLowerCase()))
+        .map((row) => String(row.user_id)));
+      if (!recipients.every((recipient) => recipient.allIds.some((id) => moderatorIds.has(id)))) {
+        return { ok: false, status: 403, error: "Moderation reports may only target moderators" };
+      }
       return { ok: true, canonicalActionUrl: actionUrl || "/admin", auditAction: null };
     }
 
@@ -314,6 +349,10 @@ async function verifyEventAuthorization(params: {
         .maybeSingle();
       if (!streamRow || !caller.callerIds.includes(String(streamRow.user_id || ""))) {
         if (!caller.isPlatformAdmin) return { ok: false, status: 403, error: "Only the stream host may send live_started alerts" };
+      } else {
+        const followerCheck = await verifyRecipientsFollowAuthor(recipients, [String(streamRow.user_id)]);
+        if (followerCheck.unavailable) return { ok: false, status: 503, error: "Could not verify live alert recipients" };
+        if (!followerCheck.ok) return { ok: false, status: 403, error: "Live alerts may only target followers of the stream host" };
       }
       return { ok: true, canonicalActionUrl: actionUrl || `/live?stream=${eventId}&from=push`, auditAction: null };
     }
@@ -323,6 +362,15 @@ async function verifyEventAuthorization(params: {
       const recipient = recipients[0];
       if (caller.callerIds.includes(recipient.authUserId)) return { ok: false, status: 403, error: "Cannot notify yourself for a gift" };
       if (await isBlockedPair(caller.callerIds, recipient.allIds)) return { ok: false, status: 403, error: "Notification blocked by user privacy rules" };
+      if (!eventId || !UUID_RE.test(eventId)) return { ok: false, status: 400, error: "Gift notification requires a valid gift transaction eventId" };
+      const { data: giftRow, error: giftError } = await supabaseAdmin
+        .from("gift_transactions")
+        .select("id")
+        .eq("id", eventId)
+        .in("sender_id", caller.callerIds)
+        .in("recipient_id", recipient.allIds)
+        .maybeSingle();
+      if (giftError || !giftRow) return { ok: false, status: 403, error: "Verified gift transaction not found for recipient" };
       return { ok: true, canonicalActionUrl: actionUrl || "/notifications", auditAction: null };
     }
 
@@ -408,9 +456,10 @@ async function verifyEventAuthorization(params: {
       if (caller.callerIds.includes(recipient.authUserId)) return { ok: false, status: 403, error: "Cannot notify yourself for liking your own comment" };
       if (!eventId || !UUID_RE.test(eventId)) return { ok: false, status: 400, error: "Comment like notification requires a valid eventId" };
       if (await isBlockedPair(caller.callerIds, recipient.allIds)) return { ok: false, status: 403, error: "Notification blocked by user privacy rules" };
-      const { data: commentRow } = await supabaseAdmin.from("comments").select("id, user_id, post_id, media_id").eq("id", eventId).maybeSingle();
-      if (commentRow && !recipient.allIds.includes(String(commentRow.user_id))) return { ok: false, status: 403, error: "Recipient does not own the liked comment" };
-      const targetPostId = commentRow?.post_id || commentRow?.media_id || eventId;
+      const { data: commentRow, error: commentError } = await supabaseAdmin.from("comments").select("id, user_id, post_id, media_id").eq("id", eventId).maybeSingle();
+      if (commentError || !commentRow) return { ok: false, status: 403, error: "Verified liked comment not found" };
+      if (!recipient.allIds.includes(String(commentRow.user_id))) return { ok: false, status: 403, error: "Recipient does not own the liked comment" };
+      const targetPostId = commentRow.post_id || commentRow.media_id || eventId;
       return { ok: true, canonicalActionUrl: actionUrl || `/post/${targetPostId}?comment=${eventId}`, auditAction: null };
     }
 
@@ -420,8 +469,31 @@ async function verifyEventAuthorization(params: {
       if (caller.callerIds.includes(recipient.authUserId)) return { ok: false, status: 403, error: "Cannot notify yourself for replying to your own comment" };
       if (!eventId || !UUID_RE.test(eventId)) return { ok: false, status: 400, error: "Comment reply notification requires a valid eventId" };
       if (await isBlockedPair(caller.callerIds, recipient.allIds)) return { ok: false, status: 403, error: "Notification blocked by user privacy rules" };
-      const { data: commentRow } = await supabaseAdmin.from("comments").select("id, user_id, post_id, media_id, parent_id").eq("id", eventId).maybeSingle();
-      const targetPostId = commentRow?.post_id || commentRow?.media_id || eventId;
+      const { data: commentRow, error: commentError } = await supabaseAdmin
+        .from("comments")
+        .select("id, user_id, post_id, media_id, story_id, parent_id")
+        .eq("id", eventId)
+        .maybeSingle();
+      if (commentError || !commentRow || !commentRow.parent_id) {
+        return { ok: false, status: 403, error: "Verified reply comment not found" };
+      }
+      if (!caller.callerIds.includes(String(commentRow.user_id))) {
+        return { ok: false, status: 403, error: "Reply author does not match notification caller" };
+      }
+      const { data: parentComment, error: parentError } = await supabaseAdmin
+        .from("comments")
+        .select("id, user_id, post_id, media_id, story_id")
+        .eq("id", commentRow.parent_id)
+        .maybeSingle();
+      if (parentError || !parentComment || !recipient.allIds.includes(String(parentComment.user_id))) {
+        return { ok: false, status: 403, error: "Recipient is not the author of the replied-to comment" };
+      }
+      if ((commentRow.post_id || null) !== (parentComment.post_id || null)
+          || (commentRow.media_id || null) !== (parentComment.media_id || null)
+          || (commentRow.story_id || null) !== (parentComment.story_id || null)) {
+        return { ok: false, status: 403, error: "Reply and parent comment do not belong to the same content" };
+      }
+      const targetPostId = commentRow.post_id || commentRow.media_id || commentRow.story_id || eventId;
       return { ok: true, canonicalActionUrl: actionUrl || `/post/${targetPostId}?comment=${eventId}`, auditAction: null };
     }
 
@@ -458,6 +530,9 @@ async function verifyEventAuthorization(params: {
         if (!ownerId || !caller.callerIds.includes(String(ownerId))) {
           return { ok: false, status: 403, error: "Only the post author may broadcast friend_post alerts to followers" };
         }
+        const followerCheck = await verifyRecipientsFollowAuthor(recipients, caller.callerIds);
+        if (followerCheck.unavailable) return { ok: false, status: 503, error: "Could not verify friend activity recipients" };
+        if (!followerCheck.ok) return { ok: false, status: 403, error: "Friend activity recipients must follow the author" };
       }
       return { ok: true, canonicalActionUrl: actionUrl || (eventId && UUID_RE.test(eventId) ? `/post/${eventId}` : "/notifications"), auditAction: null };
     }
