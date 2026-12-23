@@ -1,0 +1,142 @@
+# Banterlore Native — Branch Integration Register
+
+Updated: 2026-12-24 (UTC)
+Repository: `hillarycreatives-maker/banterlore-native`
+Authorized destination: `testing/banterlore-final-test-20261223`
+Audit baseline destination SHA before this register: `634ccf48b769fb7738c157b13f5b98768c110ec`
+
+## Status definitions
+
+Use only these evidence-based statuses: **Integrated and content-verified**, **Integrated but not runtime-tested**, **Partially integrated**, **Missing from destination**, **Conflict requiring reconciliation**, **Intentionally excluded**, **Blocked by external dependency**, **Production deployment not performed**, **Not applicable**.
+
+A file's presence, a commit ancestor relationship, or a successful compile does not prove runtime behavior. Production migrations and Edge Function deployments are tracked separately from source integration.
+
+## Repository and branch audit
+
+- Repository access confirmed; all 25 inventoried branch refs were present.
+- Destination at audit start: `09fd9f18f27b3dccc415e353157cc39c70190fc7`.
+- All 24 source branch heads were ancestors of that destination (zero commits ahead when compared destination <- source). This proves ancestry, not that later destination edits retained each feature.
+- Each source tree was recursively inspected. Trees were not truncated. The only source-only blob found was `.github/workflows/supabase-functions-check.yml` on `fix/notifications-chat-groups`; it was absent from the destination and has now been restored.
+- No other source-only blob was found in the 24 source branch snapshots.
+- Common-path blob differences were numerous (roughly 32–68 files per major source snapshot); these require content-level review because later destination edits can regress older functionality.
+- Comparing each source branch to `main` identified the branch-specific history sizes and changed-file sets below. These are source history inventories, not claims that every individual behavior has passed tests.
+
+| Branch | Head SHA examined | Commits ahead of main | Commits behind main | Files changed vs main | Tree entries |
+|---|---|---:|---:|---:|---:|
+| `backup/main-before-banterlore-testing-2026-12-22` | `ef3a00f49c26deb3e809d48b798fc81f88a2ab7c` | 0 | 0 | 0 | 617 |
+| `backup/pre-unified-profile-20261223` | `f0805e29ff2cea0e27775f6b67d51c6a45113ed7` | 70 | 0 | 34 | 628 |
+| `feat/unified-comments-search-position-20261223` | `d983400ce25ae258ac4877a315c2f4f1455f92db` | 73 | 0 | 35 | 628 |
+| `feature/banterlore-creator-studio-20261223` | `cbccaa1818d9db5049cf773e736d12e3ea2b03da` | 402 | 0 | 147 | 709 |
+| `feature/music-distribution-hardening-20261223` | `e0714852c585b73b7e19e5f104ea4b0298e5685d` | 477 | 0 | 120 | 678 |
+| `fix/account-content-deletion-20261223` | `4892c7914a83b7ec0b1cbc5351d8142db4eb597d` | 85 | 0 | 43 | 630 |
+| `fix/banterlore-comprehensive-repair-20261223` | `04b543710d2770c4bb015f650ec656c08da43d88` | 168 | 0 | 48 | 632 |
+| `fix/banterlore-social-clean-20261223` | `cced4b4f3a6f53f3beadb63d4360b4af1fa5a99f` | 76 | 0 | 36 | 629 |
+| `fix/banterlore-social-interactions-20261223` | `5236d30ca450e8a461ad896b1afa5a4c11c6c1e5` | 102 | 0 | 47 | 632 |
+| `fix/feed-refresh-views-account-isolation` | `a680e070321d22d8e59e9428cef66d806374674c` | 32 | 2 | 17 | 619 |
+| `fix/native-dashboard-settings-monetization-20261222` | `685e5c84bada23048c2b1026a23b5fe2edc5b2e8` | 35 | 0 | 23 | 626 |
+| `fix/notification-center-and-push-20261223` | `8c08ab0304173a07c55e8796309344f5c7ddf6ae` | 78 | 0 | 36 | 628 |
+| `fix/notifications-chat-groups` | `b4912209f25bf0d9f9df570b2191a71efcfa9b5b` | 73 | 2 | 22 | 624 |
+| `fix/notifications-dm-groups` | `56e5655ecfea7ba03ac8dac67a0cc0d4599119e6` | 39 | 2 | 17 | 617 |
+| `fix/notifications-messaging-groups-ui` | `75b768695a3713ecfb40bb02dc2704add3dae4fe` | 51 | 2 | 18 | 618 |
+| `fix/notifications-profile-repairs-20261223` | `f25eecc802228145d661bd7377d1d6bc39a4b9e4` | 107 | 0 | 48 | 632 |
+| `fix/profile-pin-delete-account-r2-20261223` | `1b75ac02025ce2ccdb46343daa3391f7e18f1ecb` | 83 | 0 | 38 | 630 |
+| `fix/supabase-security-hardening-20261223` | `413e350a4f2985981f8b7adb868fad257525e8af` | 82 | 0 | 37 | 631 |
+| `fix/unify-profile-design-20261223` | `1e6044ca80a3f7d512925f4cd50c14b23ee64806` | 75 | 0 | 38 | 626 |
+| `integration/banterlore-test-lock-20261223` | `7f0b5ab8bd94685f19419ee80d9e50e0df428053` | 147 | 0 | 61 | 639 |
+| `main` | `ef3a00f49c26deb3e809d48b798fc81f88a2ab7c` | 0 | 0 | 0 | 617 |
+| `testing/banterlore-final-build-trigger-20261223` | `edb7630caee4c9beb1e9937d8b160548498060f1` | 134 | 0 | 60 | 637 |
+| `testing/banterlore-final-integration-20261223` | `edb7630caee4c9beb1e9937d8b160548498060f1` | 134 | 0 | 60 | 637 |
+| `testing/banterlore-final-test-20261223` | `09fd9f18f27b3dccc415e353157cc39c70190fc7` (audit start) | 867 | 0 | 190 | 839 (before this round's additions) |
+| `testing/banterlore-internal-test` | `884d6db59314259182cbcc714abde3f357ac0610` | 417 | 0 | 105 | 666 |
+
+The two backup/final-integration branches that share a SHA are intentionally recorded separately because they are distinct refs. `main` and the main backup point to the same commit at this audit.
+
+## Content-level regressions confirmed and actions taken
+
+| Finding | Source evidence | Destination finding | Action | Status |
+|---|---|---|---|---|
+| Missing notification Deno workflow | Present on `fix/notifications-chat-groups` | Absent from destination tree | Restored as `.github/workflows/supabase-functions-check.yml`; added `testing/**` push validation for the two notification functions | **Integrated but not runtime-tested** |
+| Resumable R2 uploader methods missing | `testing/banterlore-internal-test` contains resumable multipart upload, abort, checkpoint cleanup, and creator submission methods | Destination `SupabaseClient.kt` lacked `uploadFileToBucketResumableDetailed`, `abortResumableUploadSessions`, `clearResumableUploadState`, and `submitCreatorPost`, although UploadWorker called them | Restored the supporting helper/method blocks while retaining destination auth/session code | **Integrated but not runtime-tested** |
+| Social persistence return values lost | `fix/banterlore-social-interactions-20261223` returns Boolean outcomes and checks insert/delete results | Destination `toggleLike` and `toggleRepost` inferred Unit; native UI expected Boolean and failed Kotlin compilation | Restored the result-aware methods from the social-interactions branch | **Integrated but not runtime-tested** |
+| Install Referrer lambda return | Destination line 179 returned non-locally from a `Thread` lambda | Kotlin compilation error | Changed to `return@Thread` | **Integrated but not runtime-tested** |
+| Play Integrity request type | Destination used nonexistent `RequestStandardIntegrityTokenRequest` | Kotlin unresolved reference | Changed to `StandardIntegrityTokenRequest` | **Integrated but not runtime-tested** |
+| Android release safeguard | `testing/banterlore-final-build-trigger-20261223` had manual-only release dispatch | Destination release workflow had automatic `main`/tag publishing triggers | Restored manual-only release workflow; no Play Store publishing performed | **Integrated and content-verified** |
+| Android branch-test trigger | Destination pushed APK builds on every `testing/**` commit | Every file commit during repair could start another APK build | Removed `testing/**` from automatic push triggers; retained PR checks and manual dispatch for final approved build | **Integrated and content-verified** |
+
+## Existing CI evidence and build safety
+
+- Existing run #662 on baseline `09fd9f1` failed at `:app:compileDebugKotlin`. Errors included missing resumable upload APIs, social Boolean outcomes, invalid Thread return, and Play Integrity request class. Full failure log was inspected.
+- During the five repair commits, the original testing-branch push trigger started Android runs #663–#667. Runs #663–#666 were cancelled by workflow concurrency. Run #667 (`1428932602579f7485a953f355f9b93737b3cad4`) was already in progress when the trigger was removed; the available GitHub connector did not expose a cancel operation. It is an unintended non-final run and must not be treated as the approved final APK.
+- PR #16 was closed without merging to prevent further synchronize-triggered APK runs. Its branch was not deleted. The Android test workflow now requires manual dispatch for a build from the testing branch.
+- Deno workflow run #6 was queued/in progress at the time of this register update. Its result must be inspected.
+- No final APK has been approved or designated. Do not distribute any artifact from run #667.
+- No PR was merged into `main`; no production release, production migration, or Edge Function deployment was performed.
+
+## Feature-area reconciliation status
+
+These are current evidence statuses, not a declaration that every feature is complete.
+
+| Master checklist area | Current status | Evidence / remaining work |
+|---|---|---|
+| Core Android architecture, auth/session and lifecycle | **Partially integrated** | Auth/session code exists and the session-guard regression test exists; run JVM tests and inspect lifecycle/account-switch device paths. |
+| Feed algorithm, recommendations and views | **Partially integrated** | Account-scoped cache, ranking, refresh, and view tracking are present in destination; compare changed feed/search/live files and verify runtime thresholds and account isolation. |
+| Creator Dashboard and analytics | **Partially integrated** | Native dashboard sources are present; verify eligibility RPC, backend-authorized metrics, and exact KPI visibility. |
+| Admin Dashboard / Admin Center | **Partially integrated** | Admin screens and repository exist; verify every listed panel uses real protected backend data; music report UI gap remains. |
+| Settings, onboarding and unified profiles | **Partially integrated** | Unified profile/settings/onboarding sources are present; inspect navigation and identity cooldown/privacy behavior. |
+| Profile pins and privacy | **Integrated but not runtime-tested** | Migration/RPC/test sources exist; migration `20261222222903` was already applied historically and must not be replayed; new privacy migration still needs disposable DB tests. |
+| Creator Studio and publishing | **Partially integrated** | Creator upload Edge Function and moderation source exist; verify native bridge, moderation roundtrip and errors. |
+| R2 uploads and multipart reliability | **Integrated but not runtime-tested** | Restored missing multipart methods; verify all media kinds, cancellation, resume, account binding and R2 action compatibility. |
+| WorkManager reliability | **Partially integrated** | Upload worker/scheduler/checkpoint logic exists; compile and device interruption tests remain. |
+| Video editor/media rendering | **Partially integrated** | Renderer and compression sources exist; test trim/sticker/soundtrack output on device. |
+| Music distribution / Artist Hub | **Partially integrated** | Catalogue, artist, moderation and upload code/migrations exist; external DSP delivery is not implemented by this work. |
+| Protected music playback / rights | **Partially integrated** | Private master and signed playback source exists; verify R2 authorization and unlock lifecycle; metadata is not proof of rights. |
+| Music-video lifecycle | **Partially integrated** | Migrations/functions exist; full upload → moderation → signed playback → delete roundtrip not verified. |
+| Search and discovery | **Partially integrated** | Search implementation and ranking files exist; verify pagination, position, account scope and private-content exclusion. |
+| Comments and social interactions | **Integrated but not runtime-tested** | Boolean persistence methods restored; shared comment sheet and rollback sources exist; tests still need to pass. |
+| Notification Center/history | **Partially integrated** | Durable history/read state sources exist; verify native behavior and recipient scoping. |
+| Notification mutes/authorization | **Partially integrated** | Source hardening exists; staging tests remain. |
+| FCM/outbox delivery | **Partially integrated** | Outbox/dispatcher/migrations exist; Deno check pending; no deployment verified. |
+| Direct messaging/chat | **Partially integrated** | Native chat components exist; reported Chat-from-Feeds issue requires compile and device navigation verification. |
+| Groups/membership | **Partially integrated** | Join RPC and group RLS migrations exist; staging authorization tests and runtime join flows pending. |
+| Stories/gifts/sharing | **Partially integrated** | Related sources exist; verify all notification and ownership paths. |
+| Livestream/recommendations | **Partially integrated** | Agora/live player sources exist; live playback, Together/Rooms and analytics require device/backend validation. |
+| Monetization/badges/payments | **Partially integrated** | Checkout/webhook/ledger sources exist; Paystack credentials, payment verification, recurring/refund paths need sandbox validation. |
+| Identity verification/Play Integrity | **Partially integrated** | Identity and integrity source exists; corrected API type still needs compile; server verdict and private storage need staging. |
+| Invite & Win | **Blocked by external dependency** | Secure install attribution requires signed server-issued proof/attestation; do not substitute UUID-only trust. |
+| Account/content deletion | **Partially integrated** | Post deletion repair source exists; account deletion intentionally remains disabled pending complete ownership/media/retention manifest and safe job/ledger. |
+| Supabase migrations/RLS | **Production deployment not performed** | Security migration and related SQL tests exist in source; staging was unavailable; do not apply to production. |
+| Edge Functions/backend integrations | **Production deployment not performed** | Source changes exist; deployed versions are not implied. |
+| Native UI/navigation | **Partially integrated** | Components exist; verify all bottom-nav, profile-return, keyboard, back-stack and push-route paths. |
+| Build/release safeguards | **Integrated but not runtime-tested** | Release workflow manual-only; testing APK auto-push removed; final manual workflow dispatch waits for approval. |
+
+## Explicit exclusions
+
+- PR #1 website-to-native/HCU website synchronization: **Intentionally excluded**.
+- `hillarycreatives-maker/hcu-chronicle-hub`: outside authorized repository scope.
+- Production migrations, Edge Function deployments, Play Store publication and account deletion: not authorized/performed.
+
+## External and backend blockers retained
+
+1. Supabase security hardening migration was not executed in staging or production; staging was unavailable.
+2. SQL regression scripts were not run against a disposable database.
+3. Notification Edge Function source changes are not proof of deployment.
+4. Invite install attribution still needs signed server proof/attestation.
+5. Music-video roundtrip and private playback not runtime-tested.
+6. Admin music report visual panel was previously absent; backend RPC presence alone is insufficient.
+7. External DSP distribution to Spotify, Apple Music and YouTube Music is not implemented by the native changes.
+8. Automated audio fingerprint/rights scanning was not active; metadata alone does not prove rights.
+9. Desktop browser upload resumability remains a single signed PUT; Android WebView has multipart support.
+10. Cloudflare two-factor authentication must be rechecked.
+11. Prior live music audit observations are historical only; recheck current state before acting. The earlier preview-only `Spirit Box` priced at one coin, duplicate unreferenced private master, and release/master inventory require fresh verification.
+12. Production logs previously showed unresolved missing-column errors for `user_posts.title` and `streams.updated_at`.
+13. Account deletion remains disabled pending complete ownership/media/retention manifest and safe retryable deletion job/ledger.
+14. Payment, Play Integrity, private identity storage and push delivery require staging/sandbox credentials and real backend verification.
+
+## Next required work
+
+1. Inspect run #667 and Deno run #6 results; do not treat #667 as final.
+2. Continue file-by-file content review of every changed high-risk path, prioritizing chat/group, notification, R2 upload, music, dashboard/admin, migrations and Edge Functions.
+3. Reconcile migration filenames/order and duplicate timestamp collisions before any disposable DB run.
+4. Run all available static checks and unit tests without triggering another APK build.
+5. Update this register after every reconciliation batch.
+6. Only after all possible integration and internal validation is complete, ask the user to approve one manual final APK workflow dispatch.
