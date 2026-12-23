@@ -23,7 +23,7 @@ object InviteWinIntegrityHelper {
                 .build()
             manager.prepareIntegrityToken(prepare)
                 .addOnSuccessListener { provider ->
-                    val request = StandardIntegrityManager.RequestStandardIntegrityTokenRequest.builder()
+                    val request = StandardIntegrityManager.StandardIntegrityTokenRequest.builder()
                         .setRequestHash(requestHash)
                         .build()
                     provider.request(request)
