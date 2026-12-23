@@ -543,7 +543,14 @@ class UploadWorker(
         val genre = inputData.getString(KEY_GENRE) ?: ""
 
         val audioFile = File(audioPath)
-        if (!audioFile.exists() || audioFile.length() == 0L) return Result.failure()
+        if (!audioFile.isFile || audioFile.length() <= 0L) {
+            notifyFailure(uploadId, "The selected audio file is missing. Please select it again.")
+            return Result.failure()
+        }
+        if (audioFile.length() > MAX_AUDIO_UPLOAD_BYTES) {
+            notifyFailure(uploadId, "Audio files must be 30 MB or smaller.")
+            return Result.failure()
+        }
 
         val (cachedUrls, cachedCover) = loadCachedUploadState(uploadId)
         var audioUrl = cachedUrls.firstOrNull()
@@ -679,6 +686,14 @@ class UploadWorker(
 
         val rawVideoFile = File(videoPath)
         val audioFile = File(audioPath)
+        if (!rawVideoFile.isFile || rawVideoFile.length() <= 0L || !audioFile.isFile || audioFile.length() <= 0L) {
+            notifyFailure(uploadId, "Both the music video and its audio track are required.")
+            return Result.failure()
+        }
+        if (audioFile.length() > MAX_AUDIO_UPLOAD_BYTES) {
+            notifyFailure(uploadId, "Audio files must be 30 MB or smaller.")
+            return Result.failure()
+        }
         if (videoUrl == null && rawVideoFile.exists() && rawVideoFile.length() > 0L) {
             broadcastProgress(uploadId, "artist", "video", title, 5, "uploading", stage = "optimizing")
             val compressed = VideoCompressor.compressForUpload(
@@ -690,6 +705,11 @@ class UploadWorker(
                     broadcastProgress(uploadId, "artist", "video", title, scaled.coerceIn(5, 30), "uploading", stage = "optimizing")
                 }
             )
+            if (compressed.file.length() > MAX_VIDEO_UPLOAD_BYTES) {
+                if (compressed.isTempFile) compressed.file.delete()
+                notifyFailure(uploadId, "The prepared music video is larger than the 150 MB upload limit.")
+                return Result.failure()
+            }
             val vidExt = compressed.extension
             val vidMime = compressed.mimeType
             val fastVideoFile = File(applicationContext.cacheDir, "vsong_fast_${uploadId}_${ts}.mp4")
@@ -915,6 +935,16 @@ class UploadWorker(
                                     }
                                 }
                                 "webp" to "image/webp"
+                            }
+                            val maxProductMediaBytes = if (isVid) MAX_VIDEO_UPLOAD_BYTES else MAX_IMAGE_UPLOAD_BYTES
+                            if (fileToUpload.length() > maxProductMediaBytes) {
+                                fastStartTempFile?.delete()
+                                preparedTempFile?.delete()
+                                return@withPermit SupabaseClient.UploadResult(
+                                    null, 413, true,
+                                    if (isVid) "Product videos must be 150 MB or smaller after preparation."
+                                    else "Product photos must be 25 MB or smaller after preparation."
+                                )
                             }
                             val res = SupabaseClient.uploadFileToBucketResumableDetailed(
                                 context = applicationContext,
@@ -1157,6 +1187,9 @@ class UploadWorker(
         private val lastNotifProgress = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Int>>()
         private const val TAG = "UploadWorker"
         private const val MAX_RETRY_ATTEMPTS = 2
+        private const val MAX_VIDEO_UPLOAD_BYTES = 150L * 1024L * 1024L
+        private const val MAX_IMAGE_UPLOAD_BYTES = 25L * 1024L * 1024L
+        private const val MAX_AUDIO_UPLOAD_BYTES = 30L * 1024L * 1024L
         private val UPLOAD_KINDS_WITH_STAGED_MEDIA = setOf(
             KIND_WEB_POST, KIND_FEED_POST, KIND_SONG, KIND_VIDEO_SONG, KIND_PRODUCT
         )
