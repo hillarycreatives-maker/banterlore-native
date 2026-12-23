@@ -10,7 +10,7 @@ const R2_ACCESS_KEY_ID=Deno.env.get("R2_ACCESS_KEY_ID")||"";
 const R2_SECRET_ACCESS_KEY=Deno.env.get("R2_SECRET_ACCESS_KEY")||"";
 const R2_BUCKET=Deno.env.get("R2_BUCKET")||"banterlore-private-identity";
 const GOOGLE_SERVICE_ACCOUNT=Deno.env.get("GOOGLE_PLAY_SERVICE_ACCOUNT_JSON")||"";
-const GOOGLE_PROJECT_NUMBER=Deno.env.get("GOOGLE_PLAY_CLOUD_PROJECT_NUMBER")||"542482104553";
+const GOOGLE_PROJECT_NUMBER=Deno.env.get("GOOGLE_PLAY_PROJECT_NUMBER")||Deno.env.get("GOOGLE_PLAY_CLOUD_PROJECT_NUMBER")||"542482104553";
 const cors={"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"authorization, x-client-info, apikey, content-type","Access-Control-Allow-Methods":"POST, OPTIONS"};
 const json=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers:{...cors,"Content-Type":"application/json"}});
 
