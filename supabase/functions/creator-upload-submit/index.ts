@@ -90,8 +90,11 @@ Deno.serve(async (req) => {
     if (!data || !data.is_banterlore_catalogue || data.moderation_status !== "approved" || !data.rights_confirmed) {
       return reply({ error: "Only approved, rights-cleared BanterLore catalogue tracks can be attached" }, 400);
     }
-    const start = Number(body.clipStart ?? data.clip_start ?? 0);
-    const end = Number(body.clipEnd ?? data.clip_end ?? Math.min(30, Number(data.duration || 30)));
+    const trackDuration = Number(data.duration || 30);
+    const defaultStart = Number(data.clip_start || 0);
+    const defaultEnd = Math.min(Number(data.clip_end || 30), trackDuration);
+    const start = Number(body.clipStart ?? defaultStart);
+    const end = Number(body.clipEnd ?? defaultEnd);
     if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end - start > 30 || end > Number(data.duration || end)) {
       return reply({ error: "Music clip must be within the approved track and no longer than 30 seconds" }, 400);
     }
