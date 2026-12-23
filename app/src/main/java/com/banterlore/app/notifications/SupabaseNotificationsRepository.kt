@@ -846,7 +846,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
         prefs.edit().putLong(seenAtPrefsKey(), System.currentTimeMillis() + 5_000L).apply()
         runCatching { NotificationHelper.markAllNotificationsAsRead(context) }
 
-        val myIds = api.getMyAllIds()
+        val myIds = (api.getMyAllIds() + listOfNotNull(api.currentUserId())).distinct()
         if (myIds.isEmpty() || !api.isAuthenticated()) return@withContext Result.success(Unit)
         val res = api.patch(
             "user_notifications?user_id=in.(${myIds.joinToString(",")})&is_read=eq.false",
