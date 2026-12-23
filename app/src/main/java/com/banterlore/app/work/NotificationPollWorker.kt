@@ -495,7 +495,8 @@ class NotificationPollWorker(
                     userId,
                     null,
                     null,
-                    null
+                    null,
+                    notifObj?.optString("id")?.takeIf { it.isNotBlank() }
                 )
             }
         }
