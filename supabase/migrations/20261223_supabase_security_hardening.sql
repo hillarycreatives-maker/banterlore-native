@@ -77,8 +77,10 @@ USING (
 REVOKE SELECT ON TABLE public.post_views FROM PUBLIC, anon, authenticated;
 REVOKE SELECT (id, post_id, user_id, ip_hash, created_at, viewer_id, device_id, post_type, owner_id, is_boosted, boost_id)
 ON TABLE public.post_views FROM PUBLIC, anon, authenticated;
--- Preserve the existing event-write path; no client read access is restored.
-GRANT INSERT ON TABLE public.post_views TO anon, authenticated;
+-- Event writes must go through SECURITY DEFINER record_post_view RPCs, which
+-- derive authenticated viewer identity from auth.uid() and ignore supplied viewer IDs.
+REVOKE INSERT ON TABLE public.post_views FROM PUBLIC, anon, authenticated;
+DROP POLICY IF EXISTS bl_post_views_insert_any ON public.post_views;
 DROP POLICY IF EXISTS bl_post_views_select_all ON public.post_views;
 DROP POLICY IF EXISTS post_views_select_all ON public.post_views;
 
