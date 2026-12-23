@@ -64,6 +64,9 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
     var isVerified by remember { mutableStateOf(false) }
     var hasPermanentBadge by remember { mutableStateOf(false) }
     var monthlyRenewalAvailable by remember { mutableStateOf(false) }
+    var monthlyBlocksPermanent by remember { mutableStateOf(false) }
+    var monthlyAutoRenew by remember { mutableStateOf(false) }
+    var monthlyPeriodEnd by remember { mutableStateOf("") }
     var hasPaidOrder by remember { mutableStateOf(false) }
     var identityPending by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
@@ -103,16 +106,29 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
             if (!uid.isNullOrBlank()) {
                 val badge = api.get("verification_badges?select=id,entitlement_type,expires_at&user_id=eq.$uid&limit=1")
                 val badgeRow = if (badge.ok) runCatching { JSONArray(badge.body).optJSONObject(0) }.getOrNull() else null
-                isVerified = badgeRow != null
-                hasPermanentBadge = badgeRow?.optString("entitlement_type") == "permanent"
+                val badgeType = badgeRow?.optString("entitlement_type").orEmpty()
+                val badgeExpiry = runCatching { java.time.Instant.parse(badgeRow?.optString("expires_at")).toEpochMilli() }.getOrNull()
+                val badgeCurrentlyActive = badgeRow != null &&
+                    (badgeType == "permanent" || (badgeExpiry != null && badgeExpiry > System.currentTimeMillis()))
+                isVerified = badgeCurrentlyActive
+                hasPermanentBadge = badgeCurrentlyActive && badgeType == "permanent"
                 val subscription = api.get("badge_subscriptions?select=status,renewal_channel,current_period_end,cancel_at_period_end&user_id=eq.$uid&order=created_at.desc&limit=1")
                 val subscriptionRow = if (subscription.ok) runCatching { JSONArray(subscription.body).optJSONObject(0) }.getOrNull() else null
-                val endMs = runCatching { java.time.Instant.parse(subscriptionRow?.optString("current_period_end")).toEpochMilli() }.getOrNull()
+                val subscriptionStatus = subscriptionRow?.optString("status").orEmpty()
+                val renewalChannel = subscriptionRow?.optString("renewal_channel").orEmpty()
+                val endText = subscriptionRow?.optString("current_period_end").orEmpty()
+                val endMs = runCatching { java.time.Instant.parse(endText).toEpochMilli() }.getOrNull()
+                monthlyPeriodEnd = endText
+                monthlyAutoRenew = renewalChannel == "card" &&
+                    subscriptionStatus in listOf("active", "past_due") &&
+                    !subscriptionRow?.optBoolean("cancel_at_period_end", false).let { it == true }
+                monthlyBlocksPermanent = subscriptionStatus in listOf("pending", "past_due") ||
+                    (subscriptionStatus in listOf("active", "cancelled") && endMs != null && endMs > System.currentTimeMillis())
                 val inFinalFiveDays = endMs != null && endMs > System.currentTimeMillis() && endMs <= System.currentTimeMillis() + 5L * 24L * 60L * 60L * 1000L
-                monthlyRenewalAvailable = badgeRow?.optString("entitlement_type") == "monthly" && inFinalFiveDays &&
-                    (subscriptionRow?.optString("renewal_channel") == "mpesa_manual" ||
+                monthlyRenewalAvailable = badgeType == "monthly" && badgeCurrentlyActive && inFinalFiveDays &&
+                    (renewalChannel == "mpesa_manual" ||
                      subscriptionRow?.optBoolean("cancel_at_period_end", false) == true ||
-                     subscriptionRow?.optString("status") == "cancelled")
+                     subscriptionStatus == "cancelled")
                 val orders = api.get("badge_purchase_orders?select=id,status&user_id=eq.$uid&status=eq.paid_pending_identity&limit=1")
                 hasPaidOrder = orders.ok && runCatching { JSONArray(orders.body).length() > 0 }.getOrDefault(false)
                 val applications = api.get("badge_identity_applications?select=id,status&user_id=eq.$uid&status=in.(pending,under_review)&limit=1")
@@ -267,7 +283,32 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                             Text(if (isVerified) "Your account is verified" else "Get your BanterLore verification badge", color = BanterText, fontWeight = FontWeight.SemiBold)
                         }
                         Text("Permanent verification is a one-time purchase. Monthly verification renews automatically by card or manually by M-Pesa.", color = BanterMuted, fontSize = 12.sp)
-                        Button(enabled = !working && !hasPermanentBadge, onClick = { scope.launch { beginCheckout("permanent", "card") } }, modifier = Modifier.fillMaxWidth()) {
+                        if (monthlyBlocksPermanent && !hasPermanentBadge) {
+                            Text("Your monthly verification is still active or needs payment attention. Cancel card auto-renewal if applicable and wait until the paid period ends before buying permanent verification.", color = BanterMuted, fontSize = 11.sp)
+                        }
+                        if (monthlyAutoRenew) {
+                            Text("Card auto-renewal is on. Your current paid period ends: $monthlyPeriodEnd", color = BanterMuted, fontSize = 11.sp)
+                            OutlinedButton(enabled = !working, onClick = {
+                                working = true
+                                scope.launch {
+                                    try {
+                                        val response = api.invokeEdgeFunction("badge-subscription-manage", JSONObject().put("action", "cancel"))
+                                        val result = runCatching { JSONObject(response.body) }.getOrNull()
+                                        if (!response.ok || result?.optBoolean("success", false) != true) {
+                                            message = result?.optString("error")?.takeIf { it.isNotBlank() } ?: "Could not cancel monthly auto-renewal."
+                                        } else {
+                                            message = result.optString("message", "Automatic renewal cancelled. Your badge remains active until the paid period ends.")
+                                            refresh()
+                                        }
+                                    } catch (e: Exception) {
+                                        message = e.message ?: "Could not cancel monthly auto-renewal."
+                                    } finally {
+                                        working = false
+                                    }
+                                }
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Cancel monthly auto-renewal") }
+                        }
+                        Button(enabled = !working && !hasPermanentBadge && !monthlyBlocksPermanent, onClick = { scope.launch { beginCheckout("permanent", "card") } }, modifier = Modifier.fillMaxWidth()) {
                             Text("Permanent • KSh ${permanentPrice.toLong()}")
                         }
                         if (monthlyEnabled) {
@@ -277,7 +318,7 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                         }
                         OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("M-Pesa phone number") }, placeholder = { Text("0712345678") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(enabled = !working && !hasPermanentBadge, onClick = { scope.launch { beginCheckout("permanent", "mpesa_manual") } }, modifier = Modifier.weight(1f)) { Text("Permanent M-Pesa") }
+                            OutlinedButton(enabled = !working && !hasPermanentBadge && !monthlyBlocksPermanent, onClick = { scope.launch { beginCheckout("permanent", "mpesa_manual") } }, modifier = Modifier.weight(1f)) { Text("Permanent M-Pesa") }
                             if (monthlyEnabled) OutlinedButton(enabled = !working && (!isVerified || monthlyRenewalAvailable), onClick = { scope.launch { beginCheckout("monthly", "mpesa_manual") } }, modifier = Modifier.weight(1f)) { Text(if (monthlyRenewalAvailable) "Renew with M-Pesa" else "Monthly M-Pesa") }
                         }
                     }
