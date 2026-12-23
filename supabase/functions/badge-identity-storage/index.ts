@@ -6,10 +6,10 @@ const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY") || Deno.env.get("SUPABASE_PUBLISHABLE_KEY") || "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
 const R2_ACCOUNT_ID = Deno.env.get("R2_ACCOUNT_ID") || "";
-const R2_ENDPOINT = Deno.env.get("R2_IDENTITY_ENDPOINT") || Deno.env.get("R2_ENDPOINT") || (R2_ACCOUNT_ID ? `https://${R2_ACCOUNT_ID}.eu.r2.cloudflarestorage.com` : "");
+const R2_ENDPOINT = Deno.env.get("R2_IDENTITY_ENDPOINT") || (R2_ACCOUNT_ID ? `https://${R2_ACCOUNT_ID}.eu.r2.cloudflarestorage.com` : "");
 const R2_ACCESS_KEY_ID = Deno.env.get("R2_ACCESS_KEY_ID") || "";
 const R2_SECRET_ACCESS_KEY = Deno.env.get("R2_SECRET_ACCESS_KEY") || "";
-const PRIVATE_BUCKET = Deno.env.get("R2_BUCKET") || "banterlore-private-identity";
+const PRIVATE_BUCKET = Deno.env.get("R2_IDENTITY_BUCKET") || "banterlore-private-identity";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
