@@ -56,9 +56,9 @@ class UploadWorker(
         } catch (e: Exception) {
             Log.e(TAG, "Unexpected error in UploadWorker ($kind)", e)
             val message = e.message ?: ""
-            if (message.contains("must be converted to H.264/AAC MP4", ignoreCase = true)) {
+            if (e is IllegalArgumentException || message.contains("must be converted to H.264/AAC MP4", ignoreCase = true)) {
                 WorkUploadScheduler.clearPostUploadActive(applicationContext, uploadId)
-                notifyFailure(uploadId, message)
+                notifyFailure(uploadId, message.ifBlank { "The selected video edit could not be prepared." })
                 Result.failure()
             } else if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
                 Result.retry()
