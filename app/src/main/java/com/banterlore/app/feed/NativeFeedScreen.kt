@@ -573,7 +573,10 @@ fun NativeFeedScreen(
                     )
                     VerticalPager(
                         state = pagerState,
-                        beyondViewportPageCount = 1,
+                        // The feed owns one shared ExoPlayer/decoder. Do not compose adjacent
+                        // pages with PlayerViews bound to that same instance; preloading is handled
+                        // independently by VideoPreloadManager for the next three URLs.
+                        beyondViewportPageCount = 0,
                         key = { page -> posts.getOrNull(page)?.id ?: "page_$page" },
                         flingBehavior = snapFlingBehavior,
                         modifier = Modifier.fillMaxSize()
