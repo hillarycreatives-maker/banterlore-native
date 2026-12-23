@@ -159,10 +159,11 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
         p_ai_generated_content_declared: aiGenerated,
         p_ai_content_details: aiDetails,
         p_portfolio_post_ids: [],
+        p_submit: true,
       });
       if (error) throw error;
       if (!data?.success) throw new Error(data?.error || "Onboarding update failed");
-      setMessage("Creator Onboarding declarations saved for administrator review.");
+      setMessage("Creator Onboarding application submitted. The 30-day assessment period must finish before an administrator can complete the review.");
       await refresh();
     } catch (error) { setMessage(error.message || "Onboarding update failed."); }
     finally { setBusy(false); }
@@ -199,8 +200,9 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
     setBusy(true);
     setMessage("");
     try {
-      const { error: dobError } = await supabase.from("profiles").update({ date_of_birth: dateOfBirth }).eq("user_id", userId);
-      if (dobError) throw new Error("Save your date of birth in your profile before submitting identity verification.");
+      const { data: dobResult, error: dobError } = await supabase.rpc("badge_update_own_date_of_birth", { p_date_of_birth: dateOfBirth });
+      if (dobError) throw new Error(dobError.message || "Could not save your date of birth.");
+      if (!dobResult?.success) throw new Error(dobResult?.error || "Could not save your date of birth.");
 
       const { data: signed, error: signError } = await supabase.functions.invoke("badge-identity-storage", {
         body: { action: "sign-upload", content_type: documentFile.type, size_bytes: documentFile.size },
@@ -298,13 +300,14 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
         {badge?.entitlement_type === "permanent" && onboarding && <div className="space-y-2 rounded-xl bg-muted/40 p-3">
           <div className="text-xs font-bold">30-day Creator Onboarding</div>
           <p className="text-[10px] text-muted-foreground">Status: {onboarding.status.replaceAll("_"," ")} · Ends {onboarding.ends_at ? new Date(onboarding.ends_at).toLocaleDateString() : "—"}</p>
-          {!["completed","expired","rejected"].includes(onboarding.status) && <>
+          {["not_started","in_progress"].includes(onboarding.status) && <>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={originalContent} onChange={(e)=>setOriginalContent(e.target.checked)} /> I confirm my submitted content is original.</label>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={watermarkFree} onChange={(e)=>setWatermarkFree(e.target.checked)} /> I confirm submitted content is free of third-party watermarks.</label>
-            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={aiGenerated} onChange={(e)=>setAiGenerated(e.target.checked)} /> I declare AI-generated content is included.</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={aiGenerated} onChange={(e)=>setAiGenerated(e.target.checked)} /> My submission includes AI-generated content (cannot be submitted for assessment).</label>
             {aiGenerated && <textarea value={aiDetails} onChange={(e)=>setAiDetails(e.target.value)} placeholder="Describe AI tools and content used" className="w-full rounded-xl border border-border bg-background p-2 text-xs" />}
-            <button onClick={submitOnboarding} disabled={busy} className="w-full rounded-xl border border-border px-3 py-2 text-xs font-bold">Save onboarding declarations</button>
+            <button onClick={submitOnboarding} disabled={busy || aiGenerated || !originalContent || !watermarkFree} className="w-full rounded-xl border border-border px-3 py-2 text-xs font-bold">Submit Creator Onboarding for assessment</button>
           </>}
+          {onboarding.status === "submitted" && <p className="text-xs text-muted-foreground">Submitted. Your administrator can complete the assessment after the 30-day onboarding period ends.</p>}
           {onboarding.reviewer_notes && <p className="text-[10px] text-muted-foreground">Reviewer notes: {onboarding.reviewer_notes}</p>}
         </div>}
         {badge?.entitlement_type === "permanent" && <div className="space-y-2 rounded-xl bg-muted/40 p-3">
