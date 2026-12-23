@@ -15,7 +15,8 @@ function validOwnedKey(key: unknown, userId: string): key is string {
   if (typeof key !== "string" || !key || key.length > 512 || key.startsWith("/") || key.includes("..") || key.includes("\\") || key.includes("?") || key.includes("#") || key.includes("\0")) return false;
   const roots = [
     `media-uploads/user-posts/${userId}/`, `media-uploads/user-posts/thumbnails/${userId}/`,
-    `audio-uploads/${userId}/`, `story-covers/${userId}/`, `character-images/${userId}/`,
+    `media-uploads/songs/${userId}/`, `media-uploads/songs/covers/${userId}/`, `media-uploads/songs/videos/${userId}/`,
+    `media-uploads/shop/${userId}/`, `audio-uploads/${userId}/`, `story-covers/${userId}/`, `character-images/${userId}/`,
     `ai-generations/${userId}/`, `media-uploads/avatars/${userId}/`, `media-uploads/covers/${userId}/`,
     `avatars/${userId}/`, `covers/${userId}/`,
   ];
