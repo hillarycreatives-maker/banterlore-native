@@ -833,22 +833,32 @@ object SupabaseClient {
                 "_" + r2Key.hashCode().toUInt().toString(16)
 
             suspend fun callStorage(payload: JSONObject): Pair<Int, JSONObject?> {
-                val request = Request.Builder()
+                fun buildRequest(): Request = Request.Builder()
                     .url("$SUPABASE_URL/functions/v1/r2-storage")
                     .addHeader("apikey", ANON_KEY)
                     .addHeader("Authorization", "Bearer $token")
                     .addHeader("Content-Type", "application/json")
                     .post(payload.toString().toRequestBody("application/json".toMediaType()))
                     .build()
-                httpClient.newCall(request).execute().use { response ->
+                var code = 0
+                var json: JSONObject? = null
+                httpClient.newCall(buildRequest()).execute().use { response ->
+                    code = response.code
                     val body = response.body?.string().orEmpty()
-                    val json = try { JSONObject(body) } catch (_: Exception) { null }
-                    if ((response.code == 401 || response.code == 403) && context != null) {
-                        val refreshed = refreshAccessToken(context)
-                        if (!refreshed.isNullOrBlank()) token = refreshed
-                    }
-                    return response.code to json
+                    json = try { JSONObject(body) } catch (_: Exception) { null }
                 }
+                if ((code == 401 || code == 403) && context != null) {
+                    val refreshed = refreshAccessToken(context)
+                    if (!refreshed.isNullOrBlank()) {
+                        token = refreshed
+                        httpClient.newCall(buildRequest()).execute().use { retry ->
+                            code = retry.code
+                            val body = retry.body?.string().orEmpty()
+                            json = try { JSONObject(body) } catch (_: Exception) { null }
+                        }
+                    }
+                }
+                return code to json
             }
 
             var multipartId = prefs.getString(stateKey, null)
