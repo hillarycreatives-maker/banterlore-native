@@ -58,6 +58,9 @@ class UploadWorker(
                 // original retryable media blobs and can stage them again on explicit retry.
                 withContext(NonCancellable) {
                     cleanupTerminalUpload(uploadId, authToken)
+                    if (kind == KIND_WEB_POST || kind == KIND_FEED_POST) {
+                        WorkUploadScheduler.clearPostUploadCancelled(applicationContext, uploadId)
+                    }
                 }
             }
             if ((kind == KIND_WEB_POST || kind == KIND_FEED_POST) && result !is Result.Retry) {
