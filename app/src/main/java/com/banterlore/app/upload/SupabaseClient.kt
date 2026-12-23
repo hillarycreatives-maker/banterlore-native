@@ -894,7 +894,7 @@ object SupabaseClient {
                 val headPayload = JSONObject().apply { put("action", "head-object"); put("key", r2Key) }
                 val (headCode, headJson) = callStorage(headPayload)
                 if (headCode in 200..299 && headJson?.optBoolean("exists") == true) {
-                    val recoveredUrl = normalizeR2PublicUrl(headJson.optString("publicUrl", publicUrl), cleanBucket, cleanPath)
+                    val recoveredUrl = normalizeR2PublicUrl(headJson?.optString("publicUrl", publicUrl) ?: publicUrl, cleanBucket, cleanPath)
                     prefs.edit().remove(stateKey).putString(stateKey + "_completed", recoveredUrl).commit()
                     onProgress?.invoke(100)
                     return@withContext UploadResult(recoveredUrl, 200, false, null)
