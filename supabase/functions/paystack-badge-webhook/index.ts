@@ -85,7 +85,6 @@ async function handleSubscriptionEvent(event:string,data:any){
     const {data:rows,error:findError}=await query;
     if(findError)throw findError;
     const row=rows?.[0];
-    if(!row)return {received:true,ignored:"subscription_order_not_found"};
     if(row){
       const {error:updateError}=await admin.from("badge_subscriptions").update({
         paystack_subscription_code:code,paystack_customer_code:customerCode||null,updated_at:new Date().toISOString()
