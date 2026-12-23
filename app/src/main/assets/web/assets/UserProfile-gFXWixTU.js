@@ -101,7 +101,7 @@ const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = fal
   const inputStyle={width:"100%",boxSizing:"border-box",padding:"10px",borderRadius:9,border:"1px solid #41414C",background:"#0E0E13",color:"#FFFFFF",fontSize:13,marginTop:6};
   return h("div",{style:{...shell,width:"100%",maxWidth:isFromMenu?"100%":520,boxSizing:"border-box"}},
     h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10}},
-      h("div",null,h("div",{style:{fontWeight:800,fontSize:15}},"🎁 Invite & Win"),h("div",{style:{fontSize:11,color:"#A1A1AA",marginTop:3}},"Global 60-day competition"))
+      h("div",null,h("div",{style:{fontWeight:800,fontSize:15}},"🎁 Invite & Win"),h("div",{style:{fontSize:11,color:"#A1A1AA",marginTop:3}},"Global 60-day competition")),
       h("button",{style:button,onClick:()=>setExpanded(v=>!v)},expanded?"Hide details":"Open competition")
     ),
     h("div",{style:{marginTop:12,display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}},
