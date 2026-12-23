@@ -437,7 +437,7 @@ class NotificationPollWorker(
             }
         }
 
-        val arr = fetchRows("id,personalized_message,notifications(id,title,message,action_url,type,event_type,event_id,sender_id)")
+        val arr = fetchRows("id,notification_id,personalized_message,notifications(id,title,message,action_url,type,event_type,event_id,sender_id)")
             ?: fetchRows("id,personalized_message,notifications(id,title,message,action_url,sender_id)")
             ?: return
         run {
@@ -451,6 +451,7 @@ class NotificationPollWorker(
                 ) continue
 
                 val notifObj = row.optJSONObject("notifications")
+                val serverNotificationId = row.optString("notification_id", "").ifBlank { notifObj?.optString("id", "").orEmpty() }
                 val title = notifObj?.optString("title", "BanterLore")?.ifBlank { "BanterLore" } ?: "BanterLore"
                 val message = row.optString("personalized_message", "").ifBlank {
                     notifObj?.optString("message", "You have a new update.") ?: "You have a new update."
@@ -506,7 +507,8 @@ class NotificationPollWorker(
                     userId,
                     null,
                     null,
-                    null
+                    null,
+                    serverNotificationId
                 )
             }
         }
