@@ -579,7 +579,7 @@ class UploadWorker(
             return Result.failure()
         }
         if (audioFile.length() > MAX_AUDIO_UPLOAD_BYTES) {
-            notifyFailure(uploadId, "Audio files must be 30 MB or smaller.")
+            notifyFailure(uploadId, "Audio files must be 250 MB or smaller.")
             return Result.failure()
         }
 
@@ -653,12 +653,14 @@ class UploadWorker(
         val row = JSONObject().apply {
             put("user_id", userId)
             put("title", title)
-            put("artist", artist)
+            put("artist_name", artist)
             put("audio_url", audioUrl)
             put("image_url", coverUrl ?: JSONObject.NULL)
             put("genre", genre)
             put("clip_start", 0)
             put("clip_end", 30)
+            put("is_active", false)
+            put("moderation_status", "pending")
         }
         var insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, songToken)
         if (insertRes.data == null && (insertRes.errorBody.contains("PGRST204") || insertRes.errorBody.contains("clip_start") || insertRes.errorBody.contains("clip_end"))) {
@@ -685,8 +687,8 @@ class UploadWorker(
         NotificationHelper.cancelUploadNotification(applicationContext, uploadId)
         NotificationHelper.showNotification(
             applicationContext,
-            "Track published!",
-            "$title is now live on BanterLore Music.",
+            "Track submitted for review",
+            "$title was uploaded successfully and is waiting for Banterlore moderation.",
             Math.abs(uploadId.hashCode()),
             "/",
             "center",
@@ -747,7 +749,7 @@ class UploadWorker(
             )
             if (compressed.file.length() > MAX_VIDEO_UPLOAD_BYTES) {
                 if (compressed.isTempFile) compressed.file.delete()
-                notifyFailure(uploadId, "The prepared music video is larger than the 150 MB upload limit.")
+                notifyFailure(uploadId, "The prepared music video is larger than the 1 GB upload limit.")
                 return Result.failure()
             }
             val vidExt = compressed.extension
@@ -849,6 +851,8 @@ class UploadWorker(
             put("genre", genre)
             put("clip_start", 0)
             put("clip_end", 30)
+            put("is_active", false)
+            put("moderation_status", "pending")
         }
         var insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, vsongToken)
         if (insertRes.data == null && (insertRes.errorBody.contains("PGRST204") || insertRes.errorBody.contains("clip_start") || insertRes.errorBody.contains("clip_end"))) {
@@ -876,8 +880,8 @@ class UploadWorker(
         NotificationHelper.cancelUploadNotification(applicationContext, uploadId)
         NotificationHelper.showNotification(
             applicationContext,
-            "Music video published!",
-            "$title is now live on BanterLore.",
+            "Music video submitted for review",
+            "$title was uploaded successfully and is waiting for Banterlore moderation.",
             Math.abs(uploadId.hashCode()),
             "/",
             "center",
@@ -1235,9 +1239,9 @@ class UploadWorker(
         private val lastNotifProgress = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Int>>()
         private const val TAG = "UploadWorker"
         private const val MAX_RETRY_ATTEMPTS = 8
-        private const val MAX_VIDEO_UPLOAD_BYTES = 150L * 1024L * 1024L
+        private const val MAX_VIDEO_UPLOAD_BYTES = 1024L * 1024L * 1024L
         private const val MAX_IMAGE_UPLOAD_BYTES = 25L * 1024L * 1024L
-        private const val MAX_AUDIO_UPLOAD_BYTES = 30L * 1024L * 1024L
+        private const val MAX_AUDIO_UPLOAD_BYTES = 250L * 1024L * 1024L
         private val UPLOAD_KINDS_WITH_STAGED_MEDIA = setOf(
             KIND_WEB_POST, KIND_FEED_POST, KIND_SONG, KIND_VIDEO_SONG, KIND_PRODUCT
         )
