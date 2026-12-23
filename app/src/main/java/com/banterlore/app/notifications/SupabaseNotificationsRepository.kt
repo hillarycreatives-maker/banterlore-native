@@ -286,7 +286,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                 parsedActors.names.filter { !isSelfName(it) }.forEach { actorNamesToLookup.add(it) }
                 if (!firstActorName.isNullOrBlank() && !isSelfName(firstActorName)) actorNamesToLookup.add(firstActorName)
                 if (!mPost.isNullOrBlank()) {
-                    if (mType == "song" || mPost in songIdSet) songIdsToFetch.add(mPost) else postIdsToFetch.add(mPost)
+                    if (mType == "song" || (mPost != null && mPost in songIdSet)) songIdsToFetch.add(mPost) else postIdsToFetch.add(mPost)
                 }
 
                 row.copy(
@@ -296,7 +296,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                     parsedNames = parsedActors.names.filter { !isSelfName(it) },
                     parsedTotalCount = parsedActors.totalCount,
                     postId = mPost,
-                    targetType = mType ?: if (mPost in songIdSet) "song" else "post",
+                    targetType = mType ?: if (mPost != null && mPost in songIdSet) "song" else "post",
                     commentId = mCid,
                     commentText = mCtxt,
                     isFollow = isFollow
@@ -578,7 +578,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                 val category = NotificationCategory.fromMeta(n.rawType, n.title, n.message, n.actionUrl)
                 val postId = n.postId?.takeIf { it.isNotBlank() }
                 val cid = n.commentId?.takeIf { it.isNotBlank() }
-                val targetType = n.targetType ?: if (postId in songIdSet) "song" else "post"
+                val targetType = n.targetType ?: if (postId != null && postId in songIdSet) "song" else "post"
                 val actorId = n.actorId?.takeIf { it.isNotBlank() }
                 val actorName = n.actorName?.takeIf { it.isNotBlank() }
                     ?: NotificationsSyncHelpers.parseGroupedMessageActors(n.message).names.firstOrNull()
