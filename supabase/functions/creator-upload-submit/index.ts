@@ -89,6 +89,10 @@ Deno.serve(async (req) => {
   }
 
   const admin = createClient(url, service, { auth: { persistSession: false } });
+  const { data: profile, error: profileError } = await admin.from("profiles")
+    .select("id").eq("user_id", user.id).maybeSingle();
+  if (profileError || !profile?.id) return reply({ error: "Creator profile is not ready for publishing" }, 409);
+  const postOwnerId = profile.id as string;
   let sound: { id: string; artist_user_id: string | null; clip_start: number; clip_end: number } | null = null;
   const soundId = typeof body.soundId === "string" ? body.soundId.trim() : "";
   if (postType === "text" && soundId) return reply({ error: "Text posts cannot attach audio files" }, 400);
@@ -115,7 +119,7 @@ Deno.serve(async (req) => {
   if (!uploadId || uploadId.length > 160 || !/^[a-zA-Z0-9_-]+$/.test(uploadId)) return reply({ error: "A valid upload ID is required" }, 400);
   const { data: existing } = await admin.from("user_posts")
     .select("id,user_id,post_type,media_url,media_urls,video_url,thumbnail_url,caption,bg_color,tags,specialization_tags,sound_id,clip_start,clip_end,moderation_status,is_published,created_at")
-    .eq("user_id", user.id).eq("creator_upload_id", uploadId).maybeSingle();
+    .eq("user_id", postOwnerId).eq("creator_upload_id", uploadId).maybeSingle();
   if (existing) return reply({ ok: true, duplicate: true, post: existing });
 
   const tags = Array.isArray(body.tags) ? body.tags.filter((v: unknown) => typeof v === "string").slice(0, 30) : [];
@@ -124,7 +128,7 @@ Deno.serve(async (req) => {
     : [];
   const row: Record<string, unknown> = {
     creator_upload_id: uploadId,
-    user_id: user.id,
+    user_id: postOwnerId,
     post_type: postType,
     media_url: mediaUrls[0] ?? null,
     media_urls: postType === "photo" ? mediaUrls : null,
@@ -162,7 +166,7 @@ Deno.serve(async (req) => {
       rights_confirmed_at: new Date().toISOString(),
     });
     if (ledgerError) {
-      await admin.from("user_posts").delete().eq("id", post.id).eq("user_id", user.id);
+      await admin.from("user_posts").delete().eq("id", post.id).eq("user_id", postOwnerId);
       console.error("creator sound ledger insert failed", ledgerError);
       return reply({ error: "Could not record catalogue music usage" }, 500);
     }
