@@ -51,7 +51,8 @@ Deno.serve(async(req:Request)=>{
           access_key_present:!!R2_ACCESS_KEY_ID,
           secret_present:!!R2_SECRET_ACCESS_KEY,
           bucket:R2_BUCKET,
-          jurisdiction:"eu"
+          jurisdiction:"eu",
+          endpoint_is_eu:R2_ENDPOINT.includes(".eu.r2.cloudflarestorage.com")
         },
         paystack:{configured:!!PAYSTACK_SECRET_KEY,webhook_url:(SUPABASE_URL.endsWith("/")?SUPABASE_URL.slice(0,-1):SUPABASE_URL)+"/functions/v1/paystack-badge-webhook"},
         verification_pricing:{

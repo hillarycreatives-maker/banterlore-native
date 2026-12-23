@@ -363,6 +363,13 @@ class SupabaseAdminRepository(context: Context) {
         runCatching { JSONObject(response.body) }
     }
 
+    suspend fun checkBadgeSystemHealth(): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        val response = api.invokeEdgeFunction("badge-system-health", JSONObject())
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not check badge system configuration.")))
+        runCatching { JSONObject(response.body) }
+    }
+
     suspend fun loadInviteWinOverview(): Result<JSONObject> = withContext(Dispatchers.IO) {
         if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
         val response = api.rpc("invite_win_admin_get_overview", JSONObject())

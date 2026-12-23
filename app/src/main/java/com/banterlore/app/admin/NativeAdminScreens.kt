@@ -926,6 +926,8 @@ private fun BadgeSalesAdminPanel(
     var permanentPrice by remember { mutableStateOf("500") }
     var monthlyPrice by remember { mutableStateOf("200") }
     var monthlyEnabled by remember { mutableStateOf(false) }
+    var health by remember { mutableStateOf<JSONObject?>(null) }
+    var healthChecking by remember { mutableStateOf(false) }
     var reviewApp by remember { mutableStateOf<JSONObject?>(null) }
     var reviewDecision by remember { mutableStateOf("approved") }
     var reviewNotes by remember { mutableStateOf("") }
@@ -947,6 +949,17 @@ private fun BadgeSalesAdminPanel(
                 onFailure = { error = it.message ?: "Could not load badge sales." }
             )
             loading = false
+        }
+    }
+
+    fun checkHealth() {
+        scope.launch {
+            healthChecking = true
+            repository.checkBadgeSystemHealth().fold(
+                onSuccess = { health = it; onMessage("Badge system configuration check completed.") },
+                onFailure = { onMessage(it.message ?: "Could not check badge system configuration.") }
+            )
+            healthChecking = false
         }
     }
 
@@ -1035,11 +1048,38 @@ private fun BadgeSalesAdminPanel(
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Verification badge sales", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = { checkHealth() }, enabled = !healthChecking) {
+                    Text(if (healthChecking) "Checking…" else "Check integrations", color = BanterRed, fontSize = 11.sp)
+                }
                 IconButton(onClick = { refresh() }, enabled = !loading) {
                     Icon(Icons.Filled.Refresh, contentDescription = "Refresh badge sales", tint = BanterText)
                 }
             }
             Text("Manage purchase prices and review identity applications after confirmed payment.", color = BanterMuted, fontSize = 12.sp)
+        }
+        if (health != null) {
+            val integrations = health?.optJSONObject("integrations")
+            val play = integrations?.optJSONObject("play_integrity")
+            val storage = integrations?.optJSONObject("identity_storage")
+            val paystack = integrations?.optJSONObject("paystack")
+            val pricingHealth = integrations?.optJSONObject("verification_pricing")
+            item {
+                Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text("Badge system configuration", color = BanterText, fontWeight = FontWeight.SemiBold)
+                        Text("Play Integrity: ${if (play?.optBoolean("configured") == true) "Configured" else "Needs configuration"}", color = if (play?.optBoolean("configured") == true) Color(0xFF16A34A) else BanterRed, fontSize = 12.sp)
+                        Text("Private EU identity storage: ${if (storage?.optBoolean("configured") == true && storage.optBoolean("endpoint_is_eu")) "Configured" else "Needs configuration"}", color = if (storage?.optBoolean("configured") == true && storage.optBoolean("endpoint_is_eu")) Color(0xFF16A34A) else BanterRed, fontSize = 12.sp)
+                        Text("Identity bucket: ${storage?.optString("bucket") ?: "Unknown"}", color = BanterMuted, fontSize = 11.sp)
+                        Text("Paystack: ${if (paystack?.optBoolean("configured") == true) "Configured" else "Missing secret"}", color = if (paystack?.optBoolean("configured") == true) Color(0xFF16A34A) else BanterRed, fontSize = 12.sp)
+                        Text("Permanent price: KSh ${pricingHealth?.optString("permanent_price_kes") ?: "—"}", color = BanterMuted, fontSize = 11.sp)
+                        Text("Monthly price: ${if (pricingHealth?.optBoolean("monthly_enabled") == true) "KSh " + pricingHealth.optString("monthly_price_kes") else "Disabled"}", color = BanterMuted, fontSize = 11.sp)
+                        if (pricingHealth?.optBoolean("monthly_enabled") == true && pricingHealth.optBoolean("monthly_plan_ready") != true) {
+                            Text("Paystack monthly plan is created automatically at the first monthly card checkout.", color = BanterMuted, fontSize = 10.sp)
+                        }
+                        Text("Checked: ${health?.optString("checked_at") ?: "—"}", color = BanterMuted, fontSize = 10.sp)
+                    }
+                }
+            }
         }
         if (loading) {
             item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = BanterRed) } }
