@@ -324,6 +324,16 @@ class SupabaseAdminRepository(context: Context) {
         }
     }
 
+    suspend fun rejectBadgeIdentityAndRefund(applicationId: String, reason: String): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        val response = api.invokeEdgeFunction("paystack-badge-webhook", JSONObject()
+            .put("action", "admin_reject_and_refund")
+            .put("application_id", applicationId)
+            .put("reason", reason))
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not reject and refund the badge purchase.")))
+        runCatching { JSONObject(response.body) }
+    }
+
     suspend fun reviewBadgeIdentity(applicationId: String, decision: String, notes: String): Result<JSONObject> = withContext(Dispatchers.IO) {
         if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
         if (decision !in listOf("approved", "rejected", "resubmission_required")) return@withContext Result.failure(IllegalArgumentException("Invalid identity review decision."))
