@@ -13,8 +13,20 @@ BEGIN
   END IF;
 
   IF has_table_privilege('anon','public.post_views','SELECT')
-     OR has_table_privilege('authenticated','public.post_views','SELECT') THEN
-    RAISE EXCEPTION 'Raw post_views SELECT remains granted';
+     OR has_table_privilege('authenticated','public.post_views','SELECT')
+     OR has_table_privilege('anon','public.post_views','INSERT')
+     OR has_table_privilege('authenticated','public.post_views','INSERT') THEN
+    RAISE EXCEPTION 'Direct post_views table access remains granted';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.column_privileges
+    WHERE table_schema='public' AND table_name='profiles'
+      AND column_name IN ('phone_number','date_of_birth','device_hash','fcm_token')
+      AND grantee IN ('anon','authenticated','PUBLIC')
+      AND privilege_type='SELECT'
+  ) THEN
+    RAISE EXCEPTION 'Sensitive profile column SELECT grant remains';
   END IF;
 
   SELECT pg_get_functiondef('public.get_public_profile(uuid)'::regprocedure) INTO v;
