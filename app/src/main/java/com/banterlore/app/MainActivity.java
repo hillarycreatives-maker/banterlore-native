@@ -1348,6 +1348,8 @@ public class MainActivity extends Activity {
         if (!TextUtils.isEmpty(openedServerNotificationId) && !TextUtils.isEmpty(pendingNotificationTargetUserId)) {
             NotificationHelper.markServerNotificationAsRead(this, openedServerNotificationId, pendingNotificationTargetUserId);
         }
+        intent.removeExtra("native_push_record_id");
+        intent.removeExtra("server_notification_id");
         pendingNotificationTargetEmail = intent.getStringExtra("target_email");
         pendingNotificationTargetHandle = intent.getStringExtra("target_handle");
         pendingNotificationTargetDisplayName = intent.getStringExtra("target_display_name");
