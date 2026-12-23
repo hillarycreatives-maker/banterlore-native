@@ -301,3 +301,45 @@ Read-only production inspection confirmed:
 4. Run SQL parser, role, RLS, and regression tests in staging before any production migration.
 5. Apply the profile privacy and security migrations only after staging validation and explicit approval.
 6. Deploy Edge Function source changes only after independent review and explicit approval.
+
+## Additional live RLS and view-tracking findings (2026-12-24)
+
+A second read-only policy audit found the following live policies. PostgreSQL combines permissive policies with OR, so a permissive `USING (true)` policy overrides narrower visibility policies on the same command.
+
+### Confirmed permissive policies that defeat visibility checks
+
+- `comments`: `bl_comments_select_all` and `comments_select_all` both grant public SELECT with `USING (true)`, overriding the target-visibility policies.
+- `reactions`: `bl_reactions_select_all` and `reactions_select_all` grant public SELECT with `USING (true)`, overriding target-visibility checks.
+- `reposts`: `reposts_select_all` grants public SELECT with `USING (true)`, overriding the visible-parent policies.
+- `post_views`: `bl_post_views_insert_any` allows anon/authenticated INSERT with `WITH CHECK (true)`; `bl_post_views_select_all` and `post_views_select_all` allow public SELECT with `USING (true)`.
+- `groups`: `groups_select_member_or_public` still has `USING (true)`, exposing private group metadata.
+- `profile_pinned_content`: `Profile pins are publicly readable` still has `USING (true)`.
+- `posted_songs`: the public distributed-song policy checks active/approved/audio URL but not private-profile visibility.
+- `group_join_requests`: `group_join_requests_update_admin` still permits the requester to update their own row, including the status field, so self-approval remains possible.
+
+### Policies that were appropriately scoped in the same audit
+
+- `notifications` SELECT is recipient/admin scoped through `user_notifications`.
+- `user_notifications` SELECT/UPDATE/DELETE policies are recipient/profile-ID scoped or admin scoped.
+- `video_view_events` has an owner/admin SELECT policy and no direct INSERT policy; direct client inserts are default-denied.
+- The `chat-attachments` Storage bucket is private. Its read policy checks chat participation; upload and delete policies are owner/path scoped.
+
+### View RPC behavior
+
+- `record_post_view(text,uuid,text,text,boolean)` is SECURITY DEFINER and executable by anon/authenticated. It derives the authenticated viewer from `auth.uid()`, supports a device ID for anonymous viewers, excludes self-views, derives active boost attribution server-side, deduplicates for 30 minutes, and writes to `post_views`. The legacy UUID overload routes to this canonical function.
+- `get_posts_view_counts(uuid[])` is SECURITY DEFINER and executable by anon/authenticated. It returns aggregate counts, but its current live definition uses `search_path=public` and does not itself enforce that each requested post is visible.
+- `record_video_view(text,uuid,text,text,boolean)` is SECURITY DEFINER and executable by anon/authenticated. It derives authenticated identity and boost attribution, deduplicates for 60 seconds and caps time per hour, but it accepts any positive client-supplied watch duration and resolves only post/song owners, not streams.
+- `record_video_view_event` is service-only, enforces a 30-second minimum and a 30-minute dedupe window. `video_view_events` has owner-scoped reads and no direct insert policy.
+- The app bundle's direct table-insert fallback for `video_view_events` has been removed from the destination source. It now logs the RPC failure instead.
+- The restored `track-video-view` source adds stream owner resolution and visibility checks, but production remains at v1 and no deployment was performed. The active app bundle retains the boost-aware `record_video_view` RPC for compatibility. Server-side proof of actual playback duration remains unresolved.
+
+### Admin music report
+
+- Production already has `get_music_distribution_admin_report()`, SECURITY DEFINER with an empty search path, executable by authenticated users and not anon; it checks platform-admin status.
+- The report returns audio release status/private-master counts, linked music-video status/private-master counts, unlock totals and recent audit rows.
+- The destination now has a read-only **Music Reports** tab in Native Admin Center connected to this RPC.
+- The current RPC does not return current audio/video pricing fields. The pricing portion of the requested admin report remains incomplete; no migration was created or applied to extend it.
+
+### Migration safety
+
+All of these findings are read-only production observations. The profile/privacy and security migrations remain unapplied. Do not apply or replay migrations until a disposable staging branch exists and the migration version/source reconciliation is complete.
