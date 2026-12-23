@@ -30,7 +30,6 @@ GRANT EXECUTE ON FUNCTION public.invite_win_admin_set_payout(uuid,text,text) TO 
 REVOKE ALL ON FUNCTION public.record_invite(uuid,uuid,text,text) FROM PUBLIC,anon,authenticated;
 REVOKE ALL ON FUNCTION public.get_invite_status(uuid) FROM PUBLIC,anon,authenticated;
 REVOKE ALL ON FUNCTION public.record_device_invite_install(text,text) FROM PUBLIC,anon,authenticated;
-REVOKE ALL ON FUNCTION public.check_invite_device_eligibility(uuid,text) FROM PUBLIC,anon,authenticated;
 REVOKE ALL ON FUNCTION public.apply_verified_identity(uuid,text,text,text,jsonb,numeric,text) FROM PUBLIC,anon,authenticated;
 REVOKE ALL ON FUNCTION public.admin_set_verification_badge(uuid,boolean,text) FROM PUBLIC,anon;
 GRANT EXECUTE ON FUNCTION public.admin_set_verification_badge(uuid,boolean,text) TO authenticated;
