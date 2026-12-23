@@ -118,8 +118,8 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,artistName:artistNameProp,on
 
   const onPickAudio=(r)=>{
     if(!r)return;
-    const okType=(r.type&&r.type.startsWith("audio/"))||/\.(mp3|wav|m4a|aac|ogg|flac|opus|webm|mp4)$/i.test(r.name||"");
-    if(!okType){u.error("Please select an audio file (.mp3, .wav, .m4a, .aac, .flac)");return;}
+    const okType=(r.type&&r.type.startsWith("audio/"))||/\.(mp3|wav|m4a|aac|ogg|flac|opus)$/i.test(r.name||"");
+    if(!okType){u.error("Please select an audio file (.mp3, .wav, .m4a, .aac, .ogg, .flac, .opus)");return;}
     if(r.size>250*1024*1024){u.error("Audio file must be 250MB or smaller");return;}
     stopAudio();
     if(blobUrlRef.current){try{URL.revokeObjectURL(blobUrlRef.current);}catch{}}
@@ -184,7 +184,7 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,artistName:artistNameProp,on
     f(!1);
     try{
       const ext=(_file.name.split(".").pop()||"mp3").toLowerCase().replace(/[^a-z0-9]/g,"")||"mp3";
-      const mime=_file.type||(ext==="wav"?"audio/wav":ext==="m4a"?"audio/mp4":ext==="ogg"?"audio/ogg":ext==="flac"?"audio/flac":ext==="aac"?"audio/aac":"audio/mpeg");
+      const mime=_file.type||(ext==="wav"?"audio/wav":ext==="m4a"?"audio/mp4":ext==="ogg"?"audio/ogg":ext==="flac"?"audio/flac":ext==="aac"?"audio/aac":ext==="opus"?"audio/opus":"audio/mpeg");
       const safeId=String(_track.id||Date.now()).replace(/[^a-zA-Z0-9_-]/g,"_").slice(0,60);
       const storageKey=`${_uid}/artist-tracks/${safeId}-master.${ext}`;
       const{error:upErr}=await N.from("audio-uploads").upload(storageKey,_file,{
@@ -398,7 +398,7 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,artistName:artistNameProp,on
               children:[
                 e.jsxDEV("div",{className:"w-12 h-12 rounded-full border border-border bg-background flex items-center justify-center text-primary",children:e.jsxDEV(Y,{size:22},void 0,!1,void 0,this)},void 0,!1,void 0,this),
                 e.jsxDEV("p",{className:"text-sm font-semibold text-foreground",children:"Choose Audio from Local Storage"},void 0,!1,void 0,this),
-                e.jsxDEV("p",{className:"text-xs text-muted-foreground",children:"MP3, WAV, M4A, AAC or FLAC (up to 250MB)"},void 0,!1,void 0,this)
+                e.jsxDEV("p",{className:"text-xs text-muted-foreground",children:"MP3, WAV, M4A, AAC, OGG, FLAC or OPUS (up to 250MB)"},void 0,!1,void 0,this)
               ]
             },void 0,!0,void 0,this)
             :e.jsxDEV("div",{className:"rounded-xl border border-border bg-card p-4 space-y-3",children:[
