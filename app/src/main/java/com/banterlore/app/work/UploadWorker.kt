@@ -1233,7 +1233,7 @@ class UploadWorker(
     companion object {
         private val lastNotifProgress = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Int>>()
         private const val TAG = "UploadWorker"
-        private const val MAX_RETRY_ATTEMPTS = 2
+        private const val MAX_RETRY_ATTEMPTS = 8
         private const val MAX_VIDEO_UPLOAD_BYTES = 150L * 1024L * 1024L
         private const val MAX_IMAGE_UPLOAD_BYTES = 25L * 1024L * 1024L
         private const val MAX_AUDIO_UPLOAD_BYTES = 30L * 1024L * 1024L
