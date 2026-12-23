@@ -449,8 +449,12 @@ async function verifyEventAuthorization(params: {
       if (caller.callerIds.includes(recipient.authUserId)) return { ok: false, status: 403, error: "Cannot notify yourself for liking your own comment" };
       if (!eventId || !UUID_RE.test(eventId)) return { ok: false, status: 400, error: "Comment like notification requires a valid eventId" };
       if (await isBlockedPair(caller.callerIds, recipient.allIds)) return { ok: false, status: 403, error: "Notification blocked by user privacy rules" };
-      const { data: commentRow, error: commentError } = await supabaseAdmin.from("comments").select("id, user_id, post_id, media_id").eq("id", eventId).maybeSingle();
+      const [{ data: commentRow, error: commentError }, { data: reactionRow, error: reactionError }] = await Promise.all([
+        supabaseAdmin.from("comments").select("id, user_id, post_id, media_id").eq("id", eventId).maybeSingle(),
+        supabaseAdmin.from("reactions").select("id").eq("content_id", eventId).eq("content_type", "comment").in("user_id", caller.callerIds).limit(1).maybeSingle(),
+      ]);
       if (commentError || !commentRow) return { ok: false, status: 403, error: "Verified liked comment not found" };
+      if (reactionError || !reactionRow) return { ok: false, status: 403, error: "Verified comment reaction not found" };
       if (!recipient.allIds.includes(String(commentRow.user_id))) return { ok: false, status: 403, error: "Recipient does not own the liked comment" };
       const targetPostId = commentRow.post_id || commentRow.media_id || eventId;
       return { ok: true, canonicalActionUrl: actionUrl || `/post/${targetPostId}?comment=${eventId}`, auditAction: null };
