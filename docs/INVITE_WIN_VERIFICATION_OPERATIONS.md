@@ -28,7 +28,7 @@ This document describes the replacement referral competition and paid verificati
 
 ## Identity and private document storage
 
-- Date of birth is written through the authenticated private-profile RPC; direct client updates to DOB and device/verification metadata are revoked.
+- Date of birth is written through the authenticated private-profile RPC; direct client updates to DOB and device/verification metadata are blocked by the profile guard; trusted server-side flows use the private RPCs.
 - Identity documents are uploaded to the private EU Cloudflare R2 bucket `banterlore-private-identity`.
 - The bucket's public managed domain is disabled. Upload and download access uses short-lived signed URLs.
 - Administrators open identity documents from the new Invite & Win / Verification panel. The private storage function checks admin authorization before signing an admin download.
