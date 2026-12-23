@@ -323,6 +323,21 @@ class SupabaseAdminRepository(context: Context) {
         }
     }
 
+    suspend fun setInviteWinPaused(campaignId: String, pause: Boolean): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        val response = api.rpc("invite_win_pause_campaign", JSONObject()
+            .put("p_campaign_id", campaignId).put("p_pause", pause))
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not change campaign status.")))
+        runCatching { JSONObject(response.body) }
+    }
+
+    suspend fun finalizeInviteWinCampaign(campaignId: String): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        val response = api.rpc("invite_win_finalize_campaign", JSONObject().put("p_campaign_id", campaignId))
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not finalize campaign winners.")))
+        runCatching { JSONObject(response.body) }
+    }
+
     suspend fun reviewInviteWinAttribution(attributionId: String, decision: String, reason: String = ""): Result<JSONObject> = withContext(Dispatchers.IO) {
         if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
         if (decision !in listOf("under_review", "rejected")) return@withContext Result.failure(IllegalArgumentException("Invalid referral review decision."))

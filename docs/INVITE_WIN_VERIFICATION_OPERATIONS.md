@@ -11,10 +11,10 @@ This document describes the replacement referral competition and paid verificati
 - Tied positions share the combined prize value of the occupied rank slots.
 - The app share link is `https://banterlore.app/join?ref=<inviter-user-id>`. The web join route forwards browser visitors to Google Play with the referral value in the Play Install Referrer.
 - Direct links opened by an already-installed app are stored as pending registration context only; they are not misrepresented as a fresh Play Store install.
-- Install attribution is protected by Play Integrity verification, Google Play install/click timestamps, a hashed device identifier, one-device attribution rules and registration checks. IP-based risk scoring is not currently populated by the attribution Edge Function; do not describe that control as active until it is implemented.
+- Install attribution is protected by Play Integrity verification, Google Play install/click timestamps, a hashed device identifier, one-device attribution rules and registration checks. The Edge Function stores a keyed HMAC of the gateway-provided client IP (never the raw IP) and assigns a manual-review risk flag when multiple installations share the same IP hash. Shared networks are not automatically rejected.
 - Referral credit is granted only after the invitee registers. Admins can hold, reject or restore eligible attributions before finalization.
 - Campaigns are not launched automatically. The current first campaign remains a draft until an administrator publishes it from Admin Center.
-- After the 60-day end time, the scheduled expiry job completes the campaign. Admins resolve all held referrals, finalize the winners once, then record payout approvals and payment references. Finalized referral decisions are locked.
+- After the 60-day end time, the scheduled expiry job completes published or paused campaigns. Admins resolve all held referrals, finalize the winners once, then approve payouts and record actual payment references. Finalization writes `finalized_at`; referral decisions and paid prize records are locked afterwards. Resuming a paused campaign preserves its original start and end dates.
 
 ## Verification badge purchases
 

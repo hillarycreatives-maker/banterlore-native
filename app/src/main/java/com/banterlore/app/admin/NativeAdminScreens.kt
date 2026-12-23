@@ -596,6 +596,7 @@ private fun InviteWinAdminPanel(
     var working by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var confirmStart by remember { mutableStateOf(false) }
+    var confirmFinalize by remember { mutableStateOf(false) }
     var payoutWinner by remember { mutableStateOf<JSONObject?>(null) }
     var payoutReference by remember { mutableStateOf("") }
 
@@ -626,7 +627,11 @@ private fun InviteWinAdminPanel(
     val referrals = campaign?.optInt("referral_target", 5) ?: 5
     val duration = campaign?.optInt("duration_days", 60) ?: 60
     val pool = campaign?.optDouble("prize_pool_kes", 50000.0) ?: 50000.0
-    val canStart = campaign != null && status in listOf("draft", "paused") && campaignId.isNotBlank()
+    val canStart = campaign != null && status == "draft" && campaignId.isNotBlank()
+    val canResume = campaign != null && status == "paused" && campaignId.isNotBlank()
+    val canPause = campaign != null && status == "published" && campaignId.isNotBlank()
+    val canFinalize = campaign != null && status == "completed" &&
+        campaign.optString("finalized_at").let { it.isBlank() || it == "null" } && campaignId.isNotBlank()
 
     if (payoutWinner != null) {
         AlertDialog(
@@ -653,6 +658,28 @@ private fun InviteWinAdminPanel(
                 }) { Text(if (working) "Saving…" else "Confirm paid") }
             },
             dismissButton = { TextButton(enabled = !working, onClick = { payoutWinner = null }) { Text("Cancel") } }
+        )
+    }
+
+    if (confirmFinalize) {
+        AlertDialog(
+            onDismissRequest = { if (!working) confirmFinalize = false },
+            containerColor = BanterSurface,
+            title = { Text("Finalize Invite & Win winners?", color = BanterText, fontWeight = FontWeight.SemiBold) },
+            text = { Text("This permanently locks referral decisions and creates the prize ledger. Only continue after all held referrals have been reviewed.", color = BanterMuted) },
+            confirmButton = {
+                Button(enabled = !working, onClick = {
+                    working = true
+                    scope.launch {
+                        repository.finalizeInviteWinCampaign(campaignId).fold(
+                            onSuccess = { confirmFinalize = false; onMessage("Campaign winners finalized and referral decisions locked."); refresh() },
+                            onFailure = { onMessage(it.message ?: "Winner finalization failed.") }
+                        )
+                        working = false
+                    }
+                }, colors = ButtonDefaults.buttonColors(containerColor = BanterRed)) { Text(if (working) "Finalizing…" else "Finalize winners") }
+            },
+            dismissButton = { TextButton(enabled = !working, onClick = { confirmFinalize = false }) { Text("Cancel") } }
         )
     }
 
@@ -755,8 +782,50 @@ private fun InviteWinAdminPanel(
                         Text("Start 60-Day Competition", fontWeight = FontWeight.SemiBold)
                     }
                     Text("Only an admin can start it. The start action is immediate and is recorded in the admin audit log.", color = BanterMuted, fontSize = 11.sp)
+                } else if (canResume) {
+                    Button(
+                        enabled = !working,
+                        onClick = {
+                            working = true
+                            scope.launch {
+                                repository.setInviteWinPaused(campaignId, false).fold(
+                                    onSuccess = { onMessage("Invite & Win campaign resumed without resetting its dates."); refresh() },
+                                    onFailure = { onMessage(it.message ?: "Campaign could not be resumed.") }
+                                )
+                                working = false
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().height(50.dp)
+                    ) { Text("Resume competition") }
+                    Text("Resuming preserves the original start and end dates.", color = BanterMuted, fontSize = 11.sp)
+                } else if (canPause) {
+                    OutlinedButton(
+                        enabled = !working,
+                        onClick = {
+                            working = true
+                            scope.launch {
+                                repository.setInviteWinPaused(campaignId, true).fold(
+                                    onSuccess = { onMessage("Invite & Win campaign paused."); refresh() },
+                                    onFailure = { onMessage(it.message ?: "Campaign could not be paused.") }
+                                )
+                                working = false
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().height(50.dp)
+                    ) { Text("Pause competition") }
+                    Text("Pausing does not extend the scheduled end date.", color = BanterMuted, fontSize = 11.sp)
+                } else if (canFinalize) {
+                    Button(
+                        enabled = !working,
+                        onClick = { confirmFinalize = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                        modifier = Modifier.fillMaxWidth().height(50.dp)
+                    ) { Text("Finalize winners") }
+                    Text("This locks referral decisions and creates the final prize ledger.", color = BanterMuted, fontSize = 11.sp)
                 } else if (status == "published") {
                     Text("Competition is live. Its countdown is already running.", color = Color(0xFF16A34A), fontWeight = FontWeight.Medium)
+                } else if (campaign?.optString("finalized_at").let { !it.isNullOrBlank() && it != "null" }) {
+                    Text("Winner results are finalized and locked.", color = Color(0xFF16A34A), fontWeight = FontWeight.Medium)
                 } else {
                     Text("This campaign cannot be started from its current status.", color = BanterMuted, fontSize = 12.sp)
                 }
