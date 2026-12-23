@@ -37,10 +37,10 @@ Deno.serve(async(req:Request)=>{
     }catch{}
     let paystackCredentialsValid=false;
     let paystackCheckError:string|null=null;
-    if(PAYSTACK){
+    if(PAYSTACK_SECRET_KEY){
       try{
         const paystackResponse=await fetch("https://api.paystack.co/bank?currency=KES&perPage=1",{
-          headers:{Authorization:"Bearer "+PAYSTACK}
+          headers:{Authorization:"Bearer "+PAYSTACK_SECRET_KEY}
         });
         const paystackPayload=await paystackResponse.json().catch(()=>({}));
         paystackCredentialsValid=paystackResponse.ok&&paystackPayload?.status===true;
@@ -83,10 +83,9 @@ Deno.serve(async(req:Request)=>{
           access_key_present:!!R2_ACCESS_KEY_ID,
           secret_present:!!R2_SECRET_ACCESS_KEY,
           bucket:R2_BUCKET,
-          jurisdiction:"eu",
-          endpoint_is_eu:R2_ENDPOINT.includes(".eu.r2.cloudflarestorage.com")
+          jurisdiction:"eu"
         },
-        paystack:{configured:!!PAYSTACK_SECRET_KEY,webhook_url:(SUPABASE_URL.endsWith("/")?SUPABASE_URL.slice(0,-1):SUPABASE_URL)+"/functions/v1/paystack-badge-webhook"},
+        paystack:{configured:!!PAYSTACK_SECRET_KEY,credentials_valid:paystackCredentialsValid,check_error:paystackCheckError,webhook_url:(SUPABASE_URL.endsWith("/")?SUPABASE_URL.slice(0,-1):SUPABASE_URL)+"/functions/v1/paystack-badge-webhook"},
         verification_pricing:{
           permanent_price_kes:pricing?.permanent_price_kes||500,
           monthly_enabled:!!pricing?.monthly_enabled,
