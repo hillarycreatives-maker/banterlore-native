@@ -374,69 +374,19 @@ class UploadWorker(
             ?: SupabaseClient.resolveProfileId(userId, latestToken, applicationContext)
             ?: primaryUserId
         val specTagsArray = parseTagsArray(tagsJsonStr)
-        val postPayload = JSONObject().apply {
-            put("user_id", primaryUserId)
-            put("caption", if (caption.isNotEmpty()) caption else JSONObject.NULL)
-            put("media_url", publicMediaUrl)
-            if (!isVideo && uploadedUrls.size > 1) {
-                put("media_urls", JSONArray(uploadedUrls))
-            }
-            put("thumbnail_url", publicThumbUrl ?: JSONObject.NULL)
-            put("post_type", if (isVideo) "video" else "photo")
-            // A creator upload is never published by the client. The moderation
-            // workflow must explicitly approve and publish it server-side.
-            put("is_published", false)
-            if (soundId.isNotEmpty()) {
-                put("sound_id", soundId)
-            }
-            if (specTagsArray.length() > 0) {
-                put("specialization_tags", specTagsArray)
-            }
+        val submitPayload = JSONObject().apply {
+            put("postType", if (isVideo) "video" else "photo")
+            put("mediaUrls", JSONArray(uploadedUrls))
+            put("thumbnailUrl", publicThumbUrl ?: JSONObject.NULL)
+            put("caption", caption)
+            put("tags", specTagsArray)
+            if (soundId.isNotEmpty()) put("soundId", soundId)
         }
-
-        suspend fun tryInsertWithColumnFallback(base: JSONObject): SupabaseClient.RowInsertResult {
-            val tokenNow = latestAuthToken(authToken)
-            var res = SupabaseClient.insertRowDetailed(applicationContext, "user_posts", base, tokenNow)
-            if (res.data != null) return res
-            if (res.errorBody.contains("PGRST204") || res.errorBody.contains("specialization_tags", ignoreCase = true) || res.errorBody.contains("column", ignoreCase = true)) {
-                val stripped = JSONObject(base.toString()).apply { remove("specialization_tags") }
-                res = SupabaseClient.insertRowDetailed(applicationContext, "user_posts", stripped, latestAuthToken(authToken))
-                if (res.data != null) return res
-                if (res.errorBody.contains("moderation_status", ignoreCase = true)) {
-                    stripped.remove("moderation_status")
-                    res = SupabaseClient.insertRowDetailed(applicationContext, "user_posts", stripped, latestAuthToken(authToken))
-                    if (res.data != null) return res
-                }
-            }
-            if (res.errorBody.contains("sound_id", ignoreCase = true)) {
-                val noSound = JSONObject(base.toString()).apply {
-                    remove("sound_id")
-                    remove("specialization_tags")
-                }
-                res = SupabaseClient.insertRowDetailed(applicationContext, "user_posts", noSound, latestAuthToken(authToken))
-            }
-            return res
-        }
-
-        suspend fun tryInsertPost(payload: JSONObject): SupabaseClient.RowInsertResult {
-            val candidateIds = linkedSetOf<String>().apply {
-                if (!jwtSub.isNullOrBlank()) add(jwtSub)
-                if (userId.isNotBlank()) add(userId)
-                if (resolvedProfileId.isNotBlank()) add(resolvedProfileId)
-            }
-            var lastRes = tryInsertWithColumnFallback(payload)
-            if (lastRes.data != null) return lastRes
-
-            for (candId in candidateIds) {
-                if (candId == payload.optString("user_id")) continue
-                val altPayload = JSONObject(payload.toString()).apply { put("user_id", candId) }
-                lastRes = tryInsertWithColumnFallback(altPayload)
-                if (lastRes.data != null) return lastRes
-            }
-            return lastRes
-        }
-
-        val insertRes = tryInsertPost(postPayload)
+        val insertRes = SupabaseClient.submitCreatorPost(
+            applicationContext,
+            submitPayload,
+            latestAuthToken(authToken)
+        )
         val inserted = insertRes.data
         if (inserted == null) {
             return if (!insertRes.isPermanentError && runAttemptCount < MAX_RETRY_ATTEMPTS) {
