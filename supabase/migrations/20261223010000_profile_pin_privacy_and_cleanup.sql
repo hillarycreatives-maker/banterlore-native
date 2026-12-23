@@ -161,7 +161,7 @@ returns void
 language plpgsql
 security invoker
 set search_path = public
-as $
+as $$
 declare
   v_profile_id uuid;
   v_item jsonb;
@@ -252,7 +252,7 @@ begin
                                  then lower(trim(p_items->0->>'content_type')) else null end
   where id = v_profile_id;
 end;
-$;
+$$;
 
 revoke all on function public.set_profile_pinned_content(jsonb) from public, anon;
 grant execute on function public.set_profile_pinned_content(jsonb) to authenticated;
