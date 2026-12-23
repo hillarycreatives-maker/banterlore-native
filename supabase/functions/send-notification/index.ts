@@ -766,12 +766,23 @@ async function filterOutMutedRecipients(params: {
   const { recipientAuthIds, eventType, callerIds, eventId, actionUrl } = params;
   if (!recipientAuthIds.length || eventType === "admin_broadcast" || eventType === "admin_announcement") return recipientAuthIds;
   try {
-    const { data: muteRows } = await supabaseAdmin.from("user_notification_mutes").select("user_id, mute_type, target_id").in("user_id", recipientAuthIds);
+    const { data: muteRows, error: muteError } = await supabaseAdmin.from("user_notification_mutes").select("user_id, mute_type, target_id").in("user_id", recipientAuthIds);
+    if (muteError) {
+      console.warn("[send-notification] Could not verify mute preferences; suppressing dispatch:", muteError.message);
+      return [];
+    }
     if (!muteRows?.length) return recipientAuthIds;
     const postId = extractPostIdFromRoute(actionUrl) || (eventId && UUID_RE.test(eventId) ? eventId : null);
     const commentId = extractCommentIdFromRoute(actionUrl) || ((eventType === "comment_like" || eventType === "comment_reply") && eventId && UUID_RE.test(eventId) ? eventId : null);
     const aliases = new Set<string>([eventType.toLowerCase()]);
     if (eventType === "direct_message" || eventType === "group_message") aliases.add("message");
+    if (eventType === "live_started") aliases.add("live");
+    if (eventType === "friend_post" || eventType === "friend_activity") aliases.add("friend");
+    if (eventType === "suggestion" || eventType === "daily_highlight") aliases.add("suggest");
+    if (eventType === "release_approved" || eventType === "verification_granted" ||
+        eventType === "moderation_feedback" || eventType === "content_warning" ||
+        eventType === "report_received" || eventType === "moderation_report" ||
+        eventType === "support_update") aliases.add("system");
     if (eventType === "repost" || eventType === "banter_share") aliases.add("share");
     if (eventType === "friend_post") aliases.add("friend_activity");
     if (eventType === "friend_activity") aliases.add("friend_post");
@@ -786,8 +797,8 @@ async function filterOutMutedRecipients(params: {
     }
     return recipientAuthIds.filter((id) => !muted.has(id));
   } catch (e) {
-    console.warn("[send-notification] Mute filter warning:", e);
-    return recipientAuthIds;
+    console.warn("[send-notification] Mute filter warning; suppressing dispatch:", e);
+    return [];
   }
 }
 
