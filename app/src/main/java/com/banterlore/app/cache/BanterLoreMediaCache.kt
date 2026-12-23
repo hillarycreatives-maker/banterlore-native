@@ -174,7 +174,8 @@ object BanterLoreMediaCache {
                     preCacheSemaphore.withPermit {
                         val cache = getSimpleCache(appContext)
                         if (url.contains(".m3u8", ignoreCase = true)) {
-                            if (preCachedUrls.contains(url)) return@withPermit
+                            // Re-check the first media segment each time: the LRU cache may have
+                            // evicted it even though this playlist was previously marked pre-cached.
                             preCacheHlsHeadSegments(cache, url)
                             preCachedUrls.add(url)
                             return@withPermit
