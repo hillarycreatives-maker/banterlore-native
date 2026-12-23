@@ -41,6 +41,6 @@ This register compares the current production Edge Function inventory with repos
 
 ## Validation status
 
-- Deno all-functions check: repeated runs exposed real type/syntax issues; fixes are in progress. Do not mark passed until a full run succeeds.
+- Deno all-functions check: **passed** in workflow run #23 (run ID `51452959615`) at commit `8842b5fbf010aebde479c2f462933f7637b85340`. No Edge Function source files changed after that commit; later destination commits were Android/Kotlin/tests/docs only.
 - Runtime tests against staging: blocked because no Supabase development branch is currently available.
 - Production deployment: not performed.
