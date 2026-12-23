@@ -1400,7 +1400,18 @@ private fun SongPostMedia(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                  @Composable
+                        imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause song" else "Play song",
+                        tint = if (isPlaying) Color.White else BanterRed,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun LiveStreamCarouselSection(
     title: String,
     streams: List<SearchLiveStreamItem>,
@@ -1570,21 +1581,6 @@ fun LiveStreamCarouselSection(
         }
     }
 }
-
- = Color.White.copy(alpha = 0.9f),
-                                fontSize = 11.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                lineHeight = 14.sp
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 @Composable
 fun CompactCatalogSongCard(
     song: SearchCatalogSongItem,
