@@ -725,6 +725,10 @@ class SupabaseNotificationsRepository(private val context: Context) {
             val followersTab = finalItems.filter { it.category == NotificationCategory.FOLLOW }
             val activityTab = finalItems.filter { it.category != NotificationCategory.FOLLOW }
 
+            if (!api.isAuthenticated() || api.currentUserId() != baseUid) {
+                return@withContext Result.failure(IllegalStateException("Account changed while notifications were loading. Please refresh."))
+            }
+
             Result.success(
                 NotificationsUiState.Ready(
                     activity = activityTab,
@@ -827,13 +831,12 @@ class SupabaseNotificationsRepository(private val context: Context) {
             it.isNotBlank() && !it.startsWith("synth_") && !it.startsWith("push_") && !it.startsWith("contact_") && !it.startsWith("notif_")
         }
         if (dbIds.isNotEmpty() && api.isAuthenticated()) {
-            val myIds = api.getMyAllIds()
-            val filter = if (myIds.isNotEmpty()) {
-                "user_id=in.(${myIds.joinToString(",")})&id=in.(${dbIds.joinToString(",")})"
-            } else {
-                "id=in.(${dbIds.joinToString(",")})"
+            val uid = api.currentUserId()
+            val myIds = (api.getMyAllIds() + listOfNotNull(uid)).distinct()
+            val filter = NotificationsSyncHelpers.buildReadUpdateFilter(myIds, dbIds)
+            if (filter != null) {
+                api.patch("user_notifications?$filter", JSONObject().put("is_read", true), prefer = "return=minimal")
             }
-            api.patch("user_notifications?$filter", JSONObject().put("is_read", true), prefer = "return=minimal")
         }
     }
 
