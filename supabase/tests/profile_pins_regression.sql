@@ -136,6 +136,8 @@ begin
     where n.nspname = 'public'
       and p.proname = 'set_profile_pinned_posts'
       and pg_get_function_arguments(p.oid) like '%p_post_ids uuid[]%'
+      and pg_get_functiondef(p.oid) ilike '%posted_songs%'
+      and pg_get_functiondef(p.oid) ilike '%v_song_ids%'
   ) then
     raise exception 'Owner-scoped atomic post pin RPC must exist';
   end if;
