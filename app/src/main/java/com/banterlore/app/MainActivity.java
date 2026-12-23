@@ -5356,6 +5356,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean cancelNativePostUpload(String uploadId) {
+            return WorkUploadScheduler.cancelPostUpload(MainActivity.this, uploadId);
+        }
+
+        @JavascriptInterface
         public void cancelUploadProgressNotification(String uploadId) {
             try {
                 NotificationHelper.cancelUploadNotification(MainActivity.this, uploadId);
