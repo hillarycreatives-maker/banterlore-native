@@ -138,13 +138,14 @@ Deno.serve(async (req) => {
     return reply({ error: "Could not submit post for moderation" }, 500);
   }
   if (sound) {
-    const { error: ledgerError } = await admin.from("creator_sound_usage_ledger").insert({
+    const { error: ledgerError } = await admin.from("post_music_usage").insert({
       post_id: post.id,
       sound_id: sound.id,
       creator_user_id: user.id,
       artist_user_id: sound.artist_user_id,
       clip_start: sound.clip_start,
       clip_end: sound.clip_end,
+      rights_confirmed_at: new Date().toISOString(),
     });
     if (ledgerError) {
       await admin.from("user_posts").delete().eq("id", post.id).eq("user_id", user.id);
