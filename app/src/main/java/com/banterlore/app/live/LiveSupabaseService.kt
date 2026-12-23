@@ -313,6 +313,7 @@ class LiveSupabaseService(private val context: Context) {
         togetherSlots: Int,
         coverUrl: String?
     ): LiveStreamRecord = withContext(Dispatchers.IO) {
+        require(mode != LiveMode.TOGETHER) { "This feature is currently locked and still in production. It will be available in a future update." }
         // Ensure JWT is fresh BEFORE DB inserts without rotating a still-valid refresh token
         SupabaseClient.init(context)
         try { SupabaseClient.refreshAccessTokenBlocking(context, force = false) } catch (_: Exception) {}
