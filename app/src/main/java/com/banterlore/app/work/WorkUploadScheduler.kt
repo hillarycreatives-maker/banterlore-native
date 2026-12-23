@@ -103,6 +103,32 @@ object WorkUploadScheduler {
     }
 
     @JvmStatic
+    fun hasActivePostUpload(context: Context, uploadId: String): Boolean {
+        val safeId = uploadId.trim()
+        if (safeId.isBlank() || safeId.length > 160 || !safeId.matches(Regex("[a-zA-Z0-9_-]+"))) return false
+        return try {
+            val wm = WorkManager.getInstance(context.applicationContext)
+            val uniqueNames = listOf("upload_$safeId", safeId).distinct()
+            val workInfos = uniqueNames.flatMap { name ->
+                wm.getWorkInfosForUniqueWork(name).get()
+            }
+            if (workInfos.any {
+                    it.state == androidx.work.WorkInfo.State.RUNNING ||
+                        it.state == androidx.work.WorkInfo.State.ENQUEUED ||
+                        it.state == androidx.work.WorkInfo.State.BLOCKED
+                }) return true
+            val prefs = context.applicationContext.getSharedPreferences(UploadWorker.PREFS_UPLOAD_EVENTS, Context.MODE_PRIVATE)
+            val active = org.json.JSONObject(prefs.getString(KEY_ACTIVE_POST_UPLOADS, "{}") ?: "{}")
+            val timestamp = active.optLong(safeId, 0L)
+            val age = System.currentTimeMillis() - timestamp
+            timestamp > 0L && age in 0..ACTIVE_UPLOAD_TTL_MS
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot verify upload $safeId state; treating it as active: ${e.message}")
+            true
+        }
+    }
+
+    @JvmStatic
     fun hasActivePostUpload(context: Context): Boolean {
         try {
             val appCtx = context.applicationContext
