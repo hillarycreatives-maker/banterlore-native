@@ -2250,7 +2250,7 @@ const ws=[
     let alive=!0;
     const fetchCounts=async()=>{
       try{
-        const [r1,r2,r3,r4,r5,r6,uMap]=await Promise.all([
+        const [r1,r2,r3,r4,r5,r6,uMap,r7]=await Promise.all([
           m.from("content_reports").select("id",{count:"exact",head:!0}).eq("status","pending"),
           m.from("burn_appeals").select("id",{count:"exact",head:!0}).eq("status","pending"),
           m.from("verification_requests").select("id",{count:"exact",head:!0}).eq("status","pending"),
@@ -2663,7 +2663,7 @@ const BL_InviteWinBadgeAdmin=()=>{
       ):n.createElement("p",{className:"text-xs text-muted-foreground"},"No Invite & Win campaign exists yet."),
       n.createElement("div",{className:"flex flex-wrap gap-2"},
         field(campaignName,setCampaignName,"Campaign name"),
-        button("Create draft campaign",()=>run("create",()=>m.rpc("invite_win_create_campaign",{p_name:campaignName,p_starts_at:null})),!!busy.create)
+        button("Create draft campaign",()=>run("create",()=>m.rpc("invite_win_create_campaign",{p_name:campaignName,p_starts_at:null})),!!busy.create||!!campaign)
       )
     )),
     panel("Referral integrity review",attrRows.length?n.createElement("div",{className:"space-y-3"},
