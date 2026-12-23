@@ -247,6 +247,30 @@ BEGIN
   EXECUTE replace(v_def,v_old,v_new);
 END $;
 
+-- Existing batch-count RPC must not reveal engagement counts for private content.
+DO $
+DECLARE v_def text; v_old text; v_new text;
+BEGIN
+  SELECT pg_get_functiondef(
+    'public.get_posts_view_counts(uuid[])'::regprocedure
+  ) INTO v_def;
+  v_old := '  FROM ids
+  LEFT JOIN public.user_posts up ON up.id = ids.pid';
+  v_new := '  FROM ids
+  LEFT JOIN public.user_posts up ON up.id = ids.pid
+  WHERE public.can_view_post(ids.pid::text)
+     OR public.can_view_song(ids.pid::text)';
+  IF position(v_old in v_def)=0 THEN
+    RAISE EXCEPTION 'get_posts_view_counts query changed; review migration';
+  END IF;
+  EXECUTE replace(v_def,v_old,v_new);
+END $;
+
+-- The verification badge RPC has an internal admin check; also remove unnecessary
+-- anonymous execution so the public API surface matches its intended caller.
+REVOKE ALL ON FUNCTION public.admin_set_verification_badge(uuid,boolean,text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.admin_set_verification_badge(uuid,boolean,text) TO authenticated;
+
 -- Public aggregate only; raw viewer/device/IP columns remain inaccessible.
 CREATE OR REPLACE FUNCTION public.get_post_view_count(p_post_id uuid)
 RETURNS bigint
