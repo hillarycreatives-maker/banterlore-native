@@ -109,12 +109,17 @@ class CacheCleanupWorker(
             pruneDirectoryLru(File(appCtx.filesDir, "uploaded_media_cache"), MAX_UPLOADED_ALIAS_BYTES)
             pruneDirectoryLru(File(appCtx.cacheDir, "uploaded_media_cache"), MAX_UPLOADED_ALIAS_BYTES)
 
-            // 4. Clean expired pending upload staging files (>48h)
-            val stagedDir = File(appCtx.filesDir, "pending_uploads")
-            if (stagedDir.isDirectory) {
-                stagedDir.listFiles()?.forEach { file ->
-                    if (file.isFile && (now - file.lastModified()) > UPLOAD_CUTOFF_MS) {
-                        try { file.delete() } catch (_: Exception) {}
+            // 4. Clean expired pending upload staging files (>48h), but never
+            // while a post upload is queued/running or inside its enqueue race.
+            // Staged source files are the retry source of truth; deleting them while
+            // WorkManager is waiting for connectivity permanently breaks recovery.
+            if (!WorkUploadScheduler.hasActivePostUpload(appCtx)) {
+                val stagedDir = File(appCtx.filesDir, "pending_uploads")
+                if (stagedDir.isDirectory) {
+                    stagedDir.listFiles()?.forEach { file ->
+                        if (file.isFile && (now - file.lastModified()) > UPLOAD_CUTOFF_MS) {
+                            try { file.delete() } catch (_: Exception) {}
+                        }
                     }
                 }
             }
