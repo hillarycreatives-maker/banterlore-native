@@ -1611,7 +1611,7 @@ public class MainActivity extends Activity {
             if ("open".equalsIgnoreCase(host)) {
                 String refQ = data.getQueryParameter("ref");
                 if (refQ != null && !refQ.trim().isEmpty()) {
-                    InstallReferrerHelper.recordSilentInviteInstall(this, refQ.trim());
+                    InstallReferrerHelper.setPendingInviteRef(this, refQ.trim());
                 }
                 String r = data.getQueryParameter("route");
                 if (r != null && !r.trim().isEmpty()) {
@@ -1741,7 +1741,7 @@ public class MainActivity extends Activity {
                 ref = parsed.getQueryParameter("invite");
             }
             if (ref != null && !ref.trim().isEmpty()) {
-                InstallReferrerHelper.recordSilentInviteInstall(this, ref.trim());
+                InstallReferrerHelper.setPendingInviteRef(this, ref.trim());
             }
         } catch (Exception ignored) {}
     }
