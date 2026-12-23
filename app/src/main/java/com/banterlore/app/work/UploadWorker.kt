@@ -166,9 +166,9 @@ class UploadWorker(
 
     private suspend fun handleFeedPost(uploadId: String, authToken: String?): Result {
         val scheduledUserId = inputData.getString(KEY_USER_ID)?.takeIf { it.isNotBlank() }
-        val userId = scheduledUserId
-            ?: SupabaseClient.extractJwtSub(authToken)
-            ?: SupabaseClient.currentUserId
+        // Older queued work may lack KEY_USER_ID but still carries its original JWT.
+        // Never fall back to whichever account happens to be active when the worker runs.
+        val userId = scheduledUserId ?: SupabaseClient.extractJwtSub(authToken)
         if (userId.isNullOrBlank()) {
             Log.e(TAG, "Missing userId for feed post upload $uploadId")
             broadcastProgress(uploadId, "profile", "post", "", 0, "error", "Please sign in to upload posts.")
