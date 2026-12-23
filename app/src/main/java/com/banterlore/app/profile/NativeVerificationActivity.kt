@@ -202,9 +202,25 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
             message = "Complete your legal name, date of birth, handle and identity document."
             return
         }
+        val birthDate = runCatching { java.time.LocalDate.parse(dateOfBirth.trim()) }.getOrNull()
+        if (birthDate == null || birthDate.isAfter(java.time.LocalDate.now())) {
+            message = "Enter a valid date of birth."
+            return
+        }
+        val today = java.time.LocalDate.now()
+        val age = java.time.Period.between(birthDate, today).years
+        if (age < 18) {
+            message = "Verification is available only to people aged 18 or older."
+            return
+        }
         working = true
         message = ""
         try {
+            val dobResult = api.rpc("badge_update_own_date_of_birth", JSONObject().put("p_date_of_birth", dateOfBirth.trim()))
+            val dobJson = runCatching { JSONObject(dobResult.body) }.getOrNull()
+            if (!dobResult.ok || dobJson?.optBoolean("success", false) == false) {
+                throw IllegalStateException(dobJson?.optString("error")?.takeIf { it.isNotBlank() } ?: "Could not save your date of birth.")
+            }
             val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
             if (mime !in listOf("image/jpeg", "image/png", "application/pdf")) {
                 message = "Choose a JPG, PNG or PDF identity document."
