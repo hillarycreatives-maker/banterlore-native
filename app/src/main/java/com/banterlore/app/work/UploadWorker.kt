@@ -388,7 +388,7 @@ class UploadWorker(
         val insertRes = SupabaseClient.submitCreatorPost(
             applicationContext,
             submitPayload,
-            latestAuthToken(authToken)
+            latestToken
         )
         val inserted = insertRes.data
         if (inserted == null) {
