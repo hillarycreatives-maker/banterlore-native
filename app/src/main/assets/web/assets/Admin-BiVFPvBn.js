@@ -2536,6 +2536,7 @@ const BL_InviteWinBadgeAdmin=()=>{
   const [identities,setIdentities]=n.useState([]);
   const [orders,setOrders]=n.useState([]);
   const [subscriptions,setSubscriptions]=n.useState([]);
+  const [refunds,setRefunds]=n.useState([]);
   const [onboardings,setOnboardings]=n.useState([]);
   const [handles,setHandles]=n.useState([]);
   const [pricing,setPricing]=n.useState(null);
@@ -2568,6 +2569,9 @@ const BL_InviteWinBadgeAdmin=()=>{
       setOnboardings(results[4].data||[]);
       setHandles(results[5].data||[]);
       setPricing(results[6].data||null);
+      const {data:refundRows,error:refundError}=await m.from("badge_refund_records").select("id,user_id,paystack_transaction_id,paystack_reference,amount_kes,reason,status,paystack_refund_reference,created_at").order("created_at",{ascending:false}).limit(50);
+      if(refundError)throw refundError;
+      setRefunds(refundRows||[]);
       setMonthlyPrice(results[6].data?.monthly_price_kes==null?"":String(results[6].data.monthly_price_kes));
       setMonthlyEnabled(!!results[6].data?.monthly_enabled);
     }catch(e){setError(e?.message||"Could not load Invite & Win and badge operations.");}
@@ -2751,6 +2755,16 @@ const BL_InviteWinBadgeAdmin=()=>{
         row.reviewer_notes&&n.createElement("p",{className:"text-[10px] text-muted-foreground"},row.reviewer_notes)
       ))
     ):n.createElement("p",{className:"text-xs text-muted-foreground"},"No handle-change requests.")),
+    panel("Badge refund ledger",refunds.length?n.createElement("div",{className:"space-y-2"},
+      ...refunds.map(row=>n.createElement("div",{key:row.id,className:"rounded-lg border border-border p-3 space-y-1"},
+        n.createElement("div",{className:"flex flex-wrap justify-between gap-2 text-xs"},
+          n.createElement("strong",null,money(row.amount_kes)),
+          n.createElement("strong",{className:"uppercase"},row.status)
+        ),
+        n.createElement("p",{className:"text-[10px] text-muted-foreground"},"Transaction "+row.paystack_transaction_id+" · refund "+(row.paystack_refund_reference||"not returned")),
+        n.createElement("p",{className:"text-[10px] text-muted-foreground"},row.reason)
+      ))
+    ):n.createElement("p",{className:"text-xs text-muted-foreground"},"No badge refunds have been recorded.")),
     panel("Badge purchase and subscription ledger",n.createElement("div",{className:"space-y-2"},
       n.createElement("p",{className:"text-xs font-semibold"},"Recent purchase orders"),
       ...orders.slice(0,25).map(row=>n.createElement("div",{key:row.id,className:"flex flex-wrap justify-between gap-2 border-b border-border pb-2 text-[10px]"},
