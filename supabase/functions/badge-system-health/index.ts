@@ -35,6 +35,20 @@ Deno.serve(async(req:Request)=>{
       const parsed=JSON.parse(GOOGLE_SERVICE_ACCOUNT);
       googleAccountValid=!!(parsed.client_email&&parsed.private_key&&parsed.project_id);
     }catch{}
+    let paystackCredentialsValid=false;
+    let paystackCheckError:string|null=null;
+    if(PAYSTACK){
+      try{
+        const paystackResponse=await fetch("https://api.paystack.co/bank?currency=KES&perPage=1",{
+          headers:{Authorization:"Bearer "+PAYSTACK}
+        });
+        const paystackPayload=await paystackResponse.json().catch(()=>({}));
+        paystackCredentialsValid=paystackResponse.ok&&paystackPayload?.status===true;
+        if(!paystackCredentialsValid)paystackCheckError=paystackResponse.status===401?"Paystack rejected the configured secret":"Paystack API credential check failed";
+      }catch{
+        paystackCheckError="Paystack API could not be reached";
+      }
+    }
     let identityBucketAccessible=false;
     let identityBucketError:string|null=null;
     if(R2_ENDPOINT&&R2_ACCESS_KEY_ID&&R2_SECRET_ACCESS_KEY&&R2_BUCKET){
