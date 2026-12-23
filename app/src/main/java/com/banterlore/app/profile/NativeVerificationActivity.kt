@@ -117,10 +117,13 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                 hasPaidOrder = orders.ok && runCatching { JSONArray(orders.body).length() > 0 }.getOrDefault(false)
                 val applications = api.get("badge_identity_applications?select=id,status&user_id=eq.$uid&status=in.(pending,under_review)&limit=1")
                 identityPending = applications.ok && runCatching { JSONArray(applications.body).length() > 0 }.getOrDefault(false)
-                val profile = api.get("profiles?select=username&user_id=eq.$uid&limit=1")
+                val profile = api.get("profiles?select=username,date_of_birth&user_id=eq.$uid&limit=1")
                 if (profile.ok) {
-                    val username = runCatching { JSONArray(profile.body).optJSONObject(0)?.optString("username").orEmpty() }.getOrDefault("")
+                    val profileRow = runCatching { JSONArray(profile.body).optJSONObject(0) }.getOrNull()
+                    val username = profileRow?.optString("username").orEmpty()
+                    val savedDob = profileRow?.optString("date_of_birth").orEmpty()
                     if (handle.isBlank()) handle = username
+                    if (dateOfBirth.isBlank() && savedDob.isNotBlank() && savedDob != "null") dateOfBirth = savedDob
                 }
             }
             loading = false
@@ -290,7 +293,7 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                         OutlinedTextField(value = handle, onValueChange = { handle = it.removePrefix("@") }, label = { Text("BanterLore username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         Text("Document type", color = BanterMuted, fontSize = 12.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("national_id" to "National ID", "passport" to "Passport", "driving_license" to "Driving licence").forEach { (value, label) ->
+                            listOf("national_id" to "National ID", "passport" to "Passport", "drivers_license" to "Driving licence").forEach { (value, label) ->
                                 FilterChip(selected = documentType == value, onClick = { documentType = value }, label = { Text(label) })
                             }
                         }
