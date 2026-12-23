@@ -1430,10 +1430,13 @@ const BL_executeAdminCommand=async(action,targetId,params={})=>{
     if(!tid)throw new Error("Missing artist user ID");
     const specs=Array.isArray(params.specializations)?[...params.specializations]:[];
     if(!specs.includes("Verified Artist"))specs.push("Verified Artist");
-    await Promise.allSettled([
+    const [{error:grantBadgeError},{data:grantedArtist,error:grantProfileError}]=await Promise.all([
       m.rpc("admin_set_verification_badge",{p_user_id:tid,p_badge_type:"red"}),
-      m.from("profiles").update({primary_domain:"Music Artist",specializations:specs}).eq("user_id",tid)
+      m.from("profiles").update({primary_domain:"Music Artist",specializations:specs}).eq("user_id",tid).select("id").maybeSingle()
     ]);
+    if(grantBadgeError)throw grantBadgeError;
+    if(grantProfileError)throw grantProfileError;
+    if(!grantedArtist)throw new Error("Artist profile was not updated");
     await BL_modOverridePatch(ov=>{
       ov.grantedArtists=ov.grantedArtists||{};
       ov.grantedArtists[tid]=nowIso;
@@ -1447,10 +1450,13 @@ const BL_executeAdminCommand=async(action,targetId,params={})=>{
   if(act==="revoke_artist_badge"){
     if(!tid)throw new Error("Missing artist user ID");
     const specs=(Array.isArray(params.specializations)?params.specializations:[]).filter(x=>x!=="Verified Artist");
-    await Promise.allSettled([
+    const [{error:revokeBadgeError},{data:revokedArtist,error:revokeProfileError}]=await Promise.all([
       m.rpc("admin_set_verification_badge",{p_user_id:tid,p_badge_type:"none"}),
-      m.from("profiles").update({primary_domain:null,apple_music_artist_id:null,specializations:specs}).eq("user_id",tid)
+      m.from("profiles").update({primary_domain:null,apple_music_artist_id:null,specializations:specs}).eq("user_id",tid).select("id").maybeSingle()
     ]);
+    if(revokeBadgeError)throw revokeBadgeError;
+    if(revokeProfileError)throw revokeProfileError;
+    if(!revokedArtist)throw new Error("Artist profile was not updated");
     await BL_modOverridePatch(ov=>{
       ov.revokedArtists=ov.revokedArtists||{};
       ov.revokedArtists[tid]=nowIso;
