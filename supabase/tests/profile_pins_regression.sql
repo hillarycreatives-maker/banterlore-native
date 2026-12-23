@@ -28,6 +28,27 @@ begin
     raise exception 'Profile identity RPC must be owner-authorized and use the cooldown column';
   end if;
 
+  if not exists (
+    select 1
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public'
+      and p.proname = 'can_view_song'
+      and pg_get_functiondef(p.oid) ilike '%can_view_profile_content%'
+  ) then
+    raise exception 'Public song visibility must respect profile privacy';
+  end if;
+
+  if not exists (
+    select 1 from pg_policies
+    where schemaname = 'public'
+      and tablename = 'posted_songs'
+      and policyname = 'posted_songs_public_read_distributed'
+      and qual ilike '%can_view_song%'
+  ) then
+    raise exception 'Public song SELECT policy must delegate to can_view_song';
+  end if;
+
   select qual into v_select_qual
   from pg_policies
   where schemaname = 'public'
