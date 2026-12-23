@@ -164,6 +164,10 @@ object InstallReferrerHelper {
                 val deviceHash = getHashedDeviceId(appContext)
                 val installBeginMs = prefs.getLong(KEY_INSTALL_BEGIN_MS, 0L)
                 val clickMs = prefs.getLong(KEY_REFERRER_CLICK_MS, 0L)
+                if (installBeginMs <= 0L || clickMs <= 0L || clickMs > installBeginMs) {
+                    Log.d(TAG, "Invite Win install attribution requires valid Google Play install and click timestamps")
+                    return
+                }
                 val requestHash = sha256Hex("capture_install|" + inviterId + "|" + deviceHash + "|" + installBeginMs + "|" + clickMs)
                 InviteWinIntegrityHelper.requestToken(appContext, requestHash) { integrityToken, integrityError ->
                     if (integrityToken.isNullOrBlank()) {
