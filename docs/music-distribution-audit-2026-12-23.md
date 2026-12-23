@@ -59,7 +59,7 @@ The private bucket contains three full-master objects for the two database relea
 6. **Song visibility helper hardened:** `can_view_song(text)` now runs as SECURITY INVOKER instead of SECURITY DEFINER. Anonymous visibility was checked: all three approved releases remain visible, and a nonexistent ID returns false. The helper no longer appears in the music-specific SECURITY DEFINER advisor findings.
 7. **Unlock/report RPC permissions reviewed:** `unlock_music_with_coins` remains authenticated-only and SECURITY DEFINER for its wallet/ledger transaction. `get_music_distribution_admin_report()` remains SECURITY DEFINER but explicitly rejects callers who are not platform admins. These two advisor warnings are intentional privilege-boundary warnings and should remain under review.
 8. **Private delivery verified:** the private bucket contains the two masters referenced by release rows plus one duplicate private master. The public bucket no longer contains those three master objects.
-8. **Signed playback endpoint deployed:** `sign-music-download` is available in live `r2-storage` v30. It resolves both auth-user and profile IDs when checking unlock ledgers, which store profile IDs, so an already-paid customer can obtain a fresh URL after reload. It checks owner/admin/unlock entitlement and signs private media for five minutes.
+9. **Signed playback endpoint deployed:** `sign-music-download` is available in live `r2-storage` v30. It resolves both auth-user and profile IDs when checking unlock ledgers, which store profile IDs, so an already-paid customer can obtain a fresh URL after reload. It checks owner/admin/unlock entitlement and signs private media for five minutes.
 
 ## Moderation, unlocks and reporting
 
