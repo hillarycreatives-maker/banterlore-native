@@ -5294,6 +5294,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean hasActivePostUpload(String uploadId) {
+            return WorkUploadScheduler.hasActivePostUpload(MainActivity.this, uploadId);
+        }
+
+        @JavascriptInterface
         public void startCamera(String mode) {
             startNativeCameraStudio(mode, "upload");
         }
