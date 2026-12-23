@@ -779,10 +779,12 @@ async function filterOutMutedRecipients(params: {
     if (eventType === "live_started") aliases.add("live");
     if (eventType === "friend_post" || eventType === "friend_activity") aliases.add("friend");
     if (eventType === "suggestion" || eventType === "daily_highlight") aliases.add("suggest");
+    if (eventType === "friend_connection") aliases.add("follow");
     if (eventType === "release_approved" || eventType === "verification_granted" ||
         eventType === "moderation_feedback" || eventType === "content_warning" ||
         eventType === "report_received" || eventType === "moderation_report" ||
-        eventType === "support_update") aliases.add("system");
+        eventType === "support_update" || eventType === "payout" ||
+        eventType === "withdrawal" || eventType === "unlock") aliases.add("system");
     if (eventType === "repost" || eventType === "banter_share") aliases.add("share");
     if (eventType === "friend_post") aliases.add("friend_activity");
     if (eventType === "friend_activity") aliases.add("friend_post");
