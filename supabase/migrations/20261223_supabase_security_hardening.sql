@@ -75,6 +75,10 @@ USING (
 -- No direct table reads of raw view events. A narrowly scoped aggregate RPC is
 -- provided below for callers that can already view the post.
 REVOKE SELECT ON TABLE public.post_views FROM PUBLIC, anon, authenticated;
+REVOKE SELECT (id, post_id, user_id, ip_hash, created_at, viewer_id, device_id, post_type, owner_id, is_boosted, boost_id)
+ON TABLE public.post_views FROM PUBLIC, anon, authenticated;
+-- Preserve the existing event-write path; no client read access is restored.
+GRANT INSERT ON TABLE public.post_views TO anon, authenticated;
 DROP POLICY IF EXISTS bl_post_views_select_all ON public.post_views;
 DROP POLICY IF EXISTS post_views_select_all ON public.post_views;
 
@@ -210,6 +214,38 @@ BEGIN
   END IF;
   EXECUTE replace(v_def, v_old, v_new);
 END $$;
+
+-- can_view_post must reject unpublished content for everyone except its owner/admin.
+DO $
+DECLARE v_def text; v_old text; v_new text;
+BEGIN
+  SELECT pg_get_functiondef('public.can_view_post(text)'::regprocedure) INTO v_def;
+  v_old := '  v_mod_status text;';
+  v_new := '  v_mod_status text;
+  v_is_published boolean;';
+  IF position(v_old in v_def)=0 THEN
+    RAISE EXCEPTION 'can_view_post declaration changed; review migration';
+  END IF;
+  v_def := replace(v_def,v_old,v_new);
+  v_old := '  SELECT up.user_id::text, COALESCE(up.moderation_status, ''approved'')
+  INTO v_user_id, v_mod_status';
+  v_new := '  SELECT up.user_id::text, COALESCE(up.moderation_status, ''approved''), COALESCE(up.is_published, false)
+  INTO v_user_id, v_mod_status, v_is_published';
+  IF position(v_old in v_def)=0 THEN
+    RAISE EXCEPTION 'can_view_post lookup changed; review migration';
+  END IF;
+  v_def := replace(v_def,v_old,v_new);
+  v_old := '  IF v_mod_status <> ''approved'' THEN';
+  v_new := '  IF NOT v_is_published THEN
+    RETURN false;
+  END IF;
+
+  IF v_mod_status <> ''approved'' THEN';
+  IF position(v_old in v_def)=0 THEN
+    RAISE EXCEPTION 'can_view_post moderation check changed; review migration';
+  END IF;
+  EXECUTE replace(v_def,v_old,v_new);
+END $;
 
 -- Public aggregate only; raw viewer/device/IP columns remain inaccessible.
 CREATE OR REPLACE FUNCTION public.get_post_view_count(p_post_id uuid)
