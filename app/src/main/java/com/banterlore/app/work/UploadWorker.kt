@@ -554,6 +554,7 @@ class UploadWorker(
             }
         }
 
+        SupabaseClient.clearResumableUploadState(applicationContext, uploadId)
         clearCachedUploadState(uploadId)
         NotificationHelper.cancelUploadNotification(applicationContext, uploadId)
         NotificationHelper.showNotification(
