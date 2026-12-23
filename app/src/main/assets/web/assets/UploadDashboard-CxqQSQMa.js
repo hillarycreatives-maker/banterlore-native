@@ -119,47 +119,16 @@ void main(){
         };
         specTags=[`qa:${JSON.stringify(qaPayload)}`];
       }
-      const _base={user_id:o.id,post_type:"text",caption:finalCaption,bg_color:S.key,moderation_status:"approved"};
-      if(specTags)_base.specialization_tags=specTags;
-      const _isMissCol=er=>{const m=String((er&&(er.message||er.details||er.hint))||"").toLowerCase(),c=String((er&&er.code)||"");return c==="PGRST204"||c==="42703"||m.includes("column")||m.includes("schema cache")};
-      const _tryIns=async row=>{
-        let r1=await se.from("user_posts").insert(row).select("*").maybeSingle();
-        if(r1.error&&(r1.error.code==="23503"||r1.error.code==="42501")&&typeof window<"u"&&window.__banterLoreResolveProfileId){
-          const _pid=await window.__banterLoreResolveProfileId(o.id);
-          if(_pid&&_pid!==o.id)r1=await se.from("user_posts").insert({...row,user_id:_pid}).select("*").maybeSingle();
-        }
-        if(!r1.error&&r1.data)return{data:r1.data,error:null};
-        if(!r1.error){
-          const r2=await se.from("user_posts").insert(row);
-          if(!r2.error)return{data:{id:`post-${Date.now()}`,created_at:new Date().toISOString(),...row},error:null};
-          return{data:null,error:r2.error};
-        }
-        return r1;
-      };
-      let _res=await _tryIns(_base);
-      if(_res.error&&_isMissCol(_res.error)){
-        const _rA={..._base};delete _rA.moderation_status;
-        _res=await _tryIns(_rA);
-        if(_res.error&&_isMissCol(_res.error)){
-          const _rB={..._rA};delete _rB.bg_color;
-          _res=await _tryIns(_rB);
-        }
-      }
-      if(_res.error||!_res.data)throw _res.error||new Error("Could not save post.");
-      const x=_res.data;
-      if(snd&&snd.audio_url&&x!=null&&x.id){
-        try{
-          const {data:ie}=await se.from("sounds").insert({title:snd.title||"Sound",audio_url:snd.audio_url,source_type:"post",requires_unlock:!1}).select("id");
-          const ge=ie&&ie[0]&&ie[0].id;
-          if(ge)await se.from("user_posts").update({sound_id:ge}).eq("id",x.id);
-        }catch{}
-      }
+      const uploadId="text_"+Date.now()+"_"+Math.random().toString(36).slice(2,8);
+      const submitted=await se.functions.invoke("creator-upload-submit",{body:{uploadId,postType:"text",caption:finalCaption,bgColor:S.key,tags:[],specializationTags:specTags||[]}});
+      if(submitted.error||!submitted.data||!submitted.data.ok||!submitted.data.post)throw new Error((submitted.data&&submitted.data.error)||(submitted.error&&submitted.error.message)||"Could not submit text post for moderation.");
+      const x=submitted.data.post;
       try{window.__banterLoreClearFeedCaches&&window.__banterLoreClearFeedCaches()}catch{}
-      const _postEv={id:x.id,user_id:x.user_id||o.id,post_type:"text",caption:finalCaption,bg_color:x.bg_color||S.key,specialization_tags:x.specialization_tags||specTags||[],created_at:x.created_at||new Date().toISOString(),display_name:authorName,avatar_url:avatarUrl,likes_count:0,comments_count:0,views_count:0,moderation_status:x.moderation_status||"approved"};
+      const _postEv={id:x.id,user_id:x.user_id||o.id,post_type:"text",caption:finalCaption,bg_color:x.bg_color||S.key,specialization_tags:x.specialization_tags||specTags||[],created_at:x.created_at||new Date().toISOString(),display_name:authorName,avatar_url:avatarUrl,likes_count:0,comments_count:0,views_count:0,moderation_status:x.moderation_status||"pending"};
       try{nr(_postEv)}catch{}
       try{window.dispatchEvent(new CustomEvent("banterlore-post-created",{detail:{post:_postEv}}));window.dispatchEvent(new CustomEvent("banterlore:post-uploaded",{detail:{post:_postEv}}))}catch{}
       Or(o.id).catch(()=>{});
-      f({title:composerMode==="qa"?"Q&A Posted!":"Posted!"});
+      f({title:composerMode==="qa"?"Q&A submitted for review":"Text post submitted for review"});
       u("");setQaQuestion("");setQaOptions(["",""]);
       i("/");
     }catch(x){
