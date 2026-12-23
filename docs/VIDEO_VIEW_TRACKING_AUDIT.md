@@ -52,7 +52,7 @@ Destination: `testing/banterlore-final-test-20261223`
 ## Safe status
 
 - Source restoration and client fallback removal: **integrated in repository**.
-- Deno validation: pending the all-functions workflow result.
+- Deno validation: **passed** in all-functions workflow run #23 (run ID `51452959615`) at commit `8842b5fbf010aebde479c2f462933f7637b85340`; no Edge Function files changed afterward.
 - Production RPC/migration changes: **not performed**.
 - Edge Function deployment: **not performed**.
 - Device playback and live-stream verification: **pending**.
