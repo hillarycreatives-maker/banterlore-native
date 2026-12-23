@@ -230,9 +230,10 @@ Deno.serve(async (req) => {
       }
       if (action === "complete-multipart") {
         if (!Array.isArray(body.parts) || !body.parts.length) return json({ error: "Multipart completion requires uploaded parts" }, 400);
-        const parts = body.parts.map((p: any) => ({ PartNumber: Number(p.partNumber), ETag: String(p.etag || "") }))
-          .filter(p => Number.isInteger(p.PartNumber) && p.PartNumber > 0 && p.PartNumber <= 10000 && p.ETag.length > 0)
-          .sort((a, b) => a.PartNumber - b.PartNumber);
+        type CompletedPart = { PartNumber: number; ETag: string };
+        const parts: CompletedPart[] = body.parts.map((p: any) => ({ PartNumber: Number(p.partNumber), ETag: String(p.etag || "") }))
+          .filter((p: CompletedPart) => Number.isInteger(p.PartNumber) && p.PartNumber > 0 && p.PartNumber <= 10000 && p.ETag.length > 0)
+          .sort((a: CompletedPart, b: CompletedPart) => a.PartNumber - b.PartNumber);
         if (parts.length !== body.parts.length) return json({ error: "Invalid multipart part manifest" }, 400);
         const completed = await s3.send(new CompleteMultipartUploadCommand({ Bucket: targetBucket, Key: key, UploadId: uploadId, MultipartUpload: { Parts: parts } }));
         const head = await s3.send(new HeadObjectCommand({ Bucket: targetBucket, Key: key }));
