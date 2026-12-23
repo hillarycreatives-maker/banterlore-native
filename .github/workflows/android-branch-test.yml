@@ -1,6 +1,8 @@
 name: Android branch test APK
 
 on:
+  pull_request:
+    # Validate every PR, including feature branches, before merge.
   push:
     branches:
       - "fix/**"
