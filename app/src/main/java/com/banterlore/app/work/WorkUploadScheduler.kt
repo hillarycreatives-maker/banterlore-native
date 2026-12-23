@@ -282,10 +282,15 @@ object WorkUploadScheduler {
         tags: String
     ) {
         if (hasActivePostUpload(context)) return
+        SupabaseClient.init(context)
+        val uploadUserId = SupabaseClient.currentUserId ?: ""
+        val uploadToken = SupabaseClient.currentUserToken ?: ""
         val uploadId = "feed_${UUID.randomUUID()}"
         val data = Data.Builder()
             .putString(UploadWorker.KEY_KIND, UploadWorker.KIND_FEED_POST)
             .putString(UploadWorker.KEY_UPLOAD_ID, uploadId)
+            .putString(UploadWorker.KEY_USER_ID, uploadUserId)
+            .putString(UploadWorker.KEY_ACCESS_TOKEN, uploadToken)
             .putString(UploadWorker.KEY_MEDIA_PATH, mediaPath)
             .putString(UploadWorker.KEY_MEDIA_TYPE, contentType)
             .putString(UploadWorker.KEY_CAPTION, caption)
