@@ -1622,7 +1622,18 @@ class SupabaseSearchRepository(private val context: Context) {
                 val o = a.optJSONObject(i) ?: continue
                 if (!isFreshLiveStream(o, nowMs)) continue
                 val id = cleanJsonStr(o, "id")
-                if (id.isNotBlank() && id !in rawRows) rawRows[id] = o
+                if (id.isBlank()) continue
+                val existing = rawRows[id]
+                if (existing == null) {
+                    rawRows[id] = o
+                } else {
+                    // The base streams table has no playback_url; enrich it from the live_streams view.
+                    listOf("playback_url", "thumbnail_url", "room_type", "viewer_count", "updated_at", "started_at").forEach { key ->
+                        if (cleanJsonStr(existing, key).isBlank() && cleanJsonStr(o, key).isNotBlank()) {
+                            existing.put(key, o.opt(key))
+                        }
+                    }
+                }
             }
         }
         if (rawRows.isEmpty()) return@coroutineScope emptyList()
@@ -1669,6 +1680,7 @@ class SupabaseSearchRepository(private val context: Context) {
                 username = un,
                 avatarUrl = av,
                 thumbnailUrl = thumb,
+                playbackUrl = resolveMediaUrl(cleanJsonStr(o, "playback_url")),
                 viewerCount = o.optLong("viewer_count", 1L).coerceAtLeast(1L),
                 modeLabel = modeLabel
             )
