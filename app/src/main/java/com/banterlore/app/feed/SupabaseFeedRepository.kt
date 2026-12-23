@@ -962,7 +962,8 @@ class SupabaseFeedRepository(private val context: Context) {
         shouldLike: Boolean,
         isSong: Boolean = false,
         ownerId: String? = null
-    ) = withContext(Dispatchers.IO) {
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (postId.isBlank()) return@withContext false
         try {
             val token = authToken()
             val myIds = getAllUserIds(token)
@@ -999,29 +1000,28 @@ class SupabaseFeedRepository(private val context: Context) {
                             .addHeader("Prefer", "resolution=merge-duplicates")
                             .post(json.toString().toRequestBody("application/json".toMediaType()))
                             .build()
-                        val ok = client.newCall(req).execute().use { it.isSuccessful }
-                        if (ok) {
+                        if (client.newCall(req).execute().use { it.isSuccessful }) {
                             saved = true
                             break
                         }
                     }
                     if (saved) break
                 }
-                if (saved) {
-                    val actorName = currentDisplayName.takeIf { it.isNotBlank() && it != "User" }
-                        ?: currentUsername.takeIf { it.isNotBlank() }
-                        ?: "Someone"
-                    val routePrefix = if (isSong) "song" else "post"
-                    dispatchSocialPushAsync(
-                        postId = postId,
-                        explicitOwnerId = ownerId,
-                        isSong = isSong,
-                        eventType = "like",
-                        title = "$actorName liked your ${if (isSong) "song" else "post"}",
-                        message = "Tap to view",
-                        actionUrl = "/$routePrefix/$postId"
-                    )
-                }
+                if (!saved) return@withContext false
+                val actorName = currentDisplayName.takeIf { it.isNotBlank() && it != "User" }
+                    ?: currentUsername.takeIf { it.isNotBlank() }
+                    ?: "Someone"
+                val routePrefix = if (isSong) "song" else "post"
+                dispatchSocialPushAsync(
+                    postId = postId,
+                    explicitOwnerId = ownerId,
+                    isSong = isSong,
+                    eventType = "like",
+                    title = "$actorName liked your ${if (isSong) "song" else "post"}",
+                    message = "Tap to view",
+                    actionUrl = "/$routePrefix/$postId"
+                )
+                true
             } else {
                 val filter = if (myIds.isNotEmpty()) "user_id=in.($myIdsFilter)" else "user_id=eq.$currentUserId"
                 val url = "$supabaseUrl/rest/v1/reactions?$filter&content_id=eq.$postId&reaction_type=eq.love"
@@ -1031,10 +1031,11 @@ class SupabaseFeedRepository(private val context: Context) {
                     .addHeader("Authorization", "Bearer $token")
                     .delete()
                     .build()
-                client.newCall(request).execute().close()
+                client.newCall(request).execute().use { it.isSuccessful }
             }
         } catch (e: Exception) {
             Log.e("SupabaseFeed", "Error syncing reaction: ${e.message}")
+            false
         }
     }
 
@@ -1043,7 +1044,8 @@ class SupabaseFeedRepository(private val context: Context) {
         shouldRepost: Boolean,
         isSong: Boolean = false,
         ownerId: String? = null
-    ) = withContext(Dispatchers.IO) {
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (postId.isBlank()) return@withContext false
         try {
             val token = authToken()
             val myIds = getAllUserIds(token)
@@ -1063,14 +1065,13 @@ class SupabaseFeedRepository(private val context: Context) {
                         .addHeader("Authorization", "Bearer $token")
                         .post(json.toString().toRequestBody("application/json".toMediaType()))
                         .build()
-                    val ok = client.newCall(req).execute().use { it.isSuccessful }
-                    if (ok) {
+                    if (client.newCall(req).execute().use { it.isSuccessful }) {
                         saved = true
                         break
                     }
                 }
                 if (!saved && isSong) {
-                    // Fallback to reactions table when reposts.song_id isn't migrated yet
+                    // Legacy-schema fallback: persist song reposts as reactions.
                     for (uid in uidCandidates) {
                         val rJson = JSONObject().apply {
                             put("user_id", uid)
@@ -1091,21 +1092,21 @@ class SupabaseFeedRepository(private val context: Context) {
                         }
                     }
                 }
-                if (saved) {
-                    val actorName = currentDisplayName.takeIf { it.isNotBlank() && it != "User" }
-                        ?: currentUsername.takeIf { it.isNotBlank() }
-                        ?: "Someone"
-                    val routePrefix = if (isSong) "song" else "post"
-                    dispatchSocialPushAsync(
-                        postId = postId,
-                        explicitOwnerId = ownerId,
-                        isSong = isSong,
-                        eventType = "repost",
-                        title = "$actorName reposted your ${if (isSong) "song" else "post"}",
-                        message = "Shared with their followers",
-                        actionUrl = "/$routePrefix/$postId"
-                    )
-                }
+                if (!saved) return@withContext false
+                val actorName = currentDisplayName.takeIf { it.isNotBlank() && it != "User" }
+                    ?: currentUsername.takeIf { it.isNotBlank() }
+                    ?: "Someone"
+                val routePrefix = if (isSong) "song" else "post"
+                dispatchSocialPushAsync(
+                    postId = postId,
+                    explicitOwnerId = ownerId,
+                    isSong = isSong,
+                    eventType = "repost",
+                    title = "$actorName reposted your ${if (isSong) "song" else "post"}",
+                    message = "Shared with their followers",
+                    actionUrl = "/$routePrefix/$postId"
+                )
+                true
             } else {
                 val filter = if (myIds.isNotEmpty()) "user_id=in.($myIdsFilter)" else "user_id=eq.$currentUserId"
                 val url = "$supabaseUrl/rest/v1/reposts?$filter&$col=eq.$postId"
@@ -1115,7 +1116,8 @@ class SupabaseFeedRepository(private val context: Context) {
                     .addHeader("Authorization", "Bearer $token")
                     .delete()
                     .build()
-                client.newCall(request).execute().close()
+                val repostDeleted = client.newCall(request).execute().use { it.isSuccessful }
+                if (!repostDeleted) return@withContext false
                 if (isSong) {
                     val rUrl = "$supabaseUrl/rest/v1/reactions?$filter&content_id=eq.$postId&reaction_type=eq.repost"
                     val rReq = Request.Builder()
@@ -1124,11 +1126,12 @@ class SupabaseFeedRepository(private val context: Context) {
                         .addHeader("Authorization", "Bearer $token")
                         .delete()
                         .build()
-                    client.newCall(rReq).execute().close()
-                }
+                    client.newCall(rReq).execute().use { it.isSuccessful }
+                } else true
             }
         } catch (e: Exception) {
             Log.e("SupabaseFeed", "Error syncing repost: ${e.message}")
+            false
         }
     }
 
