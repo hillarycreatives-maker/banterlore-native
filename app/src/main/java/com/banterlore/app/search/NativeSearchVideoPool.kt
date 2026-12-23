@@ -424,6 +424,7 @@ class NativeSearchVideoPool(private val context: Context) {
             val url = raw.trim()
             if (url.startsWith("http") &&
                 !url.contains(".m3u8", ignoreCase = true) &&
+                !url.contains(".mpd", ignoreCase = true) &&
                 url != activeUrl &&
                 !cacheBypassedUrls.contains(url) &&
                 !wanted.contains(url)
