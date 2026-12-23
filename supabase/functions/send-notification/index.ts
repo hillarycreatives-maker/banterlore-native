@@ -421,15 +421,16 @@ async function verifyEventAuthorization(params: {
       if (caller.callerIds.includes(recipient.authUserId)) return { ok: false, status: 403, error: "Cannot notify yourself for a comment" };
       if (!eventId || !UUID_RE.test(eventId)) return { ok: false, status: 400, error: "Comment notification requires a valid content eventId" };
       if (await isBlockedPair(caller.callerIds, recipient.allIds)) return { ok: false, status: 403, error: "Notification blocked by user privacy rules" };
-      const [{ data: c1 }, { data: c2 }, { data: c3 }, { data: postRow }, { data: songRow }, { data: storyRow }] = await Promise.all([
+      const [{ data: c1 }, { data: c2 }, { data: c3 }, { data: c4 }, { data: postRow }, { data: songRow }, { data: storyRow }] = await Promise.all([
         supabaseAdmin.from("comments").select("id, parent_id").eq("post_id", eventId).in("user_id", caller.callerIds).order("created_at", { ascending: false }).limit(1).maybeSingle(),
         supabaseAdmin.from("comments").select("id, parent_id").eq("media_id", eventId).in("user_id", caller.callerIds).order("created_at", { ascending: false }).limit(1).maybeSingle(),
         supabaseAdmin.from("comments").select("id, parent_id").eq("story_id", eventId).in("user_id", caller.callerIds).order("created_at", { ascending: false }).limit(1).maybeSingle(),
+        supabaseAdmin.from("comments").select("id, parent_id").eq("song_id", eventId).in("user_id", caller.callerIds).order("created_at", { ascending: false }).limit(1).maybeSingle(),
         supabaseAdmin.from("user_posts").select("id, user_id").eq("id", eventId).maybeSingle(),
         supabaseAdmin.from("posted_songs").select("id, user_id").eq("id", eventId).maybeSingle(),
         supabaseAdmin.from("stories").select("id, user_id, author_id").eq("id", eventId).maybeSingle(),
       ]);
-      const cRow = c1 || c2 || c3;
+      const cRow = c1 || c2 || c3 || c4;
       if (!cRow) return { ok: false, status: 403, error: "Verified comment record not found" };
       let validRecipient = false;
       const contentOwner = postRow?.user_id || songRow?.user_id || storyRow?.user_id || storyRow?.author_id || null;
@@ -450,14 +451,15 @@ async function verifyEventAuthorization(params: {
       if (!eventId || !UUID_RE.test(eventId)) return { ok: false, status: 400, error: "Comment like notification requires a valid eventId" };
       if (await isBlockedPair(caller.callerIds, recipient.allIds)) return { ok: false, status: 403, error: "Notification blocked by user privacy rules" };
       const [{ data: commentRow, error: commentError }, { data: reactionRow, error: reactionError }] = await Promise.all([
-        supabaseAdmin.from("comments").select("id, user_id, post_id, media_id").eq("id", eventId).maybeSingle(),
+        supabaseAdmin.from("comments").select("id, user_id, post_id, media_id, song_id, story_id").eq("id", eventId).maybeSingle(),
         supabaseAdmin.from("reactions").select("id").eq("content_id", eventId).eq("content_type", "comment").in("user_id", caller.callerIds).limit(1).maybeSingle(),
       ]);
       if (commentError || !commentRow) return { ok: false, status: 403, error: "Verified liked comment not found" };
       if (reactionError || !reactionRow) return { ok: false, status: 403, error: "Verified comment reaction not found" };
       if (!recipient.allIds.includes(String(commentRow.user_id))) return { ok: false, status: 403, error: "Recipient does not own the liked comment" };
-      const targetPostId = commentRow.post_id || commentRow.media_id || eventId;
-      return { ok: true, canonicalActionUrl: actionUrl || `/post/${targetPostId}?comment=${eventId}`, auditAction: null };
+      const targetPostId = commentRow.post_id || commentRow.media_id || commentRow.song_id || commentRow.story_id || eventId;
+      const targetRoute = commentRow.song_id ? "song" : commentRow.story_id ? "story" : "post";
+      return { ok: true, canonicalActionUrl: actionUrl || `/${targetRoute}/${targetPostId}?comment=${eventId}`, auditAction: null };
     }
 
     case "comment_reply": {
@@ -468,7 +470,7 @@ async function verifyEventAuthorization(params: {
       if (await isBlockedPair(caller.callerIds, recipient.allIds)) return { ok: false, status: 403, error: "Notification blocked by user privacy rules" };
       const { data: commentRow, error: commentError } = await supabaseAdmin
         .from("comments")
-        .select("id, user_id, post_id, media_id, story_id, parent_id")
+        .select("id, user_id, post_id, media_id, song_id, story_id, parent_id")
         .eq("id", eventId)
         .maybeSingle();
       if (commentError || !commentRow || !commentRow.parent_id) {
@@ -479,7 +481,7 @@ async function verifyEventAuthorization(params: {
       }
       const { data: parentComment, error: parentError } = await supabaseAdmin
         .from("comments")
-        .select("id, user_id, post_id, media_id, story_id")
+        .select("id, user_id, post_id, media_id, song_id, story_id")
         .eq("id", commentRow.parent_id)
         .maybeSingle();
       if (parentError || !parentComment || !recipient.allIds.includes(String(parentComment.user_id))) {
@@ -487,11 +489,13 @@ async function verifyEventAuthorization(params: {
       }
       if ((commentRow.post_id || null) !== (parentComment.post_id || null)
           || (commentRow.media_id || null) !== (parentComment.media_id || null)
+          || (commentRow.song_id || null) !== (parentComment.song_id || null)
           || (commentRow.story_id || null) !== (parentComment.story_id || null)) {
         return { ok: false, status: 403, error: "Reply and parent comment do not belong to the same content" };
       }
-      const targetPostId = commentRow.post_id || commentRow.media_id || commentRow.story_id || eventId;
-      return { ok: true, canonicalActionUrl: actionUrl || `/post/${targetPostId}?comment=${eventId}`, auditAction: null };
+      const targetPostId = commentRow.post_id || commentRow.media_id || commentRow.song_id || commentRow.story_id || eventId;
+      const targetRoute = commentRow.song_id ? "song" : commentRow.story_id ? "story" : "post";
+      return { ok: true, canonicalActionUrl: actionUrl || `/${targetRoute}/${targetPostId}?comment=${eventId}`, auditAction: null };
     }
 
     case "banter_share": {
