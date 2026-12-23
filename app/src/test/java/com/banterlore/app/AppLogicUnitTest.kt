@@ -206,6 +206,17 @@ class AppLogicUnitTest {
     }
 
     @Test
+    fun notificationsSyncHelpers_songContentClassificationHandlesNullableIds() {
+        val songs = setOf("song-1", "song-2")
+        assertTrue(NotificationsSyncHelpers.isSongContent("song", null, songs))
+        assertTrue(NotificationsSyncHelpers.isSongContent(null, "song-1", songs))
+        assertTrue(NotificationsSyncHelpers.isSongContent("SONG", "", songs))
+        assertFalse(NotificationsSyncHelpers.isSongContent(null, null, songs))
+        assertFalse(NotificationsSyncHelpers.isSongContent("post", null, songs))
+        assertFalse(NotificationsSyncHelpers.isSongContent("post", "post-1", songs))
+    }
+
+    @Test
     fun notificationsSyncHelpers_parsesGroupedActorsAndFiltersPlaceholders() {
         val single = NotificationsSyncHelpers.parseGroupedMessageActors("Alice liked your post")
         assertEquals(listOf("Alice"), single.names)
