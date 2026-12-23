@@ -361,4 +361,29 @@ class AppLogicUnitTest {
         assertFalse(ranker.isPubliclyDiscoverable(isPrivate = false, isPublic = false))
     }
 
+
+    @Test
+    fun groupRecommendation_mutualFriendsOutweighDormantLargeGroupsAndExplainCorrectly() {
+        val ranker = com.banterlore.app.search.GroupRecommendationRanker
+        val friendDriven = ranker.score(
+            ranker.Signals(friendMemberCount = 2, recentActivityCount = 0, memberCount = 500, ageHours = 720.0)
+        )
+        val dormantLarge = ranker.score(
+            ranker.Signals(friendMemberCount = 0, recentActivityCount = 0, memberCount = 500, ageHours = 720.0)
+        )
+        assertTrue(friendDriven > dormantLarge)
+        assertEquals("2 mutual friends are here", ranker.reason(2, 0, 500))
+        assertEquals("Active discussions this week", ranker.reason(0, 5, 500))
+    }
+
+    @Test
+    fun groupRecommendation_aliasCanonicalizationIgnoresBlankAndWhitespaceIds() {
+        val count = com.banterlore.app.search.GroupRecommendationRanker.countMutualFriendMembers(
+            memberIds = listOf("", " ", " profile-1 ", "auth-1", "auth-1"),
+            mutualFriendIds = setOf("profile-1", "auth-1", "auth-2"),
+            canonicalByAlias = mapOf("profile-1" to "auth-1")
+        )
+        assertEquals(1, count)
+    }
+
 }
