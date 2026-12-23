@@ -1,7 +1,7 @@
 BEGIN;
 ALTER TABLE public.invite_win_campaigns ADD COLUMN IF NOT EXISTS finalized_at timestamptz;
 
-CREATE OR REPLACE FUNCTION public.invite_win_admin_review_attribution(p_attribution_id uuid,p_decision text,p_reason text)
+CREATE OR REPLACE FUNCTION public.invite_win_admin_review_attribution(p_attribution_id uuid,p_decision text,p_reason text DEFAULT NULL)
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
