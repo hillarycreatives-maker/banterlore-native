@@ -2533,6 +2533,8 @@ ${xe.map(I=>`<tr><td>${te(I.created_at)}</td><td>${Q(I.content_type)}</td><td>${
 const BL_InviteWinBadgeAdmin=()=>{
   const {toast:showToast}=X();
   const [overview,setOverview]=n.useState(null);
+  const [campaignHistory,setCampaignHistory]=n.useState([]);
+  const [allWinners,setAllWinners]=n.useState([]);
   const [identities,setIdentities]=n.useState([]);
   const [orders,setOrders]=n.useState([]);
   const [subscriptions,setSubscriptions]=n.useState([]);
@@ -2559,7 +2561,9 @@ const BL_InviteWinBadgeAdmin=()=>{
         m.from("badge_subscriptions").select("id,user_id,status,renewal_channel,current_period_end,cancel_at_period_end,last_charge_at,next_payment_at").order("created_at",{ascending:false}).limit(100),
         m.from("creator_onboarding_reviews").select("id,user_id,status,starts_at,ends_at,submitted_at,original_content_declared,watermark_free_declared,ai_generated_content_declared,ai_content_details,portfolio_post_ids,reviewer_notes,monetization_eligible_at").order("created_at",{ascending:false}).limit(100),
         m.from("badge_handle_change_requests").select("id,user_id,current_handle,requested_handle,status,reviewer_notes,created_at").order("created_at",{ascending:false}).limit(100),
-        m.from("badge_pricing_settings").select("permanent_price_kes,monthly_price_kes,monthly_enabled").eq("id",true).maybeSingle()
+        m.from("badge_pricing_settings").select("permanent_price_kes,monthly_price_kes,monthly_enabled").eq("id",true).maybeSingle(),
+        m.from("invite_win_campaigns").select("id,name,status,duration_days,referral_target,prize_pool_kes,starts_at,ends_at,finalized_at").order("created_at",{ascending:false}).limit(20),
+        m.from("invite_win_winners").select("id,campaign_id,user_id,competition_rank,referrals_count,tied_users,prize_amount_kes,payout_status,payout_reference,paid_at").order("created_at",{ascending:false}).limit(100)
       ]);
       const failure=results.find(x=>x.error);
       if(failure)throw failure.error;
@@ -2570,6 +2574,8 @@ const BL_InviteWinBadgeAdmin=()=>{
       setOnboardings(results[4].data||[]);
       setHandles(results[5].data||[]);
       setPricing(results[6].data||null);
+      setCampaignHistory(results[7].data||[]);
+      setAllWinners(results[8].data||[]);
       const {data:refundRows,error:refundError}=await m.from("badge_refund_records").select("id,user_id,paystack_transaction_id,paystack_reference,amount_kes,reason,status,paystack_refund_reference,created_at").order("created_at",{ascending:false}).limit(50);
       if(refundError)throw refundError;
       setRefunds(refundRows||[]);
@@ -2703,6 +2709,33 @@ const BL_InviteWinBadgeAdmin=()=>{
         )
       ))
     ):n.createElement("p",{className:"text-xs text-muted-foreground"},"No install attributions have been recorded.")),
+    panel("Previous campaign archive",campaignHistory.filter(c=>c.id!==campaign?.id).length?n.createElement("div",{className:"space-y-3"},
+      ...campaignHistory.filter(c=>c.id!==campaign?.id).map(c=>{
+        const rows=allWinners.filter(w=>w.campaign_id===c.id);
+        return n.createElement("div",{key:c.id,className:"rounded-lg border border-border p-3 space-y-2"},
+          n.createElement("div",{className:"flex flex-wrap justify-between gap-2"},
+            n.createElement("strong",{className:"text-xs"},c.name),
+            n.createElement("span",{className:"text-[10px] uppercase font-bold"},c.status+(c.finalized_at?" · finalized":""))
+          ),
+          n.createElement("p",{className:"text-[10px] text-muted-foreground"},(c.starts_at?new Date(c.starts_at).toLocaleDateString():"—")+" → "+(c.ends_at?new Date(c.ends_at).toLocaleDateString():"—")+" · "+money(c.prize_pool_kes)),
+          rows.length?n.createElement("div",{className:"space-y-2"},
+            ...rows.map(row=>n.createElement("div",{key:row.id,className:"rounded border border-border/60 p-2 space-y-1"},
+              n.createElement("div",{className:"flex flex-wrap justify-between gap-2 text-[10px]"},
+                n.createElement("strong",null,"#"+row.competition_rank+" · "+row.user_id),
+                n.createElement("strong",null,money(row.prize_amount_kes)+" · "+row.payout_status)
+              ),
+              field(notes[row.id]||"",v=>setNote(row.id,v),"Payout reference"),
+              n.createElement("div",{className:"flex gap-2 flex-wrap"},
+                button("Approve",()=>payout(row,"approved"),!!busy["payout_"+row.id]),
+                button("Mark paid",()=>payout(row,"paid"),!!busy["payout_"+row.id],"default"),
+                button("Hold",()=>payout(row,"held"),!!busy["payout_"+row.id]),
+                button("Cancel",()=>payout(row,"cancelled"),!!busy["payout_"+row.id],"destructive")
+              )
+            ))
+          ):n.createElement("p",{className:"text-[10px] text-muted-foreground"},"No eligible winners recorded for this campaign.")
+        );
+      })
+    ):n.createElement("p",{className:"text-xs text-muted-foreground"},"No previous campaigns.")),
     panel("Winner payouts",winners.length?n.createElement("div",{className:"space-y-2"},
       ...winners.map(row=>n.createElement("div",{key:row.id,className:"rounded-lg border border-border p-3 space-y-2"},
         n.createElement("div",{className:"flex justify-between gap-2 text-xs"},
