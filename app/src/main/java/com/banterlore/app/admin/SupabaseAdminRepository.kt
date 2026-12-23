@@ -323,6 +323,32 @@ class SupabaseAdminRepository(context: Context) {
         }
     }
 
+    suspend fun reviewInviteWinAttribution(attributionId: String, decision: String, reason: String = ""): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        if (decision !in listOf("under_review", "rejected")) return@withContext Result.failure(IllegalArgumentException("Invalid referral review decision."))
+        val response = api.rpc("invite_win_admin_review_attribution", JSONObject()
+            .put("p_attribution_id", attributionId).put("p_decision", decision).put("p_reason", reason))
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not review referral.")))
+        runCatching { JSONObject(response.body) }
+    }
+
+    suspend fun restoreInviteWinAttribution(attributionId: String): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        val response = api.rpc("invite_win_admin_restore_attribution", JSONObject().put("p_attribution_id", attributionId))
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not restore referral.")))
+        runCatching { JSONObject(response.body) }
+    }
+
+    suspend fun setInviteWinPayout(winnerId: String, status: String, reference: String = ""): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        if (status !in listOf("approved", "paid", "held", "cancelled")) return@withContext Result.failure(IllegalArgumentException("Invalid payout status."))
+        if (status == "paid" && reference.isBlank()) return@withContext Result.failure(IllegalArgumentException("A payment reference is required before marking a prize paid."))
+        val response = api.rpc("invite_win_admin_set_payout", JSONObject()
+            .put("p_winner_id", winnerId).put("p_status", status).put("p_reference", reference))
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not update prize payout.")))
+        runCatching { JSONObject(response.body) }
+    }
+
     fun buildAiSnapshotJson(s: AdminSnapshot): String {
         val obj = JSONObject()
         obj.put("pending_reports", JSONArray().apply {

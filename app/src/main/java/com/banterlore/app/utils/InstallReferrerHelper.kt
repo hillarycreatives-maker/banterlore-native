@@ -282,8 +282,11 @@ object InstallReferrerHelper {
                     ?: return@Thread
                 val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 val pendingRef = prefs.getString(KEY_PENDING_INVITE_REF, null)?.takeIf { it.isNotBlank() }
-                if (pendingRef != null && !prefs.getBoolean(KEY_INSTALL_RECORDED, false) &&
+                val installRecorded = prefs.getBoolean(KEY_INSTALL_RECORDED, false)
+                if (pendingRef != null && !installRecorded &&
                     prefs.getBoolean(KEY_REFERRER_SOURCE_VALID, false)) {
+                    // Capture the Play install first. Registration must not race ahead of
+                    // the server-side attribution row, or the invitee can be lost forever.
                     recordSilentInviteInstall(appContext, pendingRef)
                 }
                 val deviceHash = getHashedDeviceId(appContext)
@@ -300,7 +303,9 @@ object InstallReferrerHelper {
                 httpClient.newCall(req).execute().use { resp ->
                     Log.d(TAG, "Device hash link status: ${resp.code}")
                 }
-                completeInviteWinRegistrationAsync(appContext, token, deviceHash)
+                if (prefs.getBoolean(KEY_INSTALL_RECORDED, false)) {
+                    completeInviteWinRegistrationAsync(appContext, token, deviceHash)
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Device hash link failed: ${e.message}")
             }

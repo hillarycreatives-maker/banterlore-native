@@ -596,6 +596,8 @@ private fun InviteWinAdminPanel(
     var working by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var confirmStart by remember { mutableStateOf(false) }
+    var payoutWinner by remember { mutableStateOf<JSONObject?>(null) }
+    var payoutReference by remember { mutableStateOf("") }
 
     fun refresh() {
         scope.launch {
@@ -625,6 +627,34 @@ private fun InviteWinAdminPanel(
     val duration = campaign?.optInt("duration_days", 60) ?: 60
     val pool = campaign?.optDouble("prize_pool_kes", 50000.0) ?: 50000.0
     val canStart = campaign != null && status in listOf("draft", "paused") && campaignId.isNotBlank()
+
+    if (payoutWinner != null) {
+        AlertDialog(
+            onDismissRequest = { if (!working) payoutWinner = null },
+            containerColor = BanterSurface,
+            title = { Text("Record prize payment", color = BanterText) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Only mark this prize paid after the transfer has actually been completed.", color = BanterMuted)
+                    OutlinedTextField(value = payoutReference, onValueChange = { payoutReference = it }, label = { Text("Payment reference") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                Button(enabled = !working && payoutReference.isNotBlank(), onClick = {
+                    val winnerId = payoutWinner?.optString("id").orEmpty()
+                    working = true
+                    scope.launch {
+                        repository.setInviteWinPayout(winnerId, "paid", payoutReference.trim()).fold(
+                            onSuccess = { payoutWinner = null; payoutReference = ""; onMessage("Prize payment recorded."); refresh() },
+                            onFailure = { onMessage(it.message ?: "Could not record prize payment.") }
+                        )
+                        working = false
+                    }
+                }) { Text(if (working) "Saving…" else "Confirm paid") }
+            },
+            dismissButton = { TextButton(enabled = !working, onClick = { payoutWinner = null }) { Text("Cancel") } }
+        )
+    }
 
     if (confirmStart) {
         AlertDialog(
@@ -729,6 +759,75 @@ private fun InviteWinAdminPanel(
                     Text("Competition is live. Its countdown is already running.", color = Color(0xFF16A34A), fontWeight = FontWeight.Medium)
                 } else {
                     Text("This campaign cannot be started from its current status.", color = BanterMuted, fontSize = 12.sp)
+                }
+            }
+        }
+
+        item {
+            Text("REFERRAL INTEGRITY REVIEW", color = BanterRed, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Text("Review held referrals before winner finalization. Finalized results are locked by the database.", color = BanterMuted, fontSize = 12.sp)
+        }
+        val attributionRows = overview?.optJSONArray("attributions")
+        items(attributionRows?.length() ?: 0) { index ->
+            val row = attributionRows?.optJSONObject(index)
+            if (row != null) {
+                val attributionId = row.optString("id")
+                val rowStatus = row.optString("status")
+                Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("${row.optString("inviter_handle", row.optString("inviter_user_id", "Inviter"))} → ${row.optString("invitee_handle", row.optString("invitee_user_id", "Invitee"))}", color = BanterText, fontWeight = FontWeight.Medium)
+                        Text("Status: ${rowStatus.uppercase()} • Risk: ${row.optInt("risk_score", 0)} • ${row.optString("risk_flags", "")}", color = BanterMuted, fontSize = 11.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (rowStatus == "under_review") {
+                                TextButton(enabled = !working, onClick = {
+                                    working = true
+                                    scope.launch { repository.restoreInviteWinAttribution(attributionId).fold(onSuccess = { onMessage("Referral restored."); refresh() }, onFailure = { onMessage(it.message ?: "Restore failed.") }); working = false }
+                                }) { Text("Restore") }
+                            } else if (rowStatus == "installed" || rowStatus == "registered") {
+                                TextButton(enabled = !working, onClick = {
+                                    working = true
+                                    scope.launch { repository.reviewInviteWinAttribution(attributionId, "under_review", "Flagged for manual integrity review").fold(onSuccess = { onMessage("Referral placed under review."); refresh() }, onFailure = { onMessage(it.message ?: "Review failed.") }); working = false }
+                                }) { Text("Hold") }
+                            }
+                            if (rowStatus in listOf("installed", "registered", "under_review")) {
+                                TextButton(enabled = !working, onClick = {
+                                    working = true
+                                    scope.launch { repository.reviewInviteWinAttribution(attributionId, "rejected", "Rejected by platform administrator").fold(onSuccess = { onMessage("Referral rejected."); refresh() }, onFailure = { onMessage(it.message ?: "Rejection failed.") }); working = false }
+                                }) { Text("Reject", color = BanterRed) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Text("WINNERS & PRIZE PAYOUTS", color = BanterRed, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Text("Payout records are administrative records; transfers must be completed separately.", color = BanterMuted, fontSize = 12.sp)
+        }
+        val winnerRows = overview?.optJSONArray("winners")
+        items(winnerRows?.length() ?: 0) { index ->
+            val row = winnerRows?.optJSONObject(index)
+            if (row != null) {
+                val winnerId = row.optString("id")
+                val payoutStatus = row.optString("payout_status", "pending")
+                Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text("#${row.optInt("rank")} ${row.optString("username", row.optString("user_id"))}", color = BanterText, fontWeight = FontWeight.SemiBold)
+                        Text("${row.optInt("referrals")} referrals • KSh ${row.optDouble("prize_kes").toLong()} • ${payoutStatus.uppercase()}", color = BanterMuted, fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (payoutStatus !in listOf("paid", "cancelled")) {
+                                TextButton(enabled = !working, onClick = {
+                                    working = true
+                                    scope.launch { repository.setInviteWinPayout(winnerId, "approved").fold(onSuccess = { onMessage("Prize approved for payment."); refresh() }, onFailure = { onMessage(it.message ?: "Approval failed.") }); working = false }
+                                }) { Text("Approve") }
+                                TextButton(enabled = !working, onClick = { payoutWinner = row; payoutReference = "" }) { Text("Record paid") }
+                                TextButton(enabled = !working, onClick = {
+                                    working = true
+                                    scope.launch { repository.setInviteWinPayout(winnerId, "held").fold(onSuccess = { onMessage("Prize payout held."); refresh() }, onFailure = { onMessage(it.message ?: "Could not hold payout.") }); working = false }
+                                }) { Text("Hold", color = BanterRed) }
+                            }
+                        }
+                    }
                 }
             }
         }

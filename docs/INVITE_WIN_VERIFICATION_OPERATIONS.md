@@ -11,7 +11,7 @@ This document describes the replacement referral competition and paid verificati
 - Tied positions share the combined prize value of the occupied rank slots.
 - The app share link is `https://banterlore.app/join?ref=<inviter-user-id>`. The web join route forwards browser visitors to Google Play with the referral value in the Play Install Referrer.
 - Direct links opened by an already-installed app are stored as pending registration context only; they are not misrepresented as a fresh Play Store install.
-- Install attribution is protected by Play Integrity verification, install/click timestamps, a hashed device identifier, one-device attribution rules, registration checks and IP-risk review.
+- Install attribution is protected by Play Integrity verification, Google Play install/click timestamps, a hashed device identifier, one-device attribution rules and registration checks. IP-based risk scoring is not currently populated by the attribution Edge Function; do not describe that control as active until it is implemented.
 - Referral credit is granted only after the invitee registers. Admins can hold, reject or restore eligible attributions before finalization.
 - Campaigns are not launched automatically. The current first campaign remains a draft until an administrator publishes it from Admin Center.
 - After the 60-day end time, the scheduled expiry job completes the campaign. Admins resolve all held referrals, finalize the winners once, then record payout approvals and payment references. Finalized referral decisions are locked.
@@ -20,7 +20,7 @@ This document describes the replacement referral competition and paid verificati
 
 - The same verified badge is used for both plans.
 - Permanent verification costs KSh 500 and is capped at 500 permanent purchases.
-- Monthly verification is currently disabled and has no configured price. An administrator must set a monthly KSh price and enable it in Admin Center before monthly checkout is offered.
+- Monthly verification is enabled at KSh 200 per month in the live pricing configuration. Card checkout uses Paystack recurring billing; M-Pesa renewal is manual.
 - Card-based monthly subscriptions use Paystack recurring billing. M-Pesa monthly subscriptions are manual and expose renewal during the final five days of the paid period.
 - Users can cancel card auto-renewal while the subscription is active or past due. The paid period remains active until its end.
 - Initial and recurring successful Paystack transactions are verified server-side before entitlements are granted. Recurring payments are idempotent and recorded in the user's payment history.
