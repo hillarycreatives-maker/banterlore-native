@@ -62,12 +62,6 @@ class NativeProfileActivity : ComponentActivity() {
                 }
 
                 val currentProfile = bundle?.profile
-                LaunchedEffect(inSettings, currentProfile?.isOwnProfile) {
-                    if (inSettings && (startMode == MODE_SETTINGS || currentProfile?.isOwnProfile == true)) {
-                        openWebRouteFallback(this@NativeProfileActivity, "/profile?force_web=1", saveReturnOrigin = false)
-                        finish()
-                    }
-                }
                 if (startMode == MODE_BLOCKED) {
                     LaunchedEffect(Unit) {
                         openWebRouteFallback(this@NativeProfileActivity, "/blocked-users?force_web=1", saveReturnOrigin = false)
@@ -78,6 +72,17 @@ class NativeProfileActivity : ComponentActivity() {
                         openWebRouteFallback(this@NativeProfileActivity, "/transactions?force_web=1", saveReturnOrigin = false)
                         finish()
                     }
+                } else if (inSettings && currentProfile != null) {
+                    NativeSettingsScreen(
+                        initialProfile = currentProfile,
+                        initialSubPage = SettingsSubPage.MAIN,
+                        repository = repository,
+                        onBack = { if (startMode.isBlank()) inSettings = false else finish() },
+                        onSaved = { reload() },
+                        onOpenDashboard = { startActivity(NativeDashboardActivity.createIntent(this)) },
+                        onOpenAdmin = { startActivity(NativeAdminActivity.createIntent(this)) },
+                        onSignedOut = { finish() }
+                    )
                 } else {
                     NativeProfileScreen(
                         bundle = bundle,
@@ -86,14 +91,8 @@ class NativeProfileActivity : ComponentActivity() {
                         repository = repository,
                         onRetry = { reload() },
                         onBack = { finish() },
-                        onOpenSettings = {
-                            openWebRouteFallback(this, "/profile?force_web=1", saveReturnOrigin = false)
-                            finish()
-                        },
-                        onOpenDashboard = {
-                            openWebRouteFallback(this, "/dashboard?force_web=1", saveReturnOrigin = false)
-                            finish()
-                        },
+                        onOpenSettings = { inSettings = true },
+                        onOpenDashboard = { startActivity(NativeDashboardActivity.createIntent(this)) },
                         onOpenAdmin = { startActivity(NativeAdminActivity.createIntent(this)) },
                         onOpenMessage = { uid, name, avatar ->
                             startActivity(NativeChatActivity.createThreadIntent(this, uid, name, avatar ?: ""))

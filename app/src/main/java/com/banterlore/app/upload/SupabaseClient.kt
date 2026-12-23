@@ -497,6 +497,21 @@ object SupabaseClient {
                         val newRefresh = json.optString("refresh_token", "").takeIf { it.isNotBlank() }
                         val uid = json.optJSONObject("user")?.optString("id", "")?.takeIf { it.isNotBlank() } ?: currentUserId
                         if (newAccess != null) {
+                            // A logout or account switch may happen while the HTTP refresh is
+                            // in flight. Never let the old response recreate that session.
+                            if (context != null) {
+                                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                                val stillSameSession = shouldApplyRefreshResult(
+                                    explicitLogout = prefs.getBoolean(KEY_EXPLICIT_LOGOUT, false),
+                                    currentRefreshToken = prefs.getString("refresh_token", null) ?: currentRefreshToken,
+                                    attemptedRefreshToken = rt
+                                )
+                                if (!stillSameSession) {
+                                    return currentUserToken?.takeIf {
+                                        isAccessTokenUsable(extractJwtExp(it), System.currentTimeMillis() / 1000L)
+                                    }
+                                }
+                            }
                             lastRefreshSuccessAtMs = System.currentTimeMillis()
                             if (context != null) {
                                 persistSession(context, uid, newAccess, null, null, newRefresh ?: rt, true)
@@ -513,7 +528,12 @@ object SupabaseClient {
             } catch (e: Exception) {
                 Log.w(TAG, "refreshAccessToken error: ${e.message}")
             }
-            return freshExisting
+            // Never hand an expired or unverifiable access token back to callers after a
+            // failed refresh. Keep the refresh token persisted so a later retry can recover,
+            // but do not let requests reuse a stale JWT.
+            return freshExisting?.takeIf {
+                isAccessTokenUsable(extractJwtExp(it), System.currentTimeMillis() / 1000L)
+            }
         }
     }
 
@@ -1082,3 +1102,28 @@ object SupabaseClient {
         }
     }
 }
+
+
+/**
+ * Returns whether a JWT has enough verified lifetime left for a request.
+ * A missing expiry is treated as unusable because it cannot be safely bounded.
+ */
+internal fun isAccessTokenUsable(
+    expirationEpochSeconds: Long?,
+    nowEpochSeconds: Long,
+    minimumValiditySeconds: Long = 90L
+): Boolean {
+    if (expirationEpochSeconds == null || minimumValiditySeconds < 0L) return false
+    return expirationEpochSeconds - nowEpochSeconds > minimumValiditySeconds
+}
+
+/**
+ * Guards against a late refresh response resurrecting a logged-out or switched account.
+ */
+internal fun shouldApplyRefreshResult(
+    explicitLogout: Boolean,
+    currentRefreshToken: String?,
+    attemptedRefreshToken: String
+): Boolean = !explicitLogout &&
+    !attemptedRefreshToken.isBlank() &&
+    currentRefreshToken == attemptedRefreshToken

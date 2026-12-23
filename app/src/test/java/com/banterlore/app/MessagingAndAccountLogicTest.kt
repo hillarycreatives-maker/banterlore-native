@@ -69,7 +69,7 @@ class MessagingAndAccountLogicTest {
             com.banterlore.app.search.GroupRecommendationRanker.score(dormant))
         assertTrue(com.banterlore.app.search.GroupRecommendationRanker.score(active) >
             com.banterlore.app.search.GroupRecommendationRanker.score(dormant))
-        assertEquals("2 people you follow are here", com.banterlore.app.search.GroupRecommendationRanker.reason(2, 1, 12))
+        assertEquals("2 mutual friends are here", com.banterlore.app.search.GroupRecommendationRanker.reason(2, 1, 12))
         assertEquals("Active discussions this week", com.banterlore.app.search.GroupRecommendationRanker.reason(0, 8, 12))
     }
 
