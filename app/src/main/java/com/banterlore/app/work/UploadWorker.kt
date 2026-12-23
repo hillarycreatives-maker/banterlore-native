@@ -174,6 +174,8 @@ class UploadWorker(
         val caption = inputData.getString(KEY_CAPTION)?.trim() ?: ""
         val tagsJsonStr = inputData.getString(KEY_TAGS_JSON) ?: "[]"
         val soundId = inputData.getString(KEY_SOUND_ID)?.trim() ?: ""
+        val musicClipStart = inputData.getDouble(KEY_CLIP_START_SECONDS, 0.0).takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+        val musicClipEnd = inputData.getDouble(KEY_CLIP_END_SECONDS, 30.0).takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 30.0
         val safeUploadId = uploadId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(120)
         val trimStartMs = inputData.getLong(KEY_TRIM_START_MS, 0L).coerceAtLeast(0L)
         val trimEndMs = inputData.getLong(KEY_TRIM_END_MS, 0L).coerceAtLeast(0L)
@@ -442,7 +444,11 @@ class UploadWorker(
             put("caption", caption)
             put("tags", hashtagsArray)
             put("specializationTags", specTagsArray)
-            if (soundId.isNotEmpty()) put("soundId", soundId)
+            if (soundId.isNotEmpty()) {
+                put("soundId", soundId)
+                put("clipStart", musicClipStart)
+                put("clipEnd", musicClipEnd)
+            }
         }
         val insertRes = SupabaseClient.submitCreatorPost(
             applicationContext,
@@ -1115,6 +1121,8 @@ class UploadWorker(
         const val KEY_CAPTION = "caption"
         const val KEY_TAGS_JSON = "tags_json"
         const val KEY_SOUND_ID = "sound_id"
+        const val KEY_CLIP_START_SECONDS = "clip_start_seconds"
+        const val KEY_CLIP_END_SECONDS = "clip_end_seconds"
         const val KEY_TRIM_START_MS = "trim_start_ms"
         const val KEY_TRIM_END_MS = "trim_end_ms"
 
