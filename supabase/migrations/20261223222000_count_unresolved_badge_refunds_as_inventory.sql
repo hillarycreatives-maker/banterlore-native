@@ -87,8 +87,7 @@ BEGIN
   RETURN jsonb_build_object('success',true,'status',CASE WHEN v_approved THEN 'active' ELSE 'paid_pending_identity' END,
     'identity_status',COALESCE(v_app.status,'not_submitted'),'payment_name_match',COALESCE(v_app.payment_name_match,false));
 END;
-$function$
-
+$function$;
 
 CREATE OR REPLACE FUNCTION public.badge_create_purchase_order(p_plan text, p_renewal_channel text DEFAULT 'card'::text)
  RETURNS jsonb
@@ -188,8 +187,7 @@ BEGIN
     'currency','KES','renewal_channel',p_renewal_channel
   );
 END;
-$function$
-
+$function$;
 
 REVOKE ALL ON FUNCTION public.badge_apply_verified_payment(uuid,text,text,text,text,text,text,text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.badge_apply_verified_payment(uuid,text,text,text,text,text,text,text) TO service_role;
