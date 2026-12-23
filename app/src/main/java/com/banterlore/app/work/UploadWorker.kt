@@ -480,6 +480,7 @@ class UploadWorker(
                 path = "songs/$userId/$uploadId.$audExt",
                 file = audioFile,
                 mimeType = audMime,
+                uploadSessionKey = "$uploadId-song-audio",
                 authTokenOverride = authToken,
                 onProgress = { pct ->
                     val scaled = 10 + (pct * 0.65).toInt()
@@ -511,6 +512,7 @@ class UploadWorker(
                     path = "songs/covers/$userId/$uploadId.webp",
                     file = fileToUpload,
                     mimeType = "image/webp",
+                    uploadSessionKey = "$uploadId-song-cover",
                     authTokenOverride = authToken
                 )
                 if (!covRes.publicUrl.isNullOrBlank()) {
@@ -613,6 +615,7 @@ class UploadWorker(
                 path = "songs/videos/$userId/$uploadId.$vidExt",
                 file = fileToUpload,
                 mimeType = vidMime,
+                uploadSessionKey = "$uploadId-video-song",
                 authTokenOverride = authToken,
                 onProgress = { pct ->
                     val scaled = 30 + (pct * 0.55).toInt()
@@ -639,6 +642,7 @@ class UploadWorker(
                 path = "songs/$userId/${uploadId}_audio.$audExt",
                 file = audioFile,
                 mimeType = audMime,
+                uploadSessionKey = "$uploadId-video-song-audio",
                 authTokenOverride = authToken
             )
             if (audRes.publicUrl.isNullOrBlank() && audRes.isPermanentError && videoUrl == null) {
@@ -672,6 +676,7 @@ class UploadWorker(
                     path = "songs/covers/$userId/${uploadId}_cover.webp",
                     file = fileToUpload,
                     mimeType = "image/webp",
+                    uploadSessionKey = "$uploadId-video-song-cover",
                     authTokenOverride = authToken
                 )
                 if (!covRes.publicUrl.isNullOrBlank()) {
@@ -821,6 +826,7 @@ class UploadWorker(
                                 path = "shop/$userId/${uploadId}_$idx.$ext",
                                 file = fileToUpload,
                                 mimeType = mime,
+                                uploadSessionKey = "$uploadId-shop-$idx",
                                 authTokenOverride = latestAuthToken(authToken),
                                 onProgress = { pct ->
                                     val mapped = if (isVid) {
