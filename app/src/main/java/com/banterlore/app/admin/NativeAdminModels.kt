@@ -8,6 +8,7 @@ enum class AdminTab(val label: String) {
     PAYOUTS("Payouts"),
     INVITE_WIN("Invite & Win"),
     BADGE_SALES("Badge Sales"),
+    MUSIC_REPORTS("Music Reports"),
     CONTENT("Content")
 }
 
