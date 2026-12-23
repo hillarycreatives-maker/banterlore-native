@@ -28,6 +28,27 @@ begin
   end if;
 
   if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.profile_pinned_content'::regclass
+      and contype = 'c'
+      and pg_get_constraintdef(oid) ilike '%content_type%'
+      and pg_get_constraintdef(oid) ilike '%song%'
+      and pg_get_constraintdef(oid) ilike '%post%'
+  ) then
+    raise exception 'Profile pins must accept only post and song content types';
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.profile_pinned_content'::regclass
+      and contype = 'c'
+      and pg_get_constraintdef(oid) ilike '%position%'
+      and pg_get_constraintdef(oid) ilike '%3%'
+  ) then
+    raise exception 'Profile pin ordering must be limited to positions one through three';
+  end if;
+
+  if not exists (
     select 1 from pg_trigger
     where tgrelid = 'public.user_posts'::regclass
       and tgname = 'clear_user_post_pin_after_delete'
