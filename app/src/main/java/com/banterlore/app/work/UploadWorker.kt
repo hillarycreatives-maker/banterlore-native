@@ -154,6 +154,7 @@ class UploadWorker(
         val caption = inputData.getString(KEY_CAPTION)?.trim() ?: ""
         val tagsJsonStr = inputData.getString(KEY_TAGS_JSON) ?: "[]"
         val soundId = inputData.getString(KEY_SOUND_ID)?.trim() ?: ""
+        val safeUploadId = uploadId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(120)
         val isVideo = mediaType.equals("video", ignoreCase = true)
 
         val (cachedUrls, cachedThumbUrl) = loadCachedUploadState(uploadId)
@@ -187,13 +188,13 @@ class UploadWorker(
                 )
                 val vidExt = compressed.extension
                 val vidMime = compressed.mimeType
-                val fastStartFile = File(applicationContext.cacheDir, "faststart_${uploadId}_${ts}.mp4")
+                val fastStartFile = File(applicationContext.cacheDir, "faststart_${safeUploadId}.mp4")
                 val mediaFile = if (vidExt == "mp4" && Mp4FastStart.optimize(compressed.file, fastStartFile) && fastStartFile.exists() && fastStartFile.length() > 0L) {
                     fastStartFile
                 } else {
                     compressed.file
                 }
-                val remotePath = "user-posts/$userId/$ts.$vidExt"
+                val remotePath = "user-posts/$userId/$safeUploadId.$vidExt"
                 val upRes = SupabaseClient.uploadFileToBucketDetailed(
                     context = applicationContext,
                     bucket = "media-uploads",
@@ -263,7 +264,7 @@ class UploadWorker(
                                 val isGif = fileToUpload.name.endsWith(".gif", ignoreCase = true)
                                 val ext = if (isGif) "gif" else "webp"
                                 val mime = if (isGif) "image/gif" else "image/webp"
-                                val remotePath = "user-posts/$userId/${ts}_$idx.$ext"
+                                val remotePath = "user-posts/$userId/${safeUploadId}_$idx.$ext"
                                 val upRes = SupabaseClient.uploadFileToBucketDetailed(
                                     context = applicationContext,
                                     bucket = "media-uploads",
@@ -358,7 +359,7 @@ class UploadWorker(
                 val thumbRes = SupabaseClient.uploadFileToBucketDetailed(
                     context = applicationContext,
                     bucket = "media-uploads",
-                    path = "user-posts/thumbnails/$userId/$ts.$thumbExt",
+                    path = "user-posts/thumbnails/$userId/$safeUploadId.$thumbExt",
                     file = uploadThumbFile,
                     mimeType = thumbMime,
                     authTokenOverride = authToken
