@@ -36,7 +36,7 @@ class CacheCleanupWorker(
     companion object {
         private const val TAG = "CacheCleanupWorker"
         private const val TEMP_CUTOFF_MS = 6L * 60 * 60 * 1000L        // 6 hours
-        private const val CAPTURE_CUTOFF_MS = 2L * 60 * 60 * 1000L     // 2 hours
+        private const val CAPTURE_CUTOFF_MS = 7L * 24 * 60 * 60 * 1000L // 7 days: retain native upload retry sources
         private const val UPLOAD_CUTOFF_MS = 48L * 60 * 60 * 1000L     // 48 hours
         private const val MAX_UPLOADED_ALIAS_BYTES = 40L * 1024 * 1024L // 40 MB LRU cap
 
@@ -67,13 +67,16 @@ class CacheCleanupWorker(
             val appCtx = context.applicationContext
             guardScope.launch {
                 try {
-                    File(appCtx.cacheDir, "native_captures").deleteRecursively()
                     File(appCtx.filesDir, "uploaded_media_cache").deleteRecursively()
                     File(appCtx.cacheDir, "uploaded_media_cache").deleteRecursively()
-                    appCtx.cacheDir.listFiles()?.forEach { file ->
-                        val name = file.name
-                        if (file.isFile && (TEMP_PREFIXES.any { name.startsWith(it) } || name.endsWith(".tmp"))) {
-                            try { file.delete() } catch (_: Exception) {}
+                    // Native captures are the durable retry source for camera/picker uploads.
+                    // A generic cache clear must not erase them or staged WorkManager inputs.
+                    if (WorkUploadScheduler.canCleanupStagedUploads(appCtx)) {
+                        appCtx.cacheDir.listFiles()?.forEach { file ->
+                            val name = file.name
+                            if (file.isFile && (TEMP_PREFIXES.any { name.startsWith(it) } || name.endsWith(".tmp"))) {
+                                try { file.delete() } catch (_: Exception) {}
+                            }
                         }
                     }
                     Log.i(TAG, "All app temporary media caches cleared")
@@ -85,19 +88,22 @@ class CacheCleanupWorker(
 
         private fun performStorageCleanup(appCtx: Context) {
             val now = System.currentTimeMillis()
+            val canCleanupUploadFiles = WorkUploadScheduler.canCleanupStagedUploads(appCtx)
 
-            // 1. Clean orphaned temp/compression files in cacheDir (>6h)
+            // 1. Clean orphaned temp/compression files only when no durable upload is active.
             appCtx.cacheDir.listFiles()?.forEach { file ->
                 val name = file.name
                 val isTemp = TEMP_PREFIXES.any { name.startsWith(it) } || name.endsWith(".tmp")
-                if (isTemp && file.isFile && (now - file.lastModified()) > TEMP_CUTOFF_MS) {
+                if (canCleanupUploadFiles && isTemp && file.isFile && (now - file.lastModified()) > TEMP_CUTOFF_MS) {
                     try { file.delete() } catch (_: Exception) {}
                 }
             }
 
-            // 2. Clean stale native camera/editor captures (>2h)
+            // 2. Retain native camera/editor captures for the retry window. Never prune
+            // while any WorkManager upload is queued/running; a failed upload can still
+            // be retried from the original native capture URL.
             val capturesDir = File(appCtx.cacheDir, "native_captures")
-            if (capturesDir.isDirectory) {
+            if (canCleanupUploadFiles && capturesDir.isDirectory) {
                 capturesDir.listFiles()?.forEach { file ->
                     if (file.isFile && (now - file.lastModified()) > CAPTURE_CUTOFF_MS) {
                         try { file.delete() } catch (_: Exception) {}
@@ -113,7 +119,7 @@ class CacheCleanupWorker(
             // while a post upload is queued/running or inside its enqueue race.
             // Staged source files are the retry source of truth; deleting them while
             // WorkManager is waiting for connectivity permanently breaks recovery.
-            if (WorkUploadScheduler.canCleanupStagedUploads(appCtx)) {
+            if (canCleanupUploadFiles) {
                 val stagedDir = File(appCtx.filesDir, "pending_uploads")
                 if (stagedDir.isDirectory) {
                     stagedDir.listFiles()?.forEach { file ->
