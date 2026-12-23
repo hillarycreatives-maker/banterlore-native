@@ -311,11 +311,14 @@ class AppLogicUnitTest {
         val mutes = listOf(
             NotificationMuteItem(muteType = "category", targetId = "repost", reason = "Reposts"),
             NotificationMuteItem(muteType = "category", targetId = "friend_post", reason = "Friend Activity"),
+            NotificationMuteItem(muteType = "category", targetId = "message", reason = "Messages"),
             NotificationMuteItem(muteType = "user", targetId = "u9", reason = "Blocked user"),
             NotificationMuteItem(muteType = "post", targetId = "post-abc", reason = "Post")
         )
         assertTrue(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.SHARE, null, null, listOf("u1"), mutes))
         assertTrue(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.FRIEND, null, null, listOf("u1"), mutes))
+        assertTrue(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.MESSAGE, null, null, emptyList(), mutes))
+        assertTrue(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.MESSAGE, null, null, listOf("u9"), mutes))
         assertTrue(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.LIKE, null, null, listOf("u9"), mutes))
         assertFalse(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.LIKE, null, null, listOf("u9", "u2"), mutes))
         assertTrue(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.COMMENT, "post-abc", null, listOf("u1"), mutes))
