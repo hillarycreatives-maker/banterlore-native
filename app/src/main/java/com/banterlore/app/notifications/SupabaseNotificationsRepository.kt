@@ -1136,7 +1136,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                 (seenAtMs > 0L && pTs in 1L..seenAtMs)
             val candidate = RawAlertRecord(
                 id = id,
-                notificationId = p.clean("notification_id").ifBlank { id },
+                notificationId = p.clean("server_notification_id").ifBlank { p.clean("notification_id").ifBlank { id } },
                 title = title,
                 message = msg,
                 actionUrl = rt,
