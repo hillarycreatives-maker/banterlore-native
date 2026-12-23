@@ -1373,11 +1373,9 @@ const BL_executeAdminCommand=async(action,targetId,params={})=>{
 
   if(act==="delete_song"){
     if(!tid)throw new Error("Missing song ID");
-    await Promise.allSettled([
-      m.functions.invoke("delete-post",{body:{action:"delete",postId:tid,contentType:"song"}}),
-      m.from("posted_songs").delete().eq("id",tid),
-      m.from("posted_songs").update({is_active:!1}).eq("id",tid)
-    ]);
+    const {data:deleteSongResult,error:deleteSongError}=await m.functions.invoke("delete-post",{body:{action:"delete",postId:tid,contentType:"song"}});
+    if(deleteSongError)throw deleteSongError;
+    if(!deleteSongResult?.success)throw new Error(deleteSongResult?.error||"Song deletion could not be confirmed");
     await BL_modOverridePatch(ov=>{
       ov.deletedSongs=ov.deletedSongs||{};
       ov.deletedSongs[tid]=nowIso;
@@ -1390,9 +1388,9 @@ const BL_executeAdminCommand=async(action,targetId,params={})=>{
 
   if(act==="approve_song"){
     if(!tid)throw new Error("Missing song ID");
-    await Promise.allSettled([
-      m.from("posted_songs").update({is_active:!0}).eq("id",tid)
-    ]);
+    const {data:approvedSong,error:approveSongError}=await m.from("posted_songs").update({is_active:!0}).eq("id",tid).select("id").maybeSingle();
+    if(approveSongError)throw approveSongError;
+    if(!approvedSong)throw new Error("Song not found or approval was not authorized");
     await BL_modOverridePatch(ov=>{
       ov.approvedSongs=ov.approvedSongs||{};
       ov.approvedSongs[tid]=nowIso;
@@ -1416,9 +1414,9 @@ const BL_executeAdminCommand=async(action,targetId,params={})=>{
 
   if(act==="hold_song"){
     if(!tid)throw new Error("Missing song ID");
-    await Promise.allSettled([
-      m.from("posted_songs").update({is_active:!1}).eq("id",tid)
-    ]);
+    const {data:heldSong,error:holdSongError}=await m.from("posted_songs").update({is_active:!1}).eq("id",tid).select("id").maybeSingle();
+    if(holdSongError)throw holdSongError;
+    if(!heldSong)throw new Error("Song not found or hold was not authorized");
     await BL_modOverridePatch(ov=>{
       ov.heldSongs=ov.heldSongs||{};
       ov.heldSongs[tid]=nowIso;
