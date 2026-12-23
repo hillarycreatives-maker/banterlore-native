@@ -8,6 +8,7 @@ on:
     paths:
       - "supabase/functions/**"
       - "supabase/config.toml"
+      - "deno.json"
       - ".github/workflows/supabase-functions-check.yml"
   workflow_dispatch:
 
