@@ -481,6 +481,8 @@ object SupabaseClient {
             }
 
             val rt = currentRefreshToken?.takeIf { it.isNotBlank() } ?: return freshExisting
+            val attemptedUserId = currentUserId?.takeIf { it.isNotBlank() }
+                ?: context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.getString("user_id", null)
             try {
                 val payload = JSONObject().apply { put("refresh_token", rt) }
                 val request = Request.Builder()
@@ -495,7 +497,7 @@ object SupabaseClient {
                         val json = JSONObject(body)
                         val newAccess = json.optString("access_token", "").takeIf { it.isNotBlank() }
                         val newRefresh = json.optString("refresh_token", "").takeIf { it.isNotBlank() }
-                        val uid = json.optJSONObject("user")?.optString("id", "")?.takeIf { it.isNotBlank() } ?: currentUserId
+                        val uid = json.optJSONObject("user")?.optString("id", "")?.takeIf { it.isNotBlank() } ?: attemptedUserId
                         if (newAccess != null) {
                             // A logout or account switch may happen while the HTTP refresh is
                             // in flight. Never let the old response recreate that session.
@@ -504,7 +506,10 @@ object SupabaseClient {
                                 val stillSameSession = shouldApplyRefreshResult(
                                     explicitLogout = prefs.getBoolean(KEY_EXPLICIT_LOGOUT, false),
                                     currentRefreshToken = prefs.getString("refresh_token", null) ?: currentRefreshToken,
-                                    attemptedRefreshToken = rt
+                                    attemptedRefreshToken = rt,
+                                    currentUserId = prefs.getString("user_id", null) ?: currentUserId,
+                                    attemptedUserId = attemptedUserId,
+                                    returnedUserId = uid
                                 )
                                 if (!stillSameSession) {
                                     return currentUserToken?.takeIf {
@@ -1123,7 +1128,14 @@ internal fun isAccessTokenUsable(
 internal fun shouldApplyRefreshResult(
     explicitLogout: Boolean,
     currentRefreshToken: String?,
-    attemptedRefreshToken: String
+    attemptedRefreshToken: String,
+    currentUserId: String? = null,
+    attemptedUserId: String? = null,
+    returnedUserId: String? = null
 ): Boolean = !explicitLogout &&
     !attemptedRefreshToken.isBlank() &&
-    currentRefreshToken == attemptedRefreshToken
+    currentRefreshToken == attemptedRefreshToken &&
+    (attemptedUserId.isNullOrBlank() || (
+        currentUserId == attemptedUserId &&
+            (returnedUserId.isNullOrBlank() || returnedUserId == attemptedUserId)
+    ))
