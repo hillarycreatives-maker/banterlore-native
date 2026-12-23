@@ -167,11 +167,26 @@
     video.src = sourceUrl;
 
     let audioContext = null;
+    let audioContextResumePromise = null;
     let musicAudio = null;
     let musicLoopHandler = null;
     let renderStream = null;
     let animationFrame = 0;
     let recorder = null;
+
+    // Prime Web Audio synchronously while the publish button's user activation is
+    // still available. Waiting for video/music metadata first can leave Android
+    // WebView's AudioContext suspended and cause an otherwise valid render to fail.
+    const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
+    if (AudioContextCtor) {
+      try {
+        audioContext = new AudioContextCtor();
+        audioContextResumePromise = audioContext.resume();
+      } catch (_) {
+        audioContext = null;
+        audioContextResumePromise = null;
+      }
+    }
 
     try {
       await new Promise((resolve, reject) => {
@@ -190,11 +205,11 @@
       if (!ctx) throw new Error("Could not prepare the video editing surface.");
 
       renderStream = canvas.captureStream(30);
-      const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
-      if (AudioContextCtor) {
+      if (audioContext) {
         try {
-          audioContext = new AudioContextCtor();
-          await audioContext.resume();
+          if (audioContext.state !== "running") {
+            await (audioContextResumePromise || audioContext.resume());
+          }
           const destination = audioContext.createMediaStreamDestination();
           const mixCompressor = audioContext.createDynamicsCompressor();
           mixCompressor.threshold.value = -8;
@@ -289,8 +304,9 @@
         video.onended = resolve;
         video.onerror = () => reject(new Error("Video playback stopped while rendering the edited video."));
       });
-      await video.play();
-      if (musicAudio) await musicAudio.play();
+      const playRequests = [video.play()];
+      if (musicAudio) playRequests.push(musicAudio.play());
+      await Promise.all(playRequests);
       await playbackFinished;
       if (recorder.state !== "inactive") recorder.stop();
       await recordingFinished;
