@@ -7,6 +7,9 @@ import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.banterlore.app.NotificationHelper
+import com.banterlore.app.notifications.NotificationCategory
+import com.banterlore.app.notifications.NotificationMuteItem
+import com.banterlore.app.notifications.NotificationsSyncHelpers
 import com.banterlore.app.recommendations.ContactRecommendationManager
 import com.banterlore.app.upload.SupabaseClient
 import okhttp3.MediaType.Companion.toMediaType
@@ -210,6 +213,9 @@ class NotificationPollWorker(
         val arr = fetchDmArray(combinedFilter) ?: fetchDmArray(fallbackFilter) ?: return
         if (arr.length() == 0) return
 
+        // Do not let the closed-app fallback bypass notification mutes applied by the Edge Function.
+        val mutes = fetchNotificationMutes(myIds, token) ?: return
+
         // Server-side truth: latest timestamp we sent a message to each partner (zero clock skew)
         val lastSentToPartner = fetchLastSentTimestampsByPartner(myIds, token)
         val nowMs = System.currentTimeMillis()
@@ -237,6 +243,18 @@ class NotificationPollWorker(
 
             val senderProfile = fetchSenderProfileFull(senderId, token)
             val senderIds = senderProfile.allIds
+            val mutedByCategory = NotificationsSyncHelpers.isMutedByRules(
+                NotificationCategory.MESSAGE, null, null, emptyList(), mutes
+            )
+            val mutedBySender = senderIds.any { senderAlias ->
+                NotificationsSyncHelpers.isMutedByRules(
+                    NotificationCategory.MESSAGE, null, null, listOf(senderAlias), mutes
+                )
+            }
+            if (mutedByCategory || mutedBySender) {
+                NotificationHelper.markAsNotified(applicationContext, dedupKey)
+                continue
+            }
 
             val activePartner = NotificationHelper.getActiveChatPartner(applicationContext)
             if (!activePartner.isNullOrBlank() && senderIds.contains(activePartner)) {
@@ -344,7 +362,43 @@ class NotificationPollWorker(
         } catch (_: Exception) {}
     }
 
+    private fun fetchNotificationMutes(myIds: List<String>, token: String): List<NotificationMuteItem>? {
+        if (myIds.isEmpty()) return emptyList()
+        return try {
+            val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/user_notification_mutes" +
+                "?user_id=in.(" + myIds.joinToString(",") + ")&select=mute_type,target_id,reason,created_at&limit=200"
+            val req = Request.Builder()
+                .url(url)
+                .addHeader("apikey", SupabaseClient.ANON_KEY)
+                .addHeader("Authorization", "Bearer $token")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    Log.w(TAG, "fetchNotificationMutes HTTP ${resp.code}; suppressing fallback pushes")
+                    return null
+                }
+                val arr = JSONArray(resp.body?.string() ?: "[]")
+                (0 until arr.length()).mapNotNull { index ->
+                    val row = arr.optJSONObject(index) ?: return@mapNotNull null
+                    val muteType = row.optString("mute_type", "").trim()
+                    val targetId = row.optString("target_id", "").trim()
+                    if (muteType.isBlank() || targetId.isBlank()) return@mapNotNull null
+                    NotificationMuteItem(
+                        muteType = muteType,
+                        targetId = targetId,
+                        reason = row.optString("reason", "").ifBlank { "$muteType: $targetId" },
+                        createdAt = row.optString("created_at", "")
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchNotificationMutes failed; suppressing fallback pushes: ${e.message}")
+            null
+        }
+    }
+
     private fun pollUnreadUserNotifications(userId: String, myIds: List<String>, token: String) {
+        val mutes = fetchNotificationMutes(myIds, token) ?: return
         val idFilter = if (myIds.size > 1) {
             "user_id=in.(${myIds.joinToString(",")})"
         } else {
@@ -367,8 +421,8 @@ class NotificationPollWorker(
             }
         }
 
-        val arr = fetchRows("id,personalized_message,notifications(id,title,message,action_url,type)")
-            ?: fetchRows("id,notifications(id,title,message,action_url)")
+        val arr = fetchRows("id,personalized_message,notifications(id,title,message,action_url,type,event_type,event_id,sender_id)")
+            ?: fetchRows("id,personalized_message,notifications(id,title,message,action_url,sender_id)")
             ?: return
         run {
             for (i in 0 until arr.length()) {
@@ -385,11 +439,24 @@ class NotificationPollWorker(
                 val message = row.optString("personalized_message", "").ifBlank {
                     notifObj?.optString("message", "You have a new update.") ?: "You have a new update."
                 }
-                val notifType = notifObj?.optString("type", "")?.ifBlank { "" } ?: ""
+                val notifType = notifObj?.optString("event_type", "")?.ifBlank { notifObj.optString("type", "") }?.ifBlank { "" } ?: ""
                 var actionUrl = notifObj?.optString("action_url", "/notifications")?.ifBlank { "/notifications" }
                     ?: "/notifications"
 
                 if (NotificationHelper.isRemovedLaughNotification(notifType, "$title $message")) {
+                    NotificationHelper.markAsNotified(applicationContext, dedupKey)
+                    continue
+                }
+
+                val category = NotificationCategory.fromMeta(notifType, title, message, actionUrl)
+                val actorId = notifObj?.optString("sender_id", "")?.takeIf { it.isNotBlank() }
+                    ?: NotificationsSyncHelpers.extractActorIdFromUrl(actionUrl)
+                val postId = NotificationsSyncHelpers.extractPostIdFromUrl(actionUrl)
+                val commentId = NotificationsSyncHelpers.extractCommentIdFromUrl(actionUrl)
+                val muted = NotificationsSyncHelpers.isMutedByRules(
+                    category, postId, commentId, listOfNotNull(actorId), mutes
+                )
+                if (muted) {
                     NotificationHelper.markAsNotified(applicationContext, dedupKey)
                     continue
                 }
