@@ -55,10 +55,10 @@ CREATE POLICY post_music_usage_creator_insert
     creator_user_id = auth.uid()
     AND EXISTS (
       SELECT 1 FROM public.user_posts p
-      WHERE p.id = post_id AND p.user_id IN (
-        auth.uid(),
-        SELECT pr.id FROM public.profiles pr WHERE pr.user_id = auth.uid()
-      )
+      WHERE p.id = post_id AND (p.user_id = auth.uid() OR EXISTS (
+        SELECT 1 FROM public.profiles pr
+        WHERE pr.id = p.user_id AND pr.user_id = auth.uid()
+      ))
     )
     AND EXISTS (
       SELECT 1 FROM public.sounds s
