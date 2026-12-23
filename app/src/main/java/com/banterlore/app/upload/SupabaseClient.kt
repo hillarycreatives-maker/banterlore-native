@@ -881,7 +881,7 @@ object SupabaseClient {
                     return@withContext UploadResult(null, code, code in 400..499 && code != 408 && code != 429, json?.optString("error") ?: "Could not start resumable upload.")
                 }
                 publicUrl = json?.optString("publicUrl", publicUrl) ?: publicUrl
-                prefs.edit().putString(stateKey, multipartId).commit()
+                prefs.edit().putString(stateKey, multipartId).putString(stateKey + "_key", r2Key).commit()
             }
 
             val listPayload = JSONObject().apply {
@@ -895,7 +895,7 @@ object SupabaseClient {
                 val (headCode, headJson) = callStorage(headPayload)
                 if (headCode in 200..299 && headJson?.optBoolean("exists") == true) {
                     val recoveredUrl = normalizeR2PublicUrl(headJson?.optString("publicUrl", publicUrl) ?: publicUrl, cleanBucket, cleanPath)
-                    prefs.edit().remove(stateKey).putString(stateKey + "_completed", recoveredUrl).commit()
+                    prefs.edit().remove(stateKey).remove(stateKey + "_key").putString(stateKey + "_completed", recoveredUrl).commit()
                     onProgress?.invoke(100)
                     return@withContext UploadResult(recoveredUrl, 200, false, null)
                 }
@@ -964,12 +964,60 @@ object SupabaseClient {
                 return@withContext UploadResult(null, completeCode, completeCode in 400..499 && completeCode != 408 && completeCode != 429, completeJson?.optString("error") ?: "Could not finalize R2 upload.")
             }
             val finalUrl = normalizeR2PublicUrl(completeJson?.optString("publicUrl", publicUrl) ?: publicUrl, cleanBucket, cleanPath)
-            prefs.edit().remove(stateKey).putString(stateKey + "_completed", finalUrl).commit()
+            prefs.edit().remove(stateKey).remove(stateKey + "_key").putString(stateKey + "_completed", finalUrl).commit()
             onProgress?.invoke(100)
             UploadResult(finalUrl, completeCode, false, null)
         } catch (e: Exception) {
             Log.e(TAG, "Resumable R2 upload failed: ${e.message}", e)
             UploadResult(null, 0, false, e.message ?: "Resumable upload failed.")
+        }
+    }
+
+    suspend fun abortResumableUploadSessions(
+        context: Context,
+        uploadId: String,
+        authTokenOverride: String? = null
+    ) = withContext(Dispatchers.IO) {
+        val safeId = uploadId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(100)
+        val prefs = context.getSharedPreferences("banterlore_r2_multipart", Context.MODE_PRIVATE)
+        val prefix = "upload_${safeId}"
+        var token = authTokenOverride?.takeIf { it.isNotBlank() && it != ANON_KEY }
+            ?: currentUserToken?.takeIf { it.isNotBlank() && it != ANON_KEY }
+            ?: refreshAccessToken(context)
+        if (token.isNullOrBlank() || token == ANON_KEY) return@withContext
+        val sessionKeys = prefs.all.keys.filter {
+            it.startsWith(prefix) && !it.endsWith("_key") && !it.endsWith("_completed")
+        }
+        for (stateKey in sessionKeys) {
+            val multipartId = prefs.getString(stateKey, null)?.takeIf { it.isNotBlank() } ?: continue
+            val objectKey = prefs.getString(stateKey + "_key", null)?.takeIf { it.isNotBlank() } ?: continue
+            try {
+                val payload = JSONObject().apply {
+                    put("action", "abort-multipart")
+                    put("key", objectKey)
+                    put("uploadId", multipartId)
+                }
+                val request = Request.Builder()
+                    .url("$SUPABASE_URL/functions/v1/r2-storage")
+                    .addHeader("apikey", ANON_KEY)
+                    .addHeader("Authorization", "Bearer $token")
+                    .addHeader("Content-Type", "application/json")
+                    .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+                httpClient.newCall(request).execute().use { response ->
+                    if (response.isSuccessful || response.code == 404) {
+                        prefs.edit().remove(stateKey).remove(stateKey + "_key").apply()
+                    } else if (response.code == 401 || response.code == 403) {
+                        val refreshed = refreshAccessToken(context)
+                        if (!refreshed.isNullOrBlank()) token = refreshed
+                        Log.w(TAG, "Could not abort multipart upload for $stateKey: HTTP ${response.code}")
+                    } else {
+                        Log.w(TAG, "Could not abort multipart upload for $stateKey: HTTP ${response.code}")
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Multipart abort deferred for $stateKey: ${e.message}")
+            }
         }
     }
 
