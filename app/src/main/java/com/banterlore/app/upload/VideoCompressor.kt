@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -81,6 +82,8 @@ object VideoCompressor {
         context: Context,
         inputFile: File,
         uploadId: String,
+        trimStartMs: Long = 0L,
+        trimEndMs: Long = 0L,
         onProgress: (Int) -> Unit = {}
     ): CompressionResult = withContext(Dispatchers.IO) {
         val originalBytes = if (inputFile.exists()) inputFile.length() else 0L
@@ -100,7 +103,8 @@ object VideoCompressor {
 
         val probe = inspectVideo(inputFile)
         val isAlreadyH264 = probe.videoMime.equals(MimeTypes.VIDEO_H264, ignoreCase = true)
-        val mustTranscodeForCompat = !probe.isMp4Container || !isAlreadyH264 || probe.isHdr
+        val hasTrim = trimStartMs > 0L || trimEndMs > 0L
+        val mustTranscodeForCompat = !probe.isMp4Container || !isAlreadyH264 || probe.isHdr || hasTrim
 
         // Balanced adaptive bitrate: crisp 2.2 Mbps for short clips, stepping down cleanly for long videos
         val targetBitrate = when {
@@ -175,6 +179,8 @@ object VideoCompressor {
                 targetHeight = targetHeight,
                 targetBitrate = targetBitrate,
                 toneMapHdrToSdr = probe.isHdr,
+                trimStartMs = trimStartMs,
+                trimEndMs = trimEndMs,
                 onProgress = onProgress
             )
         } ?: false
@@ -235,6 +241,8 @@ object VideoCompressor {
         targetHeight: Int,
         targetBitrate: Int,
         toneMapHdrToSdr: Boolean,
+        trimStartMs: Long,
+        trimEndMs: Long,
         onProgress: (Int) -> Unit
     ): Boolean = suspendCancellableCoroutine { cont ->
         val thread = HandlerThread("BanterLoreVideoCompressor").apply { start() }
@@ -280,7 +288,21 @@ object VideoCompressor {
                     emptyList()
                 }
 
-                val mediaItem = MediaItem.fromUri(Uri.fromFile(inputFile))
+                val mediaItemBuilder = MediaItem.Builder().setUri(Uri.fromFile(inputFile))
+                if (trimStartMs > 0L || trimEndMs > 0L) {
+                    val clipStart = trimStartMs.coerceAtLeast(0L)
+                    val clipEnd = if (trimEndMs > clipStart) trimEndMs else C.TIME_UNSET
+                    if (clipEnd != C.TIME_UNSET && clipEnd <= clipStart) {
+                        throw IllegalArgumentException("Video trim end must be after trim start.")
+                    }
+                    mediaItemBuilder.setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(clipStart)
+                            .apply { if (clipEnd != C.TIME_UNSET) setEndPositionMs(clipEnd) }
+                            .build()
+                    )
+                }
+                val mediaItem = mediaItemBuilder.build()
                 val editedMediaItem = EditedMediaItem.Builder(mediaItem)
                     .setEffects(Effects(emptyList(), videoEffects))
                     .build()
