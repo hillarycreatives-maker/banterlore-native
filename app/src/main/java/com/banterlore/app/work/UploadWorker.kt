@@ -404,10 +404,6 @@ class UploadWorker(
             }
         }
 
-        if (soundId.isNotEmpty()) {
-            SupabaseClient.incrementSoundUseCount(soundId, latestAuthToken(authToken))
-        }
-
         // Clean up staged files and cached R2 state after DB insert succeeds
         clearCachedUploadState(uploadId)
         mediaPaths.forEach { cleanupStagedFile(it) }
