@@ -121,8 +121,9 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                 monthlyPeriodEnd = endText
                 monthlyAutoRenew = renewalChannel == "card" &&
                     subscriptionStatus in listOf("active", "past_due") &&
-                    !subscriptionRow?.optBoolean("cancel_at_period_end", false).let { it == true }
-                monthlyBlocksPermanent = subscriptionStatus in listOf("pending", "past_due") ||
+                    !(subscriptionRow?.optBoolean("cancel_at_period_end", false) ?: false)
+                monthlyBlocksPermanent = (badgeType == "monthly" && badgeCurrentlyActive) ||
+                    subscriptionStatus in listOf("pending", "past_due") ||
                     (subscriptionStatus in listOf("active", "cancelled") && endMs != null && endMs > System.currentTimeMillis())
                 val inFinalFiveDays = endMs != null && endMs > System.currentTimeMillis() && endMs <= System.currentTimeMillis() + 5L * 24L * 60L * 60L * 1000L
                 monthlyRenewalAvailable = badgeType == "monthly" && badgeCurrentlyActive && inFinalFiveDays &&
