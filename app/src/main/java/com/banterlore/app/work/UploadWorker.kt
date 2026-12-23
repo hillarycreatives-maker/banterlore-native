@@ -383,6 +383,9 @@ class UploadWorker(
             }
             put("thumbnail_url", publicThumbUrl ?: JSONObject.NULL)
             put("post_type", if (isVideo) "video" else "photo")
+            // A creator upload is never published by the client. The moderation
+            // workflow must explicitly approve and publish it server-side.
+            put("is_published", false)
             if (soundId.isNotEmpty()) {
                 put("sound_id", soundId)
             }
