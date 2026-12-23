@@ -256,6 +256,39 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
         }
     }
 
+    private boolean wasServerNotificationRead(String recipientId, String notificationId) {
+        if (TextUtils.isEmpty(recipientId) || TextUtils.isEmpty(notificationId)) return false;
+        try {
+            SupabaseClient.init(this);
+            String jwt = SupabaseClient.getCurrentUserToken();
+            if (TextUtils.isEmpty(jwt) || jwt.split("\\.").length != 3) return false;
+            String query = SupabaseClient.SUPABASE_URL + "/rest/v1/user_notifications"
+                    + "?select=is_read&user_id=eq." + android.net.Uri.encode(recipientId.trim())
+                    + "&notification_id=eq." + android.net.Uri.encode(notificationId.trim())
+                    + "&limit=1";
+            OkHttpClient client = new OkHttpClient.Builder()
+                    .connectTimeout(5, TimeUnit.SECONDS)
+                    .readTimeout(5, TimeUnit.SECONDS)
+                    .callTimeout(7, TimeUnit.SECONDS)
+                    .build();
+            Request req = new Request.Builder().url(query)
+                    .header("apikey", SupabaseClient.ANON_KEY)
+                    .header("Authorization", "Bearer " + jwt)
+                    .get().build();
+            try (Response response = client.newCall(req).execute()) {
+                if (!response.isSuccessful() || response.body() == null) return false;
+                org.json.JSONArray rows = new org.json.JSONArray(response.body().string());
+                for (int i = 0; i < rows.length(); i++) {
+                    org.json.JSONObject row = rows.optJSONObject(i);
+                    if (row != null && row.optBoolean("is_read", false)) return true;
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Could not verify server notification read state: " + e.getMessage());
+        }
+        return false;
+    }
+
     @Override
     public void onMessageReceived(@NonNull RemoteMessage message) {
         Log.d(TAG, "FCM message received from: " + message.getFrom());
@@ -394,6 +427,14 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
             if (!TextUtils.isEmpty(dmId)) dedupKey = "dm_" + dmId;
             else if (!TextUtils.isEmpty(notifRowId)) dedupKey = "notif_" + notifRowId;
         }
+        String serverNotificationId = data.get("notification_id");
+        String recipientId = !TextUtils.isEmpty(targetUserId)
+                ? targetUserId : NotificationHelper.getCurrentAccountId(this);
+        if (wasServerNotificationRead(recipientId, serverNotificationId)) {
+            if (!TextUtils.isEmpty(dedupKey)) NotificationHelper.markAsNotified(this, dedupKey);
+            Log.d(TAG, "Skipping already-read server notification: " + serverNotificationId);
+            return;
+        }
         if (!TextUtils.isEmpty(dedupKey)) {
             if (NotificationHelper.wasAlreadyNotified(this, dedupKey)) {
                 Log.d(TAG, "Skipping duplicate FCM notification: " + dedupKey);
@@ -416,7 +457,8 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
                 targetUserId,
                 targetEmail,
                 targetHandle,
-                targetDisplayName
+                targetDisplayName,
+                serverNotificationId
         );
     }
 
