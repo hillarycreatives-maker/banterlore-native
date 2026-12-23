@@ -234,7 +234,7 @@ BEGIN
 END $$;
 
 -- can_view_post must reject unpublished content for everyone except its owner/admin.
-DO $
+DO $$
 DECLARE v_def text; v_old text; v_new text;
 BEGIN
   SELECT pg_get_functiondef('public.can_view_post(text)'::regprocedure) INTO v_def;
@@ -263,10 +263,10 @@ BEGIN
     RAISE EXCEPTION 'can_view_post moderation check changed; review migration';
   END IF;
   EXECUTE replace(v_def,v_old,v_new);
-END $;
+END $$;
 
 -- Existing batch-count RPC must not reveal engagement counts for private content.
-DO $
+DO $$
 DECLARE v_def text; v_old text; v_new text;
 BEGIN
   SELECT pg_get_functiondef(
@@ -282,7 +282,7 @@ BEGIN
     RAISE EXCEPTION 'get_posts_view_counts query changed; review migration';
   END IF;
   EXECUTE replace(v_def,v_old,v_new);
-END $;
+END $$;
 
 -- The verification badge RPC has an internal admin check; also remove unnecessary
 -- anonymous execution so the public API surface matches its intended caller.
