@@ -122,7 +122,7 @@ object WorkUploadScheduler {
     fun canCleanupStagedUploads(context: Context): Boolean {
         val appCtx = context.applicationContext
         val workInfos = try {
-            WorkManager.getInstance(appCtx).getWorkInfosByTag("banterlore_post_upload").get()
+            WorkManager.getInstance(appCtx).getWorkInfosByTag("banterlore_upload").get()
         } catch (e: Exception) {
             Log.w(TAG, "Cannot verify post upload state; preserving staged files: ${e.message}")
             return false
