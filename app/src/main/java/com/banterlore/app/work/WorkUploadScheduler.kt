@@ -367,7 +367,11 @@ object WorkUploadScheduler {
         return try {
             // Keep the active marker briefly: WorkManager cancellation is asynchronous,
             // and cleanup must not race a worker that is still unwinding.
-            WorkManager.getInstance(context.applicationContext).cancelUniqueWork("upload_$safeId")
+            val workManager = WorkManager.getInstance(context.applicationContext)
+            // Web composer jobs are named upload_<id>; the legacy native feed bridge
+            // uses the raw feed_<id> upload ID as its unique work name.
+            workManager.cancelUniqueWork("upload_$safeId")
+            workManager.cancelUniqueWork(safeId)
             true
         } catch (e: Exception) {
             Log.e(TAG, "cancelPostUpload error: ${e.message}")
