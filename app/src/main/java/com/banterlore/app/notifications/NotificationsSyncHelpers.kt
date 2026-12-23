@@ -82,6 +82,13 @@ internal object NotificationsSyncHelpers {
         val isStillLive: Boolean
     )
 
+    fun buildReadUpdateFilter(userIds: List<String>, notificationIds: List<String>): String? {
+        val users = userIds.filter { it.isNotBlank() }.distinct()
+        val ids = notificationIds.filter { it.isNotBlank() }.distinct()
+        if (users.isEmpty() || ids.isEmpty()) return null
+        return "user_id=in.(${users.joinToString(",")})&id=in.(${ids.joinToString(",")})"
+    }
+
     fun isSongContent(contentType: String?, contentId: String?, songIds: Set<String>): Boolean =
         contentType.equals("song", ignoreCase = true) ||
             (!contentId.isNullOrBlank() && contentId in songIds)
