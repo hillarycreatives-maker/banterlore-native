@@ -28,7 +28,48 @@ object WorkUploadScheduler {
     private const val PERIODIC_CLEANUP_WORK = "banterlore_cache_cleanup_work"
     private const val PRECACHE_WORK = "banterlore_media_precache_work"
     private const val KEY_ACTIVE_POST_UPLOADS = "active_post_uploads_json"
+    private const val KEY_USER_CANCELLED_POST_UPLOADS = "user_cancelled_post_uploads_json"
     private const val ACTIVE_UPLOAD_TTL_MS = 30 * 60 * 1000L
+    private const val USER_CANCEL_TTL_MS = 30 * 60 * 1000L
+
+    @JvmStatic
+    fun markPostUploadCancelled(context: Context, uploadId: String) {
+        val safeId = uploadId.trim().take(160)
+        if (safeId.isBlank()) return
+        try {
+            val prefs = context.applicationContext.getSharedPreferences(UploadWorker.PREFS_UPLOAD_EVENTS, Context.MODE_PRIVATE)
+            val obj = org.json.JSONObject(prefs.getString(KEY_USER_CANCELLED_POST_UPLOADS, "{}") ?: "{}")
+            obj.put(safeId, System.currentTimeMillis())
+            prefs.edit().putString(KEY_USER_CANCELLED_POST_UPLOADS, obj.toString()).apply()
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not mark explicit upload cancellation: ${e.message}")
+        }
+    }
+
+    @JvmStatic
+    fun wasPostUploadCancelledByUser(context: Context, uploadId: String): Boolean {
+        return try {
+            val prefs = context.applicationContext.getSharedPreferences(UploadWorker.PREFS_UPLOAD_EVENTS, Context.MODE_PRIVATE)
+            val obj = org.json.JSONObject(prefs.getString(KEY_USER_CANCELLED_POST_UPLOADS, "{}") ?: "{}")
+            val timestamp = obj.optLong(uploadId, 0L)
+            val age = System.currentTimeMillis() - timestamp
+            timestamp > 0L && age in 0..USER_CANCEL_TTL_MS
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @JvmStatic
+    fun clearPostUploadCancelled(context: Context, uploadId: String) {
+        try {
+            val prefs = context.applicationContext.getSharedPreferences(UploadWorker.PREFS_UPLOAD_EVENTS, Context.MODE_PRIVATE)
+            val obj = org.json.JSONObject(prefs.getString(KEY_USER_CANCELLED_POST_UPLOADS, "{}") ?: "{}")
+            obj.remove(uploadId)
+            prefs.edit().putString(KEY_USER_CANCELLED_POST_UPLOADS, obj.toString()).apply()
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not clear upload cancellation marker: ${e.message}")
+        }
+    }
 
     @JvmStatic
     fun markPostUploadActive(context: Context, uploadId: String) {
@@ -388,6 +429,7 @@ object WorkUploadScheduler {
         return try {
             // Keep the active marker briefly: WorkManager cancellation is asynchronous,
             // and cleanup must not race a worker that is still unwinding.
+            markPostUploadCancelled(context, safeId)
             val workManager = WorkManager.getInstance(context.applicationContext)
             // Web composer jobs are named upload_<id>; the legacy native feed bridge
             // uses the raw feed_<id> upload ID as its unique work name.
