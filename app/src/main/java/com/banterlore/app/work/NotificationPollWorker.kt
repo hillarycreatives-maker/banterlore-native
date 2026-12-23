@@ -556,12 +556,17 @@ class NotificationPollWorker(
                 }
             }
 
-            val commentsArr = queryComments("media_id")?.takeIf { it.length() > 0 }
-                ?: queryComments("post_id")?.takeIf { it.length() > 0 }
-                ?: queryComments("song_id")
-                ?: return
-            for (i in 0 until commentsArr.length()) {
-                val row = commentsArr.optJSONObject(i) ?: continue
+            val commentsById = linkedMapOf<String, JSONObject>()
+            listOf("media_id", "post_id", "song_id").forEach { column ->
+                val rows = queryComments(column) ?: return@forEach
+                for (index in 0 until rows.length()) {
+                    val row = rows.optJSONObject(index) ?: continue
+                    val id = row.optString("id", "").trim()
+                    if (id.isNotEmpty() && !commentsById.containsKey(id)) commentsById[id] = row
+                }
+            }
+            if (commentsById.isEmpty()) return
+            for (row in commentsById.values) {
                 val cmtId = row.optString("id", "").trim()
                 val songId = row.optString("song_id", "").trim()
                 val postId = row.optString("media_id", "").ifBlank { row.optString("post_id", "") }.ifBlank { songId }.trim()
