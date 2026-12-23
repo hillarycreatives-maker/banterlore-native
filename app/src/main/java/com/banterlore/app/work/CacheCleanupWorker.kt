@@ -113,7 +113,7 @@ class CacheCleanupWorker(
             // while a post upload is queued/running or inside its enqueue race.
             // Staged source files are the retry source of truth; deleting them while
             // WorkManager is waiting for connectivity permanently breaks recovery.
-            if (!WorkUploadScheduler.hasActivePostUpload(appCtx)) {
+            if (WorkUploadScheduler.canCleanupStagedUploads(appCtx)) {
                 val stagedDir = File(appCtx.filesDir, "pending_uploads")
                 if (stagedDir.isDirectory) {
                     stagedDir.listFiles()?.forEach { file ->
