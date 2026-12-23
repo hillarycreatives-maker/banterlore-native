@@ -21,6 +21,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -1410,8 +1411,10 @@ fun LiveStreamCarouselSection(
     val palette = LocalBanterPalette.current
     val context = androidx.compose.ui.platform.LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    // One muted preview player per carousel, never one decoder per recommendation card.
-    val previewStream = streams.firstOrNull { !it.playbackUrl.isNullOrBlank() }
+    // One muted preview player follows the first visible live card; never allocate one decoder per card.
+    val liveRowState = rememberLazyListState()
+    val firstVisibleIndex by remember { derivedStateOf { liveRowState.firstVisibleItemIndex } }
+    val previewStream = streams.drop(firstVisibleIndex).firstOrNull { !it.playbackUrl.isNullOrBlank() }
     val previewUrl = previewStream?.playbackUrl
     val previewPlayer = remember(previewUrl) {
         previewUrl?.let { url ->
@@ -1467,6 +1470,7 @@ fun LiveStreamCarouselSection(
             }
         }
         LazyRow(
+            state = liveRowState,
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
