@@ -2724,7 +2724,7 @@ const BL_InviteWinBadgeAdmin=()=>{
                 n.createElement("strong",null,"#"+row.competition_rank+" · "+row.user_id),
                 n.createElement("strong",null,money(row.prize_amount_kes)+" · "+row.payout_status)
               ),
-              field(notes[row.id]||"",v=>setNote(row.id,v),"Payout reference"),
+              field(notes[row.id]||row.payout_reference||"",v=>setNote(row.id,v),"Payout reference"),
               n.createElement("div",{className:"flex gap-2 flex-wrap"},
                 button("Approve",()=>payout(row,"approved"),!!busy["payout_"+row.id]),
                 button("Mark paid",()=>payout(row,"paid"),!!busy["payout_"+row.id],"default"),
@@ -2743,7 +2743,7 @@ const BL_InviteWinBadgeAdmin=()=>{
           n.createElement("strong",null,money(row.prize_kes))
         ),
         n.createElement("p",{className:"text-[10px] text-muted-foreground"},row.referrals+" referrals · "+row.tied_users+" tied · "+row.payout_status),
-        field(notes[row.id]||"",v=>setNote(row.id,v),"Payout reference"),
+        field(notes[row.id]||row.payout_reference||"",v=>setNote(row.id,v),"Payout reference"),
         n.createElement("div",{className:"flex gap-2 flex-wrap"},
           button("Approve payout",()=>payout(row,"approved"),!!busy["payout_"+row.id]),
           button("Mark paid",()=>payout(row,"paid"),!!busy["payout_"+row.id],"default"),
