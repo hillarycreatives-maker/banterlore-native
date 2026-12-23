@@ -286,6 +286,16 @@ async function wipeSingleRecord(
   const id = String(row.id);
   const r2Keys = collectMediaKeysFromRow(row);
   const storagePaths = collectSupabaseStoragePaths(row);
+  const linkedVideoIds: string[] = [];
+  if (table === "posted_songs") {
+    const { data: linkedPosts, error: linkedError } = await adminClient
+      .from("user_posts")
+      .select("id")
+      .eq("music_release_id", id);
+    if (linkedError) throw new Error(`Could not load linked music-video posts: ${linkedError.message}`);
+    linkedVideoIds.push(...(linkedPosts || []).map((post) => String(post.id)));
+  }
+  const cleanupIds = [id, ...linkedVideoIds];
   const r2Deleted: string[] = [];
   const r2Failed: string[] = [];
 
@@ -307,19 +317,38 @@ async function wipeSingleRecord(
   // Remove all known dependent records. Any database error stops the parent deletion,
   // so callers never receive a false success while references remain.
   const cleanup = await Promise.all([
-    adminClient.from("reactions").delete().eq("content_id", id),
-    adminClient.from("reactions").delete().eq("post_id", id),
-    adminClient.from("comments").delete().eq("media_id", id),
-    adminClient.from("comments").delete().eq("post_id", id),
-    adminClient.from("comments").delete().eq("song_id", id),
-    adminClient.from("post_views").delete().eq("post_id", id),
-    adminClient.from("reposts").delete().eq("post_id", id),
-    adminClient.from("reposts").delete().eq("song_id", id),
-    adminClient.from("post_favorites").delete().eq("post_id", id),
-    adminClient.from("post_hashtags").delete().eq("post_id", id),
+    adminClient.from("reactions").delete().in("content_id", cleanupIds),
+    adminClient.from("reactions").delete().in("post_id", cleanupIds),
+    adminClient.from("comments").delete().in("media_id", cleanupIds),
+    adminClient.from("comments").delete().in("post_id", cleanupIds),
+    adminClient.from("comments").delete().in("song_id", cleanupIds),
+    adminClient.from("post_views").delete().in("post_id", cleanupIds),
+    adminClient.from("reposts").delete().in("post_id", cleanupIds),
+    adminClient.from("reposts").delete().in("song_id", cleanupIds),
+    adminClient.from("post_favorites").delete().in("post_id", cleanupIds),
+    adminClient.from("post_hashtags").delete().in("post_id", cleanupIds),
   ]);
   const cleanupError = cleanup.find((result) => result.error)?.error;
   if (cleanupError) throw new Error(`Related-record cleanup failed: ${cleanupError.message}`);
+
+  if (table === "posted_songs") {
+    const extraCleanup = await Promise.all([
+      adminClient.from("song_unlocks").delete().eq("song_id", id),
+      adminClient.from("sounds").delete().eq("audio_url", String(row.audio_url || "")),
+      adminClient.from("notifications").delete().in("event_id", cleanupIds),
+      adminClient.from("profiles").update({ pinned_content_id: null, pinned_content_type: null }).in("pinned_content_id", cleanupIds),
+      ...(linkedVideoIds.length ? [adminClient.from("music_video_unlocks").delete().in("post_id", linkedVideoIds)] : []),
+    ]);
+    const extraError = extraCleanup.find((result) => result.error)?.error;
+    if (extraError) throw new Error(`Music release dependency cleanup failed: ${extraError.message}`);
+  } else {
+    const extraCleanup = await Promise.all([
+      adminClient.from("notifications").delete().eq("event_id", id),
+      adminClient.from("profiles").update({ pinned_content_id: null, pinned_content_type: null }).eq("pinned_content_id", id),
+    ]);
+    const extraError = extraCleanup.find((result) => result.error)?.error;
+    if (extraError) throw new Error(`Post dependency cleanup failed: ${extraError.message}`);
+  }
 
   const { error: deleteErr } = await adminClient.from(table).delete().eq("id", id);
   if (deleteErr) {
