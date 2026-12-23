@@ -991,13 +991,24 @@ private fun BadgeSalesAdminPanel(
                         val notes = reviewNotes.trim()
                         working = true
                         scope.launch {
-                            repository.reviewBadgeIdentity(appId, decision, notes).fold(
-                                onSuccess = {
+                            val reviewResult = if (decision == "rejected") {
+                                repository.rejectBadgeIdentityAndRefund(appId, notes.ifBlank { "Identity application rejected by administrator" })
+                            } else {
+                                repository.reviewBadgeIdentity(appId, decision, notes)
+                            }
+                            reviewResult.fold(
+                                onSuccess = { result ->
                                     reviewApp = null
                                     reviewNotes = ""
+                                    val refundStatus = result.optString("refund_status")
                                     onMessage(when (decision) {
                                         "approved" -> "Identity approved. The paid verification badge has been activated where eligible."
-                                        "rejected" -> "Identity application rejected."
+                                        "rejected" -> when (refundStatus) {
+                                            "success" -> "Identity rejected and Paystack refund processed."
+                                            "pending" -> "Identity rejected. Paystack refund has been queued and will update when processed."
+                                            "failed" -> "Identity rejected, but the refund failed. Support must resolve the refund ledger."
+                                            else -> "Identity application rejected."
+                                        }
                                         else -> "New identity documents requested."
                                     })
                                     refresh()
