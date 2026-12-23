@@ -15,6 +15,7 @@ const MenuInviteProgressCard = ({ userId, userEmail, isVerified, isFromMenu = fa
   const [docFile,setDocFile] = l.useState(null);
   const [busy,setBusy] = l.useState(false);
   const [message,setMessage] = l.useState("");
+  const [phoneNumber,setPhoneNumber] = l.useState("");
   const [copied,setCopied] = l.useState(false);
   const [ready,setReady] = l.useState(false);
   const refresh = async () => {
@@ -49,7 +50,7 @@ const MenuInviteProgressCard = ({ userId, userEmail, isVerified, isFromMenu = fa
   const leaderboard = Array.isArray(dashboard?.leaderboard) ? dashboard.leaderboard : [];
   const winners = Array.isArray(dashboard?.winners) ? dashboard.winners : [];
   const copyLink = async () => { try { if (window.AndroidBridge?.copyToClipboard) window.AndroidBridge.copyToClipboard(inviteUrl); else if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(inviteUrl); else { const x=document.createElement("textarea");x.value=inviteUrl;document.body.appendChild(x);x.select();document.execCommand("copy");x.remove(); } setCopied(true);setTimeout(()=>setCopied(false),1800); } catch { setMessage("Could not copy the invite link."); } };
-  const checkout = async (plan,renewal) => { if(busy)return;setBusy(true);setMessage("");try{const {data,error}=await V.functions.invoke("badge-checkout",{body:{plan,renewal_channel:renewal}});if(error)throw error;if(!data?.success||!data?.authorization_url)throw new Error(data?.error||"Could not start checkout");if(window.AndroidBridge?.openExternalBrowser)window.AndroidBridge.openExternalBrowser(data.authorization_url);else window.location.assign(data.authorization_url);}catch(error){setMessage(error?.message||"Checkout could not be started.");}finally{setBusy(false);} };
+  const checkout = async (plan,renewal) => { if(busy)return;if(renewal==="mpesa_manual"&&!phoneNumber.trim()){setMessage("Enter the Kenyan M-Pesa phone number for the STK prompt.");return;}setBusy(true);setMessage("");try{const {data,error}=await V.functions.invoke("badge-checkout",{body:{plan,renewal_channel:renewal,phone:phoneNumber.trim()}});if(error)throw error;if(!data?.success)throw new Error(data?.error||"Could not start checkout");if(data.requires_action){setMessage(data.display_text||"Check your phone and approve the M-Pesa STK prompt. Your badge updates after Paystack confirms payment.");setTimeout(refresh,15000);}else if(data.authorization_url){if(window.AndroidBridge?.openExternalBrowser)window.AndroidBridge.openExternalBrowser(data.authorization_url);else window.location.assign(data.authorization_url);}else throw new Error("Paystack did not return a checkout instruction.");}catch(error){setMessage(error?.message||"Checkout could not be started.");}finally{setBusy(false);} };
   const submitIdentity = async () => {
     if(busy)return;
     if(!legalName.trim()||!dob||!docFile){setMessage("Enter your legal name and date of birth, then select an identity document.");return;}
@@ -65,11 +66,9 @@ const MenuInviteProgressCard = ({ userId, userEmail, isVerified, isFromMenu = fa
       if(signError||!sign?.upload_url||!sign?.object_key)throw signError||new Error("Could not prepare secure identity upload");
       const upload=await fetch(sign.upload_url,{method:"PUT",headers:{"Content-Type":docFile.type,"x-amz-meta-owner":userId},body:docFile});
       if(!upload.ok)throw new Error("Identity document upload failed");
-      const {data:check,error:checkError}=await V.functions.invoke("badge-identity-storage",{body:{action:"sign-download",object_key:sign.object_key}});
-      if(checkError||!check?.success)throw checkError||new Error("Uploaded document could not be verified in private storage");
-      const bytes=await docFile.arrayBuffer();const digest=await crypto.subtle.digest("SHA-256",bytes);const hash=Array.from(new Uint8Array(digest)).map(v=>v.toString(16).padStart(2,"0")).join("");
-      const {data:submitted,error:submitError}=await V.rpc("badge_submit_identity_application",{p_legal_name:legalName.trim(),p_date_of_birth:dob,p_handle:profile.username||"",p_document_type:docType,p_document_key:sign.object_key,p_document_sha256:hash});
+      const {data:submitted,error:submitError}=await V.functions.invoke("badge-identity-storage",{body:{action:"submit-application",object_key:sign.object_key,legal_name:legalName.trim(),date_of_birth:dob,handle:profile.username||"",document_type:docType}});
       if(submitError)throw submitError;
+      if(!submitted?.success)throw new Error(submitted?.error||"Identity application could not be submitted");
       setMessage(submitted?.payment_name_match?"Identity application submitted. Your legal name matches your payment identity and is awaiting review.":"Identity application submitted. The review team will compare your document with your payment identity.");
       setDocFile(null);await refresh();
     }catch(error){setMessage(error?.message||"Identity application could not be submitted.");}finally{setBusy(false);}
@@ -113,12 +112,17 @@ const MenuInviteProgressCard = ({ userId, userEmail, isVerified, isFromMenu = fa
     activeBadge?.entitlement_type==="monthly"?h("div",{style:{fontSize:10,color:"#A1A1AA",marginTop:4}},"Current period ends: "+(activeBadge.expires_at?new Date(activeBadge.expires_at).toLocaleDateString():"pending")):null,
     identity?h("div",{style:{marginTop:9,padding:9,background:"#20202A",borderRadius:9,fontSize:11}}, "Identity application: "+identity.status.replaceAll("_"," ")+(identity.payment_name_match?" · payment name matched":" · payment name review required")):null,
     order?.status==="paid_pending_identity"?h("div",{style:{marginTop:8,fontSize:11,color:"#F4AE53"}},"Payment received. Submit your identity document to complete verification."):null,
-    !activeBadge?h("div",{style:{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8,marginTop:10}},
-      h("button",{style:{...button,background:"#B98535",borderColor:"#B98535",color:"#111111"},disabled:busy,onClick:()=>checkout("permanent","card")},busy?"Please wait":"Permanent · KSh 500"),
-      h("div",{style:{fontSize:10,color:"#A1A1AA",alignSelf:"center"}},"Only 500 permanent badges available. Includes 30 days of Creator Onboarding."),
-      pricing?.monthly_enabled&&pricing?.monthly_price_kes?h("button",{style:button,disabled:busy,onClick:()=>checkout("monthly","card")},"Monthly · KSh "+pricing.monthly_price_kes+" (auto-renew)"):h("div",{style:{fontSize:10,color:"#A1A1AA",alignSelf:"center"}},"Monthly price will appear when configured."),
-      pricing?.monthly_enabled&&pricing?.monthly_price_kes?h("button",{style:button,disabled:busy,onClick:()=>checkout("monthly","mpesa_manual")},"Monthly · M-Pesa manual"):null
+    !activeBadge?h("div",{style:{marginTop:10}},
+      h("input",{style:inputStyle,value:phoneNumber,onChange:e=>setPhoneNumber(e.target.value),placeholder:"M-Pesa phone (e.g. 0712345678)",inputMode:"tel"}),
+      h("div",{style:{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8,marginTop:8}},
+        h("button",{style:{...button,background:"#B98535",borderColor:"#B98535",color:"#111111"},disabled:busy,onClick:()=>checkout("permanent","card")},"Permanent · Card · KSh 500"),
+        h("button",{style:button,disabled:busy,onClick:()=>checkout("permanent","mpesa_manual")},"Permanent · M-Pesa"),
+        h("div",{style:{gridColumn:"1 / -1",fontSize:10,color:"#A1A1AA"}},"Only 500 permanent badges available. Includes 30 days of Creator Onboarding."),
+        pricing?.monthly_enabled&&pricing?.monthly_price_kes?h("button",{style:button,disabled:busy,onClick:()=>checkout("monthly","card")},"Monthly · KSh "+pricing.monthly_price_kes+" (card auto-renew)"):h("div",{style:{fontSize:10,color:"#A1A1AA",alignSelf:"center"}},"Monthly price will appear when configured."),
+        pricing?.monthly_enabled&&pricing?.monthly_price_kes?h("button",{style:button,disabled:busy,onClick:()=>checkout("monthly","mpesa_manual")},"Monthly · M-Pesa manual"):null
+      )
     ):null,
+    activeBadge?.entitlement_type==="monthly"&&subscription?.renewal_channel==="mpesa_manual"&&subscription?.current_period_end&&new Date(subscription.current_period_end).getTime()-Date.now()<5*86400000?h("div",{style:{marginTop:9}},h("input",{style:inputStyle,value:phoneNumber,onChange:e=>setPhoneNumber(e.target.value),placeholder:"M-Pesa phone (e.g. 0712345678)",inputMode:"tel"}),h("button",{style:{...button,width:"100%",marginTop:7},disabled:busy,onClick:()=>checkout("monthly","mpesa_manual")},"Renew monthly badge with M-Pesa")):null,
     !activeBadge?h("div",{style:{marginTop:10,padding:10,background:"#20202A",borderRadius:10}},
       h("div",{style:{fontWeight:700,fontSize:12}},"Identity verification · 18+"),
       h("p",{style:{fontSize:10,color:"#A1A1AA",lineHeight:1.45,margin:"5px 0"}},"Upload a government-issued ID using private Cloudflare R2 storage. Your identity must match the payment account name. The badge is activated only after an administrator reviews and approves your application."),
