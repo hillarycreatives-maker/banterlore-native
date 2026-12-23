@@ -149,6 +149,8 @@
     const musicUrl = typeof (options && options.musicUrl) === "string" ? options.musicUrl.trim() : "";
     const musicStartSeconds = Math.max(0, Number(options && options.musicStartSeconds) || 0);
     const musicEndSeconds = Math.max(0, Number(options && options.musicEndSeconds) || 30);
+    const videoStartSeconds = Math.max(0, Number(options && options.videoStartSeconds) || 0);
+    const videoEndSeconds = Math.max(0, Number(options && options.videoEndSeconds) || 0);
     if (!(file instanceof Blob)) throw new Error("The selected video could not be prepared for editing.");
     if (!textOverlays.length && !stickerOverlays.length && !musicUrl) return file;
 
@@ -194,6 +196,21 @@
         video.onerror = () => reject(new Error("The selected video could not be decoded for editing."));
         video.load();
       });
+
+      const sourceDuration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+      const clipStart = Math.max(0, Math.min(videoStartSeconds, sourceDuration > 0 ? Math.max(0, sourceDuration - 0.1) : videoStartSeconds));
+      const requestedVideoEnd = videoEndSeconds > clipStart ? videoEndSeconds : sourceDuration;
+      const clipEnd = sourceDuration > 0 ? Math.min(sourceDuration, requestedVideoEnd || sourceDuration) : requestedVideoEnd;
+      if (clipEnd > 0 && clipEnd <= clipStart) throw new Error("The selected video trim range is invalid.");
+      if (clipStart > 0) {
+        await new Promise((resolve, reject) => {
+          const onSeeked = () => { video.removeEventListener("error", onSeekError); resolve(); };
+          const onSeekError = () => { video.removeEventListener("seeked", onSeeked); reject(new Error("The selected video trim position could not be loaded.")); };
+          video.addEventListener("seeked", onSeeked, { once: true });
+          video.addEventListener("error", onSeekError, { once: true });
+          video.currentTime = clipStart;
+        });
+      }
 
       const sourceWidth = video.videoWidth || 720;
       const sourceHeight = video.videoHeight || 1280;
@@ -271,11 +288,17 @@
         } catch (_) {}
       }
 
+      let finishPlayback = null;
       const drawFrame = () => {
         if (video.readyState >= 2) {
           ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
           textOverlays.forEach(item => drawText(ctx, item, canvas.width, canvas.height));
           stickerOverlays.forEach(item => drawSticker(ctx, item, canvas.width, canvas.height));
+        }
+        if (clipEnd > 0 && video.currentTime >= clipEnd) {
+          try { video.pause(); } catch (_) {}
+          if (finishPlayback) finishPlayback();
+          return;
         }
         if (!video.ended && !video.paused) animationFrame = requestAnimationFrame(drawFrame);
       };
@@ -301,8 +324,16 @@
       recorder.start(1000);
       animationFrame = requestAnimationFrame(drawFrame);
       const playbackFinished = new Promise((resolve, reject) => {
-        video.onended = resolve;
-        video.onerror = () => reject(new Error("Video playback stopped while rendering the edited video."));
+        let settled = false;
+        finishPlayback = () => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        };
+        video.onended = finishPlayback;
+        video.onerror = () => {
+          if (!settled) reject(new Error("Video playback stopped while rendering the edited video."));
+        };
       });
       const playRequests = [video.play()];
       if (musicAudio) playRequests.push(musicAudio.play());
