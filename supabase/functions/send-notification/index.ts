@@ -282,6 +282,25 @@ async function verifyEventAuthorization(params: {
           .maybeSingle();
         if (!msgRow) return { ok: false, status: 403, error: "Verified group membership or message not found" };
       }
+
+      // A valid sender must not be able to fan out a group push to arbitrary accounts.
+      const recipientAliases = [...new Set(recipients.flatMap((recipient) => recipient.allIds))];
+      const { data: recipientMemberships, error: membershipError } = await supabaseAdmin
+        .from("group_members")
+        .select("user_id")
+        .eq("group_id", eventId)
+        .in("user_id", recipientAliases);
+      if (membershipError) {
+        console.error("[send-notification] group recipient membership check failed:", membershipError.message);
+        return { ok: false, status: 503, error: "Could not verify group notification recipients" };
+      }
+      const groupMemberIds = new Set((recipientMemberships || []).map((row) => String(row.user_id)));
+      const allRecipientsAreMembers = recipients.every((recipient) =>
+        recipient.allIds.some((id) => groupMemberIds.has(id))
+      );
+      if (!allRecipientsAreMembers) {
+        return { ok: false, status: 403, error: "Every group notification recipient must be a member of the target group" };
+      }
       return { ok: true, canonicalActionUrl: actionUrl || `/messages/groups/${eventId}`, auditAction: null };
     }
 
