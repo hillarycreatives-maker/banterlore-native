@@ -486,6 +486,12 @@ fun NativeAdminScreen(
                             })
                         }
 
+                        AdminTab.MUSIC_REPORTS -> {
+                            MusicDistributionAdminPanel(repository = repository, onMessage = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                            })
+                        }
+
                         AdminTab.CONTENT -> {
                             LazyColumn(
                                 modifier = Modifier.fillMaxSize(),
@@ -1283,6 +1289,198 @@ private fun BadgeSalesAdminPanel(
                             Text("Refund: $refundReference", color = BanterMuted, fontSize = 11.sp)
                             Text(refund.optString("reason"), color = BanterMuted, fontSize = 12.sp)
                             Text("Updated: ${refund.optString("updated_at")}", color = BanterMuted, fontSize = 10.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MusicDistributionAdminPanel(
+    repository: SupabaseAdminRepository,
+    onMessage: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var report by remember { mutableStateOf<JSONObject?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun refresh() {
+        scope.launch {
+            loading = true
+            error = null
+            repository.loadMusicDistributionAdminReport().fold(
+                onSuccess = { report = it },
+                onFailure = {
+                    error = it.message ?: "Could not load music distribution report."
+                    onMessage(error!!)
+                }
+            )
+            loading = false
+        }
+    }
+
+    LaunchedEffect(Unit) { refresh() }
+
+    val songs = report?.optJSONObject("songs")
+    val videos = report?.optJSONObject("music_videos")
+    val audit = report?.optJSONObject("audit")
+    val recent = audit?.optJSONArray("recent")
+    val recentRows = (0 until (recent?.length() ?: 0)).mapNotNull { recent?.optJSONObject(it) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Music distribution health", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                    Text(
+                        "Protected catalogue, moderation, linked videos and unlock activity.",
+                        color = BanterMuted,
+                        fontSize = 11.sp
+                    )
+                    report?.optString("generated_at")?.takeIf { it.isNotBlank() && it != "null" }?.let {
+                        Text("Generated: $it", color = BanterMuted, fontSize = 10.sp)
+                    }
+                }
+                TextButton(onClick = { refresh() }, enabled = !loading, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, tint = BanterRed)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Refresh", color = BanterRed)
+                }
+            }
+        }
+
+        if (loading && report == null) {
+            item { Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = BanterRed) } }
+        }
+        if (error != null && report == null) {
+            item { ErrorRetryBlock(message = error ?: "Report unavailable", onRetry = { refresh() }) }
+        }
+
+        if (report != null) {
+            item { Text("Audio releases", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 15.sp) }
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AdminStatTile("Total", (songs?.optInt("total") ?: 0).toString(), Modifier.weight(1f))
+                    AdminStatTile("Approved", (songs?.optInt("approved") ?: 0).toString(), Modifier.weight(1f))
+                    AdminStatTile("Pending", (songs?.optInt("pending") ?: 0).toString(), Modifier.weight(1f))
+                }
+            }
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AdminStatTile("Held", (songs?.optInt("held") ?: 0).toString(), Modifier.weight(1f))
+                    AdminStatTile("Rejected", (songs?.optInt("rejected") ?: 0).toString(), Modifier.weight(1f))
+                    AdminStatTile("Preview only", (songs?.optInt("preview_only") ?: 0).toString(), Modifier.weight(1f))
+                }
+            }
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AdminStatTile("Private masters", (songs?.optInt("private_masters") ?: 0).toString(), Modifier.weight(1f))
+                    AdminStatTile("Unprotected", (songs?.optInt("unprotected_masters") ?: 0).toString(), Modifier.weight(1f))
+                    AdminStatTile("With video", (songs?.optInt("with_music_video") ?: 0).toString(), Modifier.weight(1f))
+                }
+            }
+            if ((songs?.optInt("unprotected_masters") ?: 0) > 0) {
+                item {
+                    Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            "Attention: some audio masters are not stored behind the private:// master path. Review these releases before enabling paid playback.",
+                            color = BanterRed,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+            }
+
+            item { Text("Official music videos", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 15.sp) }
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AdminStatTile("Total", (videos?.optInt("total") ?: 0).toString(), Modifier.weight(1f))
+                    AdminStatTile("Published", (videos?.optInt("published") ?: 0).toString(), Modifier.weight(1f))
+                    AdminStatTile("Pending", (videos?.optInt("pending") ?: 0).toString(), Modifier.weight(1f))
+                }
+            }
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AdminStatTile("Held", (videos?.optInt("held") ?: 0).toString(), Modifier.weight(1f))
+                    AdminStatTile("Rejected", (videos?.optInt("rejected") ?: 0).toString(), Modifier.weight(1f))
+                    AdminStatTile("Linked releases", (videos?.optInt("linked_releases") ?: 0).toString(), Modifier.weight(1f))
+                }
+            }
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AdminStatTile("Private masters", (videos?.optInt("private_masters") ?: 0).toString(), Modifier.weight(1f))
+                    AdminStatTile("Unprotected", (videos?.optInt("unprotected_masters") ?: 0).toString(), Modifier.weight(1f))
+                }
+            }
+            if ((videos?.optInt("unprotected_masters") ?: 0) > 0) {
+                item {
+                    Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            "Attention: some music-video masters are not using the private:// storage path.",
+                            color = BanterRed,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+            }
+
+            item { Text("Unlock activity", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 15.sp) }
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AdminStatTile("Song unlocks", (report?.optInt("song_unlocks") ?: 0).toString(), Modifier.weight(1f))
+                    AdminStatTile("Video unlocks", (report?.optInt("video_unlocks") ?: 0).toString(), Modifier.weight(1f))
+                    AdminStatTile("Audit events", (audit?.optInt("total") ?: 0).toString(), Modifier.weight(1f))
+                }
+            }
+
+            item {
+                Text("Recent distribution audit", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                Text(
+                    "Latest audio/video moderation and distribution changes. Private storage keys are intentionally not displayed.",
+                    color = BanterMuted,
+                    fontSize = 11.sp
+                )
+            }
+            if (recentRows.isEmpty()) {
+                item { Text("No recent music distribution audit events.", color = BanterMuted, fontSize = 12.sp) }
+            } else {
+                items(recentRows, key = { it.optString("media_type") + "_" + it.optString("media_id") + "_" + it.optString("created_at") }) { row ->
+                    Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    row.optString("action").replace('_', ' ').uppercase(),
+                                    color = BanterText,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(row.optString("media_type").uppercase(), color = BanterRed, fontSize = 10.sp)
+                            }
+                            Text("Media: " + row.optString("media_id").take(16), color = BanterMuted, fontSize = 11.sp)
+                            Text(
+                                "Moderation: " + row.optString("old_status", "—") + " → " + row.optString("new_status", "—"),
+                                color = BanterMuted,
+                                fontSize = 11.sp
+                            )
+                            Text(
+                                "Active: " + row.optString("old_published", "—") + " → " + row.optString("new_published", "—"),
+                                color = BanterMuted,
+                                fontSize = 11.sp
+                            )
+                            Text(row.optString("created_at"), color = BanterMuted, fontSize = 10.sp)
                         }
                     }
                 }
