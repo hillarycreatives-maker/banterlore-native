@@ -1068,12 +1068,12 @@ private fun BadgeSalesAdminPanel(
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text("Badge system configuration", color = BanterText, fontWeight = FontWeight.SemiBold)
                         Text("Play Integrity: ${if (play?.optBoolean("configured") == true) "Configured" else "Needs configuration"}", color = if (play?.optBoolean("configured") == true) Color(0xFF16A34A) else BanterRed, fontSize = 12.sp)
-                        Text("Private EU identity storage: ${if (storage?.optBoolean("configured") == true && storage.optBoolean("endpoint_is_eu")) "Configured" else "Needs configuration"}", color = if (storage?.optBoolean("configured") == true && storage.optBoolean("endpoint_is_eu")) Color(0xFF16A34A) else BanterRed, fontSize = 12.sp)
+                        Text("Private EU identity storage: ${if (storage?.optBoolean("configured") == true && storage?.optBoolean("endpoint_is_eu") == true) "Configured" else "Needs configuration"}", color = if (storage?.optBoolean("configured") == true && storage.optBoolean("endpoint_is_eu")) Color(0xFF16A34A) else BanterRed, fontSize = 12.sp)
                         Text("Identity bucket: ${storage?.optString("bucket") ?: "Unknown"}", color = BanterMuted, fontSize = 11.sp)
                         Text("Paystack: ${if (paystack?.optBoolean("configured") == true) "Configured" else "Missing secret"}", color = if (paystack?.optBoolean("configured") == true) Color(0xFF16A34A) else BanterRed, fontSize = 12.sp)
                         Text("Permanent price: KSh ${pricingHealth?.optString("permanent_price_kes") ?: "—"}", color = BanterMuted, fontSize = 11.sp)
                         Text("Monthly price: ${if (pricingHealth?.optBoolean("monthly_enabled") == true) "KSh " + pricingHealth.optString("monthly_price_kes") else "Disabled"}", color = BanterMuted, fontSize = 11.sp)
-                        if (pricingHealth?.optBoolean("monthly_enabled") == true && pricingHealth.optBoolean("monthly_plan_ready") != true) {
+                        if (pricingHealth?.optBoolean("monthly_enabled") == true && pricingHealth?.optBoolean("monthly_plan_ready") != true) {
                             Text("Paystack monthly plan is created automatically at the first monthly card checkout.", color = BanterMuted, fontSize = 10.sp)
                         }
                         Text("Checked: ${health?.optString("checked_at") ?: "—"}", color = BanterMuted, fontSize = 10.sp)
