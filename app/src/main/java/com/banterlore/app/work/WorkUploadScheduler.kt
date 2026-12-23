@@ -210,23 +210,28 @@ object WorkUploadScheduler {
             val trimmedKey = mediaFileKey.trim()
             if (trimmedKey.startsWith("[")) {
                 val keyArr = org.json.JSONArray(trimmedKey)
+                if (keyArr.length() !in 1..20) return "err:post must contain 1 to 20 staged media files"
                 for (i in 0 until keyArr.length()) {
-                    val k = keyArr.optString(i, "")
-                    if (k.isNotBlank()) {
-                        val f = getStagedUploadFile(context, k)
-                        if (f.exists() && f.length() > 0L) {
-                            mediaPaths.add(f.absolutePath)
-                        }
+                    val k = keyArr.optString(i, "").trim()
+                    if (k.isBlank()) return "err:staged media key is empty"
+                    val staged = getStagedUploadFile(context, k)
+                    if (!staged.isFile || staged.length() <= 0L) {
+                        return "err:staged media file missing: $k"
                     }
+                    mediaPaths.add(staged.canonicalPath)
                 }
             } else {
-                val mediaFile = getStagedUploadFile(context, mediaFileKey)
-                if (mediaFile.exists() && mediaFile.length() > 0L) {
-                    mediaPaths.add(mediaFile.absolutePath)
+                val mediaFile = getStagedUploadFile(context, trimmedKey)
+                if (!mediaFile.isFile || mediaFile.length() <= 0L) {
+                    return "err:staged media file missing"
                 }
+                mediaPaths.add(mediaFile.canonicalPath)
             }
-            if (mediaPaths.isEmpty()) {
-                return "err:staged media file missing"
+            if (mediaPaths.isEmpty() || mediaPaths.size > 20) {
+                return "err:post must contain 1 to 20 staged media files"
+            }
+            if (mediaType.equals("video", ignoreCase = true) && mediaPaths.size != 1) {
+                return "err:video posts require exactly one staged video"
             }
             val thumbPath = if (!thumbFileKey.isNullOrBlank()) {
                 val tf = getStagedUploadFile(context, thumbFileKey)
