@@ -50,7 +50,6 @@ function extractR2Key(rawUrl: unknown): string | null {
   if (typeof rawUrl !== "string") return null;
   let cleaned = rawUrl.split("?")[0].split("#")[0].trim();
   if (!cleaned) return null;
-  if (cleaned.startsWith("private://")) cleaned = cleaned.slice("private://".length);
 
   // Only accept R2 / BuzzBee CDN URLs or relative media keys — ignore external URLs (e.g. YouTube/Apple/Unsplash)
   if (cleaned.startsWith("http://") || cleaned.startsWith("https://")) {
@@ -146,12 +145,6 @@ function collectMediaKeysFromRow(row: Record<string, unknown>): string[] {
   return Array.from(keys);
 }
 
-function isPrivateMusicKey(key: string): boolean {
-  return /^audio-uploads\/[^/]+\/artist-tracks\//.test(key) ||
-    /^media-uploads\/songs\/(?:masters|videos)\/[^/]+\//.test(key) ||
-    /^media-uploads\/music_videos\/[^/]+\//.test(key);
-}
-
 // --- Pure WebCrypto AWS Signature V4 DELETE for Cloudflare R2 ---
 const encoder = new TextEncoder();
 
@@ -195,9 +188,7 @@ async function deleteObjectFromR2(objectKey: string): Promise<{ ok: boolean; sta
   const accountId = Deno.env.get("R2_ACCOUNT_ID") || "";
   const accessKeyId = Deno.env.get("R2_ACCESS_KEY_ID") || "";
   const secretAccessKey = Deno.env.get("R2_SECRET_ACCESS_KEY") || "";
-  const publicBucketName = Deno.env.get("R2_BUCKET_NAME") || "";
-  const privateBucketName = Deno.env.get("R2_MUSIC_PRIVATE_BUCKET") || "banterlore-music-private";
-  const bucketName = isPrivateMusicKey(objectKey) ? privateBucketName : publicBucketName;
+  const bucketName = Deno.env.get("R2_BUCKET_NAME") || "";
 
   if (!accountId || !accessKeyId || !secretAccessKey || !bucketName) {
     return { ok: false, error: "R2 environment secrets are not configured" };
@@ -286,16 +277,6 @@ async function wipeSingleRecord(
   const id = String(row.id);
   const r2Keys = collectMediaKeysFromRow(row);
   const storagePaths = collectSupabaseStoragePaths(row);
-  const linkedVideoIds: string[] = [];
-  if (table === "posted_songs") {
-    const { data: linkedPosts, error: linkedError } = await adminClient
-      .from("user_posts")
-      .select("id")
-      .eq("music_release_id", id);
-    if (linkedError) throw new Error(`Could not load linked music-video posts: ${linkedError.message}`);
-    linkedVideoIds.push(...(linkedPosts || []).map((post) => String(post.id)));
-  }
-  const cleanupIds = [id, ...linkedVideoIds];
   const r2Deleted: string[] = [];
   const r2Failed: string[] = [];
 
@@ -317,38 +298,28 @@ async function wipeSingleRecord(
   // Remove all known dependent records. Any database error stops the parent deletion,
   // so callers never receive a false success while references remain.
   const cleanup = await Promise.all([
-    adminClient.from("reactions").delete().in("content_id", cleanupIds),
-    adminClient.from("reactions").delete().in("post_id", cleanupIds),
-    adminClient.from("comments").delete().in("media_id", cleanupIds),
-    adminClient.from("comments").delete().in("post_id", cleanupIds),
-    adminClient.from("comments").delete().in("song_id", cleanupIds),
-    adminClient.from("post_views").delete().in("post_id", cleanupIds),
-    adminClient.from("reposts").delete().in("post_id", cleanupIds),
-    adminClient.from("reposts").delete().in("song_id", cleanupIds),
-    adminClient.from("post_favorites").delete().in("post_id", cleanupIds),
-    adminClient.from("post_hashtags").delete().in("post_id", cleanupIds),
+    adminClient.from("reactions").delete().eq("content_id", id),
+    adminClient.from("reactions").delete().eq("post_id", id),
+    adminClient.from("comments").delete().eq("media_id", id),
+    adminClient.from("comments").delete().eq("post_id", id),
+    adminClient.from("comments").delete().eq("song_id", id),
+    adminClient.from("post_views").delete().eq("post_id", id),
+    adminClient.from("reposts").delete().eq("post_id", id),
+    adminClient.from("reposts").delete().eq("song_id", id),
+    adminClient.from("post_favorites").delete().eq("post_id", id),
+    adminClient.from("post_hashtags").delete().eq("post_id", id),
+    // Keep the repository source aligned with deployed cleanup and remove dependent activity.
+    adminClient.from("notifications").delete().eq("post_id", id),
+    adminClient.from("shop_campaigns").delete().eq("video_post_id", id),
+    adminClient.from("video_view_events").delete().eq("content_id", id),
+    adminClient.from("content_reports").update({
+      status: "actioned",
+      reviewed_at: new Date().toISOString(),
+      admin_notes: "Content permanently removed",
+    }).eq("content_id", id).eq("status", "pending"),
   ]);
   const cleanupError = cleanup.find((result) => result.error)?.error;
   if (cleanupError) throw new Error(`Related-record cleanup failed: ${cleanupError.message}`);
-
-  if (table === "posted_songs") {
-    const extraCleanup = await Promise.all([
-      adminClient.from("song_unlocks").delete().eq("song_id", id),
-      adminClient.from("sounds").delete().eq("audio_url", String(row.audio_url || "")),
-      adminClient.from("notifications").delete().in("event_id", cleanupIds),
-      adminClient.from("profiles").update({ pinned_content_id: null, pinned_content_type: null }).in("pinned_content_id", cleanupIds),
-      ...(linkedVideoIds.length ? [adminClient.from("music_video_unlocks").delete().in("post_id", linkedVideoIds)] : []),
-    ]);
-    const extraError = extraCleanup.find((result) => result.error)?.error;
-    if (extraError) throw new Error(`Music release dependency cleanup failed: ${extraError.message}`);
-  } else {
-    const extraCleanup = await Promise.all([
-      adminClient.from("notifications").delete().eq("event_id", id),
-      adminClient.from("profiles").update({ pinned_content_id: null, pinned_content_type: null }).eq("pinned_content_id", id),
-    ]);
-    const extraError = extraCleanup.find((result) => result.error)?.error;
-    if (extraError) throw new Error(`Post dependency cleanup failed: ${extraError.message}`);
-  }
 
   const { error: deleteErr } = await adminClient.from(table).delete().eq("id", id);
   if (deleteErr) {
@@ -421,18 +392,24 @@ Deno.serve(async (req: Request) => {
 
     // 1. Find posts in user_posts matching deletedIds OR soft-deleted status
     const postRowsMap = new Map<string, Record<string, unknown>>();
+    const reconcileErrors: string[] = [];
+    let callerProfileId: string | null = null;
+    if (!callerIsAdmin) {
+      const { data: callerProfile, error: profileError } = await adminClient
+        .from("profiles").select("id").eq("user_id", caller.id).maybeSingle();
+      if (profileError) return jsonResponse(req, { success: false, error: "Unable to verify profile ownership" }, 500);
+      if (!callerProfile?.id) return jsonResponse(req, { success: false, error: "Profile not found" }, 404);
+      callerProfileId = String(callerProfile.id);
+    }
 
     if (candidateIds.length > 0) {
       let q = adminClient
         .from("user_posts")
         .select("id, user_id, video_url, media_url, thumbnail_url, audio_url, audio_snippet_url, media_urls, moderation_status, caption")
         .in("id", candidateIds);
-      if (!callerIsAdmin) {
-        const { data: callerProfile } = await adminClient.from("profiles").select("id").eq("user_id", caller.id).maybeSingle();
-        if (!callerProfile?.id) return jsonResponse(req, { success: false, error: "Profile not found" }, 404);
-        q = q.eq("user_id", callerProfile.id);
-      }
-      const { data: matchedPosts } = await q;
+      if (callerProfileId) q = q.eq("user_id", callerProfileId);
+      const { data: matchedPosts, error: matchedPostsError } = await q;
+      if (matchedPostsError) reconcileErrors.push(`Unable to load candidate posts: ${matchedPostsError.message}`);
       for (const row of matchedPosts || []) {
         postRowsMap.set(String(row.id), row as Record<string, unknown>);
       }
@@ -441,15 +418,12 @@ Deno.serve(async (req: Request) => {
     // Also pick up any leftover soft-deleted rows ("deleted" / "[deleted]") still sitting on the website
     let softQ = adminClient
       .from("user_posts")
-      .select("id, user_id, media_url, thumbnail_url, audio_url, media_urls, moderation_status, caption")
+      .select("id, user_id, video_url, media_url, thumbnail_url, audio_url, audio_snippet_url, media_urls, moderation_status, caption")
       .or("moderation_status.eq.deleted,caption.eq.[deleted]")
       .limit(100);
-    if (!callerIsAdmin) {
-      const { data: callerProfile } = await adminClient.from("profiles").select("id").eq("user_id", caller.id).maybeSingle();
-      if (!callerProfile?.id) return jsonResponse(req, { success: false, error: "Profile not found" }, 404);
-      softQ = softQ.eq("user_id", callerProfile.id);
-    }
-    const { data: softDeletedPosts } = await softQ;
+    if (callerProfileId) softQ = softQ.eq("user_id", callerProfileId);
+    const { data: softDeletedPosts, error: softPostsError } = await softQ;
+    if (softPostsError) reconcileErrors.push(`Unable to load soft-deleted posts: ${softPostsError.message}`);
     for (const row of softDeletedPosts || []) {
       postRowsMap.set(String(row.id), row as Record<string, unknown>);
     }
@@ -461,6 +435,8 @@ Deno.serve(async (req: Request) => {
         r2DeletedTotal.push(...res.r2Deleted);
         r2FailedTotal.push(...res.r2Failed);
       } catch (e) {
+        const message = e instanceof Error ? e.message : "Unknown post cleanup failure";
+        reconcileErrors.push(`Post ${String(row.id)}: ${message}`);
         console.error("[delete-post reconcile] post wipe error:", e);
       }
     }
@@ -470,14 +446,11 @@ Deno.serve(async (req: Request) => {
     if (candidateIds.length > 0) {
       let sq = adminClient
         .from("posted_songs")
-        .select("id, user_id, audio_url, video_url, image_url, cover_art_url, storage_path, preview_url, full_audio_url")
+        .select("id, user_id, audio_url, image_url, cover_art_url, storage_path, preview_url, full_audio_url")
         .in("id", candidateIds);
-      if (!callerIsAdmin) {
-        const { data: callerProfile } = await adminClient.from("profiles").select("id").eq("user_id", caller.id).maybeSingle();
-        if (!callerProfile?.id) return jsonResponse(req, { success: false, error: "Profile not found" }, 404);
-        sq = sq.eq("user_id", callerProfile.id);
-      }
-      const { data: matchedSongs } = await sq;
+      if (callerProfileId) sq = sq.eq("user_id", callerProfileId);
+      const { data: matchedSongs, error: matchedSongsError } = await sq;
+      if (matchedSongsError) reconcileErrors.push(`Unable to load candidate songs: ${matchedSongsError.message}`);
       for (const row of matchedSongs || []) {
         songRowsMap.set(String(row.id), row as Record<string, unknown>);
       }
@@ -490,17 +463,21 @@ Deno.serve(async (req: Request) => {
         r2DeletedTotal.push(...res.r2Deleted);
         r2FailedTotal.push(...res.r2Failed);
       } catch (e) {
+        const message = e instanceof Error ? e.message : "Unknown song cleanup failure";
+        reconcileErrors.push(`Song ${String(row.id)}: ${message}`);
         console.error("[delete-post reconcile] song wipe error:", e);
       }
     }
 
     return jsonResponse(req, {
-      success: true,
+      success: reconcileErrors.length === 0 && r2FailedTotal.length === 0,
+      partial: reconcileErrors.length > 0 || r2FailedTotal.length > 0,
       purgedPostIds,
       purgedSongIds,
       r2DeletedCount: r2DeletedTotal.length,
       r2FailedCount: r2FailedTotal.length,
-    });
+      errors: reconcileErrors,
+    }, reconcileErrors.length === 0 && r2FailedTotal.length === 0 ? 200 : 207);
   }
 
   // ---------------------------------------------------------------------------
@@ -517,7 +494,7 @@ Deno.serve(async (req: Request) => {
   const table: "user_posts" | "posted_songs" = contentType === "song" ? "posted_songs" : "user_posts";
   const selectCols =
     table === "posted_songs"
-      ? "id, user_id, audio_url, video_url, image_url, cover_art_url, storage_path, preview_url, full_audio_url"
+      ? "id, user_id, audio_url, image_url, cover_art_url, storage_path, preview_url, full_audio_url"
       : "id, user_id, video_url, media_url, thumbnail_url, audio_url, audio_snippet_url, media_urls";
 
   const { data: existingRow, error: fetchErr } = await adminClient
@@ -543,7 +520,11 @@ Deno.serve(async (req: Request) => {
 
   // Enforce strict ownership check (owner or admin only)
   const ownerId = String((existingRow as Record<string, unknown>).user_id || "");
-  const { data: ownerProfile } = await adminClient.from("profiles").select("user_id").eq("id", ownerId).maybeSingle();
+  const { data: ownerProfile, error: ownerProfileError } = await adminClient
+    .from("profiles").select("user_id").eq("id", ownerId).maybeSingle();
+  if (ownerProfileError) {
+    return jsonResponse(req, { success: false, error: "Unable to verify content ownership" }, 500);
+  }
   const isOwner = ownerId === caller.id || ownerProfile?.user_id === caller.id;
   if (!isOwner && !callerIsAdmin) {
     return jsonResponse(req, { success: false, error: "You do not have permission to delete this content" }, 403);

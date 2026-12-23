@@ -180,7 +180,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                 val pid = rx.contentId
                 if (pid.isBlank() || rx.userId.isBlank() || isSelfId(rx.userId)) continue
                 actorIdsToFetch.add(rx.userId)
-                if (NotificationsSyncHelpers.isSongContent(rx.contentType, pid, songIdSet)) songIdsToFetch.add(pid) else postIdsToFetch.add(pid)
+                if (rx.contentType == "song" || pid in songIdSet) songIdsToFetch.add(pid) else postIdsToFetch.add(pid)
                 val list = likesByPost.getOrPut(pid) { mutableListOf() }
                 if (rx.userId !in list) list.add(rx.userId)
             }
@@ -192,7 +192,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                 }
                 if (pid.isBlank() || cm.userId.isBlank() || isSelfId(cm.userId)) continue
                 actorIdsToFetch.add(cm.userId)
-                if (NotificationsSyncHelpers.isSongContent(if (cm.isSong) "song" else null, pid, songIdSet)) songIdsToFetch.add(pid) else postIdsToFetch.add(pid)
+                if (cm.isSong || pid in songIdSet) songIdsToFetch.add(pid) else postIdsToFetch.add(pid)
                 val list = commentsByPost.getOrPut(pid) { mutableListOf() }
                 if (cm.userId !in list) list.add(cm.userId)
                 if (cm.content.isNotBlank()) {
@@ -204,7 +204,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
             for (rp in activity.reposts) {
                 if (rp.postId.isBlank() || rp.userId.isBlank() || isSelfId(rp.userId)) continue
                 actorIdsToFetch.add(rp.userId)
-                if (NotificationsSyncHelpers.isSongContent(null, rp.postId, songIdSet)) songIdsToFetch.add(rp.postId) else postIdsToFetch.add(rp.postId)
+                if (rp.postId in songIdSet) songIdsToFetch.add(rp.postId) else postIdsToFetch.add(rp.postId)
             }
 
             // Extra comments referenced by DB notifications' action_url (?comment=...)
@@ -250,7 +250,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                         if (matchRx != null) {
                             if (mPost.isNullOrBlank()) mPost = matchRx.contentId
                             if (mActor.isNullOrBlank()) mActor = matchRx.userId
-                            if (mType.isNullOrBlank() && (NotificationsSyncHelpers.isSongContent(matchRx.contentType, matchRx.contentId, songIdSet))) {
+                            if (mType.isNullOrBlank() && (matchRx.contentType == "song" || matchRx.contentId in songIdSet)) {
                                 mType = "song"
                             }
                         }
@@ -263,7 +263,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                             if (mActor.isNullOrBlank()) mActor = matchCm.userId
                             if (mCid.isNullOrBlank()) mCid = matchCm.id
                             if (mCtxt.isBlank()) mCtxt = matchCm.content
-                            if (mType.isNullOrBlank() && (NotificationsSyncHelpers.isSongContent(if (matchCm.isSong) "song" else null, matchCm.targetId, songIdSet))) {
+                            if (mType.isNullOrBlank() && (matchCm.isSong || matchCm.targetId in songIdSet)) {
                                 mType = "song"
                             }
                         }
@@ -286,7 +286,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                 parsedActors.names.filter { !isSelfName(it) }.forEach { actorNamesToLookup.add(it) }
                 if (!firstActorName.isNullOrBlank() && !isSelfName(firstActorName)) actorNamesToLookup.add(firstActorName)
                 if (!mPost.isNullOrBlank()) {
-                    if (NotificationsSyncHelpers.isSongContent(mType, mPost, songIdSet)) songIdsToFetch.add(mPost) else postIdsToFetch.add(mPost)
+                    if (mType == "song" || mPost in songIdSet) songIdsToFetch.add(mPost) else postIdsToFetch.add(mPost)
                 }
 
                 row.copy(
@@ -296,7 +296,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                     parsedNames = parsedActors.names.filter { !isSelfName(it) },
                     parsedTotalCount = parsedActors.totalCount,
                     postId = mPost,
-                    targetType = mType ?: if (NotificationsSyncHelpers.isSongContent(null, mPost, songIdSet)) "song" else "post",
+                    targetType = mType ?: if (mPost in songIdSet) "song" else "post",
                     commentId = mCid,
                     commentText = mCtxt,
                     isFollow = isFollow
@@ -382,7 +382,6 @@ class SupabaseNotificationsRepository(private val context: Context) {
             }
 
             val syntheticRows = mutableListOf<RawAlertRecord>()
-            val syntheticNowMs = System.currentTimeMillis()
 
             // Synthetic self verification notice if verified and not already in DB/dismissed
             if (isSelfVerified && "verif" !in existingKeys) {
@@ -407,7 +406,6 @@ class SupabaseNotificationsRepository(private val context: Context) {
             // Synthetic follows
             for (fl in validFollows) {
                 if (fl.followerId.isBlank() || isSelfId(fl.followerId)) continue
-                if (!NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification(fl.createdAt, seenAtMs, syntheticNowMs)) continue
                 val fid = "synth_follow_${fl.followerId}"
                 if (fid in localDismissed || "follow:${fl.followerId}" in existingKeys) continue
                 existingKeys.add("follow:${fl.followerId}")
@@ -435,12 +433,11 @@ class SupabaseNotificationsRepository(private val context: Context) {
             for (rx in activity.reactions) {
                 val pid = rx.contentId
                 if (pid.isBlank() || rx.userId.isBlank() || isSelfId(rx.userId)) continue
-                if (!NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification(rx.createdAt, seenAtMs, syntheticNowMs)) continue
                 val lid = "synth_like_${pid}_${rx.userId}"
                 if (lid in localDismissed || "like:$pid:${rx.userId}" in existingKeys) continue
                 existingKeys.add("like:$pid:${rx.userId}")
                 val nm = resolveName(rx.userId)
-                val tp = if (NotificationsSyncHelpers.isSongContent(rx.contentType, pid, songIdSet)) "song" else "post"
+                val tp = if (rx.contentType == "song" || pid in songIdSet) "song" else "post"
                 syntheticRows.add(
                     RawAlertRecord(
                         id = lid,
@@ -465,13 +462,12 @@ class SupabaseNotificationsRepository(private val context: Context) {
             for (cm in activity.comments) {
                 val pid = cm.targetId
                 if (pid.isBlank() || cm.userId.isBlank() || isSelfId(cm.userId)) continue
-                if (!NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification(cm.createdAt, seenAtMs, syntheticNowMs)) continue
                 val cidKey = cm.id.ifBlank { "${pid}_${cm.userId}_${cm.createdAt}" }
                 val sid = "synth_comment_$cidKey"
                 if (sid in localDismissed || (cm.id.isNotBlank() && "comment:${cm.id}" in existingKeys)) continue
                 if (cm.id.isNotBlank()) existingKeys.add("comment:${cm.id}")
                 val nm = resolveName(cm.userId)
-                val tp = if (NotificationsSyncHelpers.isSongContent(if (cm.isSong) "song" else null, pid, songIdSet)) "song" else "post"
+                val tp = if (cm.isSong || pid in songIdSet) "song" else "post"
                 val snippet = cm.content.trim().take(180)
                 val quotePart = if (snippet.isNotBlank()) ": \"$snippet\"" else ""
                 val cidParam = if (cm.id.isNotBlank()) "&comment=${Uri.encode(cm.id)}" else ""
@@ -500,12 +496,11 @@ class SupabaseNotificationsRepository(private val context: Context) {
             // Synthetic reposts on user's posts & songs
             for (rp in activity.reposts) {
                 if (rp.postId.isBlank() || rp.userId.isBlank() || isSelfId(rp.userId)) continue
-                if (!NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification(rp.createdAt, seenAtMs, syntheticNowMs)) continue
                 val rid = "synth_repost_${rp.postId}_${rp.userId}"
                 if (rid in localDismissed || "repost:${rp.postId}:${rp.userId}" in existingKeys) continue
                 existingKeys.add("repost:${rp.postId}:${rp.userId}")
                 val nm = resolveName(rp.userId)
-                val tp = if (NotificationsSyncHelpers.isSongContent(null, rp.postId, songIdSet)) "song" else "post"
+                val tp = if (rp.postId in songIdSet) "song" else "post"
                 syntheticRows.add(
                     RawAlertRecord(
                         id = rid,
@@ -540,7 +535,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
             // Collect any additional post/song IDs from synthetic/native push rows
             for (row in nativePushRows) {
                 if (!row.postId.isNullOrBlank()) {
-                    if (NotificationsSyncHelpers.isSongContent(row.targetType, row.postId, songIdSet)) songIdsToFetch.add(row.postId)
+                    if (row.targetType == "song" || row.postId in songIdSet) songIdsToFetch.add(row.postId)
                     else postIdsToFetch.add(row.postId)
                 }
             }
@@ -548,10 +543,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
             val rawCombined = (resolvedDbRows + nativePushRows + syntheticRows)
                 .filter {
                     !NotificationsSyncHelpers.isRemovedLaughNotif(it.title, it.message, it.rawType) &&
-                        !NotificationsSyncHelpers.isRecoveryPhoneNotif(it.title, it.actionUrl) &&
-                        NotificationCategory.isVisibleInNotificationCenter(
-                            it.rawType, it.title, it.message, it.actionUrl
-                        )
+                        !NotificationsSyncHelpers.isRecoveryPhoneNotif(it.title, it.actionUrl)
                 }
                 .sortedByDescending { NotificationsSyncHelpers.parseIsoMillis(it.createdAt) }
 
@@ -586,7 +578,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                 val category = NotificationCategory.fromMeta(n.rawType, n.title, n.message, n.actionUrl)
                 val postId = n.postId?.takeIf { it.isNotBlank() }
                 val cid = n.commentId?.takeIf { it.isNotBlank() }
-                val targetType = n.targetType ?: if (NotificationsSyncHelpers.isSongContent(null, postId, songIdSet)) "song" else "post"
+                val targetType = n.targetType ?: if (postId in songIdSet) "song" else "post"
                 val actorId = n.actorId?.takeIf { it.isNotBlank() }
                 val actorName = n.actorName?.takeIf { it.isNotBlank() }
                     ?: NotificationsSyncHelpers.parseGroupedMessageActors(n.message).names.firstOrNull()
@@ -733,10 +725,6 @@ class SupabaseNotificationsRepository(private val context: Context) {
             val followersTab = finalItems.filter { it.category == NotificationCategory.FOLLOW }
             val activityTab = finalItems.filter { it.category != NotificationCategory.FOLLOW }
 
-            if (!api.isAuthenticated() || api.currentUserId() != baseUid) {
-                return@withContext Result.failure(IllegalStateException("Account changed while notifications were loading. Please refresh."))
-            }
-
             Result.success(
                 NotificationsUiState.Ready(
                     activity = activityTab,
@@ -847,20 +835,6 @@ class SupabaseNotificationsRepository(private val context: Context) {
             }
             api.patch("user_notifications?$filter", JSONObject().put("is_read", true), prefer = "return=minimal")
         }
-        val serverNotificationId = item.notificationId
-        if (serverNotificationId.isNotBlank() && serverNotificationId != item.id &&
-            !serverNotificationId.startsWith("push_") && !serverNotificationId.startsWith("synth_") &&
-            api.isAuthenticated()
-        ) {
-            val myIds = api.getMyAllIds()
-            if (myIds.isNotEmpty()) {
-                api.patch(
-                    "user_notifications?user_id=in.(${myIds.joinToString(",")})&notification_id=eq.${api.enc(serverNotificationId)}",
-                    JSONObject().put("is_read", true),
-                    prefer = "return=minimal"
-                )
-            }
-        }
     }
 
     suspend fun markAllRead(allItems: List<NativeNotificationItem>): Result<Unit> = withContext(Dispatchers.IO) {
@@ -869,7 +843,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
         prefs.edit().putLong(seenAtPrefsKey(), System.currentTimeMillis() + 5_000L).apply()
         runCatching { NotificationHelper.markAllNotificationsAsRead(context) }
 
-        val myIds = (api.getMyAllIds() + listOfNotNull(api.currentUserId())).distinct()
+        val myIds = api.getMyAllIds()
         if (myIds.isEmpty() || !api.isAuthenticated()) return@withContext Result.success(Unit)
         val res = api.patch(
             "user_notifications?user_id=in.(${myIds.joinToString(",")})&is_read=eq.false",
@@ -1112,7 +1086,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
         if (res.ok) Result.success(Unit) else Result.failure(IllegalStateException("Could not save phone number."))
     }
 
-    private suspend fun loadNativePushRows(
+    private fun loadNativePushRows(
         myIds: Set<String>,
         localDismissed: Set<String>,
         localRead: Set<String>,
@@ -1122,37 +1096,17 @@ class SupabaseNotificationsRepository(private val context: Context) {
     ): List<RawAlertRecord> {
         val storedJson = runCatching { NotificationHelper.getStoredNotificationsJson(context) }.getOrNull() ?: return emptyList()
         val arr = NativeSupabaseApi.parseJsonArray(storedJson)
-        val serverIds = (0 until arr.length()).mapNotNull { idx ->
-            arr.optJSONObject(idx)?.clean("server_notification_id")?.takeIf { it.isNotBlank() }
-        }.distinct()
-        val serverReadIds = mutableSetOf<String>()
-        if (serverIds.isNotEmpty() && myIds.isNotEmpty() && api.isAuthenticated()) {
-            val idClause = serverIds.joinToString(",") { api.enc(it) }
-            val uidClause = myIds.joinToString(",") { api.enc(it) }
-            val readRes = api.get(
-                "user_notifications?select=notification_id,is_read&user_id=in.($uidClause)&notification_id=in.($idClause)&is_read=eq.true&limit=200"
-            )
-            if (readRes.ok) {
-                val readRows = NativeSupabaseApi.parseJsonArray(readRes.body)
-                for (idx in 0 until readRows.length()) {
-                    val row = readRows.optJSONObject(idx) ?: continue
-                    row.clean("notification_id").takeIf { it.isNotBlank() }?.let(serverReadIds::add)
-                }
-            }
-        }
         val out = mutableListOf<RawAlertRecord>()
         for (i in 0 until arr.length()) {
             val p = arr.optJSONObject(i) ?: continue
             val id = p.clean("id")
             if (id.isBlank() || id in localDismissed) continue
-            val serverId = p.clean("server_notification_id")
-            if (serverId.isNotBlank() && serverId in serverReadIds) continue
             val pUid = p.clean("targetUserId").ifBlank { p.clean("user_id") }
             if (pUid.isNotBlank() && pUid !in myIds) continue
 
             val rt = p.clean("action_url").ifBlank { p.clean("route") }.ifBlank { "/notifications" }
             val tp = p.clean("type").lowercase(Locale.ROOT)
-            // Keep message pushes in the local tray so the in-app notification center mirrors OS alerts.
+            if (tp == "message" || rt.startsWith("/messages")) continue
             val title = p.clean("title").ifBlank { "BanterLore" }
             val msg = p.clean("message")
             if (NotificationsSyncHelpers.isRemovedLaughNotif(title, msg, tp)) continue
@@ -1161,16 +1115,28 @@ class SupabaseNotificationsRepository(private val context: Context) {
             val tsIso = p.clean("created_at").ifBlank { Instant.now().toString() }
             val pTs = NotificationsSyncHelpers.parseIsoMillis(tsIso)
             val pTitleLow = title.lowercase(Locale.ROOT).trim()
+            val pPostId = NotificationsSyncHelpers.extractPostIdFromUrl(rt)
+            val pCommentId = NotificationsSyncHelpers.extractCommentIdFromUrl(rt)
+            val pActorId = NotificationsSyncHelpers.extractActorIdFromUrl(rt)
+            val pStreamId = NotificationsSyncHelpers.extractStreamIdFromUrl(rt)
             val duplicate = existingAll.any { ex ->
                 val eTitle = ex.title.lowercase(Locale.ROOT).trim()
                 val eRoute = ex.actionUrl.orEmpty().trim()
                 val eTs = NotificationsSyncHelpers.parseIsoMillis(ex.createdAt)
-                (eTitle == pTitleLow && abs(eTs - pTs) < 300_000L) ||
-                    (rt.isNotBlank() && rt != "/notifications" && eRoute == rt && abs(eTs - pTs) < 300_000L)
+                val closeInTime = abs(eTs - pTs) < 300_000L
+                val sameEvent = tp.isNotBlank() && ex.rawType.equals(tp, ignoreCase = true) && closeInTime && (
+                    (pPostId != null && ex.postId == pPostId) ||
+                        (pCommentId != null && ex.commentId == pCommentId) ||
+                        (pActorId != null && ex.actorId == pActorId) ||
+                        (pStreamId != null && ex.streamId == pStreamId)
+                    )
+                (eTitle == pTitleLow && closeInTime) ||
+                    (rt.isNotBlank() && rt != "/notifications" && eRoute == rt && closeInTime) ||
+                    sameEvent
             }
             if (duplicate) continue
 
-            val cid = NotificationsSyncHelpers.extractCommentIdFromUrl(rt)
+            val cid = pCommentId
             val cTxt = (cid?.let { commentById[it]?.content } ?: NotificationsSyncHelpers.extractQuotedComment(msg))
             val isRead = p.optBoolean("is_read", false) ||
                 p.optBoolean("read", false) ||
@@ -1180,20 +1146,20 @@ class SupabaseNotificationsRepository(private val context: Context) {
             out.add(
                 RawAlertRecord(
                     id = id,
-                    notificationId = p.clean("server_notification_id").ifBlank { id },
+                    notificationId = id,
                     title = title,
                     message = msg,
                     actionUrl = rt,
                     isRead = isRead,
                     createdAt = tsIso,
                     rawType = tp,
-                    actorId = NotificationsSyncHelpers.extractActorIdFromUrl(rt),
+                    actorId = pActorId,
                     actorAvatarUrl = p.clean("imageUrl").ifBlank { p.clean("image_url") }.ifBlank { null },
-                    postId = NotificationsSyncHelpers.extractPostIdFromUrl(rt),
+                    postId = pPostId,
                     targetType = NotificationsSyncHelpers.extractTargetTypeFromUrl(rt),
                     commentId = cid,
                     commentText = cTxt,
-                    streamId = NotificationsSyncHelpers.extractStreamIdFromUrl(rt)
+                    streamId = pStreamId
                 )
             )
         }

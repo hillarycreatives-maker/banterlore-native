@@ -573,10 +573,7 @@ fun NativeFeedScreen(
                     )
                     VerticalPager(
                         state = pagerState,
-                        // The feed owns one shared ExoPlayer/decoder. Do not compose adjacent
-                        // pages with PlayerViews bound to that same instance; preloading is handled
-                        // independently by VideoPreloadManager for the next three URLs.
-                        beyondViewportPageCount = 0,
+                        beyondViewportPageCount = 1,
                         key = { page -> posts.getOrNull(page)?.id ?: "page_$page" },
                         flingBehavior = snapFlingBehavior,
                         modifier = Modifier.fillMaxSize()
@@ -751,11 +748,13 @@ fun NativeFeedScreen(
                                         posts = posts.filterNot { it.id == deletedPostId }
                                     },
                                     onOpenProfile = { userId ->
-                                        openWebRouteFallback(
-                                            context,
-                                            "/user/${android.net.Uri.encode(userId)}?force_web=1",
-                                            saveReturnOrigin = false
-                                        )
+                                        try {
+                                            context.startActivity(
+                                                com.banterlore.app.profile.NativeProfileActivity.createUserIntent(context, userId)
+                                            )
+                                        } catch (e: Exception) {
+                                            Toast.makeText(context, "Unable to open profile", Toast.LENGTH_SHORT).show()
+                                        }
                                     },
                                     repository = repository,
                                     onSelectRecentPost = { recentPost ->

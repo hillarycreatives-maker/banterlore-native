@@ -63,7 +63,7 @@ object GroupRecommendationRanker {
     }
 
     fun reason(friendCount: Int, recentActivityCount: Int, memberCount: Int): String = when {
-        friendCount > 0 -> "${friendCount} mutual friends are here"
+        friendCount > 0 -> "${friendCount} people you follow are here"
         recentActivityCount >= 5 -> "Active discussions this week"
         memberCount <= 30 -> "A growing community to explore"
         else -> "Community to explore"

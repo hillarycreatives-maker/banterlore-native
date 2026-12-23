@@ -304,27 +304,27 @@ class AppLogicUnitTest {
     }
 
     @Test
-    fun groupRecommendation_mutualFriendsOutweighDormantLargeGroupsAndExplainCorrectly() {
-        val ranker = com.banterlore.app.search.GroupRecommendationRanker
-        val friendDriven = ranker.score(
-            com.banterlore.app.search.GroupRecommendationRanker.Signals(friendMemberCount = 2, recentActivityCount = 0, memberCount = 500, ageHours = 720.0)
+    fun groupRecommendation_mutualFriendCountCanonicalizesBothSidesAndDeduplicatesAliases() {
+        val aliases = mapOf(
+            "profile-friend-1" to "auth-friend-1",
+            "profile-friend-2" to "auth-friend-2"
         )
-        val dormantLarge = ranker.score(
-            com.banterlore.app.search.GroupRecommendationRanker.Signals(friendMemberCount = 0, recentActivityCount = 0, memberCount = 500, ageHours = 720.0)
+
+        val count = com.banterlore.app.search.GroupRecommendationRanker.countMutualFriendMembers(
+            memberIds = listOf("profile-friend-1", "auth-friend-1", "profile-friend-2", "other-member"),
+            mutualFriendIds = setOf("profile-friend-1", "auth-friend-2", "auth-friend-2"),
+            canonicalByAlias = aliases
         )
-        assertTrue(friendDriven > dormantLarge)
-        assertEquals("2 mutual friends are here", ranker.reason(2, 0, 500))
-        assertEquals("Active discussions this week", ranker.reason(0, 5, 500))
+
+        assertEquals(2, count)
     }
 
     @Test
-    fun groupRecommendation_aliasCanonicalizationIgnoresBlankAndWhitespaceIds() {
-        val count = com.banterlore.app.search.GroupRecommendationRanker.countMutualFriendMembers(
-            memberIds = listOf("", " ", " profile-1 ", "auth-1", "auth-1"),
-            mutualFriendIds = setOf("profile-1", "auth-1", "auth-2"),
-            canonicalByAlias = mapOf("profile-1" to "auth-1")
-        )
-        assertEquals(1, count)
+    fun groupRecommendation_publicDiscoveryRequiresExplicitPublicAndNotPrivate() {
+        val ranker = com.banterlore.app.search.GroupRecommendationRanker
+        assertTrue(ranker.isPubliclyDiscoverable(isPrivate = false, isPublic = true))
+        assertFalse(ranker.isPubliclyDiscoverable(isPrivate = true, isPublic = true))
+        assertFalse(ranker.isPubliclyDiscoverable(isPrivate = false, isPublic = false))
     }
 
 }

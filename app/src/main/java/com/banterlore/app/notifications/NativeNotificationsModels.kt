@@ -32,24 +32,6 @@ enum class NotificationCategory(
     OTHER("other", "General Activity", "General interactions on BanterLore", "Turn off these activity notifications");
 
     companion object {
-        /**
-         * Direct and group messages are delivered through the messaging push channel
-         * and remain in the chat inbox, not the social Notification Center.
-         */
-        fun isVisibleInNotificationCenter(
-            eventType: String?,
-            title: String,
-            message: String,
-            actionUrl: String?
-        ): Boolean {
-            val normalizedType = eventType.orEmpty().trim().lowercase(java.util.Locale.ROOT)
-            val isMessageEvent = normalizedType.contains("direct_message") ||
-                normalizedType.contains("group_message") ||
-                normalizedType == "message" ||
-                (normalizedType.isBlank() && actionUrl.orEmpty().substringBefore("?").startsWith("/messages"))
-            return !isMessageEvent && fromMeta(eventType, title, message, actionUrl) != MESSAGE
-        }
-
         fun fromMeta(eventType: String?, title: String, message: String, actionUrl: String?): NotificationCategory {
             val ev = eventType.orEmpty().lowercase()
             val combined = "${title.lowercase()} ${actionUrl.orEmpty().lowercase()} ${message.lowercase()} $ev"
@@ -133,7 +115,8 @@ data class NativeNotificationItem(
     val repliedOnce: Boolean = false,
     val isFollowingBack: Boolean = false,
     val groupedCount: Int = 1,
-    val rawIds: List<String> = listOf(id)
+    val rawIds: List<String> = listOf(id),
+    val unreadRawCount: Int = if (isRead) 0 else 1
 )
 
 data class OfficialNoticeDetail(

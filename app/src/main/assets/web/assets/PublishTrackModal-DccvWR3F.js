@@ -118,9 +118,9 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,artistName:artistNameProp,on
 
   const onPickAudio=(r)=>{
     if(!r)return;
-    const okType=(r.type&&r.type.startsWith("audio/"))||/\.(mp3|wav|m4a|aac|ogg|flac|opus)$/i.test(r.name||"");
-    if(!okType){u.error("Please select an audio file (.mp3, .wav, .m4a, .aac, .ogg, .flac, .opus)");return;}
-    if(r.size>250*1024*1024){u.error("Audio file must be 250MB or smaller");return;}
+    const okType=(r.type&&r.type.startsWith("audio/"))||/\.(mp3|wav|m4a|aac|ogg|flac|opus|webm|mp4)$/i.test(r.name||"");
+    if(!okType){u.error("Please select an audio file (.mp3, .wav, .m4a, .aac, .flac)");return;}
+    if(r.size>80*1024*1024){u.error("Audio file must be under 80MB");return;}
     stopAudio();
     if(blobUrlRef.current){try{URL.revokeObjectURL(blobUrlRef.current);}catch{}}
     const url=URL.createObjectURL(r);
@@ -184,7 +184,7 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,artistName:artistNameProp,on
     f(!1);
     try{
       const ext=(_file.name.split(".").pop()||"mp3").toLowerCase().replace(/[^a-z0-9]/g,"")||"mp3";
-      const mime=_file.type||(ext==="wav"?"audio/wav":ext==="m4a"?"audio/mp4":ext==="ogg"?"audio/ogg":ext==="flac"?"audio/flac":ext==="aac"?"audio/aac":ext==="opus"?"audio/opus":"audio/mpeg");
+      const mime=_file.type||(ext==="wav"?"audio/wav":ext==="m4a"?"audio/mp4":ext==="ogg"?"audio/ogg":ext==="flac"?"audio/flac":ext==="aac"?"audio/aac":"audio/mpeg");
       const safeId=String(_track.id||Date.now()).replace(/[^a-zA-Z0-9_-]/g,"_").slice(0,60);
       const storageKey=`${_uid}/artist-tracks/${safeId}-master.${ext}`;
       const{error:upErr}=await N.from("audio-uploads").upload(storageKey,_file,{
@@ -258,7 +258,8 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,artistName:artistNameProp,on
         preview_start_seconds:0,
         preview_end_seconds:30,
         clip_start:0,
-        clip_end:30
+        clip_end:30,
+        is_active:!0
       };
 
       const _sid=String(_track.id||"");
@@ -308,10 +309,27 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,artistName:artistNameProp,on
       }
       if(!_saved&&_lastErr)throw _lastErr;
 
+      (async()=>{try{
+        const _owner=String((_saved&&_saved.user_id)||_ids[0]||"");
+        const _songId=String((_saved&&_saved.id)||_sid||"");
+        if(!_owner||!_songId)return;
+        const{data:_profile}=await W.from("profiles").select("id,display_name,username").eq("user_id",_owner).maybeSingle();
+        const _ownerIds=Array.from(new Set([_owner,_profile&&_profile.id].filter(Boolean)));
+        const{data:_follows}=await W.from("follows").select("follower_id").in("following_id",_ownerIds);
+        const _targets=Array.from(new Set((_follows||[]).map(_r=>String(_r.follower_id||"").trim()).filter(_id=>_id&&_id!==_owner)));
+        const _creator=String((_profile&&(_profile.display_name||_profile.username))||resolvedArtist||"").trim()||"Someone";
+        const _songTitle=String((_track&&_track.title)||"a new track");
+        const _message=_creator+' released "'+_songTitle+'" on BanterLore. Tap to listen.';
+        const _pushTitle=_creator+" released a new song";
+        for(let _offset=0;_offset<_targets.length;_offset+=50){
+          await W.functions.invoke("send-notification",{body:{title:_pushTitle,message:_message,targetType:"specific",targetUserIds:_targets.slice(_offset,_offset+50),actionUrl:"/post/"+_songId+"?type=song",eventType:"friend_post",eventId:_songId,dedupeKey:"friend_post:"+_owner+":"+_songId,dispatchFcm:!0}});
+        }
+      }catch(_pushErr){console.warn("[FollowerContentPush] song push skipped:",_pushErr)}})();
+
       pr.completeExternalUpload(upId);
       try{window.__banterLoreClearFeedCaches&&window.__banterLoreClearFeedCaches();}catch{}
       window.dispatchEvent(new CustomEvent("banterlore:refresh-artist-catalog",{detail:{silent:!0}}));
-      u.success(`"${_track.title}" full song was uploaded and submitted for moderation.`);
+      u.success(`"${_track.title}" full song is now live on Banterlore!`);
       _onPub&&_onPub(_saved);
     }catch(err){
       pr.updateExternalUpload(upId,{status:"error",error:(err&&err.message)||"Upload failed"});
@@ -398,7 +416,7 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,artistName:artistNameProp,on
               children:[
                 e.jsxDEV("div",{className:"w-12 h-12 rounded-full border border-border bg-background flex items-center justify-center text-primary",children:e.jsxDEV(Y,{size:22},void 0,!1,void 0,this)},void 0,!1,void 0,this),
                 e.jsxDEV("p",{className:"text-sm font-semibold text-foreground",children:"Choose Audio from Local Storage"},void 0,!1,void 0,this),
-                e.jsxDEV("p",{className:"text-xs text-muted-foreground",children:"MP3, WAV, M4A, AAC, OGG, FLAC or OPUS (up to 250MB)"},void 0,!1,void 0,this)
+                e.jsxDEV("p",{className:"text-xs text-muted-foreground",children:"MP3, WAV, M4A, AAC or FLAC (up to 80MB)"},void 0,!1,void 0,this)
               ]
             },void 0,!0,void 0,this)
             :e.jsxDEV("div",{className:"rounded-xl border border-border bg-card p-4 space-y-3",children:[

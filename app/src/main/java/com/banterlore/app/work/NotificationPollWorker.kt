@@ -7,9 +7,6 @@ import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.banterlore.app.NotificationHelper
-import com.banterlore.app.notifications.NotificationCategory
-import com.banterlore.app.notifications.NotificationMuteItem
-import com.banterlore.app.notifications.NotificationsSyncHelpers
 import com.banterlore.app.recommendations.ContactRecommendationManager
 import com.banterlore.app.upload.SupabaseClient
 import okhttp3.MediaType.Companion.toMediaType
@@ -65,16 +62,12 @@ class NotificationPollWorker(
                 SupabaseClient.currentUserHandle ?: ""
             )
         }
-        if (!isCurrentPollingAccount(userId)) return Result.success()
 
         try {
             val activeToken = ensureValidToken(token) ?: return Result.success()
-            if (!isCurrentPollingAccount(userId)) return Result.success()
             val myIds = resolveAccountIds(userId, activeToken)
-            if (!isCurrentPollingAccount(userId)) return Result.success()
             syncPersonalSocialAlerts(activeToken)
             pollUnreadDirectMessages(userId, myIds, activeToken)
-            if (!isCurrentPollingAccount(userId)) return Result.success()
             pollUnreadUserNotifications(userId, myIds, activeToken)
             pollRecentPostEngagement(userId, myIds, activeToken)
 
@@ -83,13 +76,9 @@ class NotificationPollWorker(
             val contactIds = ContactRecommendationManager.getMatchedContactIds(applicationContext, userId)
             val socialCircleIds = (followedIds + interactedIds + contactIds).filter { !myIds.contains(it) }.toSet()
 
-            if (!isCurrentPollingAccount(userId)) return Result.success()
             pollFriendUnseenPosts(userId, myIds, followedIds, activeToken)
-            if (!isCurrentPollingAccount(userId)) return Result.success()
             pollLiveStreamsFromCircle(userId, myIds, socialCircleIds, activeToken)
-            if (!isCurrentPollingAccount(userId)) return Result.success()
             pollTrendingUnseenPost(userId, myIds, activeToken)
-            if (!isCurrentPollingAccount(userId)) return Result.success()
             pollTrendingTopic(userId, activeToken)
         } catch (e: Exception) {
             Log.w(TAG, "Notification poll notice: ${e.message}")
@@ -97,24 +86,38 @@ class NotificationPollWorker(
         return Result.success()
     }
 
+    // A fresh install starts a new push-delivery window. Server-side notification history remains intact.
+    private fun notificationInstallCutoffIso(): String {
+        val prefs = applicationContext.getSharedPreferences("banterlore_notification_delivery", Context.MODE_PRIVATE)
+        var cutoff = prefs.getLong("install_cutoff_ms", 0L)
+        if (cutoff <= 0L) {
+            cutoff = System.currentTimeMillis()
+            prefs.edit().putLong("install_cutoff_ms", cutoff).apply()
+        }
+        return java.time.Instant.ofEpochMilli(cutoff).toString()
+    }
+
     private fun isJwtExpiringSoon(jwt: String): Boolean {
         return try {
             val parts = jwt.split(".")
-            if (parts.size != 3) return true
+            if (parts.size != 3) return false
             val decoded = Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
             val claims = JSONObject(String(decoded, Charsets.UTF_8))
             val expSec = claims.optLong("exp", 0L)
             val nowSec = System.currentTimeMillis() / 1000L
-            expSec <= nowSec + 120L
+            expSec > 0L && expSec <= nowSec + 120L
         } catch (_: Exception) {
-            true
+            false
         }
     }
 
     private suspend fun ensureValidToken(initialToken: String): String? {
         var candidate = initialToken
         if (isJwtExpiringSoon(candidate)) {
-            candidate = SupabaseClient.refreshAccessToken(applicationContext, force = true) ?: return null
+            val refreshed = SupabaseClient.refreshAccessToken(applicationContext)
+            if (!refreshed.isNullOrBlank()) {
+                candidate = refreshed
+            }
         }
         val probeUrl = "${SupabaseClient.SUPABASE_URL}/rest/v1/user_notifications?select=id&limit=1"
         val probeReq = Request.Builder()
@@ -125,27 +128,15 @@ class NotificationPollWorker(
         return try {
             client.newCall(probeReq).execute().use { resp ->
                 if (resp.code == 401 || resp.code == 403) {
-                    val refreshed = SupabaseClient.refreshAccessToken(applicationContext, force = true)
-                    refreshed?.takeIf { it.isNotBlank() && it != candidate }
-                } else if (resp.isSuccessful) {
-                    candidate
-                } else if (shouldRetainTokenAfterProbeFailure(resp.code, !isJwtExpiringSoon(candidate))) {
-                    candidate
+                    SupabaseClient.refreshAccessToken(applicationContext) ?: candidate
                 } else {
-                    null
+                    candidate
                 }
             }
         } catch (_: Exception) {
-            candidate.takeIf { !isJwtExpiringSoon(it) }
+            candidate
         }
     }
-
-    private fun isCurrentPollingAccount(userId: String): Boolean =
-        isNotificationPollingAccountCurrent(
-            expectedUserId = userId,
-            authUserId = SupabaseClient.currentUserId,
-            notificationAccountId = NotificationHelper.getCurrentAccountId(applicationContext)
-        )
 
     private fun resolveAccountIds(userId: String, token: String): List<String> {
         val ids = linkedSetOf(userId)
@@ -198,7 +189,7 @@ class NotificationPollWorker(
 
         fun fetchDmArray(filter: String): JSONArray? {
             val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/direct_messages" +
-                "?$filter&is_read=eq.false&order=created_at.desc&limit=15&select=id,sender_id,message,media_type,created_at"
+                "?$filter&is_read=eq.false&created_at=gte.${notificationInstallCutoffIso()}&order=created_at.desc&limit=15&select=id,sender_id,message,media_type,created_at"
             val req = Request.Builder()
                 .url(url)
                 .addHeader("apikey", SupabaseClient.ANON_KEY)
@@ -212,9 +203,6 @@ class NotificationPollWorker(
 
         val arr = fetchDmArray(combinedFilter) ?: fetchDmArray(fallbackFilter) ?: return
         if (arr.length() == 0) return
-
-        // Do not let the closed-app fallback bypass notification mutes applied by the Edge Function.
-        val mutes = fetchNotificationMutes(myIds, token) ?: return
 
         // Server-side truth: latest timestamp we sent a message to each partner (zero clock skew)
         val lastSentToPartner = fetchLastSentTimestampsByPartner(myIds, token)
@@ -236,17 +224,12 @@ class NotificationPollWorker(
             val msgMs = parseIsoToMillis(msg.optString("created_at", ""))
             // Never push stale unread messages older than 24h
             if (msgMs > 0L && (nowMs - msgMs) > 24L * 3600L * 1000L) {
-                if (!isCurrentPollingAccount(userId)) return
                 NotificationHelper.markAsNotified(applicationContext, dedupKey)
                 continue
             }
 
             val senderProfile = fetchSenderProfileFull(senderId, token)
             val senderIds = senderProfile.allIds
-            if (isMutedForActor(NotificationCategory.MESSAGE, null, null, senderIds, mutes)) {
-                NotificationHelper.markAsNotified(applicationContext, dedupKey)
-                continue
-            }
 
             val activePartner = NotificationHelper.getActiveChatPartner(applicationContext)
             if (!activePartner.isNullOrBlank() && senderIds.contains(activePartner)) {
@@ -292,8 +275,6 @@ class NotificationPollWorker(
 
             NotificationHelper.markAsNotified(applicationContext, dedupKey)
             val notifId = abs(("dm_partner_$senderId").hashCode())
-            if (!isCurrentPollingAccount(userId)) return
-
             NotificationHelper.showNotification(
                 applicationContext,
                 senderName,
@@ -354,56 +335,7 @@ class NotificationPollWorker(
         } catch (_: Exception) {}
     }
 
-    private fun fetchNotificationMutes(myIds: List<String>, token: String): List<NotificationMuteItem>? {
-        if (myIds.isEmpty()) return emptyList()
-        return try {
-            val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/user_notification_mutes" +
-                "?user_id=in.(" + myIds.joinToString(",") + ")&select=mute_type,target_id,reason,created_at&limit=200"
-            val req = Request.Builder()
-                .url(url)
-                .addHeader("apikey", SupabaseClient.ANON_KEY)
-                .addHeader("Authorization", "Bearer $token")
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    Log.w(TAG, "fetchNotificationMutes HTTP ${resp.code}; suppressing fallback pushes")
-                    return null
-                }
-                val arr = JSONArray(resp.body?.string() ?: "[]")
-                (0 until arr.length()).mapNotNull { index ->
-                    val row = arr.optJSONObject(index) ?: return@mapNotNull null
-                    val muteType = row.optString("mute_type", "").trim()
-                    val targetId = row.optString("target_id", "").trim()
-                    if (muteType.isBlank() || targetId.isBlank()) return@mapNotNull null
-                    NotificationMuteItem(
-                        muteType = muteType,
-                        targetId = targetId,
-                        reason = row.optString("reason", "").ifBlank { "$muteType: $targetId" },
-                        createdAt = row.optString("created_at", "")
-                    )
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "fetchNotificationMutes failed; suppressing fallback pushes: ${e.message}")
-            null
-        }
-    }
-
-    private fun isMutedForActor(
-        category: NotificationCategory,
-        postId: String?,
-        commentId: String?,
-        actorIds: Collection<String>,
-        mutes: List<NotificationMuteItem>
-    ): Boolean {
-        if (NotificationsSyncHelpers.isMutedByRules(category, postId, commentId, emptyList(), mutes)) return true
-        return actorIds.any { actorId ->
-            NotificationsSyncHelpers.isMutedByRules(category, postId, commentId, listOf(actorId), mutes)
-        }
-    }
-
     private fun pollUnreadUserNotifications(userId: String, myIds: List<String>, token: String) {
-        val mutes = fetchNotificationMutes(myIds, token) ?: return
         val idFilter = if (myIds.size > 1) {
             "user_id=in.(${myIds.joinToString(",")})"
         } else {
@@ -411,7 +343,7 @@ class NotificationPollWorker(
         }
         fun fetchRows(selectClause: String): JSONArray? {
             val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/user_notifications" +
-                "?$idFilter&is_read=eq.false&order=created_at.desc&limit=10&select=$selectClause"
+                "?$idFilter&is_read=eq.false&created_at=gte.${notificationInstallCutoffIso()}&order=created_at.desc&limit=10&select=$selectClause"
             val req = Request.Builder()
                 .url(url)
                 .addHeader("apikey", SupabaseClient.ANON_KEY)
@@ -426,8 +358,8 @@ class NotificationPollWorker(
             }
         }
 
-        val arr = fetchRows("id,personalized_message,notifications(id,title,message,action_url,type,event_type,event_id,sender_id)")
-            ?: fetchRows("id,personalized_message,notifications(id,title,message,action_url,sender_id)")
+        val arr = fetchRows("id,personalized_message,notifications(id,title,message,action_url,type)")
+            ?: fetchRows("id,notifications(id,title,message,action_url)")
             ?: return
         run {
             for (i in 0 until arr.length()) {
@@ -444,25 +376,11 @@ class NotificationPollWorker(
                 val message = row.optString("personalized_message", "").ifBlank {
                     notifObj?.optString("message", "You have a new update.") ?: "You have a new update."
                 }
-                val notifType = notifObj?.let { obj ->
-                    obj.optString("event_type", "").ifBlank { obj.optString("type", "") }
-                }.orEmpty()
+                val notifType = notifObj?.optString("type", "")?.ifBlank { "" } ?: ""
                 var actionUrl = notifObj?.optString("action_url", "/notifications")?.ifBlank { "/notifications" }
                     ?: "/notifications"
 
                 if (NotificationHelper.isRemovedLaughNotification(notifType, "$title $message")) {
-                    NotificationHelper.markAsNotified(applicationContext, dedupKey)
-                    continue
-                }
-
-                val category = NotificationCategory.fromMeta(notifType, title, message, actionUrl)
-                val actorId = notifObj?.optString("sender_id", "")?.takeIf { it.isNotBlank() }
-                    ?: NotificationsSyncHelpers.extractActorIdFromUrl(actionUrl)
-                val postId = NotificationsSyncHelpers.extractPostIdFromUrl(actionUrl)
-                val commentId = NotificationsSyncHelpers.extractCommentIdFromUrl(actionUrl)
-                val actorIds = actorId?.let { fetchSenderProfileFull(it, token).allIds }.orEmpty()
-                val muted = isMutedForActor(category, postId, commentId, actorIds.ifEmpty { listOfNotNull(actorId) }, mutes)
-                if (muted) {
                     NotificationHelper.markAsNotified(applicationContext, dedupKey)
                     continue
                 }
@@ -482,8 +400,6 @@ class NotificationPollWorker(
                     actionUrl.startsWith("/messages") -> "message"
                     else -> "social"
                 }
-                if (!isCurrentPollingAccount(userId)) return
-
                 NotificationHelper.showNotification(
                     applicationContext,
                     title,
@@ -495,8 +411,7 @@ class NotificationPollWorker(
                     userId,
                     null,
                     null,
-                    null,
-                    notifObj?.optString("id")?.takeIf { it.isNotBlank() }
+                    null
                 )
             }
         }
@@ -507,7 +422,6 @@ class NotificationPollWorker(
      * so comment notifications (with inline Reply button) always arrive even if an edge push was missed.
      */
     private fun pollRecentPostEngagement(userId: String, myIds: List<String>, token: String) {
-        val mutes = fetchNotificationMutes(myIds, token) ?: return
         try {
             val authorFilter = if (myIds.size > 1) "user_id=in.(${myIds.joinToString(",")})" else "user_id=eq.${myIds.first()}"
             val postsUrl = "${SupabaseClient.SUPABASE_URL}/rest/v1/user_posts" +
@@ -524,32 +438,13 @@ class NotificationPollWorker(
                     arr.optJSONObject(it)?.optString("id", "")?.trim()?.takeIf { id -> id.isNotEmpty() }
                 }
             }
-            val songsUrl = "${SupabaseClient.SUPABASE_URL}/rest/v1/posted_songs" +
-                "?user_id=in.(" + myIds.joinToString(",") + ")&is_active=eq.true&select=id&limit=10"
-            val songReq = Request.Builder()
-                .url(songsUrl)
-                .addHeader("apikey", SupabaseClient.ANON_KEY)
-                .addHeader("Authorization", "Bearer $token")
-                .build()
-            val songIds = client.newCall(songReq).execute().use { resp ->
-                if (!resp.isSuccessful) emptyList()
-                else {
-                    val arr = JSONArray(resp.body?.string() ?: "[]")
-                    (0 until arr.length()).mapNotNull {
-                        arr.optJSONObject(it)?.optString("id", "")?.trim()?.takeIf { id -> id.isNotEmpty() }
-                    }
-                }
-            }
-            val contentIds = (postIds + songIds).distinct()
-            if (contentIds.isEmpty()) return
+            if (postIds.isEmpty()) return
 
             val sinceIso = isoHoursAgo(2)
-            val idsParam = contentIds.joinToString(",")
+            val idsParam = postIds.joinToString(",")
             fun queryComments(col: String): JSONArray? {
-                val selectedColumns = if (col == "song_id") "id,song_id,user_id,content,created_at"
-                    else "id,$col,song_id,user_id,content,created_at"
                 val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/comments" +
-                    "?$col=in.($idsParam)&created_at=gte.$sinceIso&order=created_at.desc&limit=10&select=$selectedColumns"
+                    "?$col=in.($idsParam)&created_at=gte.$sinceIso&order=created_at.desc&limit=10&select=id,$col,user_id,content,created_at"
                 val req = Request.Builder()
                     .url(url)
                     .addHeader("apikey", SupabaseClient.ANON_KEY)
@@ -561,47 +456,31 @@ class NotificationPollWorker(
                 }
             }
 
-            val commentsById = linkedMapOf<String, JSONObject>()
-            listOf("media_id", "post_id", "song_id").forEach { column ->
-                val rows = queryComments(column) ?: return@forEach
-                for (index in 0 until rows.length()) {
-                    val row = rows.optJSONObject(index) ?: continue
-                    val id = row.optString("id", "").trim()
-                    if (id.isNotEmpty() && !commentsById.containsKey(id)) commentsById[id] = row
-                }
-            }
-            if (commentsById.isEmpty()) return
-            for (row in commentsById.values) {
+            val commentsArr = queryComments("media_id") ?: queryComments("post_id") ?: return
+            for (i in 0 until commentsArr.length()) {
+                val row = commentsArr.optJSONObject(i) ?: continue
                 val cmtId = row.optString("id", "").trim()
-                val songId = row.optString("song_id", "").trim()
-                val postId = row.optString("media_id", "").ifBlank { row.optString("post_id", "") }.ifBlank { songId }.trim()
+                val postId = row.optString("media_id", "").ifBlank { row.optString("post_id", "") }.trim()
                 val actorId = row.optString("user_id", "").trim()
                 val content = row.optString("content", "").trim()
                 if (cmtId.isEmpty() || postId.isEmpty() || actorId.isEmpty() || myIds.contains(actorId)) continue
 
                 val dedupKey = "cmt_eng_${userId}_$cmtId"
-                val actorProfile = fetchSenderProfileFull(actorId, token)
-                if (isMutedForActor(NotificationCategory.COMMENT, postId, cmtId, actorProfile.allIds, mutes)) {
-                    NotificationHelper.markAsNotified(applicationContext, dedupKey)
-                    continue
-                }
                 if (NotificationHelper.wasAlreadyNotified(applicationContext, dedupKey) ||
                     NotificationHelper.wasAlreadyNotified(applicationContext, "notif_$cmtId") ||
                     NotificationHelper.wasAlreadyNotified(applicationContext, "cmt_$cmtId")
                 ) continue
 
-                val displayName = actorProfile.name ?: "Someone"
-                val avatar = actorProfile.avatar
+                val (actorName, avatar) = fetchSenderProfile(actorId, token)
+                val displayName = actorName ?: "Someone"
                 val preview = if (content.isNotEmpty()) {
                     "\"" + (if (content.length > 110) content.take(107) + "..." else content) + "\""
                 } else {
                     "Commented on your post"
                 }
-                val route = "/${if (songId.isNotBlank()) "song" else "post"}/$postId?actor=${Uri.encode(actorId)}&comment=${Uri.encode(cmtId)}&openComments=1"
+                val route = "/post/$postId?actor=${Uri.encode(actorId)}&comment=${Uri.encode(cmtId)}&openComments=1"
 
                 NotificationHelper.markAsNotified(applicationContext, dedupKey)
-                if (!isCurrentPollingAccount(userId)) return
-
                 NotificationHelper.showNotification(
                     applicationContext,
                     "$displayName commented on your post",
@@ -723,9 +602,8 @@ class NotificationPollWorker(
         token: String
     ) {
         if (followedIds.isEmpty()) return
-        val mutes = fetchNotificationMutes(myIds, token) ?: return
         try {
-            val sinceIso = isoHoursAgo(24)
+            val sinceIso = maxOf(isoHoursAgo(24), notificationInstallCutoffIso())
             val idsParam = followedIds.take(60).joinToString(",")
             val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/user_posts" +
                 "?user_id=in.($idsParam)&created_at=gte.$sinceIso" +
@@ -755,17 +633,13 @@ class NotificationPollWorker(
 
                 val dedupKey = "friend_post_${userId}_$postId"
                 val contactDedup = "contact_post_${userId}_$postId"
-                val authorProfile = fetchSenderProfileFull(authorId, token)
-                if (isMutedForActor(NotificationCategory.FRIEND, postId, null, authorProfile.allIds, mutes)) {
-                    NotificationHelper.markAsNotified(applicationContext, dedupKey)
-                    continue
-                }
                 if (NotificationHelper.wasAlreadyNotified(applicationContext, dedupKey) ||
-                    NotificationHelper.wasAlreadyNotified(applicationContext, contactDedup)
+                    NotificationHelper.wasAlreadyNotified(applicationContext, contactDedup) ||
+                    NotificationHelper.wasAlreadyNotified(applicationContext, "friend_post_$postId")
                 ) continue
 
-                val displayName = authorProfile.name ?: "Your friend"
-                val avatar = authorProfile.avatar
+                val (name, avatar) = fetchSenderProfile(authorId, token)
+                val displayName = name ?: "Your friend"
                 val caption = post.optString("caption", "").ifBlank { post.optString("title", "") }.trim()
                 val preview = if (caption.isNotEmpty()) {
                     if (caption.length > 90) caption.take(87) + "..." else caption
@@ -774,8 +648,6 @@ class NotificationPollWorker(
                 }
 
                 NotificationHelper.markAsNotified(applicationContext, dedupKey)
-                if (!isCurrentPollingAccount(userId)) return
-
                 NotificationHelper.showNotification(
                     applicationContext,
                     "New post from $displayName",
@@ -817,7 +689,6 @@ class NotificationPollWorker(
         token: String
     ) {
         if (socialCircleIds.isEmpty()) return
-        val mutes = fetchNotificationMutes(myIds, token) ?: return
         val maxHeartbeatAgeMs = 3L * 60L * 1000L
         val nowMs = System.currentTimeMillis()
         try {
@@ -846,21 +717,14 @@ class NotificationPollWorker(
                 if (freshnessMs <= 0L || (nowMs - freshnessMs) > maxHeartbeatAgeMs) continue
 
                 val dedupKey = "live_circle_${userId}_$streamId"
-                val hostProfile = fetchSenderProfileFull(hostId, token)
-                if (isMutedForActor(NotificationCategory.LIVE, null, null, hostProfile.allIds, mutes)) {
-                    NotificationHelper.markAsNotified(applicationContext, dedupKey)
-                    continue
-                }
                 if (NotificationHelper.wasAlreadyNotified(applicationContext, dedupKey)) continue
 
-                val hostName = hostProfile.name ?: "A creator you follow"
-                val avatar = hostProfile.avatar
+                val (name, avatar) = fetchSenderProfile(hostId, token)
+                val hostName = name ?: "A creator you follow"
                 val streamTitle = stream.optString("title", "").trim().ifBlank { "Live now on BanterLore" }
                 val thumb = stream.optString("thumbnail_url", "").takeIf { it.isNotBlank() && it != "null" } ?: avatar
 
                 NotificationHelper.markAsNotified(applicationContext, dedupKey)
-                if (!isCurrentPollingAccount(userId)) return
-
                 NotificationHelper.showNotification(
                     applicationContext,
                     "$hostName is LIVE now",
@@ -900,7 +764,6 @@ class NotificationPollWorker(
     }
 
     private fun pollTrendingUnseenPost(userId: String, myIds: List<String>, token: String) {
-        val mutes = fetchNotificationMutes(myIds, token) ?: return
         val prefs = applicationContext.getSharedPreferences(POLL_PREFS, Context.MODE_PRIVATE)
         val cooldownKey = "last_trend_post_$userId"
         val now = System.currentTimeMillis()
@@ -936,15 +799,9 @@ class NotificationPollWorker(
                 if (views < 5 && i > 0) continue
 
                 val dedupKey = "trend_post_${userId}_$postId"
-                val authorProfile = if (authorId.isNotEmpty()) fetchSenderProfileFull(authorId, token) else SenderProfile(null, null, emptySet())
-                if (isMutedForActor(NotificationCategory.TREND, postId, null, authorProfile.allIds, mutes)) {
-                    NotificationHelper.markAsNotified(applicationContext, dedupKey)
-                    continue
-                }
                 if (NotificationHelper.wasAlreadyNotified(applicationContext, dedupKey)) continue
 
-                val name = authorProfile.name
-                val avatar = authorProfile.avatar
+                val (name, avatar) = if (authorId.isNotEmpty()) fetchSenderProfile(authorId, token) else Pair(null, null)
                 val caption = post.optString("caption", "").ifBlank { post.optString("title", "") }.trim()
                 val preview = when {
                     caption.isNotEmpty() && !name.isNullOrBlank() -> "$name: ${caption.take(80)}"
@@ -956,8 +813,6 @@ class NotificationPollWorker(
                 NotificationHelper.markAsNotified(applicationContext, dedupKey)
                 prefs.edit().putLong(cooldownKey, now).apply()
                 markRecommendationSent(userId, now)
-                if (!isCurrentPollingAccount(userId)) return
-
                 NotificationHelper.showNotification(
                     applicationContext,
                     "Trending on BanterLore",
@@ -979,8 +834,6 @@ class NotificationPollWorker(
     }
 
     private fun pollTrendingTopic(userId: String, token: String) {
-        val mutes = fetchNotificationMutes(listOf(userId), token) ?: return
-        if (NotificationsSyncHelpers.isMutedByRules(NotificationCategory.TREND, null, null, emptyList(), mutes)) return
         val prefs = applicationContext.getSharedPreferences(POLL_PREFS, Context.MODE_PRIVATE)
         val cooldownKey = "last_trend_topic_$userId"
         val now = System.currentTimeMillis()
@@ -1051,8 +904,6 @@ class NotificationPollWorker(
                 markRecommendationSent(userId, now)
 
                 val encoded = Uri.encode(topic)
-                if (!isCurrentPollingAccount(userId)) return
-
                 NotificationHelper.showNotification(
                     applicationContext,
                     "Trending topic: $topic",
@@ -1169,26 +1020,4 @@ class NotificationPollWorker(
         private const val RECOMMENDATION_WINDOW_MS = 24L * 60L * 60L * 1000L
         private const val RECOMMENDATION_MIN_SPACING_MS = 6L * 60L * 60L * 1000L
     }
-}
-
-
-/**
- * Only a valid JWT may be retained after a non-auth probe failure. Authentication
- * failures must always trigger refresh/re-authentication instead of stale-token reuse.
- */
-internal fun shouldRetainTokenAfterProbeFailure(httpCode: Int, tokenUsable: Boolean): Boolean =
-    httpCode != 401 && httpCode != 403 && tokenUsable
-
-/**
- * Prevent a background poll started for one account from surfacing notifications
- * after the user has logged out or switched to another account.
- */
-internal fun isNotificationPollingAccountCurrent(
-    expectedUserId: String,
-    authUserId: String?,
-    notificationAccountId: String?
-): Boolean {
-    if (expectedUserId.isBlank() || authUserId.isNullOrBlank()) return false
-    return authUserId == expectedUserId &&
-        (notificationAccountId.isNullOrBlank() || notificationAccountId == expectedUserId)
 }

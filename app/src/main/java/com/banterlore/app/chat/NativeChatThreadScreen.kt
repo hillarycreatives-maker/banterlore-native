@@ -207,6 +207,15 @@ fun NativeChatThreadScreen(
         }
     }
 
+    // Cached conversations are already in chronological order; open at the newest
+    // message instead of leaving the user at the very top of the conversation.
+    LaunchedEffect(initialPartner.userId, initialCached.size) {
+        if (initialCached.isNotEmpty()) {
+            delay(32L)
+            runCatching { listState.scrollToItem(initialCached.lastIndex) }
+        }
+    }
+
     LaunchedEffect(isRecording) {
         while (isRecording) {
             delay(500L)
@@ -296,6 +305,7 @@ fun NativeChatThreadScreen(
                 .fillMaxSize()
                 .background(Color.White)
                 .padding(innerPadding)
+                .imePadding()
         ) {
             // Top bar
             Row(

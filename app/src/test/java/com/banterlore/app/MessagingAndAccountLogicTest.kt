@@ -13,6 +13,7 @@ import com.banterlore.app.feed.SupabaseFeedRepository
 import com.banterlore.app.recommendations.ContactRecommendationManager
 import com.banterlore.app.profile.SupabaseProfileRepository
 import com.banterlore.app.search.SupabaseSearchRepository
+import com.banterlore.app.upload.isAccessTokenUsable
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -20,6 +21,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MessagingAndAccountLogicTest {
+
+    @Test
+    fun authSessionValidity_rejectsExpiredMissingAndNearExpiryTokens() {
+        val now = 1_800_000_000L
+        assertTrue(isAccessTokenUsable(now + 91L, now))
+        assertFalse(isAccessTokenUsable(now + 90L, now))
+        assertFalse(isAccessTokenUsable(now, now))
+        assertFalse(isAccessTokenUsable(null, now))
+    }
+
 
     @Test
     fun notificationRouting_keepsRecommendationsSilentAndMessagesPersonal() {
@@ -69,7 +80,7 @@ class MessagingAndAccountLogicTest {
             com.banterlore.app.search.GroupRecommendationRanker.score(dormant))
         assertTrue(com.banterlore.app.search.GroupRecommendationRanker.score(active) >
             com.banterlore.app.search.GroupRecommendationRanker.score(dormant))
-        assertEquals("2 mutual friends are here", com.banterlore.app.search.GroupRecommendationRanker.reason(2, 1, 12))
+        assertEquals("2 people you follow are here", com.banterlore.app.search.GroupRecommendationRanker.reason(2, 1, 12))
         assertEquals("Active discussions this week", com.banterlore.app.search.GroupRecommendationRanker.reason(0, 8, 12))
     }
 

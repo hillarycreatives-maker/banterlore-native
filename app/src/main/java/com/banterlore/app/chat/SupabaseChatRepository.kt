@@ -851,7 +851,36 @@ class SupabaseChatRepository(private val context: Context) {
             return@withContext Result.failure(IllegalStateException("Please sign in to join groups."))
         }
 
-        // 1. Check if already a member under any of our IDs (mirrors working web join flow)
+        // Prefer the server-side SECURITY DEFINER join RPC. This avoids client INSERT
+        // failures caused by group_members RLS policies and makes the join idempotent.
+        val (joinRpcOk, joinRpcRes) = executeWithAuthRetry { tok ->
+            Request.Builder()
+                .url("$supabaseUrl/rest/v1/rpc/join_public_group")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $tok")
+                .addHeader("Content-Type", "application/json")
+                .post(JSONObject().put("p_group_id", cleanGroupId).toString().toRequestBody(jsonMediaType))
+                .build()
+        }
+        if (joinRpcOk) {
+            val rpcObj = runCatching { JSONObject(joinRpcRes.second) }.getOrNull()
+            if (rpcObj?.optBoolean("success", false) == true) {
+                return@withContext Result.success(Unit)
+            }
+            if (rpcObj?.optBoolean("requires_request", false) == true) {
+                return@withContext Result.failure(
+                    IllegalStateException("This group requires admin approval. Please send a join request.")
+                )
+            }
+            val rpcError = rpcObj?.optString("error").orEmpty()
+            if (rpcError.isNotBlank()) {
+                Log.w(TAG, "join_public_group returned: ${rpcError.take(180)}")
+            }
+        } else if (joinRpcRes.first != 404) {
+            Log.w(TAG, "join_public_group RPC failed (${joinRpcRes.first}): ${joinRpcRes.second.take(200)}")
+        }
+
+        // 1. Compatibility fallback for older deployments without join_public_group.
         try {
             val idFilter = if (myIds.size == 1) {
                 "user_id=eq.${encode(myIds.first())}"
@@ -1110,10 +1139,14 @@ class SupabaseChatRepository(private val context: Context) {
     }
 
     suspend fun requestToJoinGroup(groupId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val uid = getCurrentUserId() ?: return@withContext Result.failure(IllegalStateException("Please sign in first."))
-        localStore.setPendingJoinRequest(groupId, true)
+        val uid = getCurrentUserId()
+            ?: return@withContext Result.failure(IllegalStateException("Please sign in first."))
+        val cleanGroupId = groupId.trim()
+        if (cleanGroupId.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid group."))
+        }
         val payload = JSONObject().apply {
-            put("group_id", groupId)
+            put("group_id", cleanGroupId)
             put("user_id", uid)
             put("status", "pending")
         }
@@ -1127,11 +1160,15 @@ class SupabaseChatRepository(private val context: Context) {
                 .post(payload.toString().toRequestBody(jsonMediaType))
                 .build()
         }
-        if (ok || res.first == 409) {
+        if (ok || res.first == 409 || res.second.lowercase().contains("23505")) {
+            localStore.setPendingJoinRequest(cleanGroupId, true)
             Result.success(Unit)
         } else {
-            // Keep pending state visible locally if migration hasn't run yet on remote
-            Result.success(Unit)
+            localStore.setPendingJoinRequest(cleanGroupId, false)
+            Log.w(TAG, "requestToJoinGroup failed (${res.first}): ${res.second.take(220)}")
+            Result.failure(
+                IllegalStateException("Could not send join request (${res.first}). ${res.second.take(120)}")
+            )
         }
     }
 
