@@ -235,6 +235,13 @@ public class NotificationHelper {
     }
 
     public static synchronized void saveNotificationRecord(
+            Context context, String id, String title, String message, String route,
+            String type, String channelId, String imageUrl
+    ) {
+        saveNotificationRecord(context, id, title, message, route, type, channelId, imageUrl, null);
+    }
+
+    public static synchronized void saveNotificationRecord(
             Context context,
             String id,
             String title,
@@ -242,7 +249,8 @@ public class NotificationHelper {
             String route,
             String type,
             String channelId,
-            String imageUrl
+            String imageUrl,
+            String serverNotificationId
     ) {
         try {
             android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
@@ -258,6 +266,7 @@ public class NotificationHelper {
             String activeUid = getCurrentAccountId(context);
             item.put("id", finalId);
             item.put("user_id", activeUid != null ? activeUid : "");
+            if (!TextUtils.isEmpty(serverNotificationId)) item.put("server_notification_id", serverNotificationId.trim());
             item.put("title", cleanTitle);
             item.put("message", message != null ? message : "");
             item.put("action_url", route != null ? route : "/notifications");
@@ -1025,6 +1034,16 @@ public class NotificationHelper {
 
     @SuppressLint("MissingPermission")
     public static void showNotification(
+            Context context, String title, String message, int notificationId, String route,
+            String type, String imageUrl, String targetUserId, String targetEmail,
+            String targetHandle, String targetDisplayName
+    ) {
+        showNotification(context, title, message, notificationId, route, type, imageUrl,
+                targetUserId, targetEmail, targetHandle, targetDisplayName, null);
+    }
+
+    @SuppressLint("MissingPermission")
+    public static void showNotification(
             Context context,
             String title,
             String message,
@@ -1035,7 +1054,8 @@ public class NotificationHelper {
             String targetUserId,
             String targetEmail,
             String targetHandle,
-            String targetDisplayName
+            String targetDisplayName,
+            String serverNotificationId
     ) {
         createNotificationChannels(context);
 
@@ -1096,14 +1116,14 @@ public class NotificationHelper {
                 MAIN_HANDLER.post(() -> dispatchNotification(
                         context, finalTitle, finalMessage, effectiveNotifId, finalRoute,
                         channelId, finalType, finalSubText, category, imageUrl, loadedBitmap,
-                        cleanTargetId, cleanTargetEmail, cleanTargetHandle, cleanTargetDisplay, false
+                        cleanTargetId, cleanTargetEmail, cleanTargetHandle, cleanTargetDisplay, false, serverNotificationId
                 ));
             });
         } else {
             dispatchNotification(
                     context, finalTitle, finalMessage, effectiveNotifId, finalRoute,
                     channelId, finalType, finalSubText, category, null, null,
-                    cleanTargetId, cleanTargetEmail, cleanTargetHandle, cleanTargetDisplay, isOfficial
+                    cleanTargetId, cleanTargetEmail, cleanTargetHandle, cleanTargetDisplay, isOfficial, serverNotificationId
             );
         }
     }
@@ -1125,7 +1145,8 @@ public class NotificationHelper {
             String targetEmail,
             String targetHandle,
             String targetDisplayName,
-            boolean isOfficialBanterLore
+            boolean isOfficialBanterLore,
+            String serverNotificationId
     ) {
         String storedRecordId = "push_" + notificationId;
         // Official BanterLore alerts open a dedicated detail page inside Notifications when tapped
@@ -1492,7 +1513,7 @@ public class NotificationHelper {
         }
 
         // Store non-DM alerts in Notification Center history so users can revisit anytime
-        saveNotificationRecord(context, storedRecordId, title, message, route, isOfficialBanterLore ? "official" : rawType, channelId, isOfficialBanterLore ? "" : rawImageUrl);
+        saveNotificationRecord(context, storedRecordId, title, message, route, isOfficialBanterLore ? "official" : rawType, channelId, isOfficialBanterLore ? "" : rawImageUrl, serverNotificationId);
     }
 
     private static String determineChannel(String type, String title, String route) {
