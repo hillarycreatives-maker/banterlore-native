@@ -13,7 +13,9 @@
 //   R2_SECRET_ACCESS_KEY        (Cloudflare R2 S3 Secret Access Key)
 //   R2_BUCKET_NAME              (Cloudflare R2 Bucket Name, e.g. banterlore-media)
 
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+
+type AnySupabaseClient = SupabaseClient<any, "public", any>;
 
 const ALLOWED_ORIGINS = new Set([
   "https://banterlore.app",
@@ -170,9 +172,12 @@ async function sha256Hex(data: string): Promise<string> {
 }
 
 async function hmacSha256(key: ArrayBuffer | Uint8Array, message: string): Promise<ArrayBuffer> {
+  const keyBytes = key instanceof ArrayBuffer ? new Uint8Array(key) : key;
+  const keyCopy = new Uint8Array(keyBytes.byteLength);
+  keyCopy.set(keyBytes);
   const cryptoKey = await crypto.subtle.importKey(
     "raw",
-    key,
+    keyCopy.buffer,
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"],
@@ -265,7 +270,7 @@ async function deleteObjectFromR2(objectKey: string): Promise<{ ok: boolean; sta
 }
 
 async function isCallerAdmin(
-  adminClient: ReturnType<typeof createClient>,
+  adminClient: AnySupabaseClient,
   userId: string,
 ): Promise<boolean> {
   try {
@@ -399,7 +404,7 @@ Deno.serve(async (req: Request) => {
   }
 
   // Verify caller's JWT with Supabase Auth
-  const userClient = createClient(supabaseUrl, supabaseAnonKey, {
+  const userClient: AnySupabaseClient = createClient(supabaseUrl, supabaseAnonKey, {
     global: { headers: { Authorization: authHeader } },
   });
   const { data: authData, error: authErr } = await userClient.auth.getUser();
@@ -409,7 +414,7 @@ Deno.serve(async (req: Request) => {
   const caller = authData.user;
 
   // Service-role client used ONLY after strict ownership/admin verification
-  const adminClient = createClient(supabaseUrl, supabaseServiceKey);
+  const adminClient: AnySupabaseClient = createClient(supabaseUrl, supabaseServiceKey);
   const callerIsAdmin = await isCallerAdmin(adminClient, caller.id);
 
   let payload: Record<string, unknown>;
