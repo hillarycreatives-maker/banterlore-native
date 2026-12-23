@@ -113,6 +113,59 @@ $function$;
 revoke all on function public.update_user_identity(uuid, text, text) from public, anon;
 grant execute on function public.update_user_identity(uuid, text, text) to authenticated, service_role;
 
+-- Apply the same profile privacy rules to public song reads as to post reads.
+create or replace function public.can_view_song(p_song_id text)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_rec jsonb;
+  v_user_id text;
+  v_active boolean;
+  v_status text;
+begin
+  if p_song_id is null or nullif(trim(p_song_id), '') is null
+     or to_regclass('public.posted_songs') is null then
+    return false;
+  end if;
+
+  select to_jsonb(ps)
+  into v_rec
+  from public.posted_songs ps
+  where ps.id::text = p_song_id
+  limit 1;
+
+  if v_rec is null then
+    return false;
+  end if;
+
+  v_user_id := v_rec->>'user_id';
+  if auth.uid() is not null
+     and (public.is_banterlore_owner(v_user_id) or public.is_platform_admin()) then
+    return true;
+  end if;
+
+  v_active := coalesce((v_rec->>'is_active')::boolean, false);
+  v_status := coalesce(v_rec->>'moderation_status', 'approved');
+  if not v_active or v_status <> 'approved' then
+    return false;
+  end if;
+
+  return public.can_view_profile_content(v_user_id);
+end;
+$$;
+
+-- The former permissive policy exposed every active song, even from private profiles.
+drop policy if exists "posted_songs_public_read_distributed" on public.posted_songs;
+create policy "posted_songs_public_read_distributed"
+on public.posted_songs
+for select
+to anon, authenticated
+using (public.can_view_song(id::text));
+
 -- Pin rows are visible only when the profile is public, or to its owner/admin.
 drop policy if exists "Profile pins are publicly readable" on public.profile_pinned_content;
 drop policy if exists "Profile pins respect profile privacy" on public.profile_pinned_content;
