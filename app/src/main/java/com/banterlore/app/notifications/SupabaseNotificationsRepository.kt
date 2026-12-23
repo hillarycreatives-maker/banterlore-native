@@ -835,6 +835,20 @@ class SupabaseNotificationsRepository(private val context: Context) {
             }
             api.patch("user_notifications?$filter", JSONObject().put("is_read", true), prefer = "return=minimal")
         }
+        val serverNotificationId = item.notificationId
+        if (serverNotificationId.isNotBlank() && serverNotificationId != item.id &&
+            !serverNotificationId.startsWith("push_") && !serverNotificationId.startsWith("synth_") &&
+            api.isAuthenticated()
+        ) {
+            val myIds = api.getMyAllIds()
+            if (myIds.isNotEmpty()) {
+                api.patch(
+                    "user_notifications?user_id=in.(${myIds.joinToString(",")})&notification_id=eq.${api.enc(serverNotificationId)}",
+                    JSONObject().put("is_read", true),
+                    prefer = "return=minimal"
+                )
+            }
+        }
     }
 
     suspend fun markAllRead(allItems: List<NativeNotificationItem>): Result<Unit> = withContext(Dispatchers.IO) {
@@ -1134,7 +1148,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
             out.add(
                 RawAlertRecord(
                     id = id,
-                    notificationId = id,
+                    notificationId = p.clean("server_notification_id").ifBlank { id },
                     title = title,
                     message = msg,
                     actionUrl = rt,
