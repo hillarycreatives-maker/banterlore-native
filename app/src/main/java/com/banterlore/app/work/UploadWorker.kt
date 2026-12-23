@@ -418,7 +418,8 @@ class UploadWorker(
             }
         }
 
-        // Clean up staged files and cached R2 state after DB insert succeeds
+        // Clean up staged files and multipart checkpoints only after the post is safely submitted.
+        SupabaseClient.clearResumableUploadState(applicationContext, uploadId)
         clearCachedUploadState(uploadId)
         mediaPaths.forEach { cleanupStagedFile(it) }
         if (thumbPath.isNotBlank()) cleanupStagedFile(thumbPath)
