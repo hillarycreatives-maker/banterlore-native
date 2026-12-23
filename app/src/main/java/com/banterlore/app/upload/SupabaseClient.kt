@@ -4,7 +4,15 @@ import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import java.io.IOException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -43,6 +51,50 @@ object SupabaseClient {
         val errorBody: String = "",
         val isPermanentError: Boolean = false
     )
+
+    private data class HttpResponseSnapshot(
+        val code: Int,
+        val isSuccessful: Boolean,
+        val body: String,
+        val etag: String?
+    )
+
+    /**
+     * OkHttp's blocking execute() does not stop when a WorkManager coroutine is cancelled.
+     * Use enqueue + invokeOnCancellation so cancelling an upload actually cancels the
+     * in-flight network request before multipart cleanup begins.
+     */
+    private suspend fun OkHttpClient.executeSnapshot(request: Request): HttpResponseSnapshot =
+        suspendCancellableCoroutine { continuation ->
+            val call = newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) continuation.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (!continuation.isActive) {
+                        response.close()
+                        return
+                    }
+                    val snapshot = try {
+                        response.use {
+                            HttpResponseSnapshot(
+                                code = it.code,
+                                isSuccessful = it.isSuccessful,
+                                body = it.body?.string().orEmpty(),
+                                etag = it.header("ETag")
+                            )
+                        }
+                    } catch (e: Exception) {
+                        if (continuation.isActive) continuation.resumeWithException(e)
+                        return
+                    }
+                    if (continuation.isActive) continuation.resume(snapshot)
+                }
+            })
+        }
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -705,11 +757,10 @@ object SupabaseClient {
                     var signBodyStr = ""
                     var signCode = 0
                     var signOk = false
-                    httpClient.newCall(signRequest).execute().use { signResp ->
-                        signCode = signResp.code
-                        signOk = signResp.isSuccessful
-                        signBodyStr = signResp.body?.string() ?: ""
-                    }
+                    val signResp = httpClient.executeSnapshot(signRequest)
+                    signCode = signResp.code
+                    signOk = signResp.isSuccessful
+                    signBodyStr = signResp.body
 
                     // If token is expired, refresh via refresh_token ONCE (never downgrade to ANON_KEY)
                     if (!signOk && (signCode == 401 || signCode == 403)) {
@@ -725,11 +776,10 @@ object SupabaseClient {
                                     .addHeader("Content-Type", "application/json")
                                     .post(signPayload.toString().toRequestBody("application/json".toMediaType()))
                                     .build()
-                                httpClient.newCall(retrySignReq).execute().use { retryResp ->
-                                    signCode = retryResp.code
-                                    signOk = retryResp.isSuccessful
-                                    signBodyStr = retryResp.body?.string() ?: ""
-                                }
+                                val retryResp = httpClient.executeSnapshot(retrySignReq)
+                                signCode = retryResp.code
+                                signOk = retryResp.isSuccessful
+                                signBodyStr = retryResp.body
                             }
                         }
                         if (!signOk && (signCode == 401 || signCode == 403)) {
@@ -755,19 +805,17 @@ object SupabaseClient {
                                 .addHeader("Cache-Control", cacheControl)
                                 .put(putBody)
                                 .build()
-                            uploadHttpClient.newCall(putRequest).execute().use { putResp ->
-                                if (putResp.isSuccessful) {
-                                    onProgress?.invoke(100)
-                                    val finalUrl = normalizeR2PublicUrl(rawPublicUrl, cleanBucket, cleanPath)
-                                    return@withContext UploadResult(finalUrl, putResp.code, false, null)
-                                } else {
-                                    lastCode = putResp.code
-                                    val errBody = putResp.body?.string() ?: ""
-                                    lastMsg = "Storage rejected upload (${putResp.code})."
-                                    Log.e(TAG, "R2 PUT failed ($r2Key) attempt=$attempt/$maxAttempts code=${putResp.code}: $errBody")
-                                    if (putResp.code == 400 || putResp.code == 413) {
-                                        return@withContext UploadResult(null, putResp.code, true, lastMsg)
-                                    }
+                            val putResp = uploadHttpClient.executeSnapshot(putRequest)
+                            if (putResp.isSuccessful) {
+                                onProgress?.invoke(100)
+                                val finalUrl = normalizeR2PublicUrl(rawPublicUrl, cleanBucket, cleanPath)
+                                return@withContext UploadResult(finalUrl, putResp.code, false, null)
+                            } else {
+                                lastCode = putResp.code
+                                lastMsg = "Storage rejected upload (${putResp.code})."
+                                Log.e(TAG, "R2 PUT failed ($r2Key) attempt=$attempt/$maxAttempts code=${putResp.code}: ${putResp.body}")
+                                if (putResp.code == 400 || putResp.code == 413) {
+                                    return@withContext UploadResult(null, putResp.code, true, lastMsg)
                                 }
                             }
                         } else {
@@ -847,20 +895,16 @@ object SupabaseClient {
                     .build()
                 var code = 0
                 var json: JSONObject? = null
-                httpClient.newCall(buildRequest()).execute().use { response ->
-                    code = response.code
-                    val body = response.body?.string().orEmpty()
-                    json = try { JSONObject(body) } catch (_: Exception) { null }
-                }
+                val response = httpClient.executeSnapshot(buildRequest())
+                code = response.code
+                json = try { JSONObject(response.body) } catch (_: Exception) { null }
                 if ((code == 401 || code == 403) && context != null) {
                     val refreshed = refreshAccessToken(context)
                     if (!refreshed.isNullOrBlank()) {
                         token = refreshed
-                        httpClient.newCall(buildRequest()).execute().use { retry ->
-                            code = retry.code
-                            val body = retry.body?.string().orEmpty()
-                            json = try { JSONObject(body) } catch (_: Exception) { null }
-                        }
+                        val retry = httpClient.executeSnapshot(buildRequest())
+                        code = retry.code
+                        json = try { JSONObject(retry.body) } catch (_: Exception) { null }
                     }
                 }
                 return code to json
@@ -967,16 +1011,15 @@ object SupabaseClient {
                 }
                 val partBody = FileSliceRequestBody(file, mimeType.toMediaType(), offset, length)
                 val putRequest = Request.Builder().url(partUrl).put(partBody).build()
-                uploadHttpClient.newCall(putRequest).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        return@withContext UploadResult(null, response.code, response.code in 400..499 && response.code != 408 && response.code != 429, "R2 rejected upload part $partNumber.")
-                    }
-                    val etag = response.header("ETag")?.trim().orEmpty()
-                    if (etag.isBlank()) return@withContext UploadResult(null, response.code, false, "R2 did not return an upload part ETag.")
-                    etags[partNumber] = etag
-                    uploadedBytes += length
-                    onProgress?.invoke(((uploadedBytes * 100L) / file.length()).toInt().coerceIn(0, 99))
+                val response = uploadHttpClient.executeSnapshot(putRequest)
+                if (!response.isSuccessful) {
+                    return@withContext UploadResult(null, response.code, response.code in 400..499 && response.code != 408 && response.code != 429, "R2 rejected upload part $partNumber.")
                 }
+                val etag = response.etag?.trim().orEmpty()
+                if (etag.isBlank()) return@withContext UploadResult(null, response.code, false, "R2 did not return an upload part ETag.")
+                etags[partNumber] = etag
+                uploadedBytes += length
+                onProgress?.invoke(((uploadedBytes * 100L) / file.length()).toInt().coerceIn(0, 99))
             }
 
             val partsJson = org.json.JSONArray()
