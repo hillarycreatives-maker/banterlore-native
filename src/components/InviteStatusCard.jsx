@@ -91,6 +91,10 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
   }, [refresh]);
 
   const copyInvite = async () => {
+    if (dashboard?.campaign?.status !== "published") {
+      setMessage("Invite links are available while the competition is active.");
+      return;
+    }
     try {
       if (window.AndroidBridge?.copyToClipboard) window.AndroidBridge.copyToClipboard(inviteUrl);
       else await navigator.clipboard.writeText(inviteUrl);
@@ -268,7 +272,7 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
         <p className="text-xs">{qualified ? "You have met the five-referral minimum to qualify." : (5 - referrals) + " more genuine referrals needed to qualify."}</p>
         <div className="flex items-center gap-2 rounded-xl border border-border bg-muted/30 p-2">
           <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-muted-foreground">{inviteUrl}</span>
-          <button onClick={copyInvite} className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-3 py-2 text-xs font-semibold">{copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}{copied ? "Copied" : "Copy"}</button>
+          <button onClick={copyInvite} disabled={campaign?.status !== "published"} className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-3 py-2 text-xs font-semibold disabled:opacity-40">{copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}{copied ? "Copied" : "Copy"}</button>
         </div>
         <details className="rounded-xl border border-border p-3">
           <summary className="cursor-pointer text-xs font-semibold">Prize distribution and leaderboard</summary>
