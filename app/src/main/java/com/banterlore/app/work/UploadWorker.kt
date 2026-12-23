@@ -188,8 +188,15 @@ class UploadWorker(
 
         val singleMediaPath = inputData.getString(KEY_MEDIA_PATH) ?: ""
         val rawPaths = inputData.getStringArray(KEY_MEDIA_PATHS)
-        val mediaPaths = (if (rawPaths != null && rawPaths.isNotEmpty()) rawPaths.toList() else listOf(singleMediaPath))
-            .filter { it.isNotBlank() && File(it).let { f -> f.exists() && f.length() > 0L } }
+        val requestedMediaPaths = if (rawPaths != null && rawPaths.isNotEmpty()) rawPaths.toList() else listOf(singleMediaPath)
+        if (requestedMediaPaths.isEmpty() || requestedMediaPaths.any { path ->
+                path.isBlank() || !File(path).let { file -> file.isFile && file.length() > 0L }
+            }) {
+            val message = "One or more staged media files are missing. Please retry the upload."
+            broadcastProgress(uploadId, "profile", inputData.getString(KEY_MEDIA_TYPE) ?: "video", "", 0, "error", message)
+            return Result.failure()
+        }
+        val mediaPaths = requestedMediaPaths.map { File(it).canonicalPath }
         val thumbPath = inputData.getString(KEY_THUMB_PATH) ?: ""
         val mediaType = inputData.getString(KEY_MEDIA_TYPE) ?: "video"
         val caption = inputData.getString(KEY_CAPTION)?.trim() ?: ""
