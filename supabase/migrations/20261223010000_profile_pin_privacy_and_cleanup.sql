@@ -171,7 +171,8 @@ declare
 begin
   select id into v_profile_id
   from public.profiles
-  where user_id = auth.uid();
+  where user_id = auth.uid()
+  for update;
 
   if v_profile_id is null then
     raise exception 'Profile not found';
@@ -181,6 +182,17 @@ begin
   end if;
   if jsonb_array_length(coalesce(p_items, '[]'::jsonb)) > 3 then
     raise exception 'A profile can have at most three pinned items';
+  end if;
+  if (
+    select count(*) from jsonb_array_elements(coalesce(p_items, '[]'::jsonb)) as item(value)
+  ) <> (
+    select count(distinct (
+      item.value->>'content_id',
+      lower(trim(coalesce(item.value->>'content_type', '')))
+    ))
+    from jsonb_array_elements(coalesce(p_items, '[]'::jsonb)) as item(value)
+  ) then
+    raise exception 'Duplicate pinned content is not allowed';
   end if;
 
   for v_item in
@@ -211,17 +223,6 @@ begin
       ) then
         raise exception 'Only your existing, non-deleted songs can be pinned';
       end if;
-    end if;
-
-    if exists (
-      select 1
-      from jsonb_array_elements(coalesce(p_items, '[]'::jsonb)) as prior(value)
-      where prior.value = v_item
-    ) and (
-      select count(*) from jsonb_array_elements(coalesce(p_items, '[]'::jsonb)) as dup(value)
-      where dup.value = v_item
-    ) > 1 then
-      raise exception 'Duplicate pinned content is not allowed';
     end if;
 
     v_position := v_position + 1;
