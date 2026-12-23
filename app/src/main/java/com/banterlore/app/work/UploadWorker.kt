@@ -642,6 +642,8 @@ class UploadWorker(
 
         SupabaseClient.clearResumableUploadState(applicationContext, uploadId)
         clearCachedUploadState(uploadId)
+        cleanupStagedFile(audioPath)
+        cleanupStagedFile(coverPath)
         NotificationHelper.cancelUploadNotification(applicationContext, uploadId)
         NotificationHelper.showNotification(
             applicationContext,
@@ -808,6 +810,9 @@ class UploadWorker(
 
         SupabaseClient.clearResumableUploadState(applicationContext, uploadId)
         clearCachedUploadState(uploadId)
+        cleanupStagedFile(audioPath)
+        cleanupStagedFile(videoPath)
+        cleanupStagedFile(coverPath)
         NotificationHelper.cancelUploadNotification(applicationContext, uploadId)
         NotificationHelper.showNotification(
             applicationContext,
@@ -830,10 +835,13 @@ class UploadWorker(
         }
         val title = inputData.getString(KEY_TITLE) ?: "Product"
         val mediaPaths = inputData.getStringArray(KEY_MEDIA_PATHS) ?: emptyArray()
-        val validEntries = mediaPaths.mapNotNull { path ->
-            val f = File(path)
-            if (f.exists() && f.length() > 0L) path to f else null
+        if (mediaPaths.isEmpty() || mediaPaths.size > 20 || mediaPaths.any { path ->
+                path.isBlank() || !File(path).let { file -> file.isFile && file.length() > 0L }
+            }) {
+            notifyFailure(uploadId, "One or more product media files are missing. Please select the media again.")
+            return Result.failure()
         }
+        val validEntries = mediaPaths.map { path -> path to File(path) }
         val (cachedUrls, _) = loadCachedUploadState(uploadId)
         val uploadedUrls = cachedUrls.toMutableList()
         val ts = System.currentTimeMillis()
@@ -973,6 +981,7 @@ class UploadWorker(
         broadcastProgress(uploadId, "shop", "product", title, 100, "completed")
         SupabaseClient.clearResumableUploadState(applicationContext, uploadId)
         clearCachedUploadState(uploadId)
+        mediaPaths.forEach { cleanupStagedFile(it) }
         NotificationHelper.cancelUploadNotification(applicationContext, uploadId)
         NotificationHelper.showNotification(
             applicationContext,
