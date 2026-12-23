@@ -1,6 +1,6 @@
 import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { S3Client, PutObjectCommand, DeleteObjectCommand, CreateMultipartUploadCommand, UploadPartCommand, CompleteMultipartUploadCommand, AbortMultipartUploadCommand, ListPartsCommand } from "npm:@aws-sdk/client-s3@3.362.0";
+import { S3Client, PutObjectCommand, DeleteObjectCommand, CreateMultipartUploadCommand, UploadPartCommand, CompleteMultipartUploadCommand, AbortMultipartUploadCommand, ListPartsCommand, HeadObjectCommand } from "npm:@aws-sdk/client-s3@3.362.0";
 import { getSignedUrl } from "npm:@aws-sdk/s3-request-presigner@3.362.0";
 
 const endpoint = Deno.env.get("R2_ENDPOINT") || "";
@@ -43,6 +43,14 @@ Deno.serve(async (req) => {
         const created = await s3.send(new CreateMultipartUploadCommand({ Bucket: bucket, Key: key, ContentType: contentType, CacheControl: cacheControl }));
         if (!created.UploadId) return json({ error: "Could not create multipart upload" }, 500);
         return json({ uploadId: created.UploadId, key, publicUrl: `${publicBase}/${key}` });
+      }
+      if (action === "head-object") {
+        try {
+          const head = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+          return json({ exists: true, size: head.ContentLength || 0, contentType: head.ContentType || null });
+        } catch {
+          return json({ exists: false }, 404);
+        }
       }
       if (!uploadId) return json({ error: "Multipart upload ID is required" }, 400);
       if (action === "list-multipart") {
