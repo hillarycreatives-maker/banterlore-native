@@ -5923,7 +5923,9 @@ public class MainActivity extends Activity {
                 String tagsJson,
                 String soundId,
                 long trimStartMs,
-                long trimEndMs
+                long trimEndMs,
+                double clipStart,
+                double clipEnd
         ) {
             if (userId != null && !userId.isEmpty() && accessToken != null && !accessToken.isEmpty()) {
                 SupabaseClient.persistSession(MainActivity.this, userId, accessToken, null, null);
@@ -5940,7 +5942,9 @@ public class MainActivity extends Activity {
                     tagsJson != null ? tagsJson : "[]",
                     soundId,
                     trimStartMs,
-                    trimEndMs
+                    trimEndMs,
+                    clipStart,
+                    clipEnd
             );
         }
 
