@@ -50,6 +50,7 @@ function extractR2Key(rawUrl: unknown): string | null {
   if (typeof rawUrl !== "string") return null;
   let cleaned = rawUrl.split("?")[0].split("#")[0].trim();
   if (!cleaned) return null;
+  if (cleaned.startsWith("private://")) cleaned = cleaned.slice("private://".length);
 
   // Only accept R2 / BuzzBee CDN URLs or relative media keys — ignore external URLs (e.g. YouTube/Apple/Unsplash)
   if (cleaned.startsWith("http://") || cleaned.startsWith("https://")) {
@@ -145,6 +146,12 @@ function collectMediaKeysFromRow(row: Record<string, unknown>): string[] {
   return Array.from(keys);
 }
 
+function isPrivateMusicKey(key: string): boolean {
+  return /^audio-uploads\\/[^/]+\\/artist-tracks\\//.test(key) ||
+    /^media-uploads\\/songs\\/(?:masters|videos)\\/[^/]+\\//.test(key) ||
+    /^media-uploads\\/music_videos\\/[^/]+\\//.test(key);
+}
+
 // --- Pure WebCrypto AWS Signature V4 DELETE for Cloudflare R2 ---
 const encoder = new TextEncoder();
 
@@ -188,7 +195,9 @@ async function deleteObjectFromR2(objectKey: string): Promise<{ ok: boolean; sta
   const accountId = Deno.env.get("R2_ACCOUNT_ID") || "";
   const accessKeyId = Deno.env.get("R2_ACCESS_KEY_ID") || "";
   const secretAccessKey = Deno.env.get("R2_SECRET_ACCESS_KEY") || "";
-  const bucketName = Deno.env.get("R2_BUCKET_NAME") || "";
+  const publicBucketName = Deno.env.get("R2_BUCKET_NAME") || "";
+  const privateBucketName = Deno.env.get("R2_MUSIC_PRIVATE_BUCKET") || "banterlore-music-private";
+  const bucketName = isPrivateMusicKey(objectKey) ? privateBucketName : publicBucketName;
 
   if (!accountId || !accessKeyId || !secretAccessKey || !bucketName) {
     return { ok: false, error: "R2 environment secrets are not configured" };
@@ -279,6 +288,23 @@ async function wipeSingleRecord(
   const storagePaths = collectSupabaseStoragePaths(row);
   const r2Deleted: string[] = [];
   const r2Failed: string[] = [];
+  const linkedVideoRows: Record<string, unknown>[] = [];
+  const linkedVideoIds: string[] = [];
+
+  // A music release can own one or more linked feed video posts. Load the full
+  // media manifest and delete each child through the same retry-safe cleanup path.
+  if (table === "posted_songs") {
+    const { data: linkedPosts, error: linkedError } = await adminClient
+      .from("user_posts")
+      .select("id, user_id, video_url, media_url, thumbnail_url, audio_url, audio_snippet_url, media_urls, moderation_status, caption")
+      .eq("music_release_id", id);
+    if (linkedError) throw new Error(`Could not load linked music-video posts: ${linkedError.message}`);
+    for (const post of linkedPosts || []) {
+      linkedVideoRows.push(post as Record<string, unknown>);
+      linkedVideoIds.push(String(post.id));
+    }
+  }
+  const cleanupIds = [id, ...linkedVideoIds];
 
   for (const key of r2Keys) {
     const r = await deleteObjectFromR2(key);
@@ -295,31 +321,49 @@ async function wipeSingleRecord(
     if (storageError) throw new Error(`Supabase Storage cleanup incomplete; content row retained for safe retry: ${storageError.message}`);
   }
 
+  // Child video posts are deleted before the parent song. If any child cleanup
+  // fails, retain the parent release so the operation can be retried safely.
+  for (const linkedVideo of linkedVideoRows) {
+    const linkedResult = await wipeSingleRecord(adminClient, "user_posts", linkedVideo);
+    r2Deleted.push(...linkedResult.r2Deleted);
+    r2Failed.push(...linkedResult.r2Failed);
+  }
+
   // Remove all known dependent records. Any database error stops the parent deletion,
   // so callers never receive a false success while references remain.
   const cleanup = await Promise.all([
-    adminClient.from("reactions").delete().eq("content_id", id),
-    adminClient.from("reactions").delete().eq("post_id", id),
-    adminClient.from("comments").delete().eq("media_id", id),
-    adminClient.from("comments").delete().eq("post_id", id),
-    adminClient.from("comments").delete().eq("song_id", id),
-    adminClient.from("post_views").delete().eq("post_id", id),
-    adminClient.from("reposts").delete().eq("post_id", id),
-    adminClient.from("reposts").delete().eq("song_id", id),
-    adminClient.from("post_favorites").delete().eq("post_id", id),
-    adminClient.from("post_hashtags").delete().eq("post_id", id),
-    // Keep the repository source aligned with deployed cleanup and remove dependent activity.
-    adminClient.from("notifications").delete().eq("post_id", id),
-    adminClient.from("shop_campaigns").delete().eq("video_post_id", id),
-    adminClient.from("video_view_events").delete().eq("content_id", id),
+    adminClient.from("reactions").delete().in("content_id", cleanupIds),
+    adminClient.from("reactions").delete().in("post_id", cleanupIds),
+    adminClient.from("comments").delete().in("media_id", cleanupIds),
+    adminClient.from("comments").delete().in("post_id", cleanupIds),
+    adminClient.from("comments").delete().in("song_id", cleanupIds),
+    adminClient.from("post_views").delete().in("post_id", cleanupIds),
+    adminClient.from("reposts").delete().in("post_id", cleanupIds),
+    adminClient.from("reposts").delete().in("song_id", cleanupIds),
+    adminClient.from("post_favorites").delete().in("post_id", cleanupIds),
+    adminClient.from("post_hashtags").delete().in("post_id", cleanupIds),
+    adminClient.from("notifications").delete().in("post_id", cleanupIds),
+    adminClient.from("notifications").delete().in("event_id", cleanupIds),
+    adminClient.from("shop_campaigns").delete().in("video_post_id", cleanupIds),
+    adminClient.from("video_view_events").delete().in("content_id", cleanupIds),
+    adminClient.from("music_video_unlocks").delete().in("post_id", cleanupIds),
+    adminClient.from("profiles").update({
+      pinned_content_id: null,
+      pinned_content_type: null,
+    }).in("pinned_content_id", cleanupIds),
     adminClient.from("content_reports").update({
       status: "actioned",
       reviewed_at: new Date().toISOString(),
       admin_notes: "Content permanently removed",
-    }).eq("content_id", id).eq("status", "pending"),
+    }).in("content_id", cleanupIds).eq("status", "pending"),
   ]);
   const cleanupError = cleanup.find((result) => result.error)?.error;
   if (cleanupError) throw new Error(`Related-record cleanup failed: ${cleanupError.message}`);
+
+  if (table === "posted_songs") {
+    const { error: unlockError } = await adminClient.from("song_unlocks").delete().eq("song_id", id);
+    if (unlockError) throw new Error(`Song unlock cleanup failed: ${unlockError.message}`);
+  }
 
   const { error: deleteErr } = await adminClient.from(table).delete().eq("id", id);
   if (deleteErr) {
@@ -494,7 +538,7 @@ Deno.serve(async (req: Request) => {
   const table: "user_posts" | "posted_songs" = contentType === "song" ? "posted_songs" : "user_posts";
   const selectCols =
     table === "posted_songs"
-      ? "id, user_id, audio_url, image_url, cover_art_url, storage_path, preview_url, full_audio_url"
+      ? "id, user_id, audio_url, video_url, image_url, cover_art_url, storage_path, preview_url, full_audio_url"
       : "id, user_id, video_url, media_url, thumbnail_url, audio_url, audio_snippet_url, media_urls";
 
   const { data: existingRow, error: fetchErr } = await adminClient
