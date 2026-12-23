@@ -21,6 +21,13 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
   const [identity, setIdentity] = useState(null);
   const [order, setOrder] = useState(null);
   const [subscription, setSubscription] = useState(null);
+  const [onboarding, setOnboarding] = useState(null);
+  const [handleRequest, setHandleRequest] = useState(null);
+  const [originalContent, setOriginalContent] = useState(false);
+  const [watermarkFree, setWatermarkFree] = useState(false);
+  const [aiGenerated, setAiGenerated] = useState(false);
+  const [aiDetails, setAiDetails] = useState("");
+  const [requestedHandle, setRequestedHandle] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -39,7 +46,7 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
     try {
       const { data: auth } = await supabase.auth.getUser();
       if (!auth?.user || auth.user.id !== userId) { setLoading(false); return; }
-      const [d, p, pr, ia, ord, sub, badge] = await Promise.all([
+      const [d, p, pr, ia, ord, sub, badge, onb, handleReq] = await Promise.all([
         supabase.rpc("invite_win_get_dashboard"),
         supabase.from("profiles").select("username,display_name,date_of_birth").eq("user_id", userId).maybeSingle(),
         supabase.from("badge_pricing_settings").select("permanent_price_kes,monthly_price_kes,monthly_enabled").eq("id", true).maybeSingle(),
@@ -47,6 +54,8 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
         supabase.from("badge_purchase_orders").select("plan,status,amount_kes,created_at").eq("user_id", userId).order("created_at", { ascending: false }).limit(1),
         supabase.from("badge_subscriptions").select("status,current_period_end,renewal_channel,cancel_at_period_end").eq("user_id", userId).order("created_at", { ascending: false }).limit(1),
         supabase.from("verification_badges").select("entitlement_type,expires_at").eq("user_id", userId).limit(1).maybeSingle(),
+        supabase.from("creator_onboarding_reviews").select("id,status,ends_at,original_content_declared,watermark_free_declared,ai_generated_content_declared,ai_content_details,reviewer_notes").eq("user_id",userId).order("created_at",{ascending:false}).limit(1),
+        supabase.from("badge_handle_change_requests").select("status,current_handle,requested_handle,reviewer_notes,created_at").eq("user_id",userId).order("created_at",{ascending:false}).limit(1),
       ]);
       if (d.data) setDashboard(d.data);
       if (p.data) { setProfile({ ...p.data, active_badge: badge.data || null }); setDateOfBirth(p.data.date_of_birth || ""); }
@@ -54,6 +63,14 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
       setIdentity(ia.data?.[0] || null);
       setOrder(ord.data?.[0] || null);
       setSubscription(sub.data?.[0] || null);
+      setOnboarding(onb.data?.[0] || null);
+      setHandleRequest(handleReq.data?.[0] || null);
+      if (onb.data?.[0]) {
+        setOriginalContent(!!onb.data[0].original_content_declared);
+        setWatermarkFree(!!onb.data[0].watermark_free_declared);
+        setAiGenerated(!!onb.data[0].ai_generated_content_declared);
+        setAiDetails(onb.data[0].ai_content_details || "");
+      }
     } catch (error) {
       console.error("Invite & Win refresh failed", error);
     } finally {
@@ -127,6 +144,40 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
     } finally {
       setBusy(false);
     }
+  };
+
+  const submitOnboarding = async () => {
+    if (busy) return;
+    setBusy(true); setMessage("");
+    try {
+      const { data, error } = await supabase.rpc("creator_onboarding_update_progress", {
+        p_original_content_declared: originalContent,
+        p_watermark_free_declared: watermarkFree,
+        p_ai_generated_content_declared: aiGenerated,
+        p_ai_content_details: aiDetails,
+        p_portfolio_post_ids: [],
+      });
+      if (error) throw error;
+      if (!data?.success) throw new Error(data?.error || "Onboarding update failed");
+      setMessage("Creator Onboarding declarations saved for administrator review.");
+      await refresh();
+    } catch (error) { setMessage(error.message || "Onboarding update failed."); }
+    finally { setBusy(false); }
+  };
+
+  const requestHandleChange = async () => {
+    if (busy) return;
+    if (!requestedHandle.trim()) { setMessage("Enter the new handle you want reviewed."); return; }
+    setBusy(true); setMessage("");
+    try {
+      const { data, error } = await supabase.rpc("badge_request_handle_change", { p_requested_handle: requestedHandle.trim() });
+      if (error) throw error;
+      if (!data?.success) throw new Error(data?.error || "Handle-change request failed");
+      setMessage("Your supervised handle-change request has been submitted.");
+      setRequestedHandle("");
+      await refresh();
+    } catch (error) { setMessage(error.message || "Handle-change request failed."); }
+    finally { setBusy(false); }
   };
 
   const submitIdentity = async () => {
@@ -233,6 +284,25 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
         {subscription?.cancel_at_period_end && <p className="text-xs text-muted-foreground">Automatic renewal is cancelled. Your badge remains active until the paid period ends.</p>}
         {subscription?.renewal_channel === "mpesa_manual" && subscription?.status === "active" && <p className="text-xs text-muted-foreground">M-Pesa renewal is manual; no automatic charge will be made.</p>}
         {identity && <p className="rounded-lg bg-muted/50 p-2 text-xs">Identity application: {identity.status.replaceAll("_", " ")} · {identity.payment_name_match ? "payment name matched" : "payment name review required"}</p>}
+        {badge?.entitlement_type === "permanent" && onboarding && <div className="space-y-2 rounded-xl bg-muted/40 p-3">
+          <div className="text-xs font-bold">30-day Creator Onboarding</div>
+          <p className="text-[10px] text-muted-foreground">Status: {onboarding.status.replaceAll("_"," ")} · Ends {onboarding.ends_at ? new Date(onboarding.ends_at).toLocaleDateString() : "—"}</p>
+          {!["completed","expired","rejected"].includes(onboarding.status) && <>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={originalContent} onChange={(e)=>setOriginalContent(e.target.checked)} /> I confirm my submitted content is original.</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={watermarkFree} onChange={(e)=>setWatermarkFree(e.target.checked)} /> I confirm submitted content is free of third-party watermarks.</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={aiGenerated} onChange={(e)=>setAiGenerated(e.target.checked)} /> I declare AI-generated content is included.</label>
+            {aiGenerated && <textarea value={aiDetails} onChange={(e)=>setAiDetails(e.target.value)} placeholder="Describe AI tools and content used" className="w-full rounded-xl border border-border bg-background p-2 text-xs" />}
+            <button onClick={submitOnboarding} disabled={busy} className="w-full rounded-xl border border-border px-3 py-2 text-xs font-bold">Save onboarding declarations</button>
+          </>}
+          {onboarding.reviewer_notes && <p className="text-[10px] text-muted-foreground">Reviewer notes: {onboarding.reviewer_notes}</p>}
+        </div>}
+        {badge?.entitlement_type === "permanent" && <div className="space-y-2 rounded-xl bg-muted/40 p-3">
+          <div className="text-xs font-bold">Supervised handle change</div>
+          {handleRequest?.status === "pending" ? <p className="text-xs text-amber-500">Request pending: @{handleRequest.requested_handle}</p> : <div className="flex gap-2"><input value={requestedHandle} onChange={(e)=>setRequestedHandle(e.target.value)} placeholder="New handle" className="min-w-0 flex-1 rounded-xl border border-border bg-background px-3 py-2 text-xs" /><button onClick={requestHandleChange} disabled={busy} className="rounded-xl border border-border px-3 py-2 text-xs font-bold">Request</button></div>}
+          {handleRequest?.reviewer_notes && <p className="text-[10px] text-muted-foreground">Review notes: {handleRequest.reviewer_notes}</p>}
+        </div>}
+        {badge?.entitlement_type === "monthly" && <p className="text-[10px] text-muted-foreground">Your handle is locked while this monthly subscription remains active.</p>}
+
         {order?.status === "paid_pending_identity" && <p className="text-xs font-medium text-amber-500">Payment received. Submit your identity document to complete verification.</p>}
         {!badge && <>
           <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="M-Pesa phone (e.g. 0712345678)" inputMode="tel" className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs" />
