@@ -502,6 +502,7 @@ class NotificationPollWorker(
      * so comment notifications (with inline Reply button) always arrive even if an edge push was missed.
      */
     private fun pollRecentPostEngagement(userId: String, myIds: List<String>, token: String) {
+        val mutes = fetchNotificationMutes(myIds, token) ?: return
         try {
             val authorFilter = if (myIds.size > 1) "user_id=in.(${myIds.joinToString(",")})" else "user_id=eq.${myIds.first()}"
             val postsUrl = "${SupabaseClient.SUPABASE_URL}/rest/v1/user_posts" +
@@ -536,16 +537,27 @@ class NotificationPollWorker(
                 }
             }
 
-            val commentsArr = queryComments("media_id") ?: queryComments("post_id") ?: return
+            val commentsArr = queryComments("media_id")?.takeIf { it.length() > 0 }
+                ?: queryComments("post_id")?.takeIf { it.length() > 0 }
+                ?: queryComments("song_id")
+                ?: return
             for (i in 0 until commentsArr.length()) {
                 val row = commentsArr.optJSONObject(i) ?: continue
                 val cmtId = row.optString("id", "").trim()
-                val postId = row.optString("media_id", "").ifBlank { row.optString("post_id", "") }.trim()
+                val songId = row.optString("song_id", "").trim()
+                val postId = row.optString("media_id", "").ifBlank { row.optString("post_id", "") }.ifBlank { songId }.trim()
                 val actorId = row.optString("user_id", "").trim()
                 val content = row.optString("content", "").trim()
                 if (cmtId.isEmpty() || postId.isEmpty() || actorId.isEmpty() || myIds.contains(actorId)) continue
 
                 val dedupKey = "cmt_eng_${userId}_$cmtId"
+                if (NotificationsSyncHelpers.isMutedByRules(
+                        NotificationCategory.COMMENT, postId, cmtId, listOf(actorId), mutes
+                    )
+                ) {
+                    NotificationHelper.markAsNotified(applicationContext, dedupKey)
+                    continue
+                }
                 if (NotificationHelper.wasAlreadyNotified(applicationContext, dedupKey) ||
                     NotificationHelper.wasAlreadyNotified(applicationContext, "notif_$cmtId") ||
                     NotificationHelper.wasAlreadyNotified(applicationContext, "cmt_$cmtId")
@@ -558,7 +570,7 @@ class NotificationPollWorker(
                 } else {
                     "Commented on your post"
                 }
-                val route = "/post/$postId?actor=${Uri.encode(actorId)}&comment=${Uri.encode(cmtId)}&openComments=1"
+                val route = "/${if (songId.isNotBlank()) "song" else "post"}/$postId?actor=${Uri.encode(actorId)}&comment=${Uri.encode(cmtId)}&openComments=1"
 
                 NotificationHelper.markAsNotified(applicationContext, dedupKey)
                 if (!isCurrentPollingAccount(userId)) return
