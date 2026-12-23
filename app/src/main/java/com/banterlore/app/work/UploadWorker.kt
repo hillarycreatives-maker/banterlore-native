@@ -11,12 +11,15 @@ import com.banterlore.app.upload.MediaPreparationHelper
 import com.banterlore.app.upload.Mp4FastStart
 import com.banterlore.app.upload.SupabaseClient
 import com.banterlore.app.upload.VideoCompressor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -53,6 +56,23 @@ class UploadWorker(
                 WorkUploadScheduler.clearPostUploadActive(applicationContext, uploadId)
             }
             result
+        } catch (cancelled: CancellationException) {
+            if (kind == KIND_WEB_POST || kind == KIND_FEED_POST) {
+                withContext(NonCancellable) {
+                    try {
+                        SupabaseClient.abortResumableUploadSessions(applicationContext, uploadId, authToken)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Deferred multipart abort after cancellation: ${e.message}")
+                    }
+                    val paths = inputData.getStringArray(KEY_MEDIA_PATHS)?.toList()
+                        ?: listOfNotNull(inputData.getString(KEY_MEDIA_PATH))
+                    paths.forEach { cleanupStagedFile(it) }
+                    inputData.getString(KEY_THUMB_PATH)?.takeIf { it.isNotBlank() }?.let { cleanupStagedFile(it) }
+                    clearCachedUploadState(uploadId)
+                    WorkUploadScheduler.clearPostUploadActive(applicationContext, uploadId)
+                }
+            }
+            throw cancelled
         } catch (e: Exception) {
             Log.e(TAG, "Unexpected error in UploadWorker ($kind)", e)
             val message = e.message ?: ""
