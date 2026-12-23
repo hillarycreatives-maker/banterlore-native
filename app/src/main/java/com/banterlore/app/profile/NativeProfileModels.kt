@@ -42,7 +42,8 @@ data class ProfileSummary(
     val phoneNumber: String? = null,
     val primaryDomain: String = "",
     val selectedDomains: List<String> = emptyList(),
-    val specializations: List<String> = emptyList()
+    val specializations: List<String> = emptyList(),
+    val isLive: Boolean = false
 )
 
 data class SocialLinkItem(
