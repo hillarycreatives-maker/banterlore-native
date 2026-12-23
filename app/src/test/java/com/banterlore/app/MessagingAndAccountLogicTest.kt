@@ -13,6 +13,7 @@ import com.banterlore.app.feed.SupabaseFeedRepository
 import com.banterlore.app.recommendations.ContactRecommendationManager
 import com.banterlore.app.profile.SupabaseProfileRepository
 import com.banterlore.app.search.SupabaseSearchRepository
+import com.banterlore.app.notifications.NotificationCategory
 import com.banterlore.app.upload.isAccessTokenUsable
 import com.banterlore.app.upload.shouldApplyRefreshResult
 import com.banterlore.app.work.isNotificationPollingAccountCurrent
@@ -55,6 +56,30 @@ class MessagingAndAccountLogicTest {
         assertFalse(isNotificationPollingAccountCurrent("", null, null))
     }
 
+
+    @Test
+    fun notificationCenter_excludesDirectAndGroupMessagesButKeepsSocialActivity() {
+        assertFalse(
+            NotificationCategory.isVisibleInNotificationCenter(
+                "direct_message", "New message", "You received a message", "/messages/user-1"
+            )
+        )
+        assertFalse(
+            NotificationCategory.isVisibleInNotificationCenter(
+                "group_message", "New group message", "A group member sent a message", "/messages/groups/group-1"
+            )
+        )
+        assertFalse(
+            NotificationCategory.isVisibleInNotificationCenter(
+                "new_group_message", "New group message", "Someone liked your comment", "/messages/groups/group-1"
+            )
+        )
+        assertTrue(
+            NotificationCategory.isVisibleInNotificationCenter(
+                "follow", "New follower", "Someone started following you", "/user/user-1"
+            )
+        )
+    }
 
     @Test
     fun notificationRouting_keepsRecommendationsSilentAndMessagesPersonal() {
