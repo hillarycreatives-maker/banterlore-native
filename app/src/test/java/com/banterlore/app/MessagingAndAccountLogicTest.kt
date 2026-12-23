@@ -14,6 +14,7 @@ import com.banterlore.app.recommendations.ContactRecommendationManager
 import com.banterlore.app.profile.SupabaseProfileRepository
 import com.banterlore.app.search.SupabaseSearchRepository
 import com.banterlore.app.upload.isAccessTokenUsable
+import com.banterlore.app.upload.shouldApplyRefreshResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -29,6 +30,14 @@ class MessagingAndAccountLogicTest {
         assertFalse(isAccessTokenUsable(now + 90L, now))
         assertFalse(isAccessTokenUsable(now, now))
         assertFalse(isAccessTokenUsable(null, now))
+    }
+
+    @Test
+    fun authRefresh_doesNotRestoreSessionAfterLogoutOrAccountSwitch() {
+        assertTrue(shouldApplyRefreshResult(false, "refresh-a", "refresh-a"))
+        assertFalse(shouldApplyRefreshResult(true, "refresh-a", "refresh-a"))
+        assertFalse(shouldApplyRefreshResult(false, "refresh-b", "refresh-a"))
+        assertFalse(shouldApplyRefreshResult(false, null, "refresh-a"))
     }
 
 
