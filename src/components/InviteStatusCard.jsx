@@ -268,8 +268,8 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
           <div className="rounded-xl bg-muted/50 p-3"><p className="text-[10px] text-muted-foreground">YOUR POSITION</p><p className="text-xl font-bold">{dashboard?.rank ? "#" + dashboard.rank : "—"}</p></div>
         </div>
         <div className="h-2.5 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-gradient-to-r from-primary to-amber-500" style={{ width: Math.min(100, referrals / 5 * 100) + "%" }} /></div>
-        <p className="text-xs text-muted-foreground">{campaign ? (campaign.status === "paused" ? "Competition paused by BanterLore" : (campaign.status === "completed" || daysLeft === 0 ? "Competition ended" : daysLeft + " days remaining")) : "The competition opens when BanterLore publishes it."}</p>
-        <p className="text-xs">{qualified ? "You have met the five-referral minimum to qualify." : (5 - referrals) + " more genuine referrals needed to qualify."}</p>
+        <p className="text-xs text-muted-foreground">{!campaign || campaign.status === "draft" ? "The competition opens when BanterLore publishes it." : campaign.status === "paused" ? "Competition paused by BanterLore" : (campaign.status === "completed" || daysLeft === 0 ? "Competition ended" : daysLeft + " days remaining")}</p>
+        <p className="text-xs">{!campaign || campaign.status === "draft" ? "Five genuine registered referrals will be required once the competition opens." : qualified ? "You have met the five-referral minimum to qualify." : (5 - referrals) + " more genuine referrals needed to qualify."}</p>
         <div className="flex items-center gap-2 rounded-xl border border-border bg-muted/30 p-2">
           <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-muted-foreground">{inviteUrl}</span>
           <button onClick={copyInvite} disabled={campaign?.status !== "published"} className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-3 py-2 text-xs font-semibold disabled:opacity-40">{copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}{copied ? "Copied" : "Copy"}</button>
