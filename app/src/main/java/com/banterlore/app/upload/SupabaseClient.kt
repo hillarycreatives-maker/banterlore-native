@@ -831,6 +831,11 @@ object SupabaseClient {
             val prefs = context.getSharedPreferences("banterlore_r2_multipart", Context.MODE_PRIVATE)
             val stateKey = "upload_" + uploadSessionKey.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(100) +
                 "_" + r2Key.hashCode().toUInt().toString(16)
+            val completedUrl = prefs.getString(stateKey + "_completed", null)
+            if (!completedUrl.isNullOrBlank()) {
+                onProgress?.invoke(100)
+                return@withContext UploadResult(completedUrl, 200, false, null)
+            }
 
             suspend fun callStorage(payload: JSONObject): Pair<Int, JSONObject?> {
                 fun buildRequest(): Request = Request.Builder()
@@ -948,9 +953,9 @@ object SupabaseClient {
             if (completeCode !in 200..299 || completeJson?.optBoolean("ok") != true) {
                 return@withContext UploadResult(null, completeCode, completeCode in 400..499 && completeCode != 408 && completeCode != 429, completeJson?.optString("error") ?: "Could not finalize R2 upload.")
             }
-            prefs.edit().remove(stateKey).commit()
-            onProgress?.invoke(100)
             val finalUrl = normalizeR2PublicUrl(completeJson?.optString("publicUrl", publicUrl) ?: publicUrl, cleanBucket, cleanPath)
+            prefs.edit().remove(stateKey).putString(stateKey + "_completed", finalUrl).commit()
+            onProgress?.invoke(100)
             UploadResult(finalUrl, completeCode, false, null)
         } catch (e: Exception) {
             Log.e(TAG, "Resumable R2 upload failed: ${e.message}", e)
