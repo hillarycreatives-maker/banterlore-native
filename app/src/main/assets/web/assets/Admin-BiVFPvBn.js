@@ -2540,6 +2540,7 @@ const BL_InviteWinBadgeAdmin=()=>{
   const [onboardings,setOnboardings]=n.useState([]);
   const [handles,setHandles]=n.useState([]);
   const [pricing,setPricing]=n.useState(null);
+  const [health,setHealth]=n.useState(null);
   const [monthlyPrice,setMonthlyPrice]=n.useState("");
   const [monthlyEnabled,setMonthlyEnabled]=n.useState(false);
   const [campaignName,setCampaignName]=n.useState("BanterLore Invite & Win — First 60-Day Campaign");
@@ -2572,6 +2573,8 @@ const BL_InviteWinBadgeAdmin=()=>{
       const {data:refundRows,error:refundError}=await m.from("badge_refund_records").select("id,user_id,paystack_transaction_id,paystack_reference,amount_kes,reason,status,paystack_refund_reference,created_at").order("created_at",{ascending:false}).limit(50);
       if(refundError)throw refundError;
       setRefunds(refundRows||[]);
+      const {data:healthData,error:healthError}=await m.functions.invoke("badge-system-health",{body:{}});
+      setHealth(!healthError&&healthData?.success?healthData.integrations:{error:healthError?.message||healthData?.error||"Health check unavailable"});
       setMonthlyPrice(results[6].data?.monthly_price_kes==null?"":String(results[6].data.monthly_price_kes));
       setMonthlyEnabled(!!results[6].data?.monthly_enabled);
     }catch(e){setError(e?.message||"Could not load Invite & Win and badge operations.");}
@@ -2635,6 +2638,20 @@ const BL_InviteWinBadgeAdmin=()=>{
       button(loading?"Refreshing…":"Refresh",refresh,loading)
     ),
     error&&n.createElement("p",{className:"rounded-lg bg-destructive/10 p-3 text-xs text-destructive"},error),
+    panel("Integration health",health&&!health.error?n.createElement("div",{className:"grid grid-cols-1 md:grid-cols-3 gap-2"},
+      ...[
+        ["Play Integrity",health.play_integrity?.configured,health.play_integrity?.configured?"Service account and project number configured":"Google Play service account configuration missing"],
+        ["Private identity storage",health.identity_storage?.configured,"Bucket: "+(health.identity_storage?.bucket||"not configured")],
+        ["Paystack",health.paystack?.configured,health.paystack?.configured?"Payment secret configured":"PAYSTACK_SECRET_KEY is missing"]
+      ].map((x,i)=>n.createElement("div",{key:i,className:"rounded-lg border border-border p-3"},
+        n.createElement("div",{className:"flex items-center justify-between gap-2"},
+          n.createElement("strong",{className:"text-xs"},x[0]),
+          n.createElement("span",{className:"text-[10px] font-bold",style:{color:x[1]?"#16A34A":"#DC2626"}},x[1]?"READY":"CHECK")
+        ),
+        n.createElement("p",{className:"mt-1 text-[10px] text-muted-foreground"},x[2])
+      ))
+    ):n.createElement("p",{className:"text-xs text-muted-foreground"},health?.error||"Checking integration configuration…")),
+
     n.createElement("div",{className:"grid grid-cols-2 md:grid-cols-4 gap-2"},
       ...[
         ["Install attributions",attrRows.length],
