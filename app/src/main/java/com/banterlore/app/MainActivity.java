@@ -1485,7 +1485,12 @@ public class MainActivity extends Activity {
         String clean = route.trim();
         if (clean.contains("force_web=1")) return false;
         if (clean.equals("/dashboard") || clean.startsWith("/dashboard?")) {
-            if (!isAuthed) return false;
+            SupabaseClient.init(this);
+            String dashboardToken = SupabaseClient.getCurrentUserToken();
+            boolean dashboardAuthed = dashboardToken != null
+                    && !dashboardToken.isEmpty()
+                    && !dashboardToken.equals(SupabaseClient.ANON_KEY);
+            if (!dashboardAuthed) return false;
             startActivity(com.banterlore.app.dashboard.NativeDashboardActivity.createIntent(this));
             return true;
         }
