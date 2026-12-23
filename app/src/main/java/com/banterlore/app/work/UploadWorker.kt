@@ -531,9 +531,18 @@ class UploadWorker(
 
     private suspend fun handleSong(uploadId: String, authToken: String?): Result {
         val userId = inputData.getString(KEY_USER_ID)?.takeIf { it.isNotBlank() }
-            ?: SupabaseClient.currentUserId
         if (userId.isNullOrBlank()) {
-            notifyFailure(uploadId, "Please sign in to upload music.")
+            notifyFailure(uploadId, "Please sign in to upload this song under the account that started it.")
+            return Result.failure()
+        }
+        val activeUserId = SupabaseClient.currentUserId
+        if (!activeUserId.isNullOrBlank() && activeUserId != userId) {
+            notifyFailure(uploadId, "Your BanterLore account changed while this upload was pending. Sign in to the original account to retry.")
+            return Result.failure()
+        }
+        val uploadToken = latestAuthToken(authToken, userId)
+        if (uploadToken.isNullOrBlank()) {
+            notifyFailure(uploadId, "The original upload account is no longer authenticated. Sign in again to retry.")
             return Result.failure()
         }
         val audioPath = inputData.getString(KEY_AUDIO_PATH) ?: ""
@@ -574,7 +583,7 @@ class UploadWorker(
                 file = audioFile,
                 mimeType = audMime,
                 uploadSessionKey = "$uploadId-song-audio",
-                authTokenOverride = authToken,
+                authTokenOverride = uploadToken,
                 onProgress = { pct ->
                     val scaled = 10 + (pct * 0.65).toInt()
                     broadcastProgress(uploadId, "artist", "song", title, scaled.coerceIn(10, 75), "uploading")
@@ -606,7 +615,7 @@ class UploadWorker(
                     file = fileToUpload,
                     mimeType = "image/webp",
                     uploadSessionKey = "$uploadId-song-cover",
-                    authTokenOverride = authToken
+                    authTokenOverride = uploadToken
                 )
                 if (!covRes.publicUrl.isNullOrBlank()) {
                     coverUrl = covRes.publicUrl
@@ -617,7 +626,7 @@ class UploadWorker(
             }
         }
 
-        val songToken = latestAuthToken(authToken)
+        val songToken = uploadToken
         val resolvedProfileId = SupabaseClient.resolveProfileId(userId, songToken, applicationContext) ?: userId
         val row = JSONObject().apply {
             put("user_id", userId)
@@ -633,11 +642,11 @@ class UploadWorker(
         if (insertRes.data == null && (insertRes.errorBody.contains("PGRST204") || insertRes.errorBody.contains("clip_start") || insertRes.errorBody.contains("clip_end"))) {
             row.remove("clip_start")
             row.remove("clip_end")
-            insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, latestAuthToken(authToken))
+            insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, uploadToken)
         }
         if (insertRes.data == null && insertRes.errorBody.contains("23503") && resolvedProfileId != userId) {
             row.put("user_id", resolvedProfileId)
-            insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, latestAuthToken(authToken))
+            insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, uploadToken)
         }
         if (insertRes.data == null) {
             return if (!insertRes.isPermanentError && runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else {
@@ -666,9 +675,18 @@ class UploadWorker(
 
     private suspend fun handleVideoSong(uploadId: String, authToken: String?): Result {
         val userId = inputData.getString(KEY_USER_ID)?.takeIf { it.isNotBlank() }
-            ?: SupabaseClient.currentUserId
         if (userId.isNullOrBlank()) {
-            notifyFailure(uploadId, "Please sign in to publish a music video.")
+            notifyFailure(uploadId, "Please sign in to upload this music video under the account that started it.")
+            return Result.failure()
+        }
+        val activeUserId = SupabaseClient.currentUserId
+        if (!activeUserId.isNullOrBlank() && activeUserId != userId) {
+            notifyFailure(uploadId, "Your BanterLore account changed while this upload was pending. Sign in to the original account to retry.")
+            return Result.failure()
+        }
+        val uploadToken = latestAuthToken(authToken, userId)
+        if (uploadToken.isNullOrBlank()) {
+            notifyFailure(uploadId, "The original upload account is no longer authenticated. Sign in again to retry.")
             return Result.failure()
         }
         val audioPath = inputData.getString(KEY_AUDIO_PATH) ?: ""
@@ -725,7 +743,7 @@ class UploadWorker(
                 file = fileToUpload,
                 mimeType = vidMime,
                 uploadSessionKey = "$uploadId-video-song",
-                authTokenOverride = authToken,
+                authTokenOverride = uploadToken,
                 onProgress = { pct ->
                     val scaled = 30 + (pct * 0.55).toInt()
                     broadcastProgress(uploadId, "artist", "video", title, scaled.coerceIn(30, 85), "uploading")
@@ -752,7 +770,7 @@ class UploadWorker(
                 file = audioFile,
                 mimeType = audMime,
                 uploadSessionKey = "$uploadId-video-song-audio",
-                authTokenOverride = authToken
+                authTokenOverride = uploadToken
             )
             if (audRes.publicUrl.isNullOrBlank() && audRes.isPermanentError && videoUrl == null) {
                 notifyFailure(uploadId, audRes.errorMessage ?: "Audio upload failed.")
@@ -786,7 +804,7 @@ class UploadWorker(
                     file = fileToUpload,
                     mimeType = "image/webp",
                     uploadSessionKey = "$uploadId-video-song-cover",
-                    authTokenOverride = authToken
+                    authTokenOverride = uploadToken
                 )
                 if (!covRes.publicUrl.isNullOrBlank()) {
                     coverUrl = covRes.publicUrl
@@ -797,7 +815,7 @@ class UploadWorker(
             }
         }
 
-        val vsongToken = latestAuthToken(authToken)
+        val vsongToken = uploadToken
         val resolvedProfileId = SupabaseClient.resolveProfileId(userId, vsongToken, applicationContext) ?: userId
         val row = JSONObject().apply {
             put("user_id", userId)
@@ -814,11 +832,11 @@ class UploadWorker(
         if (insertRes.data == null && (insertRes.errorBody.contains("PGRST204") || insertRes.errorBody.contains("clip_start") || insertRes.errorBody.contains("clip_end"))) {
             row.remove("clip_start")
             row.remove("clip_end")
-            insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, latestAuthToken(authToken))
+            insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, uploadToken)
         }
         if (insertRes.data == null && insertRes.errorBody.contains("23503") && resolvedProfileId != userId) {
             row.put("user_id", resolvedProfileId)
-            insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, latestAuthToken(authToken))
+            insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, uploadToken)
         }
         if (insertRes.data == null) {
             return if (!insertRes.isPermanentError && runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else {
@@ -848,9 +866,18 @@ class UploadWorker(
 
     private suspend fun handleProduct(uploadId: String, authToken: String?): Result {
         val userId = inputData.getString(KEY_USER_ID)?.takeIf { it.isNotBlank() }
-            ?: SupabaseClient.currentUserId
         if (userId.isNullOrBlank()) {
-            notifyFailure(uploadId, "Please sign in to upload product media.")
+            notifyFailure(uploadId, "Please sign in to upload this product media under the account that started it.")
+            return Result.failure()
+        }
+        val activeUserId = SupabaseClient.currentUserId
+        if (!activeUserId.isNullOrBlank() && activeUserId != userId) {
+            notifyFailure(uploadId, "Your BanterLore account changed while this upload was pending. Sign in to the original account to retry.")
+            return Result.failure()
+        }
+        val uploadToken = latestAuthToken(authToken, userId)
+        if (uploadToken.isNullOrBlank()) {
+            notifyFailure(uploadId, "The original upload account is no longer authenticated. Sign in again to retry.")
             return Result.failure()
         }
         val title = inputData.getString(KEY_TITLE) ?: "Product"
@@ -952,7 +979,7 @@ class UploadWorker(
                                 file = fileToUpload,
                                 mimeType = mime,
                                 uploadSessionKey = "$uploadId-shop-$idx",
-                                authTokenOverride = latestAuthToken(authToken),
+                                authTokenOverride = uploadToken,
                                 onProgress = { pct ->
                                     val mapped = if (isVid) {
                                         35 + (pct * 0.65).toInt()
