@@ -1148,6 +1148,33 @@ private fun BadgeSalesAdminPanel(
                     }
                 }
             }
+            val refunds = overview?.optJSONArray("refunds")
+            item {
+                Text("Paystack refund ledger • ${refunds?.length() ?: 0}", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                Text("Track pending, processed and failed badge-payment refunds. Duplicate-charge refunds do not revoke the original paid entitlement.", color = BanterMuted, fontSize = 11.sp)
+            }
+            if (refunds == null || refunds.length() == 0) {
+                item { Text("No badge refunds recorded.", color = BanterMuted, fontSize = 13.sp) }
+            } else {
+                items((0 until refunds.length()).mapNotNull { refunds.optJSONObject(it) }, key = { it.optString("id") }) { refund ->
+                    val refundStatus = refund.optString("status", "pending").replace('_', ' ').uppercase()
+                    val amount = refund.optString("amount_kes", "0")
+                    val reference = refund.optString("paystack_reference").takeIf { it.isNotBlank() && it != "null" } ?: "No reference"
+                    val refundReference = refund.optString("paystack_refund_reference").takeIf { it.isNotBlank() && it != "null" } ?: "Awaiting provider reference"
+                    Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("KSh $amount", color = BanterText, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Text(refundStatus, color = if (refund.optString("status") == "success") Color(0xFF16A34A) else if (refund.optString("status") == "failed") BanterRed else BanterMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Text("Charge: $reference", color = BanterMuted, fontSize = 11.sp)
+                            Text("Refund: $refundReference", color = BanterMuted, fontSize = 11.sp)
+                            Text(refund.optString("reason"), color = BanterMuted, fontSize = 12.sp)
+                            Text("Updated: ${refund.optString("updated_at")}", color = BanterMuted, fontSize = 10.sp)
+                        }
+                    }
+                }
+            }
         }
     }
 }
