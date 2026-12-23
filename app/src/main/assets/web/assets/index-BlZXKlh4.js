@@ -11301,7 +11301,6 @@ ${Ie.body}`).join(`
       try{
         localStorage.setItem("banterlore_pending_invite_ref",qRef);
         if(bridge.setPendingInviteRef)bridge.setPendingInviteRef(qRef);
-        bridge.recordSilentInviteInstall(qRef);
       }catch{}
       nav("/",{replace:!0});
       return;
