@@ -1466,7 +1466,54 @@ const BL_executeAdminCommand=async(action,targetId,params={})=>{
     return {ok:!0,message:"Artist verification badge revoked across the app."};
   }
 
-  if(act==="delete_artist_claim"){if(!tid)throw new Error("Missing artist user ID");let rpcOk=!1,rpcRes=null,rpcErrMsg="";try{const {data:rd,error:re}=await m.rpc("admin_reset_artist_claim",{p_target_user_id:tid});if(!re){rpcOk=!0;rpcRes=rd||null;}else{rpcErrMsg=re.message||String(re);console.warn("[Admin] admin_reset_artist_claim notice:",rpcErrMsg);}}catch(ex){rpcErrMsg=(ex&&ex.message)||String(ex);console.warn("[Admin] admin_reset_artist_claim exc:",rpcErrMsg);}if(!rpcOk){const specs=(Array.isArray(params.specializations)?params.specializations:[]).filter(x=>x!=="Verified Artist"&&x!=="Music Artist");const {error:puErr}=await m.from("profiles").update({primary_domain:null,apple_music_artist_id:null,youtube_channel_id:null,is_verified:!1,specializations:specs}).eq("user_id",tid);try{await m.rpc("admin_set_verification_badge",{p_user_id:tid,p_badge_type:"none"});}catch{}let songsDeleted=0;if(params.deleteSongs!==!1){try{const {data:artistSongs}=await m.from("posted_songs").select("id").eq("user_id",tid);for(const sg of (artistSongs||[])){try{await BL_executeAdminCommand("delete_song",sg.id,{silent:!0});songsDeleted++;}catch{}}}catch{}}if(puErr)throw new Error("Could not reset artist profile in database: "+(rpcErrMsg||puErr.message)+". Run the artist lockdown SQL migration first.");rpcRes={songs_deleted:songsDeleted,videos_deleted:0};}await BL_modOverridePatch(ov=>{ov.deletedArtists=ov.deletedArtists||{};ov.revokedArtists=ov.revokedArtists||{};ov.deletedArtists[tid]=nowIso;ov.revokedArtists[tid]=nowIso;if(ov.grantedArtists)delete ov.grantedArtists[tid];});try{window.dispatchEvent(new CustomEvent("banterlore-profile-cache-updated",{detail:{userId:tid,isVerified:!1,appleMusicArtistId:null}}));}catch{}const sc=Number((rpcRes&&rpcRes.songs_deleted)||0),vc=Number((rpcRes&&rpcRes.videos_deleted)||0);if(!silent)await BL_logAdminAction("DELETE_ARTIST_CLAIM",params.name||tid.slice(0,8),`Removed artist profile claim, badge, ${sc} song(s), ${vc} video(s)`);return {ok:!0,songsDeleted:sc,videosDeleted:vc,message:`Artist profile reset (${sc} song(s) & ${vc} video(s) deleted).`};}  if(act==="delete_post"){
+  if(act==="delete_artist_claim"){
+    if(!tid)throw new Error("Missing artist user ID");
+    const [byUser,byId]=await Promise.all([
+      m.from("profiles").select("id").eq("user_id",tid).maybeSingle(),
+      m.from("profiles").select("id").eq("id",tid).maybeSingle()
+    ]);
+    if(byUser.error||byId.error)throw new Error("Could not resolve the artist profile before media cleanup");
+    const ownerIds=[...new Set([tid,byUser.data&&byUser.data.id,byId.data&&byId.data.id].filter(Boolean))];
+    const [songsRes,postsRes]=await Promise.all([
+      m.from("posted_songs").select("id,title,user_id,video_url,audio_url,full_audio_url,storage_path").in("user_id",ownerIds),
+      m.from("user_posts").select("*").in("user_id",ownerIds)
+    ]);
+    if(songsRes.error)throw new Error("Could not load artist releases for secure deletion: "+songsRes.error.message);
+    if(postsRes.error)throw new Error("Could not load artist video posts for secure deletion: "+postsRes.error.message);
+    const songs=songsRes.data||[];
+    const songIds=new Set(songs.map(song=>song.id));
+    const audioUrls=songs.map(song=>song.audio_url).filter(Boolean);
+    const musicPosts=(postsRes.data||[]).filter(post=>{
+      const tags=Array.isArray(post.specialization_tags)?post.specialization_tags:[];
+      const sourceType=String(post.source_type||"").toLowerCase();
+      return Boolean(post.song_id||post.posted_song_id||sourceType.includes("artist")||post.post_type==="artist_video"||tags.includes("#official_music_video")||tags.includes("#artist_release")||audioUrls.includes(post.audio_url));
+    });
+    const standalonePosts=musicPosts.filter(post=>!post.music_release_id||!songIds.has(post.music_release_id));
+    for(const song of songs){
+      await BL_executeAdminCommand("delete_song",song.id,{silent:!0,title:song.title||"Artist release",userId:song.user_id||tid});
+    }
+    for(const post of standalonePosts){
+      const {data:deleted,error:deleteError}=await m.functions.invoke("delete-post",{body:{action:"delete",postId:post.id,contentType:"post"}});
+      if(deleteError)throw new Error("Could not securely delete artist video "+String(post.id).slice(0,8)+": "+deleteError.message);
+      if(!deleted||deleted.success===false||deleted.ok===false)throw new Error("Artist video deletion was not confirmed for "+String(post.id).slice(0,8));
+    }
+    const {data:rpcRes,error:rpcError}=await m.rpc("admin_reset_artist_claim",{p_target_user_id:tid});
+    if(rpcError)throw new Error("Media was cleaned, but the artist claim reset failed: "+rpcError.message);
+    if(!rpcRes||rpcRes.success!==true)throw new Error("Media was cleaned, but the artist claim reset was not confirmed");
+    await BL_modOverridePatch(ov=>{
+      ov.deletedArtists=ov.deletedArtists||{};
+      ov.revokedArtists=ov.revokedArtists||{};
+      ov.deletedArtists[tid]=nowIso;
+      ov.revokedArtists[tid]=nowIso;
+      if(ov.grantedArtists)delete ov.grantedArtists[tid];
+    });
+    try{window.dispatchEvent(new CustomEvent("banterlore-profile-cache-updated",{detail:{userId:tid,isVerified:!1,appleMusicArtistId:null}}));}catch{}
+    const songsDeleted=songs.length,videosDeleted=musicPosts.length;
+    if(!silent)await BL_logAdminAction("DELETE_ARTIST_CLAIM",params.name||tid.slice(0,8),`Removed artist profile claim, badge, ${songsDeleted} song(s), ${videosDeleted} video(s)`);
+    return {ok:!0,songsDeleted,videosDeleted,message:`Artist profile reset (${songsDeleted} song(s) & ${videosDeleted} video(s) deleted).`};
+  }
+
+  if(act==="delete_post"){
     if(!tid)throw new Error("Missing post ID");
     await Promise.allSettled([
       m.functions.invoke("delete-post",{body:{action:"delete",postId:tid,contentType:"post"}}),
