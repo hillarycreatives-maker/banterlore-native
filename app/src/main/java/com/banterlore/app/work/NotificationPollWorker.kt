@@ -525,7 +525,7 @@ class NotificationPollWorker(
             val idsParam = postIds.joinToString(",")
             fun queryComments(col: String): JSONArray? {
                 val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/comments" +
-                    "?$col=in.($idsParam)&created_at=gte.$sinceIso&order=created_at.desc&limit=10&select=id,$col,user_id,content,created_at"
+                    "?$col=in.($idsParam)&created_at=gte.$sinceIso&order=created_at.desc&limit=10&select=id,$col,song_id,user_id,content,created_at"
                 val req = Request.Builder()
                     .url(url)
                     .addHeader("apikey", SupabaseClient.ANON_KEY)
