@@ -210,6 +210,7 @@ class AppLogicUnitTest {
         assertTrue(com.banterlore.app.work.isNotificationPollingAccountCurrent("user-1", "user-1", "user-1"))
         assertFalse(com.banterlore.app.work.isNotificationPollingAccountCurrent("user-1", "user-2", "user-2"))
         assertFalse(com.banterlore.app.work.isNotificationPollingAccountCurrent("user-1", "user-1", "user-2"))
+        assertFalse(com.banterlore.app.work.isNotificationPollingAccountCurrent("user-1", null, "user-1"))
         assertFalse(com.banterlore.app.work.isNotificationPollingAccountCurrent("", "user-1", "user-1"))
     }
 
