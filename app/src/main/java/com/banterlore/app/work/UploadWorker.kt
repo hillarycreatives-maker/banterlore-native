@@ -400,6 +400,13 @@ class UploadWorker(
         }
 
         broadcastProgress(uploadId, "profile", mediaType, caption, 94, "processing")
+        val accountAtSubmit = SupabaseClient.currentUserId
+        if (!accountAtSubmit.isNullOrBlank() && accountAtSubmit != userId) {
+            val message = "Your BanterLore account changed during this upload. Sign in to the original account to retry."
+            broadcastProgress(uploadId, "profile", mediaType, caption, 0, "error", message)
+            notifyFailure(uploadId, message)
+            return Result.failure()
+        }
         val latestToken = latestAuthToken(authToken, userId)
         if (latestToken.isNullOrBlank()) {
             val message = "Your account changed before this post could be submitted. Sign in to the original account to retry."
