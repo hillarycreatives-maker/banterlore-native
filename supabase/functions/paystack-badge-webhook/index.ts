@@ -198,7 +198,7 @@ Deno.serve(async(req:Request)=>{
     const raw=await req.text();
     let payload:any;try{payload=JSON.parse(raw);}catch{return json({error:"Invalid JSON"},400);}
     if(payload?.action==="verify_reference"){
-      const auth=(req.headers.get("Authorization")||"").replace(/^Bearer\\s+/i,"").trim();
+      const auth=(req.headers.get("Authorization")||"").replace(/^Bearer\s+/i,"").trim();
       if(!auth)return json({error:"Authentication required"},401);
       const {data:ud,error:ue}=await admin.auth.getUser(auth);
       if(ue||!ud.user)return json({error:"Invalid user session"},401);

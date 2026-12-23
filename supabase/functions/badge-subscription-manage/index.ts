@@ -11,7 +11,7 @@ Deno.serve(async(req:Request)=>{
  if(req.method!=="POST")return json({error:"Method not allowed"},405);
  if(!URL||!ANON||!SERVICE||!PAYSTACK)return json({error:"Subscription management is not configured"},503);
  try{
-  const auth=(req.headers.get("Authorization")||"").replace(/^Bearer\\s+/i,"").trim();
+  const auth=(req.headers.get("Authorization")||"").replace(/^Bearer\s+/i,"").trim();
   if(!auth)return json({error:"Authentication required"},401);
   const {data:ud,error:ue}=await admin.auth.getUser(auth);
   if(ue||!ud.user)return json({error:"Invalid user session"},401);

@@ -7,7 +7,7 @@ Deno.serve(async(req)=>{
  if(req.method!=='POST')return json({error:'Method not allowed'},405);
  if(!url||!service||!secret)return json({error:'Checkout configuration missing'},503);
  try{
-  const auth=(req.headers.get('Authorization')||'').replace(/^Bearer\\s+/i,'').trim();
+  const auth=(req.headers.get('Authorization')||'').replace(/^Bearer\s+/i,'').trim();
   const {data:ud,error:ue}=await admin.auth.getUser(auth);
   if(ue||!ud.user)return json({error:'Authentication required'},401);
   const user=ud.user;const uc=createClient(url,anon,{global:{headers:{Authorization:'Bearer '+auth}}});
@@ -27,10 +27,10 @@ Deno.serve(async(req)=>{
   }
   let phone='';
   if(renewal==='mpesa_manual'){
-   phone=String(b.phone||'').replace(/[\\s()-]/g,'');
+   phone=String(b.phone||'').replace(/[\s()-]/g,'');
    if(phone.startsWith('+'))phone=phone.slice(1);
    if(phone.startsWith('0'))phone='254'+phone.slice(1);
-   if(!/^254(?:7|1)\\d{8}$/.test(phone))return json({error:'Enter a valid Kenyan M-Pesa number, for example 0712345678 or +254712345678'},400);
+   if(!/^254(?:7|1)\d{8}$/.test(phone))return json({error:'Enter a valid Kenyan M-Pesa number, for example 0712345678 or +254712345678'},400);
   }
   const {data:o,error:oe}=await uc.rpc('badge_create_purchase_order',{p_plan:plan,p_renewal_channel:renewal});
   if(oe)throw oe;if(!o?.success)return json({error:o?.error||'Badge purchase is unavailable'},409);
