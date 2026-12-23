@@ -242,6 +242,13 @@ public class NotificationHelper {
     }
 
     public static synchronized void saveNotificationRecord(
+            Context context, String id, String title, String message, String route,
+            String type, String channelId, String imageUrl, String serverNotificationId
+    ) {
+        saveNotificationRecord(context, id, title, message, route, type, channelId, imageUrl, serverNotificationId, null);
+    }
+
+    public static synchronized void saveNotificationRecord(
             Context context,
             String id,
             String title,
@@ -250,7 +257,8 @@ public class NotificationHelper {
             String type,
             String channelId,
             String imageUrl,
-            String serverNotificationId
+            String serverNotificationId,
+            String targetUserId
     ) {
         try {
             android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
@@ -264,8 +272,9 @@ public class NotificationHelper {
                 cleanTitle = "Time for a Laugh on BanterLore";
             }
             String activeUid = getCurrentAccountId(context);
+            String recordUid = !TextUtils.isEmpty(targetUserId) ? targetUserId.trim() : activeUid;
             item.put("id", finalId);
-            item.put("user_id", activeUid != null ? activeUid : "");
+            item.put("user_id", recordUid != null ? recordUid : "");
             if (!TextUtils.isEmpty(serverNotificationId)) item.put("server_notification_id", serverNotificationId.trim());
             item.put("title", cleanTitle);
             item.put("message", message != null ? message : "");
@@ -309,7 +318,7 @@ public class NotificationHelper {
                 org.json.JSONObject obj = arr.optJSONObject(i);
                 if (obj == null) continue;
                 String itemUid = obj.optString("user_id", "");
-                if (!TextUtils.isEmpty(activeUid) && !TextUtils.isEmpty(itemUid) && !activeUid.equals(itemUid)) {
+                if (!TextUtils.isEmpty(activeUid) && !activeUid.equals(itemUid)) {
                     continue;
                 }
                 String t = obj.optString("title", "");
@@ -1513,7 +1522,7 @@ public class NotificationHelper {
         }
 
         // Store non-DM alerts in Notification Center history so users can revisit anytime
-        saveNotificationRecord(context, storedRecordId, title, message, route, isOfficialBanterLore ? "official" : rawType, channelId, isOfficialBanterLore ? "" : rawImageUrl, serverNotificationId);
+        saveNotificationRecord(context, storedRecordId, title, message, route, isOfficialBanterLore ? "official" : rawType, channelId, isOfficialBanterLore ? "" : rawImageUrl, serverNotificationId, targetUserId);
     }
 
     private static String determineChannel(String type, String title, String route) {
