@@ -206,6 +206,14 @@ class AppLogicUnitTest {
     }
 
     @Test
+    fun notificationPollingStopsWhenActiveAccountChanges() {
+        assertTrue(com.banterlore.app.work.isNotificationPollingAccountCurrent("user-1", "user-1", "user-1"))
+        assertFalse(com.banterlore.app.work.isNotificationPollingAccountCurrent("user-1", "user-2", "user-2"))
+        assertFalse(com.banterlore.app.work.isNotificationPollingAccountCurrent("user-1", "user-1", "user-2"))
+        assertFalse(com.banterlore.app.work.isNotificationPollingAccountCurrent("", "user-1", "user-1"))
+    }
+
+    @Test
     fun notificationsReadFilter_requiresRecipientScopeAndDeduplicatesIds() {
         assertEquals(
             "user_id=in.(user-1,user-2)&id=in.(notif-1,notif-2)",
