@@ -130,7 +130,9 @@ class UploadWorker(
     }
 
     private suspend fun handleFeedPost(uploadId: String, authToken: String?): Result {
-        val userId = inputData.getString(KEY_USER_ID)?.takeIf { it.isNotBlank() }
+        val authenticatedUserId = SupabaseClient.extractJwtSub(latestAuthToken(authToken))
+        val userId = authenticatedUserId
+            ?: inputData.getString(KEY_USER_ID)?.takeIf { it.isNotBlank() }
             ?: SupabaseClient.currentUserId
         if (userId.isNullOrBlank()) {
             Log.e(TAG, "Missing userId for feed post upload $uploadId")
