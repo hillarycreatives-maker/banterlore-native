@@ -584,7 +584,7 @@ class UploadWorker(
         }
 
         val (cachedUrls, cachedCover) = loadCachedUploadState(uploadId)
-        var audioUrl = cachedUrls.firstOrNull()
+        var audioUrl = cachedUrls.firstOrNull()?.takeIf { it.startsWith("private://") }
         var coverUrl = cachedCover
         val ts = System.currentTimeMillis()
 
@@ -601,7 +601,7 @@ class UploadWorker(
             val res = SupabaseClient.uploadFileToBucketResumableDetailed(
                 context = applicationContext,
                 bucket = "media-uploads",
-                path = "songs/$userId/$uploadId.$audExt",
+                path = "songs/masters/$userId/$uploadId.$audExt",
                 file = audioFile,
                 mimeType = audMime,
                 uploadSessionKey = "$uploadId-song-audio",
@@ -655,6 +655,9 @@ class UploadWorker(
             put("title", title)
             put("artist_name", artist)
             put("audio_url", audioUrl)
+            put("full_audio_url", audioUrl ?: JSONObject.NULL)
+            put("storage_path", audioUrl?.removePrefix("private://") ?: JSONObject.NULL)
+            put("preview_url", JSONObject.NULL)
             put("image_url", coverUrl ?: JSONObject.NULL)
             put("genre", genre)
             put("clip_start", 0)
@@ -722,8 +725,8 @@ class UploadWorker(
         val ts = System.currentTimeMillis()
 
         val (cachedUrls, cachedCover) = loadCachedUploadState(uploadId)
-        var videoUrl = cachedUrls.getOrNull(0)?.takeIf { it.isNotBlank() }
-        var audioUrl = cachedUrls.getOrNull(1)?.takeIf { it.isNotBlank() }
+        var videoUrl = cachedUrls.getOrNull(0)?.takeIf { it.startsWith("private://") }
+        var audioUrl = cachedUrls.getOrNull(1)?.takeIf { it.startsWith("private://") }
         var coverUrl = cachedCover
 
         val rawVideoFile = File(videoPath)
@@ -733,7 +736,7 @@ class UploadWorker(
             return Result.failure()
         }
         if (audioFile.length() > MAX_AUDIO_UPLOAD_BYTES) {
-            notifyFailure(uploadId, "Audio files must be 30 MB or smaller.")
+            notifyFailure(uploadId, "Audio files must be 250 MB or smaller.")
             return Result.failure()
         }
         if (videoUrl == null && rawVideoFile.exists() && rawVideoFile.length() > 0L) {
@@ -790,7 +793,7 @@ class UploadWorker(
             val audRes = SupabaseClient.uploadFileToBucketResumableDetailed(
                 context = applicationContext,
                 bucket = "media-uploads",
-                path = "songs/$userId/${uploadId}_audio.$audExt",
+                path = "songs/masters/$userId/${uploadId}_audio.$audExt",
                 file = audioFile,
                 mimeType = audMime,
                 uploadSessionKey = "$uploadId-video-song-audio",
@@ -846,6 +849,9 @@ class UploadWorker(
             put("title", title)
             put("artist_name", artist)
             put("audio_url", audioUrl ?: videoUrl)
+            put("full_audio_url", audioUrl ?: JSONObject.NULL)
+            put("storage_path", audioUrl?.removePrefix("private://") ?: JSONObject.NULL)
+            put("preview_url", JSONObject.NULL)
             put("video_url", videoUrl ?: JSONObject.NULL)
             put("image_url", coverUrl ?: JSONObject.NULL)
             put("genre", genre)
