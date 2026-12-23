@@ -42,6 +42,13 @@ Deno.serve(async (req) => {
     return reply({ error: "Photo carousels cannot contain video files" }, 400);
   }
   if (!mediaUrls.every((v: unknown) => validMediaUrl(v, user.id))) return reply({ error: "Media URL is outside the authenticated creator's storage namespace" }, 403);
+  const mediaExtensionsValid = mediaUrls.every((value: string) => {
+    try {
+      const pathname = new URL(value).pathname.toLowerCase();
+      return postType === "video" ? pathname.endsWith(".mp4") : /\\.(webp|gif|jpg|jpeg|png)$/.test(pathname);
+    } catch { return false; }
+  });
+  if (!mediaExtensionsValid) return reply({ error: postType === "video" ? "Video posts must use the optimized MP4 rendition" : "Photo posts may contain images only" }, 400);
   const thumbnailUrl = body.thumbnailUrl == null ? null : body.thumbnailUrl;
   if (thumbnailUrl !== null && !validMediaUrl(thumbnailUrl, user.id)) return reply({ error: "Invalid thumbnail URL" }, 403);
 
