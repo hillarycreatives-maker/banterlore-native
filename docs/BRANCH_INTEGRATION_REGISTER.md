@@ -68,7 +68,7 @@ The two backup/final-integration branches that share a SHA are intentionally rec
 - Existing run #662 on baseline `09fd9f1` failed at `:app:compileDebugKotlin`. Errors included missing resumable upload APIs, social Boolean outcomes, invalid Thread return, and Play Integrity request class. Full failure log was inspected.
 - During the five repair commits, the original testing-branch push trigger started Android runs #663–#667. Runs #663–#666 were cancelled by workflow concurrency. Run #667 (`1428932602579f7485a953f355f9b93737b3cad4`) was already in progress when the trigger was removed; the available GitHub connector did not expose a cancel operation. It is an unintended non-final run and must not be treated as the approved final APK.
 - PR #16 was closed without merging to prevent further synchronize-triggered APK runs. Its branch was not deleted. The Android test workflow now requires manual dispatch for a build from the testing branch.
-- Deno workflow run #6 was queued/in progress at the time of this register update. Its result must be inspected.
+- Deno workflow run #6 was an earlier in-progress run at the time of the original register; it is superseded by successful all-functions run #23 described in the round-2 addendum below.
 - No final APK has been approved or designated. Do not distribute any artifact from run #667.
 - No PR was merged into `main`; no production release, production migration, or Edge Function deployment was performed.
 
@@ -140,3 +140,82 @@ These are current evidence statuses, not a declaration that every feature is com
 4. Run all available static checks and unit tests without triggering another APK build.
 5. Update this register after every reconciliation batch.
 6. Only after all possible integration and internal validation is complete, ask the user to approve one manual final APK workflow dispatch.
+
+---
+
+## Round 2 reconciliation addendum — 2026-12-24
+
+**Current destination head:** `c92ecb58fb4f4cc39ad6433084c97224b6df5530`
+
+The original branch table above is the audit-start snapshot. The destination has advanced through additional content-level reconciliation commits. The 25 known branch refs were checked again: all 25 remain present and no additional branch refs were found. The source branch heads remain as recorded in the table; the destination head is now the SHA above.
+
+### Open PR reconciliation
+
+- **PR #7** remains open and draft. Head: `04b543710d2770c4bb015f650ec656c08da43d88`; base: `testing/banterlore-final-integration-20261223`. Its files were compared against the destination individually. No merge was performed.
+- **PR #8** remains open. Head: `4892c7914a83b7ec0b1cbc5351d8142db4eb597d`; base: `fix/banterlore-comprehensive-repair-20261223`. Its account-deletion audit is present unchanged in the destination. Its repair-register entry has been added to the destination register. No merge was performed.
+- No PR was merged into `main`; source branches and PRs remain intact.
+
+### PR #7 notification regressions found and repaired
+
+The PR #7 content comparison found that the destination's notification implementation had regressed relative to the comprehensive-repair branch, despite the files being present.
+
+| Item | Source | Destination action | Status |
+|---|---|---|---|
+| Background notification mutes | `fix/banterlore-comprehensive-repair-20261223`, PR #7 head `04b5437` | Restored category/actor mute lookup and fail-closed behavior for DMs, groups, comments, followed creators, live streams and trending content. Preserved destination install cutoff and additional friend-post dedup. | **Integrated but not runtime-tested** |
+| Polling account isolation | Same source | Restored current-account guards before/after polling operations and token-probe refresh safeguards. | **Integrated but not runtime-tested** |
+| Identity normalization | Same source | Restored account ID resolution and full sender profile aliases for auth/profile ID mute matching. | **Integrated but not runtime-tested** |
+| Recent comment coverage | Same source | Restored media_id/post_id/song_id comment lookup and cross-column deduplication. | **Integrated but not runtime-tested** |
+| Notification Center message exclusion | PR #7 model/repository sources | Added `NotificationCategory.isVisibleInNotificationCenter` and applied it to combined notification rows; direct/group messages remain in the OS push store, not the social center. | **Integrated but not runtime-tested** |
+| Synthetic activity freshness | PR #7 helper/repository sources | Restored freshness checks for synthetic follows, reactions, comments and reposts. | **Integrated but not runtime-tested** |
+| Recipient-scoped read updates | PR #7 helper/repository sources | Restored auth UID + legacy ID recipient scoping for single-read and mark-all-read; no unscoped fallback when aliases are unavailable. | **Integrated but not runtime-tested** |
+| Native push event dedup | PR #7 helper/repository sources | Added event-identity dedup alongside the destination's richer route/content/title/time duplicate checks. | **Integrated but not runtime-tested** |
+| Regression tests | PR #7 test files | Restored 8 missing AppLogicUnitTest cases and 3 missing MessagingAndAccountLogicTest cases; destination-only tests were not lost. | **Integrated but not runtime-tested** |
+
+The PR #7 `SupabaseClient.kt` and `MainActivity.java` were not overwritten: destination versions contain additional upload, session-race and native bridge work. The destination's installation cutoff, newer notification duplicate checks, and extra friend-post dedup were preserved while restoring the missing PR #7 logic.
+
+### PR #8 account/content deletion reconciliation
+
+- `docs/ACCOUNT_CONTENT_DELETION_AUDIT.md` matches PR #8 source.
+- The shared `docs/REPAIR_REGISTER.md` now includes the account/content deletion findings.
+- Destination `delete-post` retains partial-failure/HTTP 207 handling, fail-closed ownership checks and per-record cleanup reporting, and adds private music-master and linked music-video cleanup.
+- Account deletion remains intentionally disabled. No account deletion RPC, trigger or job was deployed.
+
+### Additional destination integrations completed this round
+
+| Item | Action | Status |
+|---|---|---|
+| Admin music reports | Added `AdminTab.MUSIC_REPORTS`, protected repository call to `get_music_distribution_admin_report()`, and a read-only native panel for audio/video moderation, private-master counts, unlocks and recent audit rows. The live RPC does not currently return pricing fields. | **Partially integrated** |
+| Missing Edge Function source | Restored `track-video-view` and `verify-admin-pin` source files from live deployed versions. Extended track-video-view source with stream resolution, caller-scoped visibility checks and a 30-second check. | **Integrated but not runtime-tested** |
+| Video view fallback | Removed the direct client INSERT fallback into `video_view_events`; retained the existing boost-aware `record_video_view` RPC for compatibility with deployed production. | **Integrated but not runtime-tested** |
+| Edge Function type/syntax fixes | Fixed delete-post R2 path matching, crypto BufferSource handling, Supabase client typing and row selection; fixed creator-upload-submit R2 narrowing; fixed badge-system-health base64url encoding; added R2 multipart part types. | **Integrated and content-verified** |
+| Audit documents | Added `docs/EDGE_FUNCTION_PARITY.md` and `docs/VIDEO_VIEW_TRACKING_AUDIT.md`; expanded Supabase live RLS findings in `docs/SUPABASE_MIGRATION_RECONCILIATION.md`. | **Integrated and content-verified** |
+
+### Deno and Android validation
+
+- **Deno all-functions workflow run #23:** success, run ID `51452959615`, head `8842b5fbf010aebde479c2f462933f7637b85340`. No Edge Function source changed after that head; subsequent commits were Android/Kotlin/tests/docs only.
+- The successful Deno run validates the current Edge Function source set, including the restored functions and type fixes.
+- Android Kotlin compilation/JVM tests have **not yet been run** after the PR #7 notification restoration.
+- No APK build was triggered after the earlier failed run #667. No final APK exists or is approved.
+- The final APK workflow remains untriggered and requires explicit user approval.
+
+### Remaining blockers discovered or reaffirmed
+
+1. The current live RLS policies still include permissive public SELECT/INSERT policies for comments, reactions, reposts, post_views, groups and profile pins; the hardening migrations are source-only and unapplied.
+2. The current live `group_join_requests_update_admin` policy still permits self-updating the request row; self-approval remains possible until migration.
+3. The live `posted_songs` public read policy does not enforce private-profile visibility.
+4. The video-view RPC still trusts client-supplied watch seconds, lacks a server-side 30-second check, and does not resolve stream owners. The restored Edge Function supports streams in source but is not deployed; the client retains the existing RPC for deployed-backend compatibility. No signed playback session/heartbeat proves real playback duration.
+5. The admin music report RPC lacks current pricing fields; the new panel cannot yet show the requested pricing report.
+6. Invite install attribution still requires signed server-issued proof/attestation.
+7. Account deletion remains blocked.
+8. Production Edge Function deployments, migrations and Play Store publication remain unperformed.
+9. A disposable Supabase branch was not created: the branch-creation workflow requires the user's Supabase organization ID and cost confirmation. SQL regression testing remains blocked pending staging access.
+10. Android unit tests, native compile, lint and device-only checks remain pending.
+
+### Next validation sequence
+
+1. Complete remaining changed-file comparison for Creator Studio, dashboard/settings, music, R2 upload, chat/groups, and CI paths.
+2. Run one manual **validation-only** workflow that executes JVM tests and JavaScript syntax checks without assembling or uploading an APK.
+3. Review any failures and repair them on this destination branch.
+4. Reconcile SQL migrations against a disposable Supabase branch when authorized; do not apply them to production.
+5. Complete the integration register and internal validation.
+6. Request approval before one final manual APK build from this exact destination branch.
