@@ -302,4 +302,29 @@ class AppLogicUnitTest {
             NotificationsSyncHelpers.extractQuotedComment("Maya commented on your song: \"Love this track!\"")
         )
     }
+
+    @Test
+    fun groupRecommendation_mutualFriendCountCanonicalizesBothSidesAndDeduplicatesAliases() {
+        val aliases = mapOf(
+            "profile-friend-1" to "auth-friend-1",
+            "profile-friend-2" to "auth-friend-2"
+        )
+
+        val count = com.banterlore.app.search.GroupRecommendationRanker.countMutualFriendMembers(
+            memberIds = listOf("profile-friend-1", "auth-friend-1", "profile-friend-2", "other-member"),
+            mutualFriendIds = setOf("profile-friend-1", "auth-friend-2", "auth-friend-2"),
+            canonicalByAlias = aliases
+        )
+
+        assertEquals(2, count)
+    }
+
+    @Test
+    fun groupRecommendation_publicDiscoveryRequiresExplicitPublicAndNotPrivate() {
+        val ranker = com.banterlore.app.search.GroupRecommendationRanker
+        assertTrue(ranker.isPubliclyDiscoverable(isPrivate = false, isPublic = true))
+        assertFalse(ranker.isPubliclyDiscoverable(isPrivate = true, isPublic = true))
+        assertFalse(ranker.isPubliclyDiscoverable(isPrivate = false, isPublic = false))
+    }
+
 }
