@@ -444,6 +444,8 @@ public class MainActivity extends Activity {
             String[] fingerprintedAssets = new String[] {
                     "web/index.html",
                     "web/assets/index-BlZXKlh4.js",
+                    "web/assets/UploadDashboard-CxqQSQMa.js",
+                    "web/assets/native-upload-video-renderer.js",
                     "web/assets/index-C3n_mMuA.css"
             };
             byte[] buf = new byte[8192];
