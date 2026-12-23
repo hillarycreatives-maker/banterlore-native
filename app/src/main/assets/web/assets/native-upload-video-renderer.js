@@ -211,11 +211,12 @@
       stickerOverlays.forEach(item => drawSticker(ctx, item, canvas.width, canvas.height));
       recorder.start(1000);
       animationFrame = requestAnimationFrame(drawFrame);
-      await video.play();
-      await new Promise((resolve, reject) => {
+      const playbackFinished = new Promise((resolve, reject) => {
         video.onended = resolve;
         video.onerror = () => reject(new Error("Video playback stopped while rendering overlays."));
       });
+      await video.play();
+      await playbackFinished;
       if (recorder.state !== "inactive") recorder.stop();
       await recordingFinished;
 
