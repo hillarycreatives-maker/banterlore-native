@@ -27,9 +27,9 @@ function validOwnedKey(key: unknown, userId: string): key is string {
 }
 
 function isPrivateMusicKey(key: string): boolean {
-  return /^audio-uploads\\/[^/]+\\/artist-tracks\\//.test(key) ||
-    /^media-uploads\\/songs\\/(?:masters|videos)\\/[^/]+\\//.test(key) ||
-    /^media-uploads\\/music_videos\\/[^/]+\\//.test(key);
+  return /^audio-uploads\/[^/]+\/artist-tracks\//.test(key) ||
+    /^media-uploads\/songs\/(?:masters|videos)\/[^/]+\//.test(key) ||
+    /^media-uploads\/music_videos\/[^/]+\//.test(key);
 }
 function bucketForKey(key: string): string {
   return isPrivateMusicKey(key) ? privateMusicBucket : bucket;
@@ -41,37 +41,37 @@ function privateKeyFrom(value: unknown): string | null {
   if (typeof value !== "string" || !value.trim()) return null;
   let key = value.trim();
   if (key.startsWith("private://")) key = key.slice("private://".length);
-  else if (/^https?:\\/\\//i.test(key)) {
+  else if (/^https?:\/\//i.test(key)) {
     try {
       const url = new URL(key);
-      key = decodeURIComponent(url.pathname.replace(/^\\/+/, ""));
+      key = decodeURIComponent(url.pathname.replace(/^\/+/, ""));
     } catch { return null; }
   }
-  if (/^[^/]+\\/artist-tracks\\//.test(key)) key = `audio-uploads/${key}`;
+  if (/^[^/]+\/artist-tracks\//.test(key)) key = `audio-uploads/${key}`;
   return isPrivateMusicKey(key) ? key : null;
 }
 
 type UploadPolicy = { maxBytes: number; allowedMimes?: string[]; requiresDeclaredSize: boolean };
 function uploadPolicyForKey(key: string): UploadPolicy {
-  if (/^audio-uploads\\/[^/]+\\/artist-tracks\\//.test(key)) {
+  if (/^audio-uploads\/[^/]+\/artist-tracks\//.test(key)) {
     return { maxBytes: 250 * 1024 * 1024, allowedMimes: ["audio/mpeg", "audio/mp4", "audio/aac", "audio/wav", "audio/ogg", "audio/flac", "audio/opus"], requiresDeclaredSize: true };
   }
-  if (/^media-uploads\\/music_videos\\/[^/]+\\//.test(key)) {
+  if (/^media-uploads\/music_videos\/[^/]+\//.test(key)) {
     return { maxBytes: 1024 * 1024 * 1024, allowedMimes: ["video/mp4"], requiresDeclaredSize: true };
   }
-  if (/^media-uploads\\/songs\\/masters\\/[^/]+\\//.test(key)) {
+  if (/^media-uploads\/songs\/masters\/[^/]+\//.test(key)) {
     return { maxBytes: 250 * 1024 * 1024, allowedMimes: ["audio/mpeg", "audio/mp4", "audio/aac", "audio/wav", "audio/ogg", "audio/flac", "audio/opus"], requiresDeclaredSize: true };
   }
-  if (/^media-uploads\\/songs\\/previews\\/[^/]+\\//.test(key)) {
+  if (/^media-uploads\/songs\/previews\/[^/]+\//.test(key)) {
     return { maxBytes: 20 * 1024 * 1024, allowedMimes: ["audio/mp4", "audio/aac"], requiresDeclaredSize: true };
   }
-  if (/^media-uploads\\/songs\\/videos\\/[^/]+\\//.test(key)) {
+  if (/^media-uploads\/songs\/videos\/[^/]+\//.test(key)) {
     return { maxBytes: 1024 * 1024 * 1024, allowedMimes: ["video/mp4"], requiresDeclaredSize: true };
   }
-  if (/^media-uploads\\/songs\\/covers\\/[^/]+\\//.test(key)) {
+  if (/^media-uploads\/songs\/covers\/[^/]+\//.test(key)) {
     return { maxBytes: 25 * 1024 * 1024, allowedMimes: ["image/webp", "image/jpeg", "image/png", "image/gif"], requiresDeclaredSize: true };
   }
-  if (/^media-uploads\\/songs\\/(?!videos\\/|covers\\/|masters\\/|previews\\/)[^/]+\\//.test(key)) {
+  if (/^media-uploads\/songs\/(?!videos\/|covers\/|masters\/|previews\/)[^/]+\//.test(key)) {
     return { maxBytes: 250 * 1024 * 1024, allowedMimes: ["audio/mpeg", "audio/mp4", "audio/aac", "audio/wav", "audio/ogg", "audio/flac", "audio/opus"], requiresDeclaredSize: true };
   }
   return { maxBytes: 1024 * 1024 * 1024, requiresDeclaredSize: false };
