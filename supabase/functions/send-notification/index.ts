@@ -777,6 +777,7 @@ async function filterOutMutedRecipients(params: {
     const aliases = new Set<string>([eventType.toLowerCase()]);
     if (eventType === "direct_message" || eventType === "group_message") aliases.add("message");
     if (eventType === "live_started") aliases.add("live");
+    if (eventType === "trend_topic") aliases.add("trend");
     if (eventType === "friend_post" || eventType === "friend_activity") aliases.add("friend");
     if (eventType === "suggestion" || eventType === "daily_highlight") aliases.add("suggest");
     if (eventType === "friend_connection") aliases.add("follow");
