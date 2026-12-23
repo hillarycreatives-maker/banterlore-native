@@ -51,7 +51,7 @@ async function applyBadgeCharge(reference:string, expectedUser?:string, expected
   if(meta.type!=="badge_purchase"||!meta.order_id||!meta.user_id)throw new Error("This payment is not a BanterLore badge purchase");
   if(expectedUser&&String(meta.user_id)!==expectedUser)throw new Error("Payment does not belong to the signed-in user");
   if(expectedOrder&&String(meta.order_id)!==expectedOrder)throw new Error("Payment does not match the requested purchase");
-  const {data:order,error}=await admin.from("badge_purchase_orders").select("id,user_id,plan,amount_kes,currency,status,renewal_channel").eq("id",meta.order_id).maybeSingle();
+  const {data:order,error}=await admin.from("badge_purchase_orders").select("id,user_id,plan,amount_kes,currency,status,renewal_channel,paystack_transaction_id").eq("id",meta.order_id).maybeSingle();
   if(error)throw error;
   if(!order||order.user_id!==meta.user_id){
     if(!expectedUser){
@@ -59,6 +59,11 @@ async function applyBadgeCharge(reference:string, expectedUser?:string, expected
       return {success:true,status:"refunded",refund_reference:refund.refund_reference};
     }
     throw new Error("Badge order ownership mismatch");
+  }
+  if(["paid_pending_identity","active"].includes(order.status)
+    && String(order.paystack_transaction_id||"")!==String(tx.id)){
+    const refund=await refundBadgePayment(tx,order,"A second successful Paystack charge was received for an already-paid badge order");
+    return {success:true,status:"refunded",refund_reference:refund.refund_reference,reason:"Duplicate badge payment"};
   }
   if(String(tx.reference)!==reference||String(tx.currency).toUpperCase()!=="KES"||Number(tx.amount)!==Math.round(Number(order.amount_kes)*100)){
     if(!expectedUser){
