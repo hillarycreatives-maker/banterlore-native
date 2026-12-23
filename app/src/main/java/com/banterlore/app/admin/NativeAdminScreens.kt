@@ -1078,7 +1078,7 @@ private fun BadgeSalesAdminPanel(
                         Text("Paystack: ${if (paystack?.optBoolean("credentials_valid") == true) "API key valid" else if (paystack?.optBoolean("configured") == true) "Secret rejected or unavailable" else "Missing secret"}", color = if (paystack?.optBoolean("credentials_valid") == true) Color(0xFF16A34A) else BanterRed, fontSize = 12.sp)
                         paystack?.optString("check_error")?.takeIf { it.isNotBlank() && it != "null" }?.let { Text(it, color = BanterRed, fontSize = 10.sp) }
                         Text("Permanent price: KSh ${pricingHealth?.optString("permanent_price_kes") ?: "—"}", color = BanterMuted, fontSize = 11.sp)
-                        Text("Monthly price: ${if (pricingHealth?.optBoolean("monthly_enabled") == true) "KSh " + pricingHealth.optString("monthly_price_kes") else "Disabled"}", color = BanterMuted, fontSize = 11.sp)
+                        Text("Monthly price: ${if (pricingHealth?.optBoolean("monthly_enabled") == true) "KSh " + (pricingHealth?.optString("monthly_price_kes") ?: "—") else "Disabled"}", color = BanterMuted, fontSize = 11.sp)
                         if (pricingHealth?.optBoolean("monthly_enabled") == true && pricingHealth?.optBoolean("monthly_plan_ready") != true) {
                             Text("Paystack monthly plan is created automatically at the first monthly card checkout.", color = BanterMuted, fontSize = 10.sp)
                         }
