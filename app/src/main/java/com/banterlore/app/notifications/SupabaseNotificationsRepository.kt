@@ -179,7 +179,6 @@ class SupabaseNotificationsRepository(private val context: Context) {
             for (rx in activity.reactions) {
                 val pid = rx.contentId
                 if (pid.isBlank() || rx.userId.isBlank() || isSelfId(rx.userId)) continue
-                if (!NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification(rx.createdAt, seenAtMs, syntheticNowMs)) continue
                 actorIdsToFetch.add(rx.userId)
                 if (NotificationsSyncHelpers.isSongContent(rx.contentType, pid, songIdSet)) songIdsToFetch.add(pid) else postIdsToFetch.add(pid)
                 val list = likesByPost.getOrPut(pid) { mutableListOf() }
@@ -204,7 +203,6 @@ class SupabaseNotificationsRepository(private val context: Context) {
 
             for (rp in activity.reposts) {
                 if (rp.postId.isBlank() || rp.userId.isBlank() || isSelfId(rp.userId)) continue
-                if (!NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification(rp.createdAt, seenAtMs, syntheticNowMs)) continue
                 actorIdsToFetch.add(rp.userId)
                 if (NotificationsSyncHelpers.isSongContent(null, rp.postId, songIdSet)) songIdsToFetch.add(rp.postId) else postIdsToFetch.add(rp.postId)
             }
@@ -437,6 +435,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
             for (rx in activity.reactions) {
                 val pid = rx.contentId
                 if (pid.isBlank() || rx.userId.isBlank() || isSelfId(rx.userId)) continue
+                if (!NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification(rx.createdAt, seenAtMs, syntheticNowMs)) continue
                 val lid = "synth_like_${pid}_${rx.userId}"
                 if (lid in localDismissed || "like:$pid:${rx.userId}" in existingKeys) continue
                 existingKeys.add("like:$pid:${rx.userId}")
@@ -501,6 +500,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
             // Synthetic reposts on user's posts & songs
             for (rp in activity.reposts) {
                 if (rp.postId.isBlank() || rp.userId.isBlank() || isSelfId(rp.userId)) continue
+                if (!NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification(rp.createdAt, seenAtMs, syntheticNowMs)) continue
                 val rid = "synth_repost_${rp.postId}_${rp.userId}"
                 if (rid in localDismissed || "repost:${rp.postId}:${rp.userId}" in existingKeys) continue
                 existingKeys.add("repost:${rp.postId}:${rp.userId}")
