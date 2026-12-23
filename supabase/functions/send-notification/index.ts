@@ -871,7 +871,16 @@ serve(async (req: Request) => {
           const nowIso = new Date().toISOString();
           await Promise.all([
             supabaseAdmin.from("notifications").update({ title: finalTitle, message: finalMessage, original_message: finalMessage, action_url: authz.canonicalActionUrl, sender_id: caller.callerAuthId, created_at: nowIso }).eq("id", existingGroupNotif.id),
-            supabaseAdmin.from("user_notifications").upsert({ user_id: recipientAuthIds[0], notification_id: existingGroupNotif.id, is_read: false, personalized_message: finalMessage, created_at: nowIso }, { onConflict: "notification_id,user_id" }),
+            supabaseAdmin.from("user_notifications").upsert(
+              recipientAuthIds.map((userId) => ({
+                user_id: userId,
+                notification_id: existingGroupNotif.id,
+                is_read: false,
+                personalized_message: finalMessage,
+                created_at: nowIso,
+              })),
+              { onConflict: "notification_id,user_id" },
+            ),
           ]);
           await sendFcmBackgroundPushes({
             recipientAuthIds,
@@ -884,7 +893,7 @@ serve(async (req: Request) => {
             imageUrl: payload?.imageUrl ? String(payload.imageUrl) : null,
             actorId: caller.callerAuthId,
           });
-          return jsonResponse({ success: true, grouped: true, notificationId: existingGroupNotif.id, recipients: 1, sent: 1 });
+          return jsonResponse({ success: true, grouped: true, notificationId: existingGroupNotif.id, recipients: recipientAuthIds.length, sent: recipientAuthIds.length });
         }
       }
     }
