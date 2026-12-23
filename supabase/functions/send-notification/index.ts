@@ -504,14 +504,21 @@ async function verifyEventAuthorization(params: {
       if (!eventId || !UUID_RE.test(eventId)) return { ok: false, status: 400, error: "Banter share notification requires a valid eventId" };
       if (await isBlockedPair(caller.callerIds, recipient.allIds)) return { ok: false, status: 403, error: "Notification blocked by user privacy rules" };
       const tenMinAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
-      const [{ data: dmShare }, { data: postRow }, { data: songRow }] = await Promise.all([
-        supabaseAdmin.from("direct_messages").select("id").in("sender_id", caller.callerIds).gte("created_at", tenMinAgo).limit(1).maybeSingle(),
+      const [{ data: dmShare, error: dmShareError }, { data: postRow }, { data: songRow }] = await Promise.all([
+        supabaseAdmin.from("direct_messages")
+          .select("id")
+          .in("sender_id", caller.callerIds)
+          .in("receiver_id", recipient.allIds)
+          .gte("created_at", tenMinAgo)
+          .or(`message.ilike.%${eventId}%,media_url.ilike.%${eventId}%`)
+          .limit(1)
+          .maybeSingle(),
         supabaseAdmin.from("user_posts").select("id, user_id").eq("id", eventId).maybeSingle(),
         supabaseAdmin.from("posted_songs").select("id, user_id").eq("id", eventId).maybeSingle(),
       ]);
       const ownerId = postRow?.user_id || songRow?.user_id || null;
-      if (!dmShare || !ownerId || !recipient.allIds.includes(String(ownerId))) {
-        return { ok: false, status: 403, error: "Verified banter share and content owner not found" };
+      if (dmShareError || !dmShare || !ownerId || !recipient.allIds.includes(String(ownerId))) {
+        return { ok: false, status: 403, error: "Verified share message to the content owner not found" };
       }
       return { ok: true, canonicalActionUrl: actionUrl || (songRow ? `/song/${eventId}` : `/post/${eventId}`), auditAction: null };
     }
