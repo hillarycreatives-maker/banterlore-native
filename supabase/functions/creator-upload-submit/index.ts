@@ -1,10 +1,19 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { S3Client, HeadObjectCommand } from "npm:@aws-sdk/client-s3@3.362.0";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
+const r2Endpoint = Deno.env.get("R2_ENDPOINT") || "";
+const r2AccessKeyId = Deno.env.get("R2_ACCESS_KEY_ID") || "";
+const r2SecretAccessKey = Deno.env.get("R2_SECRET_ACCESS_KEY") || "";
+const r2Bucket = Deno.env.get("R2_BUCKET_NAME") || "app-assets";
+const publicBase = Deno.env.get("R2_PUBLIC_BASE_URL") || "https://assets.buzzbee.company";
+const r2 = r2Endpoint && r2AccessKeyId && r2SecretAccessKey
+  ? new S3Client({ endpoint: r2Endpoint, region: "auto", credentials: { accessKeyId: r2AccessKeyId, secretAccessKey: r2SecretAccessKey }, forcePathStyle: true })
+  : null;
 const reply = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
 
@@ -13,6 +22,8 @@ function validMediaUrl(value: unknown, userId: string): value is string {
   try {
     const url = new URL(value);
     if (url.protocol !== "https:") return false;
+    const allowedHost = new URL(publicBase).host;
+    if (url.host !== allowedHost) return false;
     const path = decodeURIComponent(url.pathname);
     return path.includes(`/media-uploads/user-posts/${userId}/`) ||
       path.includes(`/media-uploads/user-posts/thumbnails/${userId}/`);
@@ -51,6 +62,22 @@ Deno.serve(async (req) => {
   if (!mediaExtensionsValid) return reply({ error: postType === "video" ? "Video posts must use the optimized MP4 rendition" : "Photo posts may contain images only" }, 400);
   const thumbnailUrl = body.thumbnailUrl == null ? null : body.thumbnailUrl;
   if (thumbnailUrl !== null && !validMediaUrl(thumbnailUrl, user.id)) return reply({ error: "Invalid thumbnail URL" }, 403);
+  if (!r2) return reply({ error: "R2 verification is not configured" }, 500);
+  const verifyObject = async (mediaUrl: string, expected: "video" | "image") => {
+    const objectPath = decodeURIComponent(new URL(mediaUrl).pathname).replace(/^\\/+/, "");
+    const object = await r2.send(new HeadObjectCommand({ Bucket: r2Bucket, Key: objectPath }));
+    if (!object.ContentLength || object.ContentLength <= 0) throw new Error("Uploaded media object is empty");
+    const mime = (object.ContentType || "").toLowerCase();
+    if (expected === "video" && mime !== "video/mp4") throw new Error("Video object is not an MP4");
+    if (expected === "image" && !mime.startsWith("image/")) throw new Error("Carousel object is not an image");
+  };
+  try {
+    for (const mediaUrl of mediaUrls as string[]) await verifyObject(mediaUrl, postType === "video" ? "video" : "image");
+    if (thumbnailUrl) await verifyObject(thumbnailUrl, "image");
+  } catch (error) {
+    console.warn("creator-upload-submit media verification failed", error);
+    return reply({ error: "Uploaded media could not be verified in R2" }, 400);
+  }
 
   const admin = createClient(url, service, { auth: { persistSession: false } });
   let sound: { id: string; artist_user_id: string | null; clip_start: number; clip_end: number } | null = null;
