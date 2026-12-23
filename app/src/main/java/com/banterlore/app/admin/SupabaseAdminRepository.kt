@@ -305,7 +305,7 @@ class SupabaseAdminRepository(context: Context) {
         try {
             val pricing = api.get("badge_pricing_settings?select=permanent_price_kes,monthly_price_kes,monthly_enabled&id=eq.true")
             if (!pricing.ok) throw IllegalStateException(NativeSupabaseApi.extractErrorMessage(pricing.body, "Could not load badge pricing."))
-            val applications = api.get("badge_identity_applications?select=id,user_id,legal_name,date_of_birth,handle_at_submission,payment_name,payment_name_match,payment_identity_verified_by_admin,id_document_type,id_document_key,status,submitted_at,reviewer_notes&status=in.(pending,under_review,resubmission_required)&order=submitted_at.asc&limit=100")
+            val applications = api.get("badge_identity_applications?select=id,user_id,legal_name,date_of_birth,handle_at_submission,payment_name,payment_name_match,payment_identity_verified_by_admin,id_document_type,id_document_key,status,submitted_at,reviewer_notes&status=in.(pending,under_review)&order=submitted_at.asc&limit=100")
             if (!applications.ok) throw IllegalStateException(NativeSupabaseApi.extractErrorMessage(applications.body, "Could not load identity applications."))
             val refunds = api.get("badge_refund_records?select=id,order_id,user_id,paystack_transaction_id,paystack_reference,amount_kes,currency,reason,status,paystack_refund_reference,updated_at&order=updated_at.desc&limit=50")
             if (!refunds.ok) throw IllegalStateException(NativeSupabaseApi.extractErrorMessage(refunds.body, "Could not load badge refund records."))
