@@ -1,0 +1,74 @@
+# BanterLore Invite & Win and Verification Operations
+
+This document describes the replacement referral competition and paid verification system on `feature/banterlore-creator-studio-20261223`.
+
+## Invite & Win
+
+- One global campaign runs for 60 days after an administrator publishes it.
+- An invitee counts only after a genuine Play Store install attribution is verified and the new user completes registration in BanterLore.
+- Each inviter needs at least five credited registrations to qualify for the leaderboard and prizes.
+- The KSh 50,000 prize pool is allocated as KSh 18,000, KSh 13,000, KSh 9,000, KSh 5,000 and KSh 5,000 for ranks one through five.
+- Tied positions share the combined prize value of the occupied rank slots.
+- The app share link is `https://banterlore.app/join?ref=<inviter-user-id>`. The web join route forwards browser visitors to Google Play with the referral value in the Play Install Referrer.
+- Direct links opened by an already-installed app are stored as pending registration context only; they are not misrepresented as a fresh Play Store install.
+- Install attribution is protected by Play Integrity verification, install/click timestamps, a hashed device identifier, one-device attribution rules, registration checks and IP-risk review.
+- Referral credit is granted only after the invitee registers. Admins can hold, reject or restore eligible attributions before finalization.
+- Campaigns are not launched automatically. The current first campaign remains a draft until an administrator publishes it from Admin Center.
+- After the 60-day end time, the scheduled expiry job completes the campaign. Admins resolve all held referrals, finalize the winners once, then record payout approvals and payment references. Finalized referral decisions are locked.
+
+## Verification badge purchases
+
+- The same verified badge is used for both plans.
+- Permanent verification costs KSh 500 and is capped at 500 permanent purchases.
+- Monthly verification is currently disabled and has no configured price. An administrator must set a monthly KSh price and enable it in Admin Center before monthly checkout is offered.
+- Card-based monthly subscriptions use Paystack recurring billing. M-Pesa monthly subscriptions are manual and expose renewal during the final five days of the paid period.
+- Users can cancel card auto-renewal while the subscription is active or past due. The paid period remains active until its end.
+- Initial and recurring successful Paystack transactions are verified server-side before entitlements are granted. Recurring payments are idempotent and recorded in the user's payment history.
+- Payments that cannot be fulfilled, including exhausted permanent inventory or an invalid/missing order, are sent through Paystack's refund API and recorded in the admin refund ledger.
+
+## Identity and private document storage
+
+- Date of birth is written through the authenticated private-profile RPC; direct client updates to DOB and device/verification metadata are revoked.
+- Identity documents are uploaded to the private EU Cloudflare R2 bucket `banterlore-private-identity`.
+- The bucket's public managed domain is disabled. Upload and download access uses short-lived signed URLs.
+- Administrators open identity documents from the new Invite & Win / Verification panel. The private storage function checks admin authorization before signing an admin download.
+- Payment-name mismatches require an administrator's documented manual identity confirmation before badge activation.
+
+## Permanent Creator Onboarding and monetization
+
+- The 30-day Creator Onboarding period starts only when a permanent badge is activated, not while a paid purchase is still waiting for identity approval.
+- The creator submits originality, watermark-free and AI-content declarations. AI-generated submissions cannot be submitted for the assessment.
+- An administrator can complete the assessment only after the 30-day period has ended and the required declarations are valid.
+- Monetization eligibility requires an active permanent badge, completed Creator Onboarding, at least 100,000 organic views in 90 days, 5,000 followers and 50 subscribers in 30 days.
+- The monetizable-view counter excludes boosted views and repeated views inside the same 30-minute viewer/content window.
+
+## Admin Center
+
+The **Invite & Win / Verification** panel provides:
+- campaign publishing, pause/resume, expiry/finalization and winner payout recording;
+- referral integrity review and restoration before finalization;
+- identity application review and private ID-document access;
+- monthly price configuration and checkout enablement;
+- creator onboarding assessment;
+- supervised permanent-badge handle-change approval;
+- purchase, subscription, payment-history and refund ledgers;
+- integration configuration health for Play Integrity, R2 and Paystack.
+
+The legacy invitation progress bar, coin reward controls, old invite modal and legacy invite RPCs have been retired. The old device ledger remains read-inaccessible for historical preservation; the new system does not write to it.
+
+## Required Edge Function configuration
+
+The admin integration-health panel checks presence/shape without exposing secret values.
+
+- `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`: raw service-account JSON used by the Invite & Win Play Integrity verifier.
+- `GOOGLE_PLAY_PROJECT_NUMBER`: optional; the BanterLore Play project number has a code default.
+- `PAYSTACK_SECRET_KEY`: used by checkout, subscription management, webhook verification and refunds.
+- `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`: scoped credentials for the private R2 bucket.
+- `R2_ENDPOINT` or `R2_IDENTITY_ENDPOINT`, or `R2_ACCOUNT_ID`: private R2 S3 endpoint configuration.
+- `R2_BUCKET`: optional; defaults to `banterlore-private-identity`.
+
+Do not put any of these secrets in the Android app, web bundle, repository, logs or admin UI.
+
+## Release and verification boundary
+
+Database migrations and Edge Function deployments for this scope have been applied. The Android build and Android tests have intentionally not been run; the repository's existing rule requires explicit authorization before running them.
