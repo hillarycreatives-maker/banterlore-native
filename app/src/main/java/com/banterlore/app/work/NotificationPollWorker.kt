@@ -1187,7 +1187,7 @@ internal fun isNotificationPollingAccountCurrent(
     authUserId: String?,
     notificationAccountId: String?
 ): Boolean {
-    if (expectedUserId.isBlank()) return false
-    return (authUserId.isNullOrBlank() || authUserId == expectedUserId) &&
+    if (expectedUserId.isBlank() || authUserId.isNullOrBlank()) return false
+    return authUserId == expectedUserId &&
         (notificationAccountId.isNullOrBlank() || notificationAccountId == expectedUserId)
 }
