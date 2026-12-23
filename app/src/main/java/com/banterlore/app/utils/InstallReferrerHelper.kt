@@ -280,6 +280,12 @@ object InstallReferrerHelper {
                 SupabaseClient.init(appContext)
                 val token = SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() && it != SupabaseClient.ANON_KEY }
                     ?: return@Thread
+                val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                val pendingRef = prefs.getString(KEY_PENDING_INVITE_REF, null)?.takeIf { it.isNotBlank() }
+                if (pendingRef != null && !prefs.getBoolean(KEY_INSTALL_RECORDED, false) &&
+                    prefs.getBoolean(KEY_REFERRER_SOURCE_VALID, false)) {
+                    recordSilentInviteInstall(appContext, pendingRef)
+                }
                 val deviceHash = getHashedDeviceId(appContext)
                 val body = JSONObject()
                     .put("p_device_hash", deviceHash)
