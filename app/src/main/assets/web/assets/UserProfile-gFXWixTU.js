@@ -7,6 +7,7 @@ const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = fal
   const [identity,setIdentity] = t.useState(null);
   const [order,setOrder] = t.useState(null);
   const [subscription,setSubscription] = t.useState(null);
+  const [subscriptionPayments,setSubscriptionPayments] = t.useState([]);
   const [expanded,setExpanded] = t.useState(false);
   const [showTop100,setShowTop100] = t.useState(false);
   const [legalName,setLegalName] = t.useState("");
@@ -30,7 +31,7 @@ const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = fal
     try {
       const {data:authData} = await j.auth.getUser();
       if (!authData?.user || authData.user.id !== userId) { setReady(true); return; }
-      const [d,p,pr,ia,ord,sub,badge,onb,handleReq] = await Promise.all([
+      const [d,p,pr,ia,ord,sub,badge,onb,handleReq,payments] = await Promise.all([
         j.rpc("invite_win_get_dashboard"),
         j.rpc("get_own_private_profile"),
         j.from("badge_pricing_settings").select("permanent_price_kes,monthly_price_kes,monthly_enabled").eq("id",true).maybeSingle(),
@@ -39,7 +40,8 @@ const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = fal
         j.from("badge_subscriptions").select("status,current_period_end,renewal_channel,cancel_at_period_end").eq("user_id",userId).order("created_at",{ascending:false}).limit(1),
         j.from("verification_badges").select("entitlement_type,expires_at").eq("user_id",userId).limit(1).maybeSingle(),
         j.from("creator_onboarding_reviews").select("id,status,ends_at,original_content_declared,watermark_free_declared,ai_generated_content_declared,ai_content_details,reviewer_notes").eq("user_id",userId).order("created_at",{ascending:false}).limit(1),
-        j.from("badge_handle_change_requests").select("status,current_handle,requested_handle,reviewer_notes,created_at").eq("user_id",userId).order("created_at",{ascending:false}).limit(1)
+        j.from("badge_handle_change_requests").select("status,current_handle,requested_handle,reviewer_notes,created_at").eq("user_id",userId).order("created_at",{ascending:false}).limit(1),
+        j.from("badge_subscription_payments").select("amount_kes,currency,status,paid_at,paystack_reference").eq("user_id",userId).order("paid_at",{ascending:false}).limit(5)
       ]);
       if (d?.data) setDashboard(d.data);
       if (p?.data) { setProfile(p.data); setDob(p.data.date_of_birth || ""); }
@@ -49,6 +51,7 @@ const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = fal
       setSubscription(sub?.data?.[0] || null);
       setOnboarding(onb?.data?.[0] || null);
       setHandleRequest(handleReq?.data?.[0] || null);
+      setSubscriptionPayments(payments?.data || []);
       if (onb?.data?.[0]) { setOriginalContent(!!onb.data[0].original_content_declared); setWatermarkFree(!!onb.data[0].watermark_free_declared); setAiGenerated(!!onb.data[0].ai_generated_content_declared); setAiDetails(onb.data[0].ai_content_details || ""); }
       if (badge?.data) setProfile(old => ({...old,active_badge:badge.data}));
     } catch (error) { console.warn("Invite Win dashboard refresh:",error?.message); }
@@ -125,6 +128,7 @@ const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = fal
     h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}},h("div",null,h("div",{style:{fontSize:14,fontWeight:800}},"✓ Verification badge"),h("div",{style:{fontSize:10,color:"#A1A1AA",marginTop:3}},"One identical badge for permanent and monthly members")),h("span",{style:{fontSize:10,fontWeight:800,color:activeBadge?"#63D7A7":"#A1A1AA"}},activeBadge?"VERIFIED":"NOT VERIFIED")),
     h("div",{style:{fontSize:11,color:"#D4D4D8",marginTop:8}},badgeText),
     activeBadge?.entitlement_type==="monthly"?h("div",{style:{fontSize:10,color:"#A1A1AA",marginTop:4}},"Current period ends: "+(activeBadge.expires_at?new Date(activeBadge.expires_at).toLocaleDateString():"pending")):null,
+    subscriptionPayments.length?h("details",{style:{marginTop:8,padding:9,background:"#20202A",borderRadius:9}},h("summary",{style:{fontSize:11,fontWeight:700,cursor:"pointer"}},"Monthly payment history"),...subscriptionPayments.map((p,i)=>h("div",{key:p.paystack_reference||i,style:{display:"flex",justifyContent:"space-between",gap:8,fontSize:10,color:"#A1A1AA",marginTop:6}},h("span",null,new Date(p.paid_at).toLocaleDateString()),h("strong",{style:{color:"#E4E4E7"}},"KSh "+Number(p.amount_kes).toLocaleString("en-KE"))))):null,
     subscription?.renewal_channel==="card"&&subscription?.status==="active"&&!subscription?.cancel_at_period_end?h("button",{style:{...button,width:"100%",marginTop:8},disabled:busy,onClick:cancelAutoRenew},"Cancel automatic monthly renewal"):null,
     subscription?.cancel_at_period_end?h("div",{style:{fontSize:10,color:"#A1A1AA",marginTop:5}},"Automatic renewal is cancelled. Badge access remains until "+(subscription.current_period_end?new Date(subscription.current_period_end).toLocaleDateString():"the paid period ends")+"."):null,
     subscription?.renewal_channel==="mpesa_manual"&&subscription?.status==="active"?h("div",{style:{fontSize:10,color:"#A1A1AA",marginTop:5}},"M-Pesa renewals are manual; no automatic charge will be made."):null,
