@@ -15,6 +15,8 @@ import com.banterlore.app.profile.SupabaseProfileRepository
 import com.banterlore.app.search.SupabaseSearchRepository
 import com.banterlore.app.upload.isAccessTokenUsable
 import com.banterlore.app.upload.shouldApplyRefreshResult
+import com.banterlore.app.work.isNotificationPollingAccountCurrent
+import com.banterlore.app.work.shouldRetainTokenAfterProbeFailure
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -38,6 +40,19 @@ class MessagingAndAccountLogicTest {
         assertFalse(shouldApplyRefreshResult(true, "refresh-a", "refresh-a"))
         assertFalse(shouldApplyRefreshResult(false, "refresh-b", "refresh-a"))
         assertFalse(shouldApplyRefreshResult(false, null, "refresh-a"))
+    }
+
+    @Test
+    fun notificationPolling_rejectsExpiredAuthAndAccountSwitches() {
+        assertFalse(shouldRetainTokenAfterProbeFailure(401, true))
+        assertFalse(shouldRetainTokenAfterProbeFailure(403, true))
+        assertFalse(shouldRetainTokenAfterProbeFailure(503, false))
+        assertTrue(shouldRetainTokenAfterProbeFailure(503, true))
+
+        assertTrue(isNotificationPollingAccountCurrent("user-a", "user-a", "user-a"))
+        assertFalse(isNotificationPollingAccountCurrent("user-a", "user-b", "user-b"))
+        assertFalse(isNotificationPollingAccountCurrent("user-a", "user-a", "user-b"))
+        assertFalse(isNotificationPollingAccountCurrent("", null, null))
     }
 
 

@@ -62,12 +62,16 @@ class NotificationPollWorker(
                 SupabaseClient.currentUserHandle ?: ""
             )
         }
+        if (!isCurrentPollingAccount(userId)) return Result.success()
 
         try {
             val activeToken = ensureValidToken(token) ?: return Result.success()
+            if (!isCurrentPollingAccount(userId)) return Result.success()
             val myIds = resolveAccountIds(userId, activeToken)
+            if (!isCurrentPollingAccount(userId)) return Result.success()
             syncPersonalSocialAlerts(activeToken)
             pollUnreadDirectMessages(userId, myIds, activeToken)
+            if (!isCurrentPollingAccount(userId)) return Result.success()
             pollUnreadUserNotifications(userId, myIds, activeToken)
             pollRecentPostEngagement(userId, myIds, activeToken)
 
@@ -76,9 +80,13 @@ class NotificationPollWorker(
             val contactIds = ContactRecommendationManager.getMatchedContactIds(applicationContext, userId)
             val socialCircleIds = (followedIds + interactedIds + contactIds).filter { !myIds.contains(it) }.toSet()
 
+            if (!isCurrentPollingAccount(userId)) return Result.success()
             pollFriendUnseenPosts(userId, myIds, followedIds, activeToken)
+            if (!isCurrentPollingAccount(userId)) return Result.success()
             pollLiveStreamsFromCircle(userId, myIds, socialCircleIds, activeToken)
+            if (!isCurrentPollingAccount(userId)) return Result.success()
             pollTrendingUnseenPost(userId, myIds, activeToken)
+            if (!isCurrentPollingAccount(userId)) return Result.success()
             pollTrendingTopic(userId, activeToken)
         } catch (e: Exception) {
             Log.w(TAG, "Notification poll notice: ${e.message}")
@@ -89,24 +97,21 @@ class NotificationPollWorker(
     private fun isJwtExpiringSoon(jwt: String): Boolean {
         return try {
             val parts = jwt.split(".")
-            if (parts.size != 3) return false
+            if (parts.size != 3) return true
             val decoded = Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
             val claims = JSONObject(String(decoded, Charsets.UTF_8))
             val expSec = claims.optLong("exp", 0L)
             val nowSec = System.currentTimeMillis() / 1000L
-            expSec > 0L && expSec <= nowSec + 120L
+            expSec <= nowSec + 120L
         } catch (_: Exception) {
-            false
+            true
         }
     }
 
     private suspend fun ensureValidToken(initialToken: String): String? {
         var candidate = initialToken
         if (isJwtExpiringSoon(candidate)) {
-            val refreshed = SupabaseClient.refreshAccessToken(applicationContext)
-            if (!refreshed.isNullOrBlank()) {
-                candidate = refreshed
-            }
+            candidate = SupabaseClient.refreshAccessToken(applicationContext, force = true) ?: return null
         }
         val probeUrl = "${SupabaseClient.SUPABASE_URL}/rest/v1/user_notifications?select=id&limit=1"
         val probeReq = Request.Builder()
@@ -117,15 +122,27 @@ class NotificationPollWorker(
         return try {
             client.newCall(probeReq).execute().use { resp ->
                 if (resp.code == 401 || resp.code == 403) {
-                    SupabaseClient.refreshAccessToken(applicationContext) ?: candidate
-                } else {
+                    val refreshed = SupabaseClient.refreshAccessToken(applicationContext, force = true)
+                    refreshed?.takeIf { it.isNotBlank() && it != candidate }
+                } else if (resp.isSuccessful) {
                     candidate
+                } else if (shouldRetainTokenAfterProbeFailure(resp.code, !isJwtExpiringSoon(candidate))) {
+                    candidate
+                } else {
+                    null
                 }
             }
         } catch (_: Exception) {
-            candidate
+            candidate.takeIf { !isJwtExpiringSoon(it) }
         }
     }
+
+    private fun isCurrentPollingAccount(userId: String): Boolean =
+        isNotificationPollingAccountCurrent(
+            expectedUserId = userId,
+            authUserId = SupabaseClient.currentUserId,
+            notificationAccountId = NotificationHelper.getCurrentAccountId(applicationContext)
+        )
 
     private fun resolveAccountIds(userId: String, token: String): List<String> {
         val ids = linkedSetOf(userId)
@@ -213,6 +230,7 @@ class NotificationPollWorker(
             val msgMs = parseIsoToMillis(msg.optString("created_at", ""))
             // Never push stale unread messages older than 24h
             if (msgMs > 0L && (nowMs - msgMs) > 24L * 3600L * 1000L) {
+                if (!isCurrentPollingAccount(userId)) return
                 NotificationHelper.markAsNotified(applicationContext, dedupKey)
                 continue
             }
@@ -1008,4 +1026,26 @@ class NotificationPollWorker(
         private const val RECOMMENDATION_WINDOW_MS = 24L * 60L * 60L * 1000L
         private const val RECOMMENDATION_MIN_SPACING_MS = 6L * 60L * 60L * 1000L
     }
+}
+
+
+/**
+ * Only a valid JWT may be retained after a non-auth probe failure. Authentication
+ * failures must always trigger refresh/re-authentication instead of stale-token reuse.
+ */
+internal fun shouldRetainTokenAfterProbeFailure(httpCode: Int, tokenUsable: Boolean): Boolean =
+    httpCode != 401 && httpCode != 403 && tokenUsable
+
+/**
+ * Prevent a background poll started for one account from surfacing notifications
+ * after the user has logged out or switched to another account.
+ */
+internal fun isNotificationPollingAccountCurrent(
+    expectedUserId: String,
+    authUserId: String?,
+    notificationAccountId: String?
+): Boolean {
+    if (expectedUserId.isBlank()) return false
+    return (authUserId.isNullOrBlank() || authUserId == expectedUserId) &&
+        (notificationAccountId.isNullOrBlank() || notificationAccountId == expectedUserId)
 }
