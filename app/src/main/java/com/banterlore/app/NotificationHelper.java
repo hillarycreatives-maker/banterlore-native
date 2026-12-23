@@ -61,6 +61,7 @@ public class NotificationHelper {
     public static final int BRAND_COLOR_ACCENT = 0xFFF43F5E;
 
     private static final ExecutorService IMAGE_LOADER_EXECUTOR = Executors.newFixedThreadPool(2);
+    private static final ExecutorService NOTIFICATION_READ_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
 
     public interface OnNotificationSavedListener {
@@ -235,6 +236,20 @@ public class NotificationHelper {
     }
 
     public static synchronized void saveNotificationRecord(
+            Context context, String id, String title, String message, String route,
+            String type, String channelId, String imageUrl
+    ) {
+        saveNotificationRecord(context, id, title, message, route, type, channelId, imageUrl, null);
+    }
+
+    public static synchronized void saveNotificationRecord(
+            Context context, String id, String title, String message, String route,
+            String type, String channelId, String imageUrl, String serverNotificationId
+    ) {
+        saveNotificationRecord(context, id, title, message, route, type, channelId, imageUrl, serverNotificationId, null);
+    }
+
+    public static synchronized void saveNotificationRecord(
             Context context,
             String id,
             String title,
@@ -242,11 +257,13 @@ public class NotificationHelper {
             String route,
             String type,
             String channelId,
-            String imageUrl
+            String imageUrl,
+            String serverNotificationId,
+            String targetUserId
     ) {
         String normalizedType = type != null ? type.trim().toLowerCase(java.util.Locale.ROOT) : "";
         String normalizedRoute = route != null ? route.trim().toLowerCase(java.util.Locale.ROOT) : "";
-        // Message alerts are delivered through Android push channels, not Notification Center history.
+        // Message alerts use the messaging push channel and must not enter social Notification Center history.
         if (CHANNEL_MESSAGES.equals(channelId) || normalizedType.contains("message") || normalizedRoute.startsWith("/messages")) {
             return;
         }
@@ -262,8 +279,10 @@ public class NotificationHelper {
                 cleanTitle = "Time for a Laugh on BanterLore";
             }
             String activeUid = getCurrentAccountId(context);
+            String recordUid = !TextUtils.isEmpty(targetUserId) ? targetUserId.trim() : activeUid;
             item.put("id", finalId);
-            item.put("user_id", activeUid != null ? activeUid : "");
+            item.put("user_id", recordUid != null ? recordUid : "");
+            if (!TextUtils.isEmpty(serverNotificationId)) item.put("server_notification_id", serverNotificationId.trim());
             item.put("title", cleanTitle);
             item.put("message", message != null ? message : "");
             item.put("action_url", route != null ? route : "/notifications");
@@ -306,7 +325,7 @@ public class NotificationHelper {
                 org.json.JSONObject obj = arr.optJSONObject(i);
                 if (obj == null) continue;
                 String itemUid = obj.optString("user_id", "");
-                if (!TextUtils.isEmpty(activeUid) && !TextUtils.isEmpty(itemUid) && !activeUid.equals(itemUid)) {
+                if (!TextUtils.isEmpty(activeUid) && !activeUid.equals(itemUid)) {
                     continue;
                 }
                 String t = obj.optString("title", "");
@@ -493,6 +512,40 @@ public class NotificationHelper {
             }
             prefs.edit().putString(KEY_STORED_NOTIFS, array.toString()).apply();
         } catch (Exception ignored) {}
+    }
+
+    public static void markServerNotificationAsRead(Context context, String notificationId, String recipientId) {
+        if (context == null || TextUtils.isEmpty(notificationId) || TextUtils.isEmpty(recipientId)) return;
+        NOTIFICATION_READ_EXECUTOR.execute(() -> {
+            java.net.HttpURLConnection connection = null;
+            try {
+                com.banterlore.app.upload.SupabaseClient.init(context.getApplicationContext());
+                String currentUid = com.banterlore.app.upload.SupabaseClient.getCurrentUserId();
+                String jwt = com.banterlore.app.upload.SupabaseClient.getCurrentUserToken();
+                if (TextUtils.isEmpty(currentUid) || !currentUid.equals(recipientId) ||
+                        TextUtils.isEmpty(jwt) || jwt.split("\\.").length != 3) return;
+                String url = com.banterlore.app.upload.SupabaseClient.SUPABASE_URL
+                        + "/rest/v1/user_notifications?user_id=eq." + Uri.encode(recipientId)
+                        + "&notification_id=eq." + Uri.encode(notificationId);
+                connection = (java.net.HttpURLConnection) new URL(url).openConnection();
+                connection.setRequestMethod("PATCH");
+                connection.setConnectTimeout(7000);
+                connection.setReadTimeout(7000);
+                connection.setDoOutput(true);
+                connection.setRequestProperty("apikey", com.banterlore.app.upload.SupabaseClient.ANON_KEY);
+                connection.setRequestProperty("Authorization", "Bearer " + jwt);
+                connection.setRequestProperty("Content-Type", "application/json");
+                connection.setRequestProperty("Prefer", "return=minimal");
+                byte[] body = "{\"is_read\":true}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                connection.getOutputStream().write(body);
+                int code = connection.getResponseCode();
+                if (code < 200 || code >= 300) Log.w(TAG, "Could not persist notification read receipt: HTTP " + code);
+            } catch (Exception e) {
+                Log.w(TAG, "Could not persist notification read receipt: " + e.getMessage());
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+        });
     }
 
     public static void deleteStoredNotification(Context context, String notifId) {
@@ -1031,6 +1084,16 @@ public class NotificationHelper {
 
     @SuppressLint("MissingPermission")
     public static void showNotification(
+            Context context, String title, String message, int notificationId, String route,
+            String type, String imageUrl, String targetUserId, String targetEmail,
+            String targetHandle, String targetDisplayName
+    ) {
+        showNotification(context, title, message, notificationId, route, type, imageUrl,
+                targetUserId, targetEmail, targetHandle, targetDisplayName, null);
+    }
+
+    @SuppressLint("MissingPermission")
+    public static void showNotification(
             Context context,
             String title,
             String message,
@@ -1041,7 +1104,8 @@ public class NotificationHelper {
             String targetUserId,
             String targetEmail,
             String targetHandle,
-            String targetDisplayName
+            String targetDisplayName,
+            String serverNotificationId
     ) {
         createNotificationChannels(context);
 
@@ -1102,14 +1166,14 @@ public class NotificationHelper {
                 MAIN_HANDLER.post(() -> dispatchNotification(
                         context, finalTitle, finalMessage, effectiveNotifId, finalRoute,
                         channelId, finalType, finalSubText, category, imageUrl, loadedBitmap,
-                        cleanTargetId, cleanTargetEmail, cleanTargetHandle, cleanTargetDisplay, false
+                        cleanTargetId, cleanTargetEmail, cleanTargetHandle, cleanTargetDisplay, false, serverNotificationId
                 ));
             });
         } else {
             dispatchNotification(
                     context, finalTitle, finalMessage, effectiveNotifId, finalRoute,
                     channelId, finalType, finalSubText, category, null, null,
-                    cleanTargetId, cleanTargetEmail, cleanTargetHandle, cleanTargetDisplay, isOfficial
+                    cleanTargetId, cleanTargetEmail, cleanTargetHandle, cleanTargetDisplay, isOfficial, serverNotificationId
             );
         }
     }
@@ -1131,7 +1195,8 @@ public class NotificationHelper {
             String targetEmail,
             String targetHandle,
             String targetDisplayName,
-            boolean isOfficialBanterLore
+            boolean isOfficialBanterLore,
+            String serverNotificationId
     ) {
         String storedRecordId = "push_" + notificationId;
         // Official BanterLore alerts open a dedicated detail page inside Notifications when tapped
@@ -1147,6 +1212,8 @@ public class NotificationHelper {
         Intent intent = new Intent(context, MainActivity.class);
         intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         intent.putExtra("notification_route", effectiveRoute);
+        intent.putExtra("native_push_record_id", storedRecordId);
+        if (!TextUtils.isEmpty(serverNotificationId)) intent.putExtra("server_notification_id", serverNotificationId);
         if (!TextUtils.isEmpty(targetUserId)) intent.putExtra("target_user_id", targetUserId);
         if (!TextUtils.isEmpty(targetEmail)) intent.putExtra("target_email", targetEmail);
         if (!TextUtils.isEmpty(targetHandle)) intent.putExtra("target_handle", targetHandle);
@@ -1498,7 +1565,7 @@ public class NotificationHelper {
         }
 
         // Store non-DM alerts in Notification Center history so users can revisit anytime
-        saveNotificationRecord(context, storedRecordId, title, message, route, isOfficialBanterLore ? "official" : rawType, channelId, isOfficialBanterLore ? "" : rawImageUrl);
+        saveNotificationRecord(context, storedRecordId, title, message, route, isOfficialBanterLore ? "official" : rawType, channelId, isOfficialBanterLore ? "" : rawImageUrl, serverNotificationId, targetUserId);
     }
 
     private static String determineChannel(String type, String title, String route) {
