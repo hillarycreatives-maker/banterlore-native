@@ -52,34 +52,25 @@ class UploadWorker(
                 KIND_PRODUCT -> handleProduct(uploadId, authToken)
                 else -> Result.failure()
             }
-            if (kind == KIND_WEB_POST || kind == KIND_FEED_POST) {
-                if (result is Result.Failure) {
-                    // A terminal failure must not leave abandoned R2 multipart sessions or
-                    // native staging files behind. Browser-side IndexedDB retains the retry
-                    // source, so a later retry can safely stage the original media again.
-                    withContext(NonCancellable) {
-                        cleanupTerminalPostUpload(uploadId, authToken)
-                    }
+            if (result is Result.Failure && kind in UPLOAD_KINDS_WITH_STAGED_MEDIA) {
+                // Terminal failures cannot resume in WorkManager. Release unfinished R2
+                // multipart sessions and staged copies; the web upload queue retains its
+                // original retryable media blobs and can stage them again on explicit retry.
+                withContext(NonCancellable) {
+                    cleanupTerminalUpload(uploadId, authToken)
                 }
-                if (result !is Result.Retry) {
-                    WorkUploadScheduler.clearPostUploadActive(applicationContext, uploadId)
-                }
+            }
+            if ((kind == KIND_WEB_POST || kind == KIND_FEED_POST) && result !is Result.Retry) {
+                WorkUploadScheduler.clearPostUploadActive(applicationContext, uploadId)
             }
             result
         } catch (cancelled: CancellationException) {
-            if (kind == KIND_WEB_POST || kind == KIND_FEED_POST) {
+            if (kind in UPLOAD_KINDS_WITH_STAGED_MEDIA) {
                 withContext(NonCancellable) {
-                    try {
-                        SupabaseClient.abortResumableUploadSessions(applicationContext, uploadId, authToken)
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Deferred multipart abort after cancellation: ${e.message}")
+                    cleanupTerminalUpload(uploadId, authToken)
+                    if (kind == KIND_WEB_POST || kind == KIND_FEED_POST) {
+                        WorkUploadScheduler.clearPostUploadActive(applicationContext, uploadId)
                     }
-                    val paths = inputData.getStringArray(KEY_MEDIA_PATHS)?.toList()
-                        ?: listOfNotNull(inputData.getString(KEY_MEDIA_PATH))
-                    paths.forEach { cleanupStagedFile(it) }
-                    inputData.getString(KEY_THUMB_PATH)?.takeIf { it.isNotBlank() }?.let { cleanupStagedFile(it) }
-                    clearCachedUploadState(uploadId)
-                    WorkUploadScheduler.clearPostUploadActive(applicationContext, uploadId)
                 }
             }
             throw cancelled
@@ -1004,16 +995,18 @@ class UploadWorker(
         return arr
     }
 
-    private suspend fun cleanupTerminalPostUpload(uploadId: String, authToken: String?) {
+    private suspend fun cleanupTerminalUpload(uploadId: String, authToken: String?) {
         try {
             SupabaseClient.abortResumableUploadSessions(applicationContext, uploadId, authToken)
         } catch (e: Exception) {
             Log.w(TAG, "Terminal upload multipart cleanup deferred: ${e.message}")
         }
-        val paths = inputData.getStringArray(KEY_MEDIA_PATHS)?.toList()
-            ?: listOfNotNull(inputData.getString(KEY_MEDIA_PATH))
-        paths.forEach { cleanupStagedFile(it) }
-        inputData.getString(KEY_THUMB_PATH)?.takeIf { it.isNotBlank() }?.let { cleanupStagedFile(it) }
+        val stagedPaths = linkedSetOf<String>()
+        inputData.getStringArray(KEY_MEDIA_PATHS)?.filter { it.isNotBlank() }?.let { stagedPaths.addAll(it) }
+        listOf(KEY_MEDIA_PATH, KEY_THUMB_PATH, KEY_AUDIO_PATH, KEY_VIDEO_PATH, KEY_COVER_PATH)
+            .mapNotNull { inputData.getString(it)?.takeIf(String::isNotBlank) }
+            .forEach { stagedPaths.add(it) }
+        stagedPaths.forEach { cleanupStagedFile(it) }
         clearCachedUploadState(uploadId)
     }
 
@@ -1148,6 +1141,9 @@ class UploadWorker(
         private val lastNotifProgress = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Int>>()
         private const val TAG = "UploadWorker"
         private const val MAX_RETRY_ATTEMPTS = 2
+        private val UPLOAD_KINDS_WITH_STAGED_MEDIA = setOf(
+            KIND_WEB_POST, KIND_FEED_POST, KIND_SONG, KIND_VIDEO_SONG, KIND_PRODUCT
+        )
 
         const val ACTION_UPLOAD_COMPLETED = "com.banterlore.app.ACTION_UPLOAD_COMPLETED"
         const val ACTION_UPLOAD_PROGRESS = "com.banterlore.app.ACTION_UPLOAD_PROGRESS"
