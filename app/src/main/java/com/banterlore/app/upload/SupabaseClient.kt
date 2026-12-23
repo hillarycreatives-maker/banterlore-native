@@ -745,6 +745,7 @@ object SupabaseClient {
                         put("action", "sign-upload")
                         put("key", r2Key)
                         put("contentType", safeMime)
+                        put("fileSize", file.length())
                         put("cacheControl", cacheControl)
                     }
                     val signRequest = Request.Builder()
@@ -918,6 +919,7 @@ object SupabaseClient {
                     put("action", "create-multipart")
                     put("key", r2Key)
                     put("contentType", mimeType)
+                    put("fileSize", file.length())
                     put("cacheControl", cacheControl)
                 }
                 val (code, json) = callStorage(createPayload)
