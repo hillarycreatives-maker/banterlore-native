@@ -89,6 +89,19 @@ begin
     select 1 from pg_proc p
     join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'public'
+      and p.proname = 'set_profile_pinned_content'
+      and p.prosecdef = false
+      and pg_get_functiondef(p.oid) ilike '%posted_songs%'
+      and pg_get_functiondef(p.oid) ilike '%user_posts%'
+      and pg_get_functiondef(p.oid) ilike '%for update%'
+  ) then
+    raise exception 'Atomic owner-scoped pin RPC must support posts and songs';
+  end if;
+
+  if not exists (
+    select 1 from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public'
       and p.proname = 'set_profile_pinned_posts'
       and pg_get_function_arguments(p.oid) like '%p_post_ids uuid[]%'
   ) then
