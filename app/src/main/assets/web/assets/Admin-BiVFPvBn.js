@@ -2668,7 +2668,7 @@ const BL_InviteWinBadgeAdmin=()=>{
       ):n.createElement("p",{className:"text-xs text-muted-foreground"},"No Invite & Win campaign exists yet."),
       n.createElement("div",{className:"flex flex-wrap gap-2"},
         field(campaignName,setCampaignName,"Campaign name"),
-        button("Create draft campaign",()=>run("create",()=>m.rpc("invite_win_create_campaign",{p_name:campaignName,p_starts_at:null})),!!busy.create||!!campaign)
+        button("Create draft campaign",()=>run("create",()=>m.rpc("invite_win_create_campaign",{p_name:campaignName,p_starts_at:null})),!!busy.create||!!campaign&&!(campaign.status==="completed"&&campaign.finalized_at))
       )
     )),
     panel("Referral integrity review",attrRows.length?n.createElement("div",{className:"space-y-3"},
