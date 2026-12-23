@@ -81,6 +81,7 @@ class NativeProfileActivity : ComponentActivity() {
                         onSaved = { reload() },
                         onOpenDashboard = { startActivity(NativeDashboardActivity.createIntent(this)) },
                         onOpenAdmin = { startActivity(NativeAdminActivity.createIntent(this)) },
+                        onOpenVerification = { startActivity(NativeVerificationActivity.createIntent(this)) },
                         onSignedOut = { finish() }
                     )
                 } else {
