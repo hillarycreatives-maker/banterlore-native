@@ -1146,6 +1146,66 @@ private fun BadgeSalesAdminPanel(
                     }
                 }
             }
+            val orders = overview?.optJSONArray("orders")
+            item { Text("Purchase orders • ${orders?.length() ?: 0}", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 16.sp) }
+            if (orders == null || orders.length() == 0) {
+                item { Text("No verification badge purchases recorded.", color = BanterMuted, fontSize = 13.sp) }
+            } else {
+                items((0 until orders.length()).mapNotNull { orders.optJSONObject(it) }, key = { it.optString("id") }) { order ->
+                    val handle = order.optString("username").takeIf { it.isNotBlank() && it != "null" } ?: order.optString("user_id").take(8)
+                    val status = order.optString("status", "unknown").replace('_', ' ').uppercase()
+                    val plan = order.optString("plan", "unknown").replace('_', ' ').uppercase()
+                    val channel = order.optString("renewal_channel").takeIf { it.isNotBlank() && it != "null" } ?: "one-time"
+                    val reference = order.optString("paystack_reference").takeIf { it.isNotBlank() && it != "null" } ?: "No Paystack reference"
+                    Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("@$handle • $plan", color = BanterText, fontWeight = FontWeight.SemiBold)
+                            Text("KSh ${order.optString("amount_kes", "0")} • $status • $channel", color = BanterMuted, fontSize = 12.sp)
+                            Text("Created: ${order.optString("created_at")} • Paid: ${order.optString("paid_at").takeIf { it.isNotBlank() && it != "null" } ?: "Not paid"}", color = BanterMuted, fontSize = 10.sp)
+                            Text("Reference: $reference", color = BanterMuted, fontSize = 10.sp)
+                        }
+                    }
+                }
+            }
+
+            val subscriptions = overview?.optJSONArray("subscriptions")
+            item { Text("Monthly subscriptions • ${subscriptions?.length() ?: 0}", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 16.sp) }
+            if (subscriptions == null || subscriptions.length() == 0) {
+                item { Text("No monthly subscriptions recorded.", color = BanterMuted, fontSize = 13.sp) }
+            } else {
+                items((0 until subscriptions.length()).mapNotNull { subscriptions.optJSONObject(it) }, key = { it.optString("id") }) { subscription ->
+                    val handle = subscription.optString("username").takeIf { it.isNotBlank() && it != "null" } ?: subscription.optString("user_id").take(8)
+                    val status = subscription.optString("status", "unknown").replace('_', ' ').uppercase()
+                    val channel = subscription.optString("renewal_channel").replace('_', ' ')
+                    val end = subscription.optString("current_period_end").takeIf { it.isNotBlank() && it != "null" } ?: "Unknown"
+                    Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("@$handle • $status", color = BanterText, fontWeight = FontWeight.SemiBold)
+                            Text("Renewal: $channel • Current period ends: $end", color = BanterMuted, fontSize = 11.sp)
+                            Text(if (subscription.optBoolean("cancel_at_period_end")) "Automatic renewal cancelled; paid access continues to period end." else "Next payment: ${subscription.optString("next_payment_at").takeIf { it.isNotBlank() && it != "null" } ?: "Not scheduled"}", color = BanterMuted, fontSize = 10.sp)
+                        }
+                    }
+                }
+            }
+
+            val payments = overview?.optJSONArray("payments")
+            item { Text("Subscription payment history • ${payments?.length() ?: 0}", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 16.sp) }
+            if (payments == null || payments.length() == 0) {
+                item { Text("No recurring subscription payments recorded.", color = BanterMuted, fontSize = 13.sp) }
+            } else {
+                items((0 until payments.length()).mapNotNull { payments.optJSONObject(it) }, key = { it.optString("id") }) { payment ->
+                    val handle = payment.optString("username").takeIf { it.isNotBlank() && it != "null" } ?: payment.optString("user_id").take(8)
+                    val paidAt = payment.optString("paid_at").takeIf { it.isNotBlank() && it != "null" } ?: "Not paid"
+                    Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("@$handle • KSh ${payment.optString("amount_kes", "0")}", color = BanterText, fontWeight = FontWeight.SemiBold)
+                            Text("${payment.optString("status").replace('_', ' ').uppercase()} • ${payment.optString("currency")} • $paidAt", color = BanterMuted, fontSize = 11.sp)
+                            Text("Reference: ${payment.optString("paystack_reference").takeIf { it.isNotBlank() && it != "null" } ?: "No reference"}", color = BanterMuted, fontSize = 10.sp)
+                        }
+                    }
+                }
+            }
+
             val apps = overview?.optJSONArray("applications")
             item {
                 Text("Identity applications • ${apps?.length() ?: 0}", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
