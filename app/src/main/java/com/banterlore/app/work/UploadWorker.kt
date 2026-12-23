@@ -67,9 +67,17 @@ class UploadWorker(
         } catch (cancelled: CancellationException) {
             if (kind in UPLOAD_KINDS_WITH_STAGED_MEDIA) {
                 withContext(NonCancellable) {
-                    cleanupTerminalUpload(uploadId, authToken)
-                    if (kind == KIND_WEB_POST || kind == KIND_FEED_POST) {
+                    val explicitlyCancelled = (kind == KIND_WEB_POST || kind == KIND_FEED_POST) &&
+                        WorkUploadScheduler.wasPostUploadCancelledByUser(applicationContext, uploadId)
+                    if (explicitlyCancelled) {
+                        cleanupTerminalUpload(uploadId, authToken)
                         WorkUploadScheduler.clearPostUploadActive(applicationContext, uploadId)
+                        WorkUploadScheduler.clearPostUploadCancelled(applicationContext, uploadId)
+                    } else {
+                        // WorkManager also cancels workers for lost constraints, OS stops and
+                        // process restarts. Preserve staged files and R2 part checkpoints so
+                        // the durable job can resume instead of restarting or losing media.
+                        Log.i(TAG, "Upload $uploadId was interrupted by the system; preserving resumable state.")
                     }
                 }
             }
