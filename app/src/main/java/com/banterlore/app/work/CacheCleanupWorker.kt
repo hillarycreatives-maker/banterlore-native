@@ -35,7 +35,7 @@ class CacheCleanupWorker(
 
     companion object {
         private const val TAG = "CacheCleanupWorker"
-        private const val TEMP_CUTOFF_MS = 6L * 60 * 60 * 1000L        // 6 hours
+        private const val TEMP_CUTOFF_MS = 48L * 60 * 60 * 1000L       // 48 hours for upload retry sources
         private const val CAPTURE_CUTOFF_MS = 7L * 24 * 60 * 60 * 1000L // 7 days: retain native upload retry sources
         private const val UPLOAD_CUTOFF_MS = 48L * 60 * 60 * 1000L     // 48 hours
         private const val MAX_UPLOADED_ALIAS_BYTES = 40L * 1024 * 1024L // 40 MB LRU cap
@@ -45,6 +45,7 @@ class CacheCleanupWorker(
             "web_fast_", "vsong_fast_", "prod_fast_",
             "vthumb_", "trim_", "crop_"
         )
+        private val UPLOAD_SOURCE_PREFIXES = listOf("prep_", "rec_", "trim_", "crop_")
 
         private val guardScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val startupGuardRan = AtomicBoolean(false)
@@ -74,7 +75,8 @@ class CacheCleanupWorker(
                     if (WorkUploadScheduler.canCleanupStagedUploads(appCtx)) {
                         appCtx.cacheDir.listFiles()?.forEach { file ->
                             val name = file.name
-                            if (file.isFile && (TEMP_PREFIXES.any { name.startsWith(it) } || name.endsWith(".tmp"))) {
+                            val isUploadSource = UPLOAD_SOURCE_PREFIXES.any { name.startsWith(it) }
+                            if (file.isFile && !isUploadSource && (TEMP_PREFIXES.any { name.startsWith(it) } || name.endsWith(".tmp"))) {
                                 try { file.delete() } catch (_: Exception) {}
                             }
                         }
