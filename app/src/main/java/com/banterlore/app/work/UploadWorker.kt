@@ -472,8 +472,8 @@ class UploadWorker(
         val route = if (postId.isNotEmpty()) "/post/$postId" else "/user/$userId"
         NotificationHelper.showNotification(
             applicationContext,
-            "Post published!",
-            "Your post is now live on your profile under Recent Media and on Explore.",
+            "Post submitted for review",
+            "Your upload is complete and is waiting for Banterlore moderation before it appears publicly.",
             Math.abs(uploadId.hashCode()),
             route,
             "center",
