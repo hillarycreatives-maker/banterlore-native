@@ -393,7 +393,7 @@ class NotificationPollWorker(
         category: NotificationCategory,
         postId: String?,
         commentId: String?,
-        actorIds: List<String>,
+        actorIds: Collection<String>,
         mutes: List<NotificationMuteItem>
     ): Boolean {
         if (NotificationsSyncHelpers.isMutedByRules(category, postId, commentId, emptyList(), mutes)) return true
@@ -935,7 +935,7 @@ class NotificationPollWorker(
                 if (views < 5 && i > 0) continue
 
                 val dedupKey = "trend_post_${userId}_$postId"
-                val authorProfile = if (authorId.isNotEmpty()) fetchSenderProfileFull(authorId, token) else SenderProfile(null, null, emptyList())
+                val authorProfile = if (authorId.isNotEmpty()) fetchSenderProfileFull(authorId, token) else SenderProfile(null, null, emptySet())
                 if (isMutedForActor(NotificationCategory.TREND, postId, null, authorProfile.allIds, mutes)) {
                     NotificationHelper.markAsNotified(applicationContext, dedupKey)
                     continue
