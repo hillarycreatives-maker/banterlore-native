@@ -229,6 +229,16 @@ class AppLogicUnitTest {
     }
 
     @Test
+    fun notificationMuteRulesCoverDirectAndGroupMessageEvents() {
+        val mute = listOf(NotificationMuteItem(muteType = "category", targetId = "message", reason = "Messages"))
+        listOf("direct_message", "group_message").forEach { eventType ->
+            val category = NotificationCategory.fromMeta(eventType, "New message", "You received a message", "/messages")
+            assertEquals(NotificationCategory.MESSAGE, category)
+            assertTrue(NotificationsSyncHelpers.isMutedByRules(category, null, null, emptyList(), mute))
+        }
+    }
+
+    @Test
     fun notificationsSyncHelpers_songContentClassificationHandlesNullableIds() {
         val songs = setOf("song-1", "song-2")
         assertTrue(NotificationsSyncHelpers.isSongContent("song", null, songs))
