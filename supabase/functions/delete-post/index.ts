@@ -479,7 +479,7 @@ Deno.serve(async (req: Request) => {
   const table: "user_posts" | "posted_songs" = contentType === "song" ? "posted_songs" : "user_posts";
   const selectCols =
     table === "posted_songs"
-      ? "id, user_id, audio_url, image_url, cover_art_url, storage_path, preview_url, full_audio_url"
+      ? "id, user_id, audio_url, video_url, image_url, cover_art_url, storage_path, preview_url, full_audio_url"
       : "id, user_id, video_url, media_url, thumbnail_url, audio_url, audio_snippet_url, media_urls";
 
   const { data: existingRow, error: fetchErr } = await adminClient
