@@ -65,6 +65,7 @@ class UploadWorker(
             }
             if ((kind == KIND_WEB_POST || kind == KIND_FEED_POST) && result !is Result.Retry) {
                 WorkUploadScheduler.clearPostUploadActive(applicationContext, uploadId)
+                WorkUploadScheduler.clearPostUploadCancelled(applicationContext, uploadId)
             }
             result
         } catch (cancelled: CancellationException) {
