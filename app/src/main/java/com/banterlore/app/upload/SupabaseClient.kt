@@ -503,7 +503,7 @@ object SupabaseClient {
                                 val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                                 val stillSameSession = shouldApplyRefreshResult(
                                     explicitLogout = prefs.getBoolean(KEY_EXPLICIT_LOGOUT, false),
-                                    currentRefreshToken = prefs.getString("refresh_token", null),
+                                    currentRefreshToken = prefs.getString("refresh_token", null) ?: currentRefreshToken,
                                     attemptedRefreshToken = rt
                                 )
                                 if (!stillSameSession) {
