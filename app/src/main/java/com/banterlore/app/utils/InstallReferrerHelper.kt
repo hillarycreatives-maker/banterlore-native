@@ -34,6 +34,7 @@ object InstallReferrerHelper {
     private const val KEY_REGISTRATION_RECORDED = "invite_win_registration_credited"
     private const val KEY_INSTALL_BEGIN_MS = "invite_win_install_begin_ms"
     private const val KEY_REFERRER_CLICK_MS = "invite_win_referrer_click_ms"
+    private const val KEY_REFERRER_SOURCE_VALID = "invite_win_play_referrer_valid"
     private const val KEY_FALLBACK_DEVICE_ID = "fallback_device_uuid"
     private val jsonMediaType = "application/json".toMediaType()
     private val httpClient: OkHttpClient by lazy {
@@ -86,9 +87,14 @@ object InstallReferrerHelper {
                                 editor.remove(KEY_PENDING_ROUTE)
                             }
                             if (!inviteRef.isNullOrBlank()) {
+                                val installBeginMs = (details?.installBeginTimestampSeconds ?: 0L) * 1000L
+                                val clickMs = (details?.referrerClickTimestampSeconds ?: 0L) * 1000L
                                 editor.putString(KEY_PENDING_INVITE_REF, inviteRef)
-                                editor.putLong(KEY_INSTALL_BEGIN_MS, (details?.installBeginTimestampSeconds ?: 0L) * 1000L)
-                                editor.putLong(KEY_REFERRER_CLICK_MS, (details?.referrerClickTimestampSeconds ?: 0L) * 1000L)
+                                editor.putLong(KEY_INSTALL_BEGIN_MS, installBeginMs)
+                                editor.putLong(KEY_REFERRER_CLICK_MS, clickMs)
+                                editor.putBoolean(KEY_REFERRER_SOURCE_VALID, installBeginMs > 0L && clickMs > 0L && clickMs <= installBeginMs)
+                            } else {
+                                editor.remove(KEY_REFERRER_SOURCE_VALID)
                             }
                             editor.apply()
 
@@ -159,6 +165,10 @@ object InstallReferrerHelper {
         val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (prefs.getBoolean(KEY_INSTALL_RECORDED, false)) return
         prefs.edit().putString(KEY_PENDING_INVITE_REF, inviterId).apply()
+        if (!prefs.getBoolean(KEY_REFERRER_SOURCE_VALID, false)) {
+            Log.d(TAG, "Invite Win install attribution deferred until a verified Play Install Referrer is available")
+            return
+        }
         Thread {
             try {
                 val deviceHash = getHashedDeviceId(appContext)
@@ -320,7 +330,7 @@ object InstallReferrerHelper {
         if (ref.isNullOrBlank()) {
             prefs.edit().remove(KEY_PENDING_INVITE_REF).apply()
         } else {
-            prefs.edit().putString(KEY_PENDING_INVITE_REF, ref.trim()).apply()
+            prefs.edit().putString(KEY_PENDING_INVITE_REF, ref.trim()).remove(KEY_REFERRER_SOURCE_VALID).apply()
         }
     }
 
