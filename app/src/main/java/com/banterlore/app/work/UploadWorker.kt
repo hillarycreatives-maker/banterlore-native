@@ -52,8 +52,18 @@ class UploadWorker(
                 KIND_PRODUCT -> handleProduct(uploadId, authToken)
                 else -> Result.failure()
             }
-            if ((kind == KIND_WEB_POST || kind == KIND_FEED_POST) && result !is Result.Retry) {
-                WorkUploadScheduler.clearPostUploadActive(applicationContext, uploadId)
+            if (kind == KIND_WEB_POST || kind == KIND_FEED_POST) {
+                if (result is Result.Failure) {
+                    // A terminal failure must not leave abandoned R2 multipart sessions or
+                    // native staging files behind. Browser-side IndexedDB retains the retry
+                    // source, so a later retry can safely stage the original media again.
+                    withContext(NonCancellable) {
+                        cleanupTerminalPostUpload(uploadId, authToken)
+                    }
+                }
+                if (result !is Result.Retry) {
+                    WorkUploadScheduler.clearPostUploadActive(applicationContext, uploadId)
+                }
             }
             result
         } catch (cancelled: CancellationException) {
@@ -633,7 +643,6 @@ class UploadWorker(
         }
 
         SupabaseClient.clearResumableUploadState(applicationContext, uploadId)
-        SupabaseClient.clearResumableUploadState(applicationContext, uploadId)
         clearCachedUploadState(uploadId)
         NotificationHelper.cancelUploadNotification(applicationContext, uploadId)
         NotificationHelper.showNotification(
@@ -995,12 +1004,26 @@ class UploadWorker(
         return arr
     }
 
+    private suspend fun cleanupTerminalPostUpload(uploadId: String, authToken: String?) {
+        try {
+            SupabaseClient.abortResumableUploadSessions(applicationContext, uploadId, authToken)
+        } catch (e: Exception) {
+            Log.w(TAG, "Terminal upload multipart cleanup deferred: ${e.message}")
+        }
+        val paths = inputData.getStringArray(KEY_MEDIA_PATHS)?.toList()
+            ?: listOfNotNull(inputData.getString(KEY_MEDIA_PATH))
+        paths.forEach { cleanupStagedFile(it) }
+        inputData.getString(KEY_THUMB_PATH)?.takeIf { it.isNotBlank() }?.let { cleanupStagedFile(it) }
+        clearCachedUploadState(uploadId)
+    }
+
     private fun cleanupStagedFile(path: String) {
         try {
-            val f = File(path)
-            val stagedRoot = File(applicationContext.filesDir, "pending_uploads")
-            if (f.exists() && f.absolutePath.startsWith(stagedRoot.absolutePath)) {
-                f.delete()
+            val stagedRoot = File(applicationContext.filesDir, "pending_uploads").canonicalFile
+            val candidate = File(path).canonicalFile
+            val rootPrefix = stagedRoot.path + File.separator
+            if (candidate.isFile && candidate.path.startsWith(rootPrefix)) {
+                candidate.delete()
             }
         } catch (_: Exception) {}
     }
