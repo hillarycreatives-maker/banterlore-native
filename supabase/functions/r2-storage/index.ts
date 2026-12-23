@@ -25,6 +25,9 @@ function validOwnedKey(key: unknown, userId: string): key is string {
 
 type UploadPolicy = { maxBytes: number; allowedMimes?: string[]; requiresDeclaredSize: boolean };
 function uploadPolicyForKey(key: string): UploadPolicy {
+  if (/^audio-uploads\/[^/]+\/artist-tracks\//.test(key)) {
+    return { maxBytes: 250 * 1024 * 1024, allowedMimes: ["audio/mpeg", "audio/mp4", "audio/aac", "audio/wav", "audio/ogg", "audio/flac", "audio/opus"], requiresDeclaredSize: true };
+  }
   if (/^media-uploads\/songs\/videos\/[^/]+\//.test(key)) {
     return { maxBytes: 1024 * 1024 * 1024, allowedMimes: ["video/mp4"], requiresDeclaredSize: true };
   }
