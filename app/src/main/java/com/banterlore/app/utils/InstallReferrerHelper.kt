@@ -207,6 +207,8 @@ object InstallReferrerHelper {
                                 if (resp.isSuccessful && result?.optBoolean("success", false) == true) {
                                     prefs.edit().putBoolean(KEY_INSTALL_RECORDED, true).apply()
                                     Log.d(TAG, "Invite Win install attribution: " + result.optString("status"))
+                                    val currentToken = SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() && it != SupabaseClient.ANON_KEY }
+                                    if (currentToken != null) completeInviteWinRegistrationAsync(appContext, currentToken, deviceHash)
                                 } else {
                                     Log.w(TAG, "Invite Win install attribution deferred HTTP " + resp.code + ": " + (result?.optString("error") ?: "request rejected"))
                                 }
