@@ -517,7 +517,7 @@ public class NotificationHelper {
                 String currentUid = com.banterlore.app.upload.SupabaseClient.getCurrentUserId();
                 String jwt = com.banterlore.app.upload.SupabaseClient.getCurrentUserToken();
                 if (TextUtils.isEmpty(currentUid) || !currentUid.equals(recipientId) ||
-                        TextUtils.isEmpty(jwt) || jwt.split("\\\\.").length != 3) return;
+                        TextUtils.isEmpty(jwt) || jwt.split("\\.").length != 3) return;
                 String url = com.banterlore.app.upload.SupabaseClient.SUPABASE_URL
                         + "/rest/v1/user_notifications?user_id=eq." + Uri.encode(recipientId)
                         + "&notification_id=eq." + Uri.encode(notificationId);
