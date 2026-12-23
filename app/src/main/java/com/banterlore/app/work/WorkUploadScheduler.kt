@@ -16,6 +16,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import com.banterlore.app.upload.SupabaseClient
 
 /**
  * Central WorkManager coordinator for BanterLore.
@@ -304,10 +305,15 @@ object WorkUploadScheduler {
         coverPath: String,
         genre: String
     ) {
+        SupabaseClient.init(context)
+        val uploadUserId = SupabaseClient.currentUserId ?: ""
+        val uploadToken = SupabaseClient.currentUserToken ?: ""
         val uploadId = "song_${UUID.randomUUID()}"
         val data = Data.Builder()
             .putString(UploadWorker.KEY_KIND, UploadWorker.KIND_SONG)
             .putString(UploadWorker.KEY_UPLOAD_ID, uploadId)
+            .putString(UploadWorker.KEY_USER_ID, uploadUserId)
+            .putString(UploadWorker.KEY_ACCESS_TOKEN, uploadToken)
             .putString(UploadWorker.KEY_AUDIO_PATH, audioPath)
             .putString(UploadWorker.KEY_TITLE, title)
             .putString(UploadWorker.KEY_ARTIST, artist)
@@ -328,10 +334,15 @@ object WorkUploadScheduler {
         coverPath: String,
         genre: String
     ) {
+        SupabaseClient.init(context)
+        val uploadUserId = SupabaseClient.currentUserId ?: ""
+        val uploadToken = SupabaseClient.currentUserToken ?: ""
         val uploadId = "vsong_${UUID.randomUUID()}"
         val data = Data.Builder()
             .putString(UploadWorker.KEY_KIND, UploadWorker.KIND_VIDEO_SONG)
             .putString(UploadWorker.KEY_UPLOAD_ID, uploadId)
+            .putString(UploadWorker.KEY_USER_ID, uploadUserId)
+            .putString(UploadWorker.KEY_ACCESS_TOKEN, uploadToken)
             .putString(UploadWorker.KEY_AUDIO_PATH, audioPath)
             .putString(UploadWorker.KEY_VIDEO_PATH, videoPath)
             .putString(UploadWorker.KEY_TITLE, title)
@@ -349,10 +360,15 @@ object WorkUploadScheduler {
         title: String,
         mediaPaths: ArrayList<String>
     ) {
+        SupabaseClient.init(context)
+        val uploadUserId = SupabaseClient.currentUserId ?: ""
+        val uploadToken = SupabaseClient.currentUserToken ?: ""
         val uploadId = "product_${UUID.randomUUID()}"
         val data = Data.Builder()
             .putString(UploadWorker.KEY_KIND, UploadWorker.KIND_PRODUCT)
             .putString(UploadWorker.KEY_UPLOAD_ID, uploadId)
+            .putString(UploadWorker.KEY_USER_ID, uploadUserId)
+            .putString(UploadWorker.KEY_ACCESS_TOKEN, uploadToken)
             .putString(UploadWorker.KEY_TITLE, title)
             .putStringArray(UploadWorker.KEY_MEDIA_PATHS, mediaPaths.toTypedArray())
             .build()
