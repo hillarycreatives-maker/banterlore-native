@@ -223,8 +223,8 @@ class AppLogicUnitTest {
         assertEquals(
             listOf("auth-1", "profile-1", "fallback-1"),
             com.banterlore.app.profile.SupabaseProfileRepository.resolveProfileCandidateIds(
-                " auth-1 ", "profile-1", "auth-1"
-            ).let { ids -> (ids + "fallback-1").distinct() }
+                " auth-1 ", "profile-1", "fallback-1"
+            )
         )
     }
 
