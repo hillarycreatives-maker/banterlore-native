@@ -181,7 +181,7 @@ using (
     from public.profiles p
     where p.id = profile_pinned_content.profile_id
       and (
-        coalesce(p.is_public, true) = true
+        coalesce(p.is_public, false) = true
         or p.user_id = (select auth.uid())
         or public.is_platform_admin()
       )
