@@ -50,6 +50,7 @@ function extractR2Key(rawUrl: unknown): string | null {
   if (typeof rawUrl !== "string") return null;
   let cleaned = rawUrl.split("?")[0].split("#")[0].trim();
   if (!cleaned) return null;
+  if (cleaned.startsWith("private://")) cleaned = cleaned.slice("private://".length);
 
   // Only accept R2 / BuzzBee CDN URLs or relative media keys — ignore external URLs (e.g. YouTube/Apple/Unsplash)
   if (cleaned.startsWith("http://") || cleaned.startsWith("https://")) {
@@ -145,6 +146,12 @@ function collectMediaKeysFromRow(row: Record<string, unknown>): string[] {
   return Array.from(keys);
 }
 
+function isPrivateMusicKey(key: string): boolean {
+  return /^audio-uploads\/[^/]+\/artist-tracks\//.test(key) ||
+    /^media-uploads\/songs\/(?:masters|videos)\/[^/]+\//.test(key) ||
+    /^media-uploads\/music_videos\/[^/]+\//.test(key);
+}
+
 // --- Pure WebCrypto AWS Signature V4 DELETE for Cloudflare R2 ---
 const encoder = new TextEncoder();
 
@@ -188,7 +195,9 @@ async function deleteObjectFromR2(objectKey: string): Promise<{ ok: boolean; sta
   const accountId = Deno.env.get("R2_ACCOUNT_ID") || "";
   const accessKeyId = Deno.env.get("R2_ACCESS_KEY_ID") || "";
   const secretAccessKey = Deno.env.get("R2_SECRET_ACCESS_KEY") || "";
-  const bucketName = Deno.env.get("R2_BUCKET_NAME") || "";
+  const publicBucketName = Deno.env.get("R2_BUCKET_NAME") || "";
+  const privateBucketName = Deno.env.get("R2_MUSIC_PRIVATE_BUCKET") || "banterlore-music-private";
+  const bucketName = isPrivateMusicKey(objectKey) ? privateBucketName : publicBucketName;
 
   if (!accountId || !accessKeyId || !secretAccessKey || !bucketName) {
     return { ok: false, error: "R2 environment secrets are not configured" };
