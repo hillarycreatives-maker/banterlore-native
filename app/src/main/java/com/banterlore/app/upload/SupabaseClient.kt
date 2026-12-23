@@ -777,6 +777,45 @@ object SupabaseClient {
         }
     }
 
+    suspend fun submitCreatorPost(
+        context: Context,
+        payload: JSONObject,
+        authTokenOverride: String? = null
+    ): RowInsertResult = withContext(Dispatchers.IO) {
+        try {
+            init(context)
+            var token = authTokenOverride?.takeIf { it.isNotBlank() } ?: currentUserToken
+            if (token.isNullOrBlank() || token == ANON_KEY) {
+                token = refreshAccessToken(context)
+            }
+            if (token.isNullOrBlank() || token == ANON_KEY) {
+                return@withContext RowInsertResult(null, 401, "Sign in to submit this post.", true)
+            }
+            val request = Request.Builder()
+                .url("$SUPABASE_URL/functions/v1/creator-upload-submit")
+                .addHeader("apikey", ANON_KEY)
+                .addHeader("Authorization", "Bearer $token")
+                .addHeader("Content-Type", "application/json")
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string() ?: ""
+                if (response.isSuccessful) {
+                    val root = JSONObject(body)
+                    val post = root.optJSONObject("post")
+                    if (root.optBoolean("ok") && post != null) {
+                        return@withContext RowInsertResult(post, response.code, "", false)
+                    }
+                }
+                val permanent = response.code in 400..499 && response.code != 408 && response.code != 429
+                return@withContext RowInsertResult(null, response.code, body, permanent)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Creator post submission failed: ${e.message}", e)
+            return@withContext RowInsertResult(null, 0, e.message ?: "Post submission failed", false)
+        }
+    }
+
     suspend fun insertRow(
         table: String,
         rowJson: JSONObject,
