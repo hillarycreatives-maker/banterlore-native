@@ -343,6 +343,15 @@ public class MainActivity extends Activity {
             ViewCompat.requestApplyInsets(insetHost);
         }
         configureWebViewInstance(webView, webBundleChanged);
+        boolean restoredWebViewState = false;
+        if (savedInstanceState != null && !webBundleChanged && webView != null) {
+            try {
+                android.webkit.WebBackForwardList restoredHistory = webView.restoreState(savedInstanceState);
+                restoredWebViewState = restoredHistory != null && restoredHistory.getSize() > 0;
+            } catch (Exception error) {
+                Log.w("BanterLoreWeb", "Unable to restore WebView state: " + error.getMessage());
+            }
+        }
         NotificationHelper.createNotificationChannels(this);
         NotificationHelper.setOnNotificationSavedListener(() -> runOnUiThread(() -> {
             if (webView != null) {
@@ -399,7 +408,15 @@ public class MainActivity extends Activity {
         };
         com.banterlore.app.player.NativeAudioManager.addStateListener(nativeAudioStateListener);
         lastSyncedNativeRotationMs = SupabaseClient.getLastNativeTokenRotationMs(this);
-        webView.loadUrl("https://appassets.androidplatform.net/");
+        if (!restoredWebViewState) {
+            String restoreUrl = savedInstanceState != null
+                    ? savedInstanceState.getString("last_active_web_url", "https://appassets.androidplatform.net/")
+                    : "https://appassets.androidplatform.net/";
+            if (restoreUrl == null || !restoreUrl.startsWith("https://appassets.androidplatform.net/")) {
+                restoreUrl = "https://appassets.androidplatform.net/";
+            }
+            webView.loadUrl(restoreUrl);
+        }
         handleAuthIntent(getIntent());
         deliverNotificationRoute(getIntent());
         if (pendingNotificationRoute == null) {
@@ -1987,6 +2004,18 @@ public class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(@NonNull Bundle outState) {
         super.onSaveInstanceState(outState);
+        // Preserve the WebView history and current SPA route when Android recreates
+        // this activity after configuration changes or process recreation.
+        if (webView != null) {
+            try {
+                webView.saveState(outState);
+            } catch (Exception error) {
+                Log.w("BanterLoreWeb", "Unable to save WebView state: " + error.getMessage());
+            }
+        }
+        if (lastActiveWebUrl != null) {
+            outState.putString("last_active_web_url", lastActiveWebUrl);
+        }
         if (pendingCaptureUri != null) {
             outState.putString("pending_capture_uri", pendingCaptureUri.toString());
         }

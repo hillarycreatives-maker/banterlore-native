@@ -513,7 +513,12 @@ object SupabaseClient {
             } catch (e: Exception) {
                 Log.w(TAG, "refreshAccessToken error: ${e.message}")
             }
-            return freshExisting
+            // Never hand an expired or unverifiable access token back to callers after a
+            // failed refresh. Keep the refresh token persisted so a later retry can recover,
+            // but do not let requests reuse a stale JWT.
+            return freshExisting?.takeIf {
+                isAccessTokenUsable(extractJwtExp(it), System.currentTimeMillis() / 1000L)
+            }
         }
     }
 
@@ -1081,4 +1086,18 @@ object SupabaseClient {
             return@withContext false
         }
     }
+}
+
+
+/**
+ * Returns whether a JWT has enough verified lifetime left for a request.
+ * A missing expiry is treated as unusable because it cannot be safely bounded.
+ */
+internal fun isAccessTokenUsable(
+    expirationEpochSeconds: Long?,
+    nowEpochSeconds: Long,
+    minimumValiditySeconds: Long = 90L
+): Boolean {
+    if (expirationEpochSeconds == null || minimumValiditySeconds < 0L) return false
+    return expirationEpochSeconds - nowEpochSeconds > minimumValiditySeconds
 }
