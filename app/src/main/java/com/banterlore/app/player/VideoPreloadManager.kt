@@ -141,6 +141,7 @@ class VideoPreloadManager(private val context: Context) {
         val shouldBypass = cacheBypassedUrls.contains(cleanUrl) ||
             BanterLoreMediaCache.isBypassed(cleanUrl) ||
             cleanUrl.contains(".m3u8", ignoreCase = true) ||
+            cleanUrl.contains(".mpd", ignoreCase = true) ||
             wasActivelyCachingAndUncached
 
         val needsReload = activeUrl != cleanUrl ||
