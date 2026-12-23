@@ -143,7 +143,7 @@
 
     try {
       await new Promise((resolve, reject) => {
-        video.onloadedmetadata = resolve;
+        video.onloadeddata = resolve;
         video.onerror = () => reject(new Error("The selected video could not be decoded for editing."));
         video.load();
       });
