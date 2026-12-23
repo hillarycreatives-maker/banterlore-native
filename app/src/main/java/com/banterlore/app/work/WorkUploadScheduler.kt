@@ -66,8 +66,11 @@ object WorkUploadScheduler {
             val appCtx = context.applicationContext
             val workInfos = try {
                 WorkManager.getInstance(appCtx).getWorkInfosByTag("banterlore_post_upload").get()
-            } catch (_: Exception) {
-                emptyList()
+            } catch (e: Exception) {
+                // Do not allow a second post when the scheduler cannot establish whether
+                // an earlier durable upload is still queued or running.
+                Log.w(TAG, "Cannot verify active post uploads; keeping upload lock: ${e.message}")
+                return true
             }
             val wmActive = workInfos.any {
                 it.state == androidx.work.WorkInfo.State.RUNNING ||
@@ -105,7 +108,8 @@ object WorkUploadScheduler {
                 return true
             }
         } catch (e: Exception) {
-            Log.w(TAG, "hasActivePostUpload check note: ${e.message}")
+            Log.w(TAG, "hasActivePostUpload check failed; keeping upload lock: ${e.message}")
+            return true
         }
         return false
     }
