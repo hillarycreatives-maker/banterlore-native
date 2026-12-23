@@ -102,6 +102,7 @@
 
   function supportedRecorderType() {
     if (typeof MediaRecorder === "undefined") return "";
+    if (typeof MediaRecorder.isTypeSupported !== "function") return "video/webm";
     const types = [
       "video/webm;codecs=vp9,opus",
       "video/webm;codecs=vp8,opus",
