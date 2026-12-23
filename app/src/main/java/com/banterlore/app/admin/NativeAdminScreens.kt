@@ -1176,7 +1176,7 @@ private fun BadgeSalesAdminPanel(
                 items((0 until subscriptions.length()).mapNotNull { subscriptions.optJSONObject(it) }, key = { it.optString("id") }) { subscription ->
                     val handle = subscription.optString("username").takeIf { it.isNotBlank() && it != "null" } ?: subscription.optString("user_id").take(8)
                     val status = subscription.optString("status", "unknown").replace('_', ' ').uppercase()
-                    val channel = subscription.optString("renewal_channel").replace('_', ' ')
+                    val channel = subscription.optString("renewal_channel").takeIf { it.isNotBlank() && it != "null" }?.replace('_', ' ') ?: "unknown"
                     val end = subscription.optString("current_period_end").takeIf { it.isNotBlank() && it != "null" } ?: "Unknown"
                     Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
