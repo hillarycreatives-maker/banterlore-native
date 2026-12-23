@@ -33,7 +33,7 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     const action = typeof body.action === "string" ? body.action : "sign-upload";
 
-    if (action === "create-multipart" || action === "list-multipart" || action === "sign-part" || action === "complete-multipart" || action === "abort-multipart") {
+    if (action === "create-multipart" || action === "list-multipart" || action === "sign-part" || action === "complete-multipart" || action === "abort-multipart" || action === "head-object") {
       const key = typeof body.key === "string" ? body.key : "";
       if (!validOwnedKey(key, user.id)) return json({ error: "Storage key is outside your permitted namespace" }, 403);
       const uploadId = typeof body.uploadId === "string" ? body.uploadId : "";
