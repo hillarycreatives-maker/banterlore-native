@@ -9,15 +9,31 @@ const json=(v:unknown,s=200)=>new Response(JSON.stringify(v),{status:s,headers:{
 async function validSignature(raw:string,sig:string|null){if(!sig||!PAYSTACK)return false;const normalized=sig.trim().toLowerCase();if(!/^[a-f0-9]{128}$/.test(normalized))return false;const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(PAYSTACK),{name:"HMAC",hash:"SHA-512"},false,["verify"]);const bytes=new Uint8Array(normalized.match(/.{2}/g)!.map(x=>parseInt(x,16)));return crypto.subtle.verify("HMAC",key,bytes,new TextEncoder().encode(raw));}
 async function verifyTransaction(reference:string){const r=await fetch("https://api.paystack.co/transaction/verify/"+encodeURIComponent(reference),{headers:{Authorization:"Bearer "+PAYSTACK}});const d=await r.json();if(!r.ok||!d?.status||d?.data?.status!=="success")throw new Error("Paystack transaction is not verified as successful");return d.data;}
 function paymentName(data:any){const c=data?.customer||{};const n=[c.first_name,c.last_name].filter(Boolean).join(" ").trim();return n||(data?.authorization?.account_name||data?.authorization?.sender_name||"").trim()||null;}
+async function syncRefundOrder(order:any,transactionId:string,status:string){
+  if(!order?.id)return;
+  const {data:current,error:readError}=await admin.from("badge_purchase_orders")
+    .select("status,paystack_transaction_id").eq("id",order.id).maybeSingle();
+  if(readError)throw readError;
+  if(!current)return;
+  const sameCharge=String(current.paystack_transaction_id||"")===transactionId;
+  const firstUnappliedCharge=!current.paystack_transaction_id&&["pending","initialized","refunded"].includes(String(current.status));
+  if(!sameCharge&&!firstUnappliedCharge)return;
+  const orderStatus=status==="success"?"refunded":status==="failed"?"refund_failed":"refund_pending";
+  const {error:updateError}=await admin.from("badge_purchase_orders")
+    .update({status:orderStatus,updated_at:new Date().toISOString()}).eq("id",order.id);
+  if(updateError)throw updateError;
+}
+
 async function refundBadgePayment(tx:any,order:any,reason:string){
   const transactionId=String(tx?.id||"");
   if(!transactionId)throw new Error("Cannot refund a payment without a verified Paystack transaction ID");
   const {data:existing,error:existingError}=await admin.from("badge_refund_records")
     .select("id,status,paystack_refund_reference").eq("paystack_transaction_id",transactionId).maybeSingle();
   if(existingError)throw existingError;
-  if(existing?.status==="success")return {status:"success",refund_reference:existing.paystack_refund_reference};
-  if(existing?.status==="pending")return {status:"pending",refund_reference:existing.paystack_refund_reference};
-  if(existing?.status==="failed")return {status:"failed",refund_reference:existing.paystack_refund_reference};
+  if(existing?.status==="success"||existing?.status==="pending"||existing?.status==="failed"){
+    await syncRefundOrder(order,transactionId,existing.status);
+    return {status:existing.status,refund_reference:existing.paystack_refund_reference};
+  }
   const record={
     order_id:order?.id||null,user_id:order?.user_id||tx?.metadata?.user_id||null,
     paystack_transaction_id:transactionId,paystack_reference:String(tx.reference||""),
@@ -48,6 +64,7 @@ async function refundBadgePayment(tx:any,order:any,reason:string){
     response:payload||{already_refunded:true},updated_at:new Date().toISOString()
   }).eq("paystack_transaction_id",transactionId);
   if(updateError)throw updateError;
+  await syncRefundOrder(order,transactionId,ledgerStatus);
   return {status:ledgerStatus,refund_reference:refundReference};
 }
 async function applyBadgeCharge(reference:string, expectedUser?:string, expectedOrder?:string){
@@ -198,16 +215,9 @@ async function applyRefundEvent(event:string,data:any){
   }).eq("id",record.id);
   if(updateError)throw updateError;
   if(record.order_id){
-    const {data:order,error:orderReadError}=await admin.from("badge_purchase_orders")
-      .select("id,paystack_transaction_id").eq("id",record.order_id).maybeSingle();
-    if(orderReadError)throw orderReadError;
-    // A refund for a duplicate charge must never mark the original successful order refunded.
-    if(order && String(order.paystack_transaction_id||"")===String(record.paystack_transaction_id||"")){
-      const orderStatus=nextStatus==="success"?"refunded":nextStatus==="failed"?"refund_failed":"refund_pending";
-      const {error:orderUpdateError}=await admin.from("badge_purchase_orders")
-        .update({status:orderStatus,updated_at:new Date().toISOString()}).eq("id",record.order_id);
-      if(orderUpdateError)throw orderUpdateError;
-    }
+    // Also lock out retries for a first charge that failed amount or entitlement validation,
+    // while never changing the original order for a separately refunded duplicate charge.
+    await syncRefundOrder({id:record.order_id},String(record.paystack_transaction_id||""),nextStatus);
   }
   return {received:true,refund_status:nextStatus,transaction_reference:transactionReference};
 }
