@@ -9,7 +9,7 @@ const R2_ACCOUNT_ID = Deno.env.get("R2_ACCOUNT_ID") || "";
 const R2_ENDPOINT = Deno.env.get("R2_IDENTITY_ENDPOINT") || Deno.env.get("R2_ENDPOINT") || (R2_ACCOUNT_ID ? `https://${R2_ACCOUNT_ID}.eu.r2.cloudflarestorage.com` : "");
 const R2_ACCESS_KEY_ID = Deno.env.get("R2_ACCESS_KEY_ID") || "";
 const R2_SECRET_ACCESS_KEY = Deno.env.get("R2_SECRET_ACCESS_KEY") || "";
-const PRIVATE_BUCKET = "banterlore-private-identity";
+const PRIVATE_BUCKET = Deno.env.get("R2_BUCKET") || "banterlore-private-identity";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -47,6 +47,25 @@ Deno.serve(async (req: Request) => {
     };
 
     if (action === "sign-upload") {
+      const { data: paidOrder, error: paidOrderError } = await userClient
+        .from("badge_purchase_orders")
+        .select("id")
+        .eq("user_id", user.id)
+        .eq("status", "paid_pending_identity")
+        .order("paid_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (paidOrderError) throw paidOrderError;
+      if (!paidOrder) return json({ error: "A confirmed badge payment is required before uploading identity documents" }, 409);
+      const { data: pendingApplication, error: pendingApplicationError } = await userClient
+        .from("badge_identity_applications")
+        .select("id")
+        .eq("user_id", user.id)
+        .in("status", ["pending", "under_review"])
+        .limit(1)
+        .maybeSingle();
+      if (pendingApplicationError) throw pendingApplicationError;
+      if (pendingApplication) return json({ error: "Your identity application is already awaiting review" }, 409);
       const contentType = String(body.content_type || "").toLowerCase();
       const size = Number(body.size_bytes || 0);
       const allowed = new Map([["image/jpeg","jpg"],["image/png","png"],["application/pdf","pdf"]]);
@@ -78,6 +97,16 @@ Deno.serve(async (req: Request) => {
       const object = await s3.send(new GetObjectCommand({ Bucket: PRIVATE_BUCKET, Key: key }));
       const bytes = await object.Body?.transformToByteArray();
       if (!bytes || bytes.byteLength < 1 || bytes.byteLength > 10 * 1024 * 1024) return json({ error: "Identity document is missing or too large" }, 400);
+      const contentType = String(object.ContentType || "").toLowerCase();
+      const isPdf = contentType === "application/pdf" && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46;
+      const isPng = contentType === "image/png" && bytes.length >= 8 &&
+        bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+      const isJpeg = contentType === "image/jpeg" && bytes.length >= 3 &&
+        bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+      if (!isPdf && !isPng && !isJpeg) {
+        await s3.send(new DeleteObjectCommand({ Bucket: PRIVATE_BUCKET, Key: key }));
+        return json({ error: "The uploaded document does not match its declared JPG, PNG or PDF format" }, 400);
+      }
       const digest = await crypto.subtle.digest("SHA-256", bytes);
       const sha256 = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
       const { data, error } = await userClient.rpc("badge_submit_identity_application", {
@@ -88,7 +117,10 @@ Deno.serve(async (req: Request) => {
         p_document_key: key,
         p_document_sha256: sha256,
       });
-      if (error) throw error;
+      if (error) {
+        await s3.send(new DeleteObjectCommand({ Bucket: PRIVATE_BUCKET, Key: key }));
+        throw error;
+      }
       return json(data);
     }
 
