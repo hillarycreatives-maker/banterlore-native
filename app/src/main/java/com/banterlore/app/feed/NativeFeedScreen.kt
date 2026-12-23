@@ -964,7 +964,20 @@ fun NativeFeedScreen(
                     posts = posts.map { if (it.id == updated.id) updated else it }
                     val isSongPost = commentPost.postType == "song" || commentPost.postType == "song_clip"
                     coroutineScope.launch {
-                        repository.toggleLike(commentPost.id, willLike, isSong = isSongPost, ownerId = commentPost.userId)
+                        val saved = repository.toggleLike(commentPost.id, willLike, isSong = isSongPost, ownerId = commentPost.userId)
+                        if (!saved) {
+                            posts = posts.map { post ->
+                                if (post.id == commentPost.id) post.copy(
+                                    isLiked = commentPost.isLiked,
+                                    likesCount = commentPost.likesCount
+                                ) else post
+                            }
+                            activeCommentsPost = activeCommentsPost?.copy(
+                                isLiked = commentPost.isLiked,
+                                likesCount = commentPost.likesCount
+                            )
+                            android.widget.Toast.makeText(context, "Could not update like. Please try again.", android.widget.Toast.LENGTH_SHORT).show()
+                        }
                     }
                 },
                 onRepostPost = {
@@ -979,7 +992,20 @@ fun NativeFeedScreen(
                         posts = posts.map { if (it.id == updated.id) updated else it }
                         val isSongPost = commentPost.postType == "song" || commentPost.postType == "song_clip"
                         coroutineScope.launch {
-                            repository.toggleRepost(commentPost.id, willRepost, isSong = isSongPost, ownerId = commentPost.userId)
+                            val saved = repository.toggleRepost(commentPost.id, willRepost, isSong = isSongPost, ownerId = commentPost.userId)
+                            if (!saved) {
+                                posts = posts.map { post ->
+                                    if (post.id == commentPost.id) post.copy(
+                                        isReposted = commentPost.isReposted,
+                                        repostsCount = commentPost.repostsCount
+                                    ) else post
+                                }
+                                activeCommentsPost = activeCommentsPost?.copy(
+                                    isReposted = commentPost.isReposted,
+                                    repostsCount = commentPost.repostsCount
+                                )
+                                android.widget.Toast.makeText(context, "Could not update repost. Please try again.", android.widget.Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 },
