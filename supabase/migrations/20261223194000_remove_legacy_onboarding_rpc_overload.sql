@@ -1,0 +1,1 @@
+DROP FUNCTION IF EXISTS public.creator_onboarding_update_progress(boolean,boolean,boolean,text,uuid[]);

@@ -299,6 +299,130 @@ class SupabaseAdminRepository(context: Context) {
         }
     }
 
+
+    suspend fun loadBadgeAdminOverview(): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        val response = api.rpc("badge_admin_get_sales_overview", JSONObject())
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not load badge sales overview.")))
+        runCatching { JSONObject(response.body) }
+    }
+
+    suspend fun getBadgeIdentityDocumentUrl(objectKey: String): Result<String> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        val response = api.invokeEdgeFunction("badge-identity-storage", JSONObject()
+            .put("action", "sign-download").put("object_key", objectKey))
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not open identity document.")))
+        runCatching {
+            JSONObject(response.body).optString("download_url").takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("Private document URL was not returned.")
+        }
+    }
+
+    suspend fun rejectBadgeIdentityAndRefund(applicationId: String, reason: String): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        val response = api.invokeEdgeFunction("paystack-badge-webhook", JSONObject()
+            .put("action", "admin_reject_and_refund")
+            .put("application_id", applicationId)
+            .put("reason", reason))
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not reject and refund the badge purchase.")))
+        runCatching { JSONObject(response.body) }
+    }
+
+    suspend fun reviewBadgeIdentity(applicationId: String, decision: String, notes: String): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        if (decision !in listOf("approved", "rejected", "resubmission_required")) return@withContext Result.failure(IllegalArgumentException("Invalid identity review decision."))
+        val response = api.rpc("badge_admin_review_identity", JSONObject()
+            .put("p_application_id", applicationId).put("p_decision", decision).put("p_notes", notes))
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not review identity application.")))
+        runCatching { JSONObject(response.body) }
+    }
+
+    suspend fun setBadgeMonthlyPrice(priceKes: Double, enabled: Boolean): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        val response = api.rpc("badge_admin_set_monthly_price", JSONObject()
+            .put("p_price_kes", priceKes).put("p_enabled", enabled))
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not update monthly badge pricing.")))
+        runCatching { JSONObject(response.body) }
+    }
+
+    suspend fun setBadgePermanentPrice(priceKes: Double): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        val response = api.rpc("badge_admin_set_permanent_price", JSONObject().put("p_price_kes", priceKes))
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not update permanent badge pricing.")))
+        runCatching { JSONObject(response.body) }
+    }
+
+    suspend fun checkBadgeSystemHealth(): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        val response = api.invokeEdgeFunction("badge-system-health", JSONObject())
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not check badge system configuration.")))
+        runCatching { JSONObject(response.body) }
+    }
+
+    suspend fun loadInviteWinOverview(): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        val response = api.rpc("invite_win_admin_get_overview", JSONObject())
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not load Invite & Win campaign.")))
+        try {
+            val root = JSONObject(response.body)
+            Result.success(root)
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Invite & Win overview returned invalid data.", e))
+        }
+    }
+
+    suspend fun startInviteWinCampaign(campaignId: String): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        val response = api.rpc("invite_win_publish_campaign", JSONObject().put("p_campaign_id", campaignId))
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not start Invite & Win.")))
+        try {
+            Result.success(JSONObject(response.body))
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Campaign start returned invalid data.", e))
+        }
+    }
+
+    suspend fun setInviteWinPaused(campaignId: String, pause: Boolean): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        val response = api.rpc("invite_win_pause_campaign", JSONObject()
+            .put("p_campaign_id", campaignId).put("p_pause", pause))
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not change campaign status.")))
+        runCatching { JSONObject(response.body) }
+    }
+
+    suspend fun finalizeInviteWinCampaign(campaignId: String): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        val response = api.rpc("invite_win_finalize_campaign", JSONObject().put("p_campaign_id", campaignId))
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not finalize campaign winners.")))
+        runCatching { JSONObject(response.body) }
+    }
+
+    suspend fun reviewInviteWinAttribution(attributionId: String, decision: String, reason: String = ""): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        if (decision !in listOf("under_review", "rejected")) return@withContext Result.failure(IllegalArgumentException("Invalid referral review decision."))
+        val response = api.rpc("invite_win_admin_review_attribution", JSONObject()
+            .put("p_attribution_id", attributionId).put("p_decision", decision).put("p_reason", reason))
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not review referral.")))
+        runCatching { JSONObject(response.body) }
+    }
+
+    suspend fun restoreInviteWinAttribution(attributionId: String): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        val response = api.rpc("invite_win_admin_restore_attribution", JSONObject().put("p_attribution_id", attributionId))
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not restore referral.")))
+        runCatching { JSONObject(response.body) }
+    }
+
+    suspend fun setInviteWinPayout(winnerId: String, status: String, reference: String = ""): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        if (status !in listOf("approved", "paid", "held", "cancelled")) return@withContext Result.failure(IllegalArgumentException("Invalid payout status."))
+        if (status == "paid" && reference.isBlank()) return@withContext Result.failure(IllegalArgumentException("A payment reference is required before marking a prize paid."))
+        val response = api.rpc("invite_win_admin_set_payout", JSONObject()
+            .put("p_winner_id", winnerId).put("p_status", status).put("p_reference", reference))
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not update prize payout.")))
+        runCatching { JSONObject(response.body) }
+    }
+
     fun buildAiSnapshotJson(s: AdminSnapshot): String {
         val obj = JSONObject()
         obj.put("pending_reports", JSONArray().apply {

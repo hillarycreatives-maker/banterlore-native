@@ -7,6 +7,7 @@ const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = fal
   const [identity,setIdentity] = t.useState(null);
   const [order,setOrder] = t.useState(null);
   const [subscription,setSubscription] = t.useState(null);
+  const [subscriptionPayments,setSubscriptionPayments] = t.useState([]);
   const [expanded,setExpanded] = t.useState(false);
   const [showTop100,setShowTop100] = t.useState(false);
   const [legalName,setLegalName] = t.useState("");
@@ -30,16 +31,17 @@ const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = fal
     try {
       const {data:authData} = await j.auth.getUser();
       if (!authData?.user || authData.user.id !== userId) { setReady(true); return; }
-      const [d,p,pr,ia,ord,sub,badge,onb,handleReq] = await Promise.all([
+      const [d,p,pr,ia,ord,sub,badge,onb,handleReq,payments] = await Promise.all([
         j.rpc("invite_win_get_dashboard"),
-        j.from("profiles").select("username,date_of_birth,display_name").eq("user_id",userId).maybeSingle(),
+        j.rpc("get_own_private_profile"),
         j.from("badge_pricing_settings").select("permanent_price_kes,monthly_price_kes,monthly_enabled").eq("id",true).maybeSingle(),
         j.from("badge_identity_applications").select("status,payment_name_match,submitted_at,reviewer_notes").eq("user_id",userId).order("submitted_at",{ascending:false}).limit(1),
         j.from("badge_purchase_orders").select("plan,status,amount_kes,created_at").eq("user_id",userId).order("created_at",{ascending:false}).limit(1),
         j.from("badge_subscriptions").select("status,current_period_end,renewal_channel,cancel_at_period_end").eq("user_id",userId).order("created_at",{ascending:false}).limit(1),
         j.from("verification_badges").select("entitlement_type,expires_at").eq("user_id",userId).limit(1).maybeSingle(),
         j.from("creator_onboarding_reviews").select("id,status,ends_at,original_content_declared,watermark_free_declared,ai_generated_content_declared,ai_content_details,reviewer_notes").eq("user_id",userId).order("created_at",{ascending:false}).limit(1),
-        j.from("badge_handle_change_requests").select("status,current_handle,requested_handle,reviewer_notes,created_at").eq("user_id",userId).order("created_at",{ascending:false}).limit(1)
+        j.from("badge_handle_change_requests").select("status,current_handle,requested_handle,reviewer_notes,created_at").eq("user_id",userId).order("created_at",{ascending:false}).limit(1),
+        j.from("badge_subscription_payments").select("amount_kes,currency,status,paid_at,paystack_reference").eq("user_id",userId).order("paid_at",{ascending:false}).limit(5)
       ]);
       if (d?.data) setDashboard(d.data);
       if (p?.data) { setProfile(p.data); setDob(p.data.date_of_birth || ""); }
@@ -49,6 +51,7 @@ const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = fal
       setSubscription(sub?.data?.[0] || null);
       setOnboarding(onb?.data?.[0] || null);
       setHandleRequest(handleReq?.data?.[0] || null);
+      setSubscriptionPayments(payments?.data || []);
       if (onb?.data?.[0]) { setOriginalContent(!!onb.data[0].original_content_declared); setWatermarkFree(!!onb.data[0].watermark_free_declared); setAiGenerated(!!onb.data[0].ai_generated_content_declared); setAiDetails(onb.data[0].ai_content_details || ""); }
       if (badge?.data) setProfile(old => ({...old,active_badge:badge.data}));
     } catch (error) { console.warn("Invite Win dashboard refresh:",error?.message); }
@@ -64,7 +67,7 @@ const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = fal
   const copyLink = async () => { try { if (window.AndroidBridge?.copyToClipboard) window.AndroidBridge.copyToClipboard(inviteUrl); else if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(inviteUrl); else { const x=document.createElement("textarea");x.value=inviteUrl;document.body.appendChild(x);x.select();document.execCommand("copy");x.remove(); } setCopied(true);setTimeout(()=>setCopied(false),1800); } catch { setMessage("Could not copy the invite link."); } };
   const checkout = async (plan,renewal) => { if(busy)return;if(renewal==="mpesa_manual"&&!phoneNumber.trim()){setMessage("Enter the Kenyan M-Pesa phone number for the STK prompt.");return;}setBusy(true);setMessage("");try{const {data,error}=await j.functions.invoke("badge-checkout",{body:{plan,renewal_channel:renewal,phone:phoneNumber.trim()}});if(error)throw error;if(!data?.success)throw new Error(data?.error||"Could not start checkout");if(data.requires_action){setMessage(data.display_text||"Check your phone and approve the M-Pesa STK prompt. Your badge updates after Paystack confirms payment.");setTimeout(refresh,15000);}else if(data.authorization_url){if(window.AndroidBridge?.openExternalBrowser)window.AndroidBridge.openExternalBrowser(data.authorization_url);else window.location.assign(data.authorization_url);}else throw new Error("Paystack did not return a checkout instruction.");}catch(error){setMessage(error?.message||"Checkout could not be started.");}finally{setBusy(false);} };
   const cancelAutoRenew = async () => {if(busy)return;setBusy(true);setMessage("");try{const {data,error}=await j.functions.invoke("badge-subscription-manage",{body:{action:"cancel"}});if(error)throw error;if(!data?.success)throw new Error(data?.error||"Could not cancel automatic renewal");setMessage(data.message||"Automatic renewal cancelled.");await refresh();}catch(error){setMessage(error?.message||"Subscription cancellation failed.");}finally{setBusy(false);}};
-  const submitOnboarding = async () => { if(busy)return;setBusy(true);setMessage("");try{const {data,error}=await j.rpc("creator_onboarding_update_progress",{p_original_content_declared:originalContent,p_watermark_free_declared:watermarkFree,p_ai_generated_content_declared:aiGenerated,p_ai_content_details:aiDetails,p_portfolio_post_ids:[]});if(error)throw error;if(!data?.success)throw new Error(data?.error||"Onboarding update failed");setMessage("Creator Onboarding declarations saved for administrator review.");await refresh();}catch(error){setMessage(error?.message||"Onboarding update failed.");}finally{setBusy(false);}};
+  const submitOnboarding = async () => { if(busy)return;setBusy(true);setMessage("");try{const {data,error}=await j.rpc("creator_onboarding_update_progress",{p_original_content_declared:originalContent,p_watermark_free_declared:watermarkFree,p_ai_generated_content_declared:aiGenerated,p_ai_content_details:aiDetails,p_portfolio_post_ids:[],p_submit:true});if(error)throw error;if(!data?.success)throw new Error(data?.error||"Onboarding update failed");setMessage("Creator Onboarding application submitted. The 30-day assessment period must finish before an administrator can complete the review.");await refresh();}catch(error){setMessage(error?.message||"Onboarding update failed.");}finally{setBusy(false);}};
   const requestHandleChange = async () => {if(busy)return;if(!requestedHandle.trim()){setMessage("Enter the new handle you want reviewed.");return;}setBusy(true);setMessage("");try{const {data,error}=await j.rpc("badge_request_handle_change",{p_requested_handle:requestedHandle.trim()});if(error)throw error;if(!data?.success)throw new Error(data?.error||"Handle-change request failed");setMessage("Your supervised handle-change request has been submitted.");setRequestedHandle("");await refresh();}catch(error){setMessage(error?.message||"Handle-change request failed.");}finally{setBusy(false);}};
   const submitIdentity = async () => {
     if(busy)return;
@@ -75,8 +78,9 @@ const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = fal
     if(docFile.size>10*1024*1024){setMessage("Identity document must be 10 MB or smaller.");return;}
     setBusy(true);setMessage("");
     try{
-      const {error:dobError}=await j.from("profiles").update({date_of_birth:dob}).eq("user_id",userId);
-      if(dobError)throw new Error("Save your date of birth in your profile before submitting identity verification.");
+      const {data:dobResult,error:dobError}=await j.rpc("badge_update_own_date_of_birth",{p_date_of_birth:dob});
+      if(dobError)throw new Error(dobError.message||"Could not save your date of birth.");
+      if(!dobResult?.success)throw new Error(dobResult?.error||"Could not save your date of birth.");
       const {data:sign,error:signError}=await j.functions.invoke("badge-identity-storage",{body:{action:"sign-upload",content_type:docFile.type,size_bytes:docFile.size}});
       if(signError||!sign?.upload_url||!sign?.object_key)throw signError||new Error("Could not prepare secure identity upload");
       const upload=await fetch(sign.upload_url,{method:"PUT",headers:{"Content-Type":docFile.type,"x-amz-meta-owner":userId},body:docFile});
@@ -101,7 +105,7 @@ const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = fal
   const inputStyle={width:"100%",boxSizing:"border-box",padding:"10px",borderRadius:9,border:"1px solid #41414C",background:"#0E0E13",color:"#FFFFFF",fontSize:13,marginTop:6};
   return h("div",{style:{...shell,width:"100%",maxWidth:isFromMenu?"100%":520,boxSizing:"border-box"}},
     h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10}},
-      h("div",null,h("div",{style:{fontWeight:800,fontSize:15}},"🎁 Invite & Win"),h("div",{style:{fontSize:11,color:"#A1A1AA",marginTop:3}},"Global 60-day competition"))
+      h("div",null,h("div",{style:{fontWeight:800,fontSize:15}},"🎁 Invite & Win"),h("div",{style:{fontSize:11,color:"#A1A1AA",marginTop:3}},"Global 60-day competition")),
       h("button",{style:button,onClick:()=>setExpanded(v=>!v)},expanded?"Hide details":"Open competition")
     ),
     h("div",{style:{marginTop:12,display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}},
@@ -109,9 +113,9 @@ const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = fal
       h("div",{style:{background:"#20202A",borderRadius:11,padding:10}},h("div",{style:{fontSize:10,color:"#A1A1AA"}},"YOUR REFERRALS"),h("div",{style:{fontSize:18,fontWeight:800}} ,referrals+" / 5"))
     ),
     h("div",{style:{height:7,background:"#30303A",borderRadius:20,overflow:"hidden",marginTop:9}},h("div",{style:{width:Math.min(100,referrals/5*100)+"%",height:"100%",background:"#E8A84C"}})),
-    h("div",{style:{fontSize:11,color:"#A1A1AA",marginTop:7}},campaign?(daysLeft===0?"Competition ended":daysLeft+" days remaining"): "The competition will open when BanterLore publishes it."),
+    h("div",{style:{fontSize:11,color:"#A1A1AA",marginTop:7}},campaign?(campaign.status==="paused"?"Competition paused by BanterLore":(campaign.status==="completed"||daysLeft===0?"Competition ended":daysLeft+" days remaining")): "The competition will open when BanterLore publishes it."),
     h("div",{style:{fontSize:12,fontWeight:700,marginTop:6}},rankText),
-    h("div",{style:{display:"flex",gap:7,marginTop:10}},h("div",{style:{flex:1,minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",fontSize:10,fontFamily:"monospace",padding:"9px",background:"#0E0E13",borderRadius:8}},inviteUrl),h("button",{style:button,onClick:copyLink},copied?"Copied":"Copy link")),
+    h("div",{style:{display:"flex",gap:7,marginTop:10}},h("div",{style:{flex:1,minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",fontSize:10,fontFamily:"monospace",padding:"9px",background:"#0E0E13",borderRadius:8}},inviteUrl),h("button",{style:button,disabled:campaign?.status!=="published",onClick:copyLink},copied?"Copied":"Copy link")),
     expanded?h("div",{style:{marginTop:12}},
       h("div",{style:{fontSize:12,fontWeight:800,marginBottom:7}},"Prize distribution"),
       h("div",{style:{display:"grid",gridTemplateColumns:"repeat(5,minmax(0,1fr))",gap:4}},prizeRows.map((p,i)=>h("div",{key:i,style:{background:"#22222C",borderRadius:8,padding:"7px 3px",textAlign:"center"}},h("div",{style:{fontSize:10,color:"#A1A1AA"}},p[0]),h("div",{style:{fontSize:10,fontWeight:800,marginTop:4}},p[1])))),
@@ -125,7 +129,8 @@ const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = fal
     h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}},h("div",null,h("div",{style:{fontSize:14,fontWeight:800}},"✓ Verification badge"),h("div",{style:{fontSize:10,color:"#A1A1AA",marginTop:3}},"One identical badge for permanent and monthly members")),h("span",{style:{fontSize:10,fontWeight:800,color:activeBadge?"#63D7A7":"#A1A1AA"}},activeBadge?"VERIFIED":"NOT VERIFIED")),
     h("div",{style:{fontSize:11,color:"#D4D4D8",marginTop:8}},badgeText),
     activeBadge?.entitlement_type==="monthly"?h("div",{style:{fontSize:10,color:"#A1A1AA",marginTop:4}},"Current period ends: "+(activeBadge.expires_at?new Date(activeBadge.expires_at).toLocaleDateString():"pending")):null,
-    subscription?.renewal_channel==="card"&&subscription?.status==="active"&&!subscription?.cancel_at_period_end?h("button",{style:{...button,width:"100%",marginTop:8},disabled:busy,onClick:cancelAutoRenew},"Cancel automatic monthly renewal"):null,
+    subscriptionPayments.length?h("details",{style:{marginTop:8,padding:9,background:"#20202A",borderRadius:9}},h("summary",{style:{fontSize:11,fontWeight:700,cursor:"pointer"}},"Monthly payment history"),...subscriptionPayments.map((p,i)=>h("div",{key:p.paystack_reference||i,style:{display:"flex",justifyContent:"space-between",gap:8,fontSize:10,color:"#A1A1AA",marginTop:6}},h("span",null,new Date(p.paid_at).toLocaleDateString()),h("strong",{style:{color:"#E4E4E7"}},"KSh "+Number(p.amount_kes).toLocaleString("en-KE"))))):null,
+    subscription?.renewal_channel==="card"&&["active","past_due"].includes(subscription?.status)&&!subscription?.cancel_at_period_end?h("button",{style:{...button,width:"100%",marginTop:8},disabled:busy,onClick:cancelAutoRenew},"Cancel automatic monthly renewal"):null,
     subscription?.cancel_at_period_end?h("div",{style:{fontSize:10,color:"#A1A1AA",marginTop:5}},"Automatic renewal is cancelled. Badge access remains until "+(subscription.current_period_end?new Date(subscription.current_period_end).toLocaleDateString():"the paid period ends")+"."):null,
     subscription?.renewal_channel==="mpesa_manual"&&subscription?.status==="active"?h("div",{style:{fontSize:10,color:"#A1A1AA",marginTop:5}},"M-Pesa renewals are manual; no automatic charge will be made."):null,
     identity?h("div",{style:{marginTop:9,padding:9,background:"#20202A",borderRadius:9,fontSize:11}}, "Identity application: "+identity.status.replaceAll("_"," ")+(identity.payment_name_match?" · payment name matched":" · payment name review required")):null,
@@ -140,17 +145,18 @@ const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = fal
         pricing?.monthly_enabled&&pricing?.monthly_price_kes?h("button",{style:button,disabled:busy,onClick:()=>checkout("monthly","mpesa_manual")},"Monthly · M-Pesa manual"):null
       )
     ):null,
-    activeBadge?.entitlement_type==="monthly"&&subscription?.renewal_channel==="mpesa_manual"&&subscription?.current_period_end&&new Date(subscription.current_period_end).getTime()-Date.now()<5*86400000?h("div",{style:{marginTop:9}},h("input",{style:inputStyle,value:phoneNumber,onChange:e=>setPhoneNumber(e.target.value),placeholder:"M-Pesa phone (e.g. 0712345678)",inputMode:"tel"}),h("button",{style:{...button,width:"100%",marginTop:7},disabled:busy,onClick:()=>checkout("monthly","mpesa_manual")},"Renew monthly badge with M-Pesa")):null,
+    activeBadge?.entitlement_type==="monthly"&&subscription?.status==="active"&&subscription?.renewal_channel==="mpesa_manual"&&subscription?.current_period_end&&new Date(subscription.current_period_end).getTime()-Date.now()<5*86400000?h("div",{style:{marginTop:9}},h("input",{style:inputStyle,value:phoneNumber,onChange:e=>setPhoneNumber(e.target.value),placeholder:"M-Pesa phone (e.g. 0712345678)",inputMode:"tel"}),h("button",{style:{...button,width:"100%",marginTop:7},disabled:busy,onClick:()=>checkout("monthly","mpesa_manual")},"Renew monthly badge with M-Pesa")):null,
     activeBadge?.entitlement_type==="permanent"&&onboarding?h("div",{style:{marginTop:10,padding:10,background:"#20202A",borderRadius:10}},
       h("div",{style:{fontWeight:800,fontSize:12}},"30-day Creator Onboarding"),
       h("div",{style:{fontSize:10,color:"#A1A1AA",marginTop:4}},"Status: "+onboarding.status.replaceAll("_"," ")+" · Ends "+(onboarding.ends_at?new Date(onboarding.ends_at).toLocaleDateString():"—")),
-      onboarding.status!=="completed"&&onboarding.status!=="expired"&&onboarding.status!=="rejected"?h("div",{style:{marginTop:8,display:"grid",gap:8}},
+      ["not_started","in_progress"].includes(onboarding.status)?h("div",{style:{marginTop:8,display:"grid",gap:8}},
         h("label",{style:{fontSize:11,display:"flex",gap:7,alignItems:"center"}},h("input",{type:"checkbox",checked:originalContent,onChange:e=>setOriginalContent(e.target.checked)}),"I confirm the content I submit for monetization is my original work."),
         h("label",{style:{fontSize:11,display:"flex",gap:7,alignItems:"center"}},h("input",{type:"checkbox",checked:watermarkFree,onChange:e=>setWatermarkFree(e.target.checked)}),"I confirm the submitted content is free of third-party watermarks."),
-        h("label",{style:{fontSize:11,display:"flex",gap:7,alignItems:"center"}},h("input",{type:"checkbox",checked:aiGenerated,onChange:e=>setAiGenerated(e.target.checked)}),"I declare that AI-generated content is included."),
+        h("label",{style:{fontSize:11,display:"flex",gap:7,alignItems:"center"}},h("input",{type:"checkbox",checked:aiGenerated,onChange:e=>setAiGenerated(e.target.checked)}),"My submission includes AI-generated content (cannot be submitted for assessment)."),
         aiGenerated?h("textarea",{style:inputStyle,value:aiDetails,onChange:e=>setAiDetails(e.target.value),placeholder:"Describe the AI tools and content used",rows:3}):null,
-        h("button",{style:{...button,width:"100%"},disabled:busy,onClick:submitOnboarding},"Save onboarding declarations")
+        h("button",{style:{...button,width:"100%"},disabled:busy||aiGenerated||!originalContent||!watermarkFree,onClick:submitOnboarding},"Submit Creator Onboarding for assessment")
       ):null,
+      onboarding.status==="submitted"?h("div",{style:{fontSize:11,color:"#A1A1AA",marginTop:6}},"Submitted. Your administrator can complete the assessment after the 30-day onboarding period ends."):null,
       onboarding.reviewer_notes?h("div",{style:{fontSize:10,color:"#A1A1AA",marginTop:6}},"Reviewer notes: "+onboarding.reviewer_notes):null
     ):null,
     activeBadge?.entitlement_type==="permanent"?h("div",{style:{marginTop:9,padding:10,background:"#20202A",borderRadius:10}},

@@ -21,6 +21,7 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
   const [identity, setIdentity] = useState(null);
   const [order, setOrder] = useState(null);
   const [subscription, setSubscription] = useState(null);
+  const [subscriptionPayments, setSubscriptionPayments] = useState([]);
   const [onboarding, setOnboarding] = useState(null);
   const [handleRequest, setHandleRequest] = useState(null);
   const [originalContent, setOriginalContent] = useState(false);
@@ -46,9 +47,9 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
     try {
       const { data: auth } = await supabase.auth.getUser();
       if (!auth?.user || auth.user.id !== userId) { setLoading(false); return; }
-      const [d, p, pr, ia, ord, sub, badge, onb, handleReq] = await Promise.all([
+      const [d, p, pr, ia, ord, sub, badge, onb, handleReq, payments] = await Promise.all([
         supabase.rpc("invite_win_get_dashboard"),
-        supabase.from("profiles").select("username,display_name,date_of_birth").eq("user_id", userId).maybeSingle(),
+        supabase.rpc("get_own_private_profile"),
         supabase.from("badge_pricing_settings").select("permanent_price_kes,monthly_price_kes,monthly_enabled").eq("id", true).maybeSingle(),
         supabase.from("badge_identity_applications").select("status,payment_name_match,submitted_at,reviewer_notes").eq("user_id", userId).order("submitted_at", { ascending: false }).limit(1),
         supabase.from("badge_purchase_orders").select("plan,status,amount_kes,created_at").eq("user_id", userId).order("created_at", { ascending: false }).limit(1),
@@ -56,6 +57,7 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
         supabase.from("verification_badges").select("entitlement_type,expires_at").eq("user_id", userId).limit(1).maybeSingle(),
         supabase.from("creator_onboarding_reviews").select("id,status,ends_at,original_content_declared,watermark_free_declared,ai_generated_content_declared,ai_content_details,reviewer_notes").eq("user_id",userId).order("created_at",{ascending:false}).limit(1),
         supabase.from("badge_handle_change_requests").select("status,current_handle,requested_handle,reviewer_notes,created_at").eq("user_id",userId).order("created_at",{ascending:false}).limit(1),
+        supabase.from("badge_subscription_payments").select("amount_kes,currency,status,paid_at,paystack_reference").eq("user_id",userId).order("paid_at",{ascending:false}).limit(5),
       ]);
       if (d.data) setDashboard(d.data);
       if (p.data) { setProfile({ ...p.data, active_badge: badge.data || null }); setDateOfBirth(p.data.date_of_birth || ""); }
@@ -65,6 +67,7 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
       setSubscription(sub.data?.[0] || null);
       setOnboarding(onb.data?.[0] || null);
       setHandleRequest(handleReq.data?.[0] || null);
+      setSubscriptionPayments(payments.data || []);
       if (onb.data?.[0]) {
         setOriginalContent(!!onb.data[0].original_content_declared);
         setWatermarkFree(!!onb.data[0].watermark_free_declared);
@@ -88,6 +91,10 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
   }, [refresh]);
 
   const copyInvite = async () => {
+    if (dashboard?.campaign?.status !== "published") {
+      setMessage("Invite links are available while the competition is active.");
+      return;
+    }
     try {
       if (window.AndroidBridge?.copyToClipboard) window.AndroidBridge.copyToClipboard(inviteUrl);
       else await navigator.clipboard.writeText(inviteUrl);
@@ -105,9 +112,24 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
       setMessage("Enter the Kenyan M-Pesa phone number for the STK prompt.");
       return;
     }
+    if (!dateOfBirth) {
+      setMessage("Enter your date of birth before starting verification checkout. Purchases are restricted to people aged 18 or older.");
+      return;
+    }
+    const birth = new Date(dateOfBirth);
+    const today = new Date();
+    let age = today.getFullYear() - birth.getFullYear();
+    if (today.getMonth() < birth.getMonth() || (today.getMonth() === birth.getMonth() && today.getDate() < birth.getDate())) age--;
+    if (!Number.isFinite(birth.getTime()) || age < 18) {
+      setMessage("Verification badge purchases are available only to people aged 18 or older.");
+      return;
+    }
     setBusy(true);
     setMessage("");
     try {
+      const { data: dobResult, error: dobError } = await supabase.rpc("badge_update_own_date_of_birth", { p_date_of_birth: dateOfBirth });
+      if (dobError) throw new Error(dobError.message || "Could not save your date of birth.");
+      if (!dobResult?.success) throw new Error(dobResult?.error || "Could not save your date of birth.");
       const { data, error } = await supabase.functions.invoke("badge-checkout", {
         body: { plan, renewal_channel: renewalChannel, phone: phone.trim() },
       });
@@ -156,10 +178,11 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
         p_ai_generated_content_declared: aiGenerated,
         p_ai_content_details: aiDetails,
         p_portfolio_post_ids: [],
+        p_submit: true,
       });
       if (error) throw error;
       if (!data?.success) throw new Error(data?.error || "Onboarding update failed");
-      setMessage("Creator Onboarding declarations saved for administrator review.");
+      setMessage("Creator Onboarding application submitted. The 30-day assessment period must finish before an administrator can complete the review.");
       await refresh();
     } catch (error) { setMessage(error.message || "Onboarding update failed."); }
     finally { setBusy(false); }
@@ -182,6 +205,10 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
 
   const submitIdentity = async () => {
     if (busy) return;
+    if (order?.status !== "paid_pending_identity") {
+      setMessage("Complete a badge payment first, then submit your identity documents after payment confirmation.");
+      return;
+    }
     if (!legalName.trim() || !dateOfBirth || !documentFile) {
       setMessage("Enter your legal name and date of birth, then select an identity document.");
       return;
@@ -196,8 +223,9 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
     setBusy(true);
     setMessage("");
     try {
-      const { error: dobError } = await supabase.from("profiles").update({ date_of_birth: dateOfBirth }).eq("user_id", userId);
-      if (dobError) throw new Error("Save your date of birth in your profile before submitting identity verification.");
+      const { data: dobResult, error: dobError } = await supabase.rpc("badge_update_own_date_of_birth", { p_date_of_birth: dateOfBirth });
+      if (dobError) throw new Error(dobError.message || "Could not save your date of birth.");
+      if (!dobResult?.success) throw new Error(dobResult?.error || "Could not save your date of birth.");
 
       const { data: signed, error: signError } = await supabase.functions.invoke("badge-identity-storage", {
         body: { action: "sign-upload", content_type: documentFile.type, size_bytes: documentFile.size },
@@ -244,6 +272,12 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
   const leaderboard = Array.isArray(dashboard?.leaderboard) ? dashboard.leaderboard : [];
   const winners = Array.isArray(dashboard?.winners) ? dashboard.winners : [];
   const badge = profile.active_badge;
+  const badgeIsActive = badge?.entitlement_type === "permanent" ||
+    (badge?.entitlement_type === "monthly" && Number.isFinite(new Date(badge.expires_at).getTime()) && new Date(badge.expires_at).getTime() > Date.now());
+  const subscriptionEndMs = subscription?.current_period_end ? new Date(subscription.current_period_end).getTime() : 0;
+  const monthlyBlocksPermanent = badgeIsActive && badge?.entitlement_type === "monthly" ||
+    ["pending", "past_due"].includes(subscription?.status) ||
+    (["active", "cancelled"].includes(subscription?.status) && subscriptionEndMs > Date.now());
   const qualified = referrals >= 5;
   const daysLeft = campaign?.ends_at ? Math.max(0, Math.ceil((new Date(campaign.ends_at).getTime() - Date.now()) / 86400000)) : null;
 
@@ -259,11 +293,11 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
           <div className="rounded-xl bg-muted/50 p-3"><p className="text-[10px] text-muted-foreground">YOUR POSITION</p><p className="text-xl font-bold">{dashboard?.rank ? "#" + dashboard.rank : "—"}</p></div>
         </div>
         <div className="h-2.5 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-gradient-to-r from-primary to-amber-500" style={{ width: Math.min(100, referrals / 5 * 100) + "%" }} /></div>
-        <p className="text-xs text-muted-foreground">{campaign ? (daysLeft === 0 ? "Competition ended" : daysLeft + " days remaining") : "The competition opens when BanterLore publishes it."}</p>
-        <p className="text-xs">{qualified ? "You have met the five-referral minimum to qualify." : (5 - referrals) + " more genuine referrals needed to qualify."}</p>
+        <p className="text-xs text-muted-foreground">{!campaign || campaign.status === "draft" ? "The competition opens when BanterLore publishes it." : campaign.status === "paused" ? "Competition paused by BanterLore" : (campaign.status === "completed" || daysLeft === 0 ? "Competition ended" : daysLeft + " days remaining")}</p>
+        <p className="text-xs">{!campaign || campaign.status === "draft" ? "Five genuine registered referrals will be required once the competition opens." : qualified ? "You have met the five-referral minimum to qualify." : (5 - referrals) + " more genuine referrals needed to qualify."}</p>
         <div className="flex items-center gap-2 rounded-xl border border-border bg-muted/30 p-2">
           <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-muted-foreground">{inviteUrl}</span>
-          <button onClick={copyInvite} className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-3 py-2 text-xs font-semibold">{copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}{copied ? "Copied" : "Copy"}</button>
+          <button onClick={copyInvite} disabled={campaign?.status !== "published"} className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-3 py-2 text-xs font-semibold disabled:opacity-40">{copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}{copied ? "Copied" : "Copy"}</button>
         </div>
         <details className="rounded-xl border border-border p-3">
           <summary className="cursor-pointer text-xs font-semibold">Prize distribution and leaderboard</summary>
@@ -278,22 +312,31 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
       </section>
 
       <section className="space-y-3 border-t border-border pt-4">
-        <div className="flex items-center justify-between gap-2"><div className="flex items-center gap-2"><BadgeCheck className="h-5 w-5 text-blue-500" /><div><h3 className="text-sm font-bold">Verification badge</h3><p className="text-xs text-muted-foreground">One identical badge for both plans</p></div></div><span className="text-[10px] font-bold">{badge ? "VERIFIED" : "NOT VERIFIED"}</span></div>
-        <p className="text-xs text-muted-foreground">{badge?.entitlement_type === "permanent" ? "Permanent verification active." : badge?.entitlement_type === "monthly" ? "Monthly verification active until " + new Date(badge.expires_at).toLocaleDateString() : "No active paid verification badge."}</p>
-        {subscription?.renewal_channel === "card" && subscription?.status === "active" && !subscription?.cancel_at_period_end && <button onClick={cancelAutoRenew} disabled={busy} className="w-full rounded-xl border border-border px-3 py-2 text-xs font-semibold">Cancel automatic monthly renewal</button>}
+        <div className="flex items-center justify-between gap-2"><div className="flex items-center gap-2"><BadgeCheck className="h-5 w-5 text-blue-500" /><div><h3 className="text-sm font-bold">Verification badge</h3><p className="text-xs text-muted-foreground">One identical badge for both plans</p></div></div><span className="text-[10px] font-bold">{badgeIsActive ? "VERIFIED" : "NOT VERIFIED"}</span></div>
+        <p className="text-xs text-muted-foreground">{badgeIsActive && badge?.entitlement_type === "permanent" ? "Permanent verification active." : badgeIsActive && badge?.entitlement_type === "monthly" ? "Monthly verification active until " + new Date(badge.expires_at).toLocaleDateString() : "No active paid verification badge."}</p>
+        {subscription?.renewal_channel === "card" && ["active","past_due"].includes(subscription?.status) && !subscription?.cancel_at_period_end && <button onClick={cancelAutoRenew} disabled={busy} className="w-full rounded-xl border border-border px-3 py-2 text-xs font-semibold">Cancel automatic monthly renewal</button>}
         {subscription?.cancel_at_period_end && <p className="text-xs text-muted-foreground">Automatic renewal is cancelled. Your badge remains active until the paid period ends.</p>}
         {subscription?.renewal_channel === "mpesa_manual" && subscription?.status === "active" && <p className="text-xs text-muted-foreground">M-Pesa renewal is manual; no automatic charge will be made.</p>}
+        {badge?.entitlement_type === "monthly" && subscription?.status === "active" && subscription?.renewal_channel === "mpesa_manual" && subscription?.current_period_end && new Date(subscription.current_period_end).getTime() - Date.now() < 5 * 86400000 && <div className="space-y-2 rounded-xl border border-border p-3">
+          <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="M-Pesa phone (e.g. 0712345678)" inputMode="tel" className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs" />
+          <button onClick={() => checkout("monthly", "mpesa_manual")} disabled={busy} className="w-full rounded-xl border border-border px-3 py-2 text-xs font-bold">Renew monthly badge with M-Pesa</button>
+        </div>}
+        {subscriptionPayments.length > 0 && <details className="rounded-xl border border-border p-3">
+          <summary className="cursor-pointer text-xs font-semibold">Monthly payment history</summary>
+          <div className="mt-2 space-y-2">{subscriptionPayments.map((payment) => <div key={payment.paystack_reference} className="flex justify-between text-xs"><span className="text-muted-foreground">{new Date(payment.paid_at).toLocaleDateString()}</span><strong>{money(payment.amount_kes)}</strong></div>)}</div>
+        </details>}
         {identity && <p className="rounded-lg bg-muted/50 p-2 text-xs">Identity application: {identity.status.replaceAll("_", " ")} · {identity.payment_name_match ? "payment name matched" : "payment name review required"}</p>}
         {badge?.entitlement_type === "permanent" && onboarding && <div className="space-y-2 rounded-xl bg-muted/40 p-3">
           <div className="text-xs font-bold">30-day Creator Onboarding</div>
           <p className="text-[10px] text-muted-foreground">Status: {onboarding.status.replaceAll("_"," ")} · Ends {onboarding.ends_at ? new Date(onboarding.ends_at).toLocaleDateString() : "—"}</p>
-          {!["completed","expired","rejected"].includes(onboarding.status) && <>
+          {["not_started","in_progress"].includes(onboarding.status) && <>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={originalContent} onChange={(e)=>setOriginalContent(e.target.checked)} /> I confirm my submitted content is original.</label>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={watermarkFree} onChange={(e)=>setWatermarkFree(e.target.checked)} /> I confirm submitted content is free of third-party watermarks.</label>
-            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={aiGenerated} onChange={(e)=>setAiGenerated(e.target.checked)} /> I declare AI-generated content is included.</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={aiGenerated} onChange={(e)=>setAiGenerated(e.target.checked)} /> My submission includes AI-generated content (cannot be submitted for assessment).</label>
             {aiGenerated && <textarea value={aiDetails} onChange={(e)=>setAiDetails(e.target.value)} placeholder="Describe AI tools and content used" className="w-full rounded-xl border border-border bg-background p-2 text-xs" />}
-            <button onClick={submitOnboarding} disabled={busy} className="w-full rounded-xl border border-border px-3 py-2 text-xs font-bold">Save onboarding declarations</button>
+            <button onClick={submitOnboarding} disabled={busy || aiGenerated || !originalContent || !watermarkFree} className="w-full rounded-xl border border-border px-3 py-2 text-xs font-bold">Submit Creator Onboarding for assessment</button>
           </>}
+          {onboarding.status === "submitted" && <p className="text-xs text-muted-foreground">Submitted. Your administrator can complete the assessment after the 30-day onboarding period ends.</p>}
           {onboarding.reviewer_notes && <p className="text-[10px] text-muted-foreground">Reviewer notes: {onboarding.reviewer_notes}</p>}
         </div>}
         {badge?.entitlement_type === "permanent" && <div className="space-y-2 rounded-xl bg-muted/40 p-3">
@@ -304,11 +347,12 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
         {badge?.entitlement_type === "monthly" && <p className="text-[10px] text-muted-foreground">Your handle is locked while this monthly subscription remains active.</p>}
 
         {order?.status === "paid_pending_identity" && <p className="text-xs font-medium text-amber-500">Payment received. Submit your identity document to complete verification.</p>}
-        {!badge && <>
+        {!badgeIsActive && <>
           <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="M-Pesa phone (e.g. 0712345678)" inputMode="tel" className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs" />
+          {monthlyBlocksPermanent && <p className="col-span-2 text-[10px] text-muted-foreground">Your monthly verification is still active or needs payment attention. Cancel card auto-renewal if applicable and wait until the paid period ends before buying permanent verification.</p>}
           <div className="grid grid-cols-2 gap-2">
-            <button onClick={() => checkout("permanent", "card")} disabled={busy} className="rounded-xl bg-primary px-3 py-2.5 text-xs font-bold text-primary-foreground">Permanent · Card · KSh 500</button>
-            <button onClick={() => checkout("permanent", "mpesa_manual")} disabled={busy} className="rounded-xl border border-border px-3 py-2.5 text-xs font-bold">Permanent · M-Pesa</button>
+            <button onClick={() => checkout("permanent", "card")} disabled={busy || monthlyBlocksPermanent} className="rounded-xl bg-primary px-3 py-2.5 text-xs font-bold text-primary-foreground">Permanent · Card · {money(pricing?.permanent_price_kes || 500)}</button>
+            <button onClick={() => checkout("permanent", "mpesa_manual")} disabled={busy || monthlyBlocksPermanent} className="rounded-xl border border-border px-3 py-2.5 text-xs font-bold">Permanent · M-Pesa</button>
             <p className="col-span-2 text-[10px] text-muted-foreground">Only 500 permanent badges are available. Permanent purchase includes 30 days of Creator Onboarding.</p>
             {pricing?.monthly_enabled && pricing?.monthly_price_kes ? <>
               <button onClick={() => checkout("monthly", "card")} disabled={busy} className="rounded-xl border border-border px-3 py-2.5 text-xs font-bold">Monthly · {money(pricing.monthly_price_kes)} (auto-renew)</button>
@@ -316,7 +360,7 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
             </> : <p className="col-span-2 text-[10px] text-muted-foreground">Monthly price will appear when configured.</p>}
           </div>
         </>}
-        {!badge && <div className="space-y-2 rounded-xl bg-muted/40 p-3">
+        {!badgeIsActive && <div className="space-y-2 rounded-xl bg-muted/40 p-3">
           <h4 className="text-xs font-bold">Identity verification · 18+</h4>
           <p className="text-[11px] leading-relaxed text-muted-foreground">Upload a government-issued ID using private Cloudflare R2 storage. The legal name must match the payment identity. The badge activates only after an administrator reviews and approves the application.</p>
           <input value={legalName} onChange={(e) => setLegalName(e.target.value)} placeholder="Full legal name as shown on ID" className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs" />
@@ -324,7 +368,8 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
           <input type="date" value={dateOfBirth} onChange={(e) => setDateOfBirth(e.target.value)} className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs" />
           <select value={documentType} onChange={(e) => setDocumentType(e.target.value)} className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs"><option value="national_id">National ID</option><option value="passport">Passport</option><option value="drivers_license">Driver’s licence</option></select>
           <input type="file" accept="image/jpeg,image/png,application/pdf" onChange={(e) => setDocumentFile(e.target.files?.[0] || null)} className="w-full text-xs" />
-          <button onClick={submitIdentity} disabled={busy} className="w-full rounded-xl border border-border px-3 py-2 text-xs font-bold">{busy ? "Submitting securely…" : "Submit identity for review"}</button>
+          {!order || order.status !== "paid_pending_identity" ? <p className="text-[11px] text-muted-foreground">Complete a badge payment and wait for Paystack confirmation before submitting identity documents.</p> : null}
+          <button onClick={submitIdentity} disabled={busy || order?.status !== "paid_pending_identity"} className="w-full rounded-xl border border-border px-3 py-2 text-xs font-bold">{busy ? "Submitting securely…" : "Submit identity for review"}</button>
         </div>}
         {message && <p className="text-xs leading-relaxed text-amber-500">{message}</p>}
         <p className="text-[10px] leading-relaxed text-muted-foreground">Monthly subscribers have their handle locked while the subscription is active. Permanent badge holders use supervised handle-change assistance. Permanent purchase includes 30 days of Creator Onboarding with originality, watermark and AI-content declarations.</p>

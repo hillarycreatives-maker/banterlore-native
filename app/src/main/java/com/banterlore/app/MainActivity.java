@@ -444,8 +444,6 @@ public class MainActivity extends Activity {
             String[] fingerprintedAssets = new String[] {
                     "web/index.html",
                     "web/assets/index-BlZXKlh4.js",
-                    "web/assets/UploadDashboard-CxqQSQMa.js",
-                    "web/assets/native-upload-video-renderer.js",
                     "web/assets/index-C3n_mMuA.css"
             };
             byte[] buf = new byte[8192];
@@ -1487,12 +1485,7 @@ public class MainActivity extends Activity {
         String clean = route.trim();
         if (clean.contains("force_web=1")) return false;
         if (clean.equals("/dashboard") || clean.startsWith("/dashboard?")) {
-            SupabaseClient.init(this);
-            String dashboardToken = SupabaseClient.getCurrentUserToken();
-            boolean dashboardAuthed = dashboardToken != null
-                    && !dashboardToken.isEmpty()
-                    && !dashboardToken.equals(SupabaseClient.ANON_KEY);
-            if (!dashboardAuthed) return false;
+            if (!isAuthed) return false;
             startActivity(com.banterlore.app.dashboard.NativeDashboardActivity.createIntent(this));
             return true;
         }
@@ -1618,7 +1611,7 @@ public class MainActivity extends Activity {
             if ("open".equalsIgnoreCase(host)) {
                 String refQ = data.getQueryParameter("ref");
                 if (refQ != null && !refQ.trim().isEmpty()) {
-                    InstallReferrerHelper.recordSilentInviteInstall(this, refQ.trim());
+                    InstallReferrerHelper.setPendingInviteRef(this, refQ.trim());
                 }
                 String r = data.getQueryParameter("route");
                 if (r != null && !r.trim().isEmpty()) {
@@ -1748,7 +1741,7 @@ public class MainActivity extends Activity {
                 ref = parsed.getQueryParameter("invite");
             }
             if (ref != null && !ref.trim().isEmpty()) {
-                InstallReferrerHelper.recordSilentInviteInstall(this, ref.trim());
+                InstallReferrerHelper.setPendingInviteRef(this, ref.trim());
             }
         } catch (Exception ignored) {}
     }
@@ -5294,11 +5287,6 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public boolean hasActivePostUploadById(String uploadId) {
-            return WorkUploadScheduler.hasActivePostUpload(MainActivity.this, uploadId);
-        }
-
-        @JavascriptInterface
         public void startCamera(String mode) {
             startNativeCameraStudio(mode, "upload");
         }
@@ -5358,11 +5346,6 @@ public class MainActivity extends Activity {
                     );
                 }
             } catch (Throwable ignored) {}
-        }
-
-        @JavascriptInterface
-        public boolean cancelNativePostUpload(String uploadId) {
-            return WorkUploadScheduler.cancelPostUpload(MainActivity.this, uploadId);
         }
 
         @JavascriptInterface
@@ -5931,11 +5914,7 @@ public class MainActivity extends Activity {
                 String mediaType,
                 String caption,
                 String tagsJson,
-                String soundId,
-                long trimStartMs,
-                long trimEndMs,
-                double clipStart,
-                double clipEnd
+                String soundId
         ) {
             if (userId != null && !userId.isEmpty() && accessToken != null && !accessToken.isEmpty()) {
                 SupabaseClient.persistSession(MainActivity.this, userId, accessToken, null, null);
@@ -5950,11 +5929,7 @@ public class MainActivity extends Activity {
                     mediaType != null ? mediaType : "video",
                     caption != null ? caption : "",
                     tagsJson != null ? tagsJson : "[]",
-                    soundId,
-                    trimStartMs,
-                    trimEndMs,
-                    clipStart,
-                    clipEnd
+                    soundId
             );
         }
 

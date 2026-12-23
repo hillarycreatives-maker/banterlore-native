@@ -44,6 +44,7 @@ fun NativeSettingsScreen(
     onSaved: () -> Unit,
     onOpenDashboard: () -> Unit,
     onOpenAdmin: () -> Unit,
+    onOpenVerification: () -> Unit,
     onSignedOut: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -480,6 +481,8 @@ fun NativeSettingsScreen(
                                 SettingsActionRow("Admin Center & Gemini Co-Admin", "Moderation, reports, AI review", Icons.Filled.AdminPanelSettings, onClick = onOpenAdmin)
                                 HorizontalDivider(color = BanterBorder)
                             }
+                            SettingsActionRow("Verification Badge", "Purchase permanent or monthly verification and submit identity documents", Icons.Filled.Check, onClick = onOpenVerification)
+                            HorizontalDivider(color = BanterBorder)
                             SettingsActionRow("Coin Transactions", "Purchase, gift & earning history", Icons.Filled.ReceiptLong) {
                                 subPage = SettingsSubPage.TRANSACTIONS
                             }

@@ -7,7 +7,7 @@ Deno.serve(async(req)=>{
  if(req.method!=='POST')return json({error:'Method not allowed'},405);
  if(!url||!service||!secret)return json({error:'Checkout configuration missing'},503);
  try{
-  const auth=(req.headers.get('Authorization')||'').replace(/^Bearer\\s+/i,'').trim();
+  const auth=(req.headers.get('Authorization')||'').replace(/^Bearer\s+/i,'').trim();
   const {data:ud,error:ue}=await admin.auth.getUser(auth);
   if(ue||!ud.user)return json({error:'Authentication required'},401);
   const user=ud.user;const uc=createClient(url,anon,{global:{headers:{Authorization:'Bearer '+auth}}});
@@ -27,10 +27,10 @@ Deno.serve(async(req)=>{
   }
   let phone='';
   if(renewal==='mpesa_manual'){
-   phone=String(b.phone||'').replace(/[\\s()-]/g,'');
+   phone=String(b.phone||'').replace(/[\s()-]/g,'');
    if(phone.startsWith('+'))phone=phone.slice(1);
    if(phone.startsWith('0'))phone='254'+phone.slice(1);
-   if(!/^254(?:7|1)\\d{8}$/.test(phone))return json({error:'Enter a valid Kenyan M-Pesa number, for example 0712345678 or +254712345678'},400);
+   if(!/^254(?:7|1)\d{8}$/.test(phone))return json({error:'Enter a valid Kenyan M-Pesa number, for example 0712345678 or +254712345678'},400);
   }
   const {data:o,error:oe}=await uc.rpc('badge_create_purchase_order',{p_plan:plan,p_renewal_channel:renewal});
   if(oe)throw oe;if(!o?.success)return json({error:o?.error||'Badge purchase is unavailable'},409);
@@ -45,7 +45,7 @@ Deno.serve(async(req)=>{
    payment=await ps('/transaction/initialize',tx);
   }
   const reference=String(payment.reference||'');if(!reference)throw new Error('Paystack did not return a payment reference');
-  const {error:saveError}=await admin.from('badge_purchase_orders').update({status:'initialized',paystack_reference:reference,checkout_url:payment.authorization_url||null,metadata:{...metadata,display_text:payment.display_text||null},updated_at:new Date().toISOString()}).eq('id',o.order_id).eq('user_id',user.id);
+  const {error:saveError}=await admin.from('badge_purchase_orders').update({status:'initialized',paystack_reference:reference,checkout_url:payment.authorization_url||null,metadata:{...metadata,display_text:payment.display_text||null},reserved_until:new Date(Date.now()+(renewal==='mpesa_manual'?10*60*1000:24*60*60*1000)).toISOString(),updated_at:new Date().toISOString()}).eq('id',o.order_id).eq('user_id',user.id);
   if(saveError)throw saveError;
   if(renewal==='mpesa_manual')return json({success:true,requires_action:true,display_text:payment.display_text||'Check your phone and approve the M-Pesa STK prompt.',reference,order_id:o.order_id,amount_kes:amount,currency:'KES',plan,renewal_channel:renewal,paystack_status:payment.status||'pay_offline'});
   return json({success:true,order_id:o.order_id,authorization_url:payment.authorization_url,reference,amount_kes:amount,currency:'KES',plan,renewal_channel:renewal});

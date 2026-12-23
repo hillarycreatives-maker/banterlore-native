@@ -11,14 +11,14 @@ Deno.serve(async(req:Request)=>{
  if(req.method!=="POST")return json({error:"Method not allowed"},405);
  if(!URL||!ANON||!SERVICE||!PAYSTACK)return json({error:"Subscription management is not configured"},503);
  try{
-  const auth=(req.headers.get("Authorization")||"").replace(/^Bearer\\s+/i,"").trim();
+  const auth=(req.headers.get("Authorization")||"").replace(/^Bearer\s+/i,"").trim();
   if(!auth)return json({error:"Authentication required"},401);
   const {data:ud,error:ue}=await admin.auth.getUser(auth);
   if(ue||!ud.user)return json({error:"Invalid user session"},401);
   const user=ud.user;
   const body=await req.json().catch(()=>({}));
   if(String(body.action||"")!=="cancel")return json({error:"Unsupported subscription action"},400);
-  const {data:sub,error:se}=await admin.from("badge_subscriptions").select("id,user_id,paystack_subscription_code,status,renewal_channel,current_period_end,cancel_at_period_end").eq("user_id",user.id).eq("status","active").eq("renewal_channel","card").order("created_at",{ascending:false}).limit(1).maybeSingle();
+  const {data:sub,error:se}=await admin.from("badge_subscriptions").select("id,user_id,paystack_subscription_code,status,renewal_channel,current_period_end,cancel_at_period_end").eq("user_id",user.id).in("status",["active","past_due"]).eq("renewal_channel","card").order("created_at",{ascending:false}).limit(1).maybeSingle();
   if(se)throw se;
   if(!sub)return json({error:"No active auto-renewing monthly subscription was found"},404);
   if(sub.cancel_at_period_end)return json({success:true,message:"Automatic renewal is already cancelled. Your badge remains active until the current paid period ends.",expires_at:sub.current_period_end});

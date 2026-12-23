@@ -26,6 +26,21 @@ async function sha256(value: string): Promise<string> {
   return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+async function hashRequestIp(req: Request): Promise<string | null> {
+  // Only use gateway-provided client-IP headers. Never persist the raw address.
+  const ip = (req.headers.get("cf-connecting-ip") || req.headers.get("x-real-ip") || "").trim();
+  if (!ip || ip.length > 64) return null;
+  const key = await crypto.subtle.importKey(
+    "raw",
+    utf8(SUPABASE_SERVICE_ROLE_KEY),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, utf8(ip)));
+  return Array.from(mac).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 async function importServiceKey(pem: string): Promise<CryptoKey> {
   const body = pem.replace(/-----BEGIN PRIVATE KEY-----/g, "").replace(/-----END PRIVATE KEY-----/g, "").replace(/\s/g, "");
   const binary = Uint8Array.from(atob(body), (c) => c.charCodeAt(0));
@@ -129,6 +144,7 @@ Deno.serve(async (req: Request) => {
       expected = await sha256(`capture_install|${inviterId}|${deviceHash}|${installBeginMs}|${referrerClickMs}`);
       if (expected !== requestHash) return json({ error: "Attribution request hash mismatch" }, 400);
       const integrity = await decodeIntegrityToken(integrityToken, expected);
+      const ipHash = await hashRequestIp(req);
       const { data, error } = await admin.rpc("invite_win_capture_install", {
         p_inviter_user_id: inviterId,
         p_device_hash: deviceHash,
@@ -138,7 +154,7 @@ Deno.serve(async (req: Request) => {
         p_app_recognition_verdict: integrity.appRecognitionVerdict,
         p_licensing_verdict: integrity.licensingVerdict,
         p_source: "play_install_referrer",
-        p_ip_hash: null,
+        p_ip_hash: ipHash,
       });
       if (error) throw error;
       return json(data);
