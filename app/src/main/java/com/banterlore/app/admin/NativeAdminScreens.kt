@@ -22,6 +22,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -478,6 +480,12 @@ fun NativeAdminScreen(
                             })
                         }
 
+                        AdminTab.BADGE_SALES -> {
+                            BadgeSalesAdminPanel(repository = repository, onMessage = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg); reload() }
+                            })
+                        }
+
                         AdminTab.CONTENT -> {
                             LazyColumn(
                                 modifier = Modifier.fillMaxSize(),
@@ -894,6 +902,236 @@ private fun InviteWinAdminPanel(
                                     working = true
                                     scope.launch { repository.setInviteWinPayout(winnerId, "held").fold(onSuccess = { onMessage("Prize payout held."); refresh() }, onFailure = { onMessage(it.message ?: "Could not hold payout.") }); working = false }
                                 }) { Text("Hold", color = BanterRed) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun BadgeSalesAdminPanel(
+    repository: SupabaseAdminRepository,
+    onMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var overview by remember { mutableStateOf<JSONObject?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var working by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var permanentPrice by remember { mutableStateOf("500") }
+    var monthlyPrice by remember { mutableStateOf("200") }
+    var monthlyEnabled by remember { mutableStateOf(false) }
+    var reviewApp by remember { mutableStateOf<JSONObject?>(null) }
+    var reviewDecision by remember { mutableStateOf("approved") }
+    var reviewNotes by remember { mutableStateOf("") }
+
+    fun refresh() {
+        scope.launch {
+            loading = true
+            error = null
+            repository.loadBadgeAdminOverview().fold(
+                onSuccess = { data ->
+                    overview = data
+                    val pricing = data.optJSONArray("pricing")?.optJSONObject(0)
+                    if (pricing != null) {
+                        permanentPrice = pricing.optString("permanent_price_kes", "500")
+                        monthlyPrice = pricing.optString("monthly_price_kes", "200").takeIf { it != "null" } ?: "200"
+                        monthlyEnabled = pricing.optBoolean("monthly_enabled", false)
+                    }
+                },
+                onFailure = { error = it.message ?: "Could not load badge sales." }
+            )
+            loading = false
+        }
+    }
+
+    LaunchedEffect(Unit) { refresh() }
+
+    if (reviewApp != null) {
+        AlertDialog(
+            onDismissRequest = { if (!working) reviewApp = null },
+            containerColor = BanterSurface,
+            title = { Text(
+                when (reviewDecision) {
+                    "approved" -> "Approve paid identity"
+                    "rejected" -> "Reject identity application"
+                    else -> "Request new documents"
+                },
+                color = BanterText,
+                fontWeight = FontWeight.SemiBold
+            ) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Review the submitted identity document before making this decision. If the payer name is missing or does not match, record the manual payment-identity check in these notes.",
+                        color = BanterMuted,
+                        fontSize = 12.sp
+                    )
+                    OutlinedTextField(
+                        value = reviewNotes,
+                        onValueChange = { reviewNotes = it },
+                        label = { Text("Reviewer notes") },
+                        minLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !working && (reviewDecision != "approved" || reviewNotes.isNotBlank() ||
+                        (reviewApp?.optBoolean("payment_name_match", false) == true)),
+                    onClick = {
+                        val appId = reviewApp?.optString("id").orEmpty()
+                        val decision = reviewDecision
+                        val notes = reviewNotes.trim()
+                        working = true
+                        scope.launch {
+                            repository.reviewBadgeIdentity(appId, decision, notes).fold(
+                                onSuccess = {
+                                    reviewApp = null
+                                    reviewNotes = ""
+                                    onMessage(when (decision) {
+                                        "approved" -> "Identity approved. The paid verification badge has been activated where eligible."
+                                        "rejected" -> "Identity application rejected."
+                                        else -> "New identity documents requested."
+                                    })
+                                    refresh()
+                                },
+                                onFailure = { onMessage(it.message ?: "Identity review failed.") }
+                            )
+                            working = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = if (reviewDecision == "approved") BanterRed else BanterSurface)
+                ) { Text(if (working) "Saving…" else "Confirm decision") }
+            },
+            dismissButton = {
+                TextButton(enabled = !working, onClick = { reviewApp = null }) { Text("Cancel", color = BanterMuted) }
+            }
+        )
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Verification badge sales", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, modifier = Modifier.weight(1f))
+                IconButton(onClick = { refresh() }, enabled = !loading) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "Refresh badge sales", tint = BanterText)
+                }
+            }
+            Text("Manage purchase prices and review identity applications after confirmed payment.", color = BanterMuted, fontSize = 12.sp)
+        }
+        if (loading) {
+            item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = BanterRed) } }
+        } else if (error != null) {
+            item { ErrorRetryBlock(message = error ?: "Could not load badge sales.", onRetry = { refresh() }) }
+        } else {
+            item {
+                Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Purchase pricing", color = BanterText, fontWeight = FontWeight.SemiBold)
+                        OutlinedTextField(
+                            value = permanentPrice,
+                            onValueChange = { permanentPrice = it.filter { c -> c.isDigit() || c == '.' } },
+                            label = { Text("Permanent badge price (KSh)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(enabled = !working && permanentPrice.toDoubleOrNull()?.let { it > 0.0 } == true, onClick = {
+                            working = true
+                            scope.launch {
+                                repository.setBadgePermanentPrice(permanentPrice.toDouble()).fold(
+                                    onSuccess = { onMessage("Permanent badge price updated."); refresh() },
+                                    onFailure = { onMessage(it.message ?: "Could not update permanent price.") }
+                                )
+                                working = false
+                            }
+                        }, modifier = Modifier.fillMaxWidth()) { Text("Save permanent price") }
+                        HorizontalDivider(color = BanterBorder)
+                        OutlinedTextField(
+                            value = monthlyPrice,
+                            onValueChange = { monthlyPrice = it.filter { c -> c.isDigit() || c == '.' } },
+                            label = { Text("Monthly badge price (KSh)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Monthly verification available", color = BanterText, fontWeight = FontWeight.Medium)
+                                Text("Enables or disables new monthly checkouts.", color = BanterMuted, fontSize = 11.sp)
+                            }
+                            Switch(checked = monthlyEnabled, onCheckedChange = { monthlyEnabled = it }, enabled = !working)
+                        }
+                        Button(enabled = !working && (!monthlyEnabled || monthlyPrice.toDoubleOrNull()?.let { it > 0.0 } == true), onClick = {
+                            working = true
+                            scope.launch {
+                                repository.setBadgeMonthlyPrice(monthlyPrice.toDoubleOrNull() ?: 0.0, monthlyEnabled).fold(
+                                    onSuccess = { onMessage(if (monthlyEnabled) "Monthly badge pricing updated. The Paystack plan will be recreated on next checkout if needed." else "Monthly badge purchases disabled."); refresh() },
+                                    onFailure = { onMessage(it.message ?: "Could not update monthly price.") }
+                                )
+                                working = false
+                            }
+                        }, modifier = Modifier.fillMaxWidth()) { Text("Save monthly pricing") }
+                    }
+                }
+            }
+            val apps = overview?.optJSONArray("applications")
+            item {
+                Text("Identity applications • ${apps?.length() ?: 0}", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            }
+            if (apps == null || apps.length() == 0) {
+                item { Text("No identity applications awaiting review.", color = BanterMuted, fontSize = 13.sp) }
+            } else {
+                items((0 until apps.length()).mapNotNull { apps.optJSONObject(it) }, key = { it.optString("id") }) { app ->
+                    val appId = app.optString("id")
+                    val paymentName = app.optString("payment_name").takeIf { it.isNotBlank() && it != "null" } ?: "Not supplied by payment provider"
+                    val match = app.optBoolean("payment_name_match", false) || app.optBoolean("payment_identity_verified_by_admin", false)
+                    Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(app.optString("legal_name"), color = BanterText, fontWeight = FontWeight.SemiBold)
+                            Text("@${app.optString("handle_at_submission")} • DOB ${app.optString("date_of_birth")}", color = BanterMuted, fontSize = 12.sp)
+                            Text("Document: ${app.optString("id_document_type").replace('_', ' ')} • ${app.optString("status").replace('_', ' ').uppercase()}", color = BanterMuted, fontSize = 12.sp)
+                            Text("Payment name: $paymentName", color = BanterMuted, fontSize = 12.sp)
+                            Text(if (match) "Payment identity matched / manually verified" else "Payment identity needs manual review", color = if (match) Color(0xFF16A34A) else BanterRed, fontSize = 12.sp)
+                            OutlinedButton(enabled = !working, onClick = {
+                                val key = app.optString("id_document_key")
+                                working = true
+                                scope.launch {
+                                    repository.getBadgeIdentityDocumentUrl(key).fold(
+                                        onSuccess = { url ->
+                                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                                .onFailure { onMessage("Could not open the private identity document.") }
+                                        },
+                                        onFailure = { onMessage(it.message ?: "Could not open identity document.") }
+                                    )
+                                    working = false
+                                }
+                            }, modifier = Modifier.fillMaxWidth()) { Text("View private identity document") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                TextButton(enabled = !working, onClick = {
+                                    reviewApp = app
+                                    reviewDecision = "approved"
+                                    reviewNotes = ""
+                                }, modifier = Modifier.weight(1f)) { Text("Approve") }
+                                TextButton(enabled = !working, onClick = {
+                                    reviewApp = app
+                                    reviewDecision = "resubmission_required"
+                                    reviewNotes = ""
+                                }, modifier = Modifier.weight(1f)) { Text("Request resubmission") }
+                                TextButton(enabled = !working, onClick = {
+                                    reviewApp = app
+                                    reviewDecision = "rejected"
+                                    reviewNotes = ""
+                                }, modifier = Modifier.weight(1f)) { Text("Reject", color = BanterRed) }
                             }
                         }
                     }
