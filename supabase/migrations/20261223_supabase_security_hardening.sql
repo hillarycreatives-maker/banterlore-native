@@ -214,6 +214,22 @@ BEGIN
   IF position(v_old in v_def) = 0 THEN
     RAISE EXCEPTION 'Trending hashtag source filter changed; review migration';
   END IF;
+  v_def := replace(v_def, v_old, v_new);
+
+  v_old := 'WHERE COALESCE(g.is_private, false) = false';
+  v_new := 'WHERE COALESCE(g.is_private, false) = false
+        AND COALESCE(g.is_public, true) = true';
+  IF position(v_old in v_def) = 0 THEN
+    RAISE EXCEPTION 'Trending group visibility filter changed; review migration';
+  END IF;
+  v_def := replace(v_def, v_old, v_new);
+
+  v_old := 'WHERE COALESCE(NULLIF(trim(p.display_name), ''''), p.username) IS NOT NULL';
+  v_new := 'WHERE COALESCE(NULLIF(trim(p.display_name), ''''), p.username) IS NOT NULL
+        AND COALESCE(p.is_public, false) = true';
+  IF position(v_old in v_def) = 0 THEN
+    RAISE EXCEPTION 'Trending creator search visibility filter changed; review migration';
+  END IF;
   EXECUTE replace(v_def, v_old, v_new);
 END $$;
 
