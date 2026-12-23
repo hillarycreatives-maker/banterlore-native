@@ -1201,15 +1201,22 @@ window.__blUnlockedMediaCache=(function(){const CACHE="banterlore-unlocked-media
 window.__blUnlockMediaWithCoins=async function(sb,opts){
   const id=opts&&opts.id;
   const isVideo=Boolean(opts&&opts.isVideo);
+  const mediaType=isVideo?"video":"audio";
   const costCoins=isVideo?4:1;
   const artistShareCoins=isVideo?3:0.7;
   const appFeeCoins=isVideo?1:0.3;
   if(!id)return{success:!1,error:"missing_id",required:costCoins};
   try{
-    const r=await sb.rpc("unlock_music_with_coins",{p_media_id:id,p_media_type:isVideo?"video":"audio",p_cost_coins:costCoins,p_artist_share_coins:artistShareCoins,p_app_fee_coins:appFeeCoins});
+    const r=await sb.rpc("unlock_music_with_coins",{p_media_id:id,p_media_type:mediaType,p_cost_coins:costCoins,p_artist_share_coins:artistShareCoins,p_app_fee_coins:appFeeCoins});
     if(r.error)return{success:!1,error:r.error.message||"unlock_failed",required:costCoins};
     const d=Array.isArray(r.data)?r.data[0]:r.data;
-    return d?{...d,required:d.required||costCoins}:{success:!1,error:"unlock_failed",required:costCoins};
+    if(!d)return{success:!1,error:"unlock_failed",required:costCoins};
+    if(!d.success)return{...d,required:d.required||costCoins};
+    const signed=await sb.functions.invoke("r2-storage",{body:{action:"sign-music-download",mediaId:id,mediaType}});
+    if(signed.error)return{success:!1,error:signed.error.message||"private_media_access_failed",required:costCoins,already_unlocked:!!d.already_unlocked};
+    const signedUrl=signed.data&&(signed.data.signedUrl||signed.data.full_audio_url);
+    if(!signedUrl)return{success:!1,error:"private_media_url_missing",required:costCoins,already_unlocked:!!d.already_unlocked};
+    return{...d,full_audio_url:signedUrl,expiresAt:signed.data.expiresAt||null,expiresIn:signed.data.expiresIn||300,required:d.required||costCoins};
   }catch(err){
     return{success:!1,error:(err&&err.message)||"unlock_failed",required:costCoins};
   }
