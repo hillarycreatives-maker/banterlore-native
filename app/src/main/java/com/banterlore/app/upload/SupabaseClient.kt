@@ -967,7 +967,7 @@ object SupabaseClient {
         val safeId = uploadId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(100)
         val prefs = context.getSharedPreferences("banterlore_r2_multipart", Context.MODE_PRIVATE)
         val editor = prefs.edit()
-        prefs.all.keys.filter { it.startsWith("upload_${safeId}_") }.forEach { editor.remove(it) }
+        prefs.all.keys.filter { it.startsWith("upload_${safeId}") }.forEach { editor.remove(it) }
         editor.apply()
     }
 
