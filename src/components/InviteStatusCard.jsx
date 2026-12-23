@@ -112,9 +112,24 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
       setMessage("Enter the Kenyan M-Pesa phone number for the STK prompt.");
       return;
     }
+    if (!dateOfBirth) {
+      setMessage("Enter your date of birth before starting verification checkout. Purchases are restricted to people aged 18 or older.");
+      return;
+    }
+    const birth = new Date(dateOfBirth);
+    const today = new Date();
+    let age = today.getFullYear() - birth.getFullYear();
+    if (today.getMonth() < birth.getMonth() || (today.getMonth() === birth.getMonth() && today.getDate() < birth.getDate())) age--;
+    if (!Number.isFinite(birth.getTime()) || age < 18) {
+      setMessage("Verification badge purchases are available only to people aged 18 or older.");
+      return;
+    }
     setBusy(true);
     setMessage("");
     try {
+      const { data: dobResult, error: dobError } = await supabase.rpc("badge_update_own_date_of_birth", { p_date_of_birth: dateOfBirth });
+      if (dobError) throw new Error(dobError.message || "Could not save your date of birth.");
+      if (!dobResult?.success) throw new Error(dobResult?.error || "Could not save your date of birth.");
       const { data, error } = await supabase.functions.invoke("badge-checkout", {
         body: { plan, renewal_channel: renewalChannel, phone: phone.trim() },
       });
@@ -190,6 +205,10 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
 
   const submitIdentity = async () => {
     if (busy) return;
+    if (order?.status !== "paid_pending_identity") {
+      setMessage("Complete a badge payment first, then submit your identity documents after payment confirmation.");
+      return;
+    }
     if (!legalName.trim() || !dateOfBirth || !documentFile) {
       setMessage("Enter your legal name and date of birth, then select an identity document.");
       return;
@@ -253,6 +272,12 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
   const leaderboard = Array.isArray(dashboard?.leaderboard) ? dashboard.leaderboard : [];
   const winners = Array.isArray(dashboard?.winners) ? dashboard.winners : [];
   const badge = profile.active_badge;
+  const badgeIsActive = badge?.entitlement_type === "permanent" ||
+    (badge?.entitlement_type === "monthly" && Number.isFinite(new Date(badge.expires_at).getTime()) && new Date(badge.expires_at).getTime() > Date.now());
+  const subscriptionEndMs = subscription?.current_period_end ? new Date(subscription.current_period_end).getTime() : 0;
+  const monthlyBlocksPermanent = badgeIsActive && badge?.entitlement_type === "monthly" ||
+    ["pending", "past_due"].includes(subscription?.status) ||
+    (["active", "cancelled"].includes(subscription?.status) && subscriptionEndMs > Date.now());
   const qualified = referrals >= 5;
   const daysLeft = campaign?.ends_at ? Math.max(0, Math.ceil((new Date(campaign.ends_at).getTime() - Date.now()) / 86400000)) : null;
 
@@ -287,8 +312,8 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
       </section>
 
       <section className="space-y-3 border-t border-border pt-4">
-        <div className="flex items-center justify-between gap-2"><div className="flex items-center gap-2"><BadgeCheck className="h-5 w-5 text-blue-500" /><div><h3 className="text-sm font-bold">Verification badge</h3><p className="text-xs text-muted-foreground">One identical badge for both plans</p></div></div><span className="text-[10px] font-bold">{badge ? "VERIFIED" : "NOT VERIFIED"}</span></div>
-        <p className="text-xs text-muted-foreground">{badge?.entitlement_type === "permanent" ? "Permanent verification active." : badge?.entitlement_type === "monthly" ? "Monthly verification active until " + new Date(badge.expires_at).toLocaleDateString() : "No active paid verification badge."}</p>
+        <div className="flex items-center justify-between gap-2"><div className="flex items-center gap-2"><BadgeCheck className="h-5 w-5 text-blue-500" /><div><h3 className="text-sm font-bold">Verification badge</h3><p className="text-xs text-muted-foreground">One identical badge for both plans</p></div></div><span className="text-[10px] font-bold">{badgeIsActive ? "VERIFIED" : "NOT VERIFIED"}</span></div>
+        <p className="text-xs text-muted-foreground">{badgeIsActive && badge?.entitlement_type === "permanent" ? "Permanent verification active." : badgeIsActive && badge?.entitlement_type === "monthly" ? "Monthly verification active until " + new Date(badge.expires_at).toLocaleDateString() : "No active paid verification badge."}</p>
         {subscription?.renewal_channel === "card" && ["active","past_due"].includes(subscription?.status) && !subscription?.cancel_at_period_end && <button onClick={cancelAutoRenew} disabled={busy} className="w-full rounded-xl border border-border px-3 py-2 text-xs font-semibold">Cancel automatic monthly renewal</button>}
         {subscription?.cancel_at_period_end && <p className="text-xs text-muted-foreground">Automatic renewal is cancelled. Your badge remains active until the paid period ends.</p>}
         {subscription?.renewal_channel === "mpesa_manual" && subscription?.status === "active" && <p className="text-xs text-muted-foreground">M-Pesa renewal is manual; no automatic charge will be made.</p>}
@@ -322,11 +347,12 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
         {badge?.entitlement_type === "monthly" && <p className="text-[10px] text-muted-foreground">Your handle is locked while this monthly subscription remains active.</p>}
 
         {order?.status === "paid_pending_identity" && <p className="text-xs font-medium text-amber-500">Payment received. Submit your identity document to complete verification.</p>}
-        {!badge && <>
+        {!badgeIsActive && <>
           <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="M-Pesa phone (e.g. 0712345678)" inputMode="tel" className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs" />
+          {monthlyBlocksPermanent && <p className="col-span-2 text-[10px] text-muted-foreground">Your monthly verification is still active or needs payment attention. Cancel card auto-renewal if applicable and wait until the paid period ends before buying permanent verification.</p>}
           <div className="grid grid-cols-2 gap-2">
-            <button onClick={() => checkout("permanent", "card")} disabled={busy} className="rounded-xl bg-primary px-3 py-2.5 text-xs font-bold text-primary-foreground">Permanent · Card · KSh 500</button>
-            <button onClick={() => checkout("permanent", "mpesa_manual")} disabled={busy} className="rounded-xl border border-border px-3 py-2.5 text-xs font-bold">Permanent · M-Pesa</button>
+            <button onClick={() => checkout("permanent", "card")} disabled={busy || monthlyBlocksPermanent} className="rounded-xl bg-primary px-3 py-2.5 text-xs font-bold text-primary-foreground">Permanent · Card · {money(pricing?.permanent_price_kes || 500)}</button>
+            <button onClick={() => checkout("permanent", "mpesa_manual")} disabled={busy || monthlyBlocksPermanent} className="rounded-xl border border-border px-3 py-2.5 text-xs font-bold">Permanent · M-Pesa</button>
             <p className="col-span-2 text-[10px] text-muted-foreground">Only 500 permanent badges are available. Permanent purchase includes 30 days of Creator Onboarding.</p>
             {pricing?.monthly_enabled && pricing?.monthly_price_kes ? <>
               <button onClick={() => checkout("monthly", "card")} disabled={busy} className="rounded-xl border border-border px-3 py-2.5 text-xs font-bold">Monthly · {money(pricing.monthly_price_kes)} (auto-renew)</button>
@@ -334,7 +360,7 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
             </> : <p className="col-span-2 text-[10px] text-muted-foreground">Monthly price will appear when configured.</p>}
           </div>
         </>}
-        {!badge && <div className="space-y-2 rounded-xl bg-muted/40 p-3">
+        {!badgeIsActive && <div className="space-y-2 rounded-xl bg-muted/40 p-3">
           <h4 className="text-xs font-bold">Identity verification · 18+</h4>
           <p className="text-[11px] leading-relaxed text-muted-foreground">Upload a government-issued ID using private Cloudflare R2 storage. The legal name must match the payment identity. The badge activates only after an administrator reviews and approves the application.</p>
           <input value={legalName} onChange={(e) => setLegalName(e.target.value)} placeholder="Full legal name as shown on ID" className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs" />
@@ -342,7 +368,8 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
           <input type="date" value={dateOfBirth} onChange={(e) => setDateOfBirth(e.target.value)} className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs" />
           <select value={documentType} onChange={(e) => setDocumentType(e.target.value)} className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs"><option value="national_id">National ID</option><option value="passport">Passport</option><option value="drivers_license">Driver’s licence</option></select>
           <input type="file" accept="image/jpeg,image/png,application/pdf" onChange={(e) => setDocumentFile(e.target.files?.[0] || null)} className="w-full text-xs" />
-          <button onClick={submitIdentity} disabled={busy} className="w-full rounded-xl border border-border px-3 py-2 text-xs font-bold">{busy ? "Submitting securely…" : "Submit identity for review"}</button>
+          {!order || order.status !== "paid_pending_identity" ? <p className="text-[11px] text-muted-foreground">Complete a badge payment and wait for Paystack confirmation before submitting identity documents.</p> : null}
+          <button onClick={submitIdentity} disabled={busy || order?.status !== "paid_pending_identity"} className="w-full rounded-xl border border-border px-3 py-2 text-xs font-bold">{busy ? "Submitting securely…" : "Submit identity for review"}</button>
         </div>}
         {message && <p className="text-xs leading-relaxed text-amber-500">{message}</p>}
         <p className="text-[10px] leading-relaxed text-muted-foreground">Monthly subscribers have their handle locked while the subscription is active. Permanent badge holders use supervised handle-change assistance. Permanent purchase includes 30 days of Creator Onboarding with originality, watermark and AI-content declarations.</p>
