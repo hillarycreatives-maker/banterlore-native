@@ -61,6 +61,7 @@ public class NotificationHelper {
     public static final int BRAND_COLOR_ACCENT = 0xFFF43F5E;
 
     private static final ExecutorService IMAGE_LOADER_EXECUTOR = Executors.newFixedThreadPool(2);
+    private static final ExecutorService NOTIFICATION_READ_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
 
     public interface OnNotificationSavedListener {
@@ -505,6 +506,40 @@ public class NotificationHelper {
             }
             prefs.edit().putString(KEY_STORED_NOTIFS, array.toString()).apply();
         } catch (Exception ignored) {}
+    }
+
+    public static void markServerNotificationAsRead(Context context, String notificationId, String recipientId) {
+        if (context == null || TextUtils.isEmpty(notificationId) || TextUtils.isEmpty(recipientId)) return;
+        NOTIFICATION_READ_EXECUTOR.execute(() -> {
+            java.net.HttpURLConnection connection = null;
+            try {
+                com.banterlore.app.upload.SupabaseClient.init(context.getApplicationContext());
+                String currentUid = com.banterlore.app.upload.SupabaseClient.getCurrentUserId();
+                String jwt = com.banterlore.app.upload.SupabaseClient.getCurrentUserToken();
+                if (TextUtils.isEmpty(currentUid) || !currentUid.equals(recipientId) ||
+                        TextUtils.isEmpty(jwt) || jwt.split("\\\\.").length != 3) return;
+                String url = com.banterlore.app.upload.SupabaseClient.SUPABASE_URL
+                        + "/rest/v1/user_notifications?user_id=eq." + Uri.encode(recipientId)
+                        + "&notification_id=eq." + Uri.encode(notificationId);
+                connection = (java.net.HttpURLConnection) new URL(url).openConnection();
+                connection.setRequestMethod("PATCH");
+                connection.setConnectTimeout(7000);
+                connection.setReadTimeout(7000);
+                connection.setDoOutput(true);
+                connection.setRequestProperty("apikey", com.banterlore.app.upload.SupabaseClient.ANON_KEY);
+                connection.setRequestProperty("Authorization", "Bearer " + jwt);
+                connection.setRequestProperty("Content-Type", "application/json");
+                connection.setRequestProperty("Prefer", "return=minimal");
+                byte[] body = "{\"is_read\":true}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                connection.getOutputStream().write(body);
+                int code = connection.getResponseCode();
+                if (code < 200 || code >= 300) Log.w(TAG, "Could not persist notification read receipt: HTTP " + code);
+            } catch (Exception e) {
+                Log.w(TAG, "Could not persist notification read receipt: " + e.getMessage());
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+        });
     }
 
     public static void deleteStoredNotification(Context context, String notifId) {
@@ -1171,6 +1206,8 @@ public class NotificationHelper {
         Intent intent = new Intent(context, MainActivity.class);
         intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         intent.putExtra("notification_route", effectiveRoute);
+        intent.putExtra("native_push_record_id", storedRecordId);
+        if (!TextUtils.isEmpty(serverNotificationId)) intent.putExtra("server_notification_id", serverNotificationId);
         if (!TextUtils.isEmpty(targetUserId)) intent.putExtra("target_user_id", targetUserId);
         if (!TextUtils.isEmpty(targetEmail)) intent.putExtra("target_email", targetEmail);
         if (!TextUtils.isEmpty(targetHandle)) intent.putExtra("target_handle", targetHandle);
