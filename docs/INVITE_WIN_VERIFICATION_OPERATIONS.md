@@ -59,7 +59,7 @@ The legacy invitation progress bar, coin reward controls, old invite modal and l
 
 ## Required Edge Function configuration
 
-The admin integration-health panel never exposes secret values. It checks the Play Integrity service-account JSON shape and project-number presence, Paystack secret presence, and performs an authenticated `HeadBucket` request against the private EU R2 bucket using the configured S3 credentials.
+The admin integration-health panel never exposes secret values. It checks the Play Integrity service-account JSON shape and project-number presence, validates the Paystack secret with a read-only bank-directory API request, and performs an authenticated `HeadBucket` request against the private EU R2 bucket using the configured S3 credentials. The Paystack dashboard webhook URL and Google Play API permissions still require provider-console confirmation.
 
 - `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`: raw service-account JSON used by the Invite & Win Play Integrity verifier.
 - `GOOGLE_PLAY_PROJECT_NUMBER`: optional; the BanterLore Play project number has a code default.
