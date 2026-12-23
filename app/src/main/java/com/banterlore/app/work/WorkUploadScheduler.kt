@@ -437,6 +437,7 @@ object WorkUploadScheduler {
             workManager.cancelUniqueWork(safeId)
             true
         } catch (e: Exception) {
+            clearPostUploadCancelled(context, safeId)
             Log.e(TAG, "cancelPostUpload error: ${e.message}")
             false
         }
