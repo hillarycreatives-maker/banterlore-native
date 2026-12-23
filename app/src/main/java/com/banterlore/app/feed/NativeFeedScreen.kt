@@ -748,13 +748,11 @@ fun NativeFeedScreen(
                                         posts = posts.filterNot { it.id == deletedPostId }
                                     },
                                     onOpenProfile = { userId ->
-                                        try {
-                                            context.startActivity(
-                                                com.banterlore.app.profile.NativeProfileActivity.createUserIntent(context, userId)
-                                            )
-                                        } catch (e: Exception) {
-                                            Toast.makeText(context, "Unable to open profile", Toast.LENGTH_SHORT).show()
-                                        }
+                                        openWebRouteFallback(
+                                            context,
+                                            "/user/${android.net.Uri.encode(userId)}?force_web=1",
+                                            saveReturnOrigin = false
+                                        )
                                     },
                                     repository = repository,
                                     onSelectRecentPost = { recentPost ->
