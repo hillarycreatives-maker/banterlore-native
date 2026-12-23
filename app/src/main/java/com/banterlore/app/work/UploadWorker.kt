@@ -383,7 +383,6 @@ class UploadWorker(
             }
             put("thumbnail_url", publicThumbUrl ?: JSONObject.NULL)
             put("post_type", if (isVideo) "video" else "photo")
-            put("moderation_status", "approved")
             if (soundId.isNotEmpty()) {
                 put("sound_id", soundId)
             }
