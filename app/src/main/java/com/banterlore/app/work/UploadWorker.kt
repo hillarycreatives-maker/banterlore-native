@@ -209,6 +209,14 @@ class UploadWorker(
                         broadcastProgress(uploadId, "profile", mediaType, caption, scaled.coerceIn(5, 32), "uploading", stage = "optimizing")
                     }
                 )
+                if (compressed.file.length() > 150L * 1024L * 1024L) {
+                    if (compressed.isTempFile) try { compressed.file.delete() } catch (_: Exception) {}
+                    val message = "The processed video is larger than the 150 MB upload limit. Please choose a shorter or smaller video."
+                    broadcastProgress(uploadId, "profile", mediaType, caption, 0, "error", message)
+                    notifyFailure(uploadId, message)
+                    clearCachedUploadState(uploadId)
+                    return Result.failure()
+                }
                 val vidExt = compressed.extension
                 val vidMime = compressed.mimeType
                 val fastStartFile = File(applicationContext.cacheDir, "faststart_${safeUploadId}.mp4")
@@ -284,6 +292,13 @@ class UploadWorker(
                                     if (compressedTempFile != null) {
                                         fileToUpload = compressedTempFile
                                     }
+                                }
+                                if (fileToUpload.length() > 25L * 1024L * 1024L) {
+                                    compressedTempFile?.delete()
+                                    return@withPermit SupabaseClient.UploadResult(
+                                        null, 413, true,
+                                        "Each photo must be 25 MB or smaller after image preparation."
+                                    )
                                 }
                                 val isGif = fileToUpload.name.endsWith(".gif", ignoreCase = true)
                                 val ext = if (isGif) "gif" else "webp"
