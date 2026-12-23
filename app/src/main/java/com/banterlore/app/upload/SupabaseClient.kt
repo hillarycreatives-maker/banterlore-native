@@ -1140,30 +1140,29 @@ object SupabaseClient {
                     .post(payload.toString().toRequestBody("application/json".toMediaType()))
                     .build()
                 var retryWithFreshToken = false
-                httpClient.newCall(request).execute().use { response ->
-                    val body = response.body?.string() ?: ""
-                    if (response.isSuccessful) {
-                        val root = JSONObject(body)
-                        val post = root.optJSONObject("post")
-                        if (root.optBoolean("ok") && post != null) {
-                            return@withContext RowInsertResult(post, response.code, "", false)
-                        }
+                val response = httpClient.executeSnapshot(request)
+                val body = response.body
+                if (response.isSuccessful) {
+                    val root = try { JSONObject(body) } catch (_: Exception) { JSONObject() }
+                    val post = root.optJSONObject("post")
+                    if (root.optBoolean("ok") && post != null) {
+                        return@withContext RowInsertResult(post, response.code, "", false)
                     }
-                    if (attempt == 0 && (response.code == 401 || response.code == 403)) {
-                        val refreshed = refreshAccessToken(context)
-                        if (!refreshed.isNullOrBlank() &&
-                            !expectedUserId.isNullOrBlank() &&
-                            extractJwtSub(refreshed) == expectedUserId &&
-                            refreshed != token
-                        ) {
-                            token = refreshed
-                            retryWithFreshToken = true
-                        }
+                }
+                if (attempt == 0 && (response.code == 401 || response.code == 403)) {
+                    val refreshed = refreshAccessToken(context)
+                    if (!refreshed.isNullOrBlank() &&
+                        !expectedUserId.isNullOrBlank() &&
+                        extractJwtSub(refreshed) == expectedUserId &&
+                        refreshed != token
+                    ) {
+                        token = refreshed
+                        retryWithFreshToken = true
                     }
-                    if (!retryWithFreshToken) {
-                        val permanent = response.code in 400..499 && response.code != 408 && response.code != 429
-                        return@withContext RowInsertResult(null, response.code, body, permanent)
-                    }
+                }
+                if (!retryWithFreshToken) {
+                    val permanent = response.code in 400..499 && response.code != 408 && response.code != 429
+                    return@withContext RowInsertResult(null, response.code, body, permanent)
                 }
                 if (!retryWithFreshToken) break
             }
