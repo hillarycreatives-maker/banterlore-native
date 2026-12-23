@@ -2714,7 +2714,7 @@ const BL_InviteWinBadgeAdmin=()=>{
         button("Open private ID document",()=>openIdentityDocument(row),!!busy["doc_"+row.id]),
         field(notes[row.id]||"",v=>setNote(row.id,v),"Reviewer notes (required for manual payment-name override)"),
         n.createElement("div",{className:"flex gap-2 flex-wrap"},
-          ["pending","under_review"].includes(row.status)&&button("Approve identity",()=>reviewIdentity(row,"approved"),!!busy["identity_"+row.id],"default"),
+          (["pending","under_review"].includes(row.status)||(row.status==="approved"&&orders.some(o=>o.user_id===row.user_id&&o.status==="paid_pending_identity")))&&button("Approve / confirm payment identity",()=>reviewIdentity(row,"approved"),!!busy["identity_"+row.id],"default"),
           ["pending","under_review"].includes(row.status)&&button("Request resubmission",()=>reviewIdentity(row,"resubmission_required"),!!busy["identity_"+row.id]),
           ["pending","under_review"].includes(row.status)&&button("Reject",()=>reviewIdentity(row,"rejected"),!!busy["identity_"+row.id],"destructive")
         )
