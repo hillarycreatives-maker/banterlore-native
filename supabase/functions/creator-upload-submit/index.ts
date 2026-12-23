@@ -64,8 +64,16 @@ Deno.serve(async (req) => {
     sound = { id: data.id, artist_user_id: data.artist_user_id, clip_start: start, clip_end: end };
   }
 
+  const uploadId = typeof body.uploadId === "string" ? body.uploadId.trim() : "";
+  if (!uploadId || uploadId.length > 160 || !/^[a-zA-Z0-9_-]+$/.test(uploadId)) return reply({ error: "A valid upload ID is required" }, 400);
+  const { data: existing } = await admin.from("user_posts")
+    .select("id,user_id,post_type,moderation_status,is_published,created_at")
+    .eq("user_id", user.id).eq("creator_upload_id", uploadId).maybeSingle();
+  if (existing) return reply({ ok: true, duplicate: true, post: existing });
+
   const tags = Array.isArray(body.tags) ? body.tags.filter((v: unknown) => typeof v === "string").slice(0, 30) : [];
   const row: Record<string, unknown> = {
+    creator_upload_id: uploadId,
     user_id: user.id,
     post_type: postType,
     media_url: mediaUrls[0],
@@ -82,6 +90,12 @@ Deno.serve(async (req) => {
   };
   const { data: post, error: insertError } = await admin.from("user_posts").insert(row).select("id,user_id,post_type,moderation_status,is_published,created_at").single();
   if (insertError || !post) {
+    if (insertError?.code === "23505") {
+      const { data: duplicate } = await admin.from("user_posts")
+        .select("id,user_id,post_type,moderation_status,is_published,created_at")
+        .eq("user_id", user.id).eq("creator_upload_id", uploadId).maybeSingle();
+      if (duplicate) return reply({ ok: true, duplicate: true, post: duplicate });
+    }
     console.error("creator-upload-submit insert failed", insertError);
     return reply({ error: "Could not submit post for moderation" }, 500);
   }
