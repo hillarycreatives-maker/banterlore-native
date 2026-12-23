@@ -373,14 +373,19 @@ class UploadWorker(
         val resolvedProfileId = SupabaseClient.resolveProfileId(primaryUserId, latestToken, applicationContext)
             ?: SupabaseClient.resolveProfileId(userId, latestToken, applicationContext)
             ?: primaryUserId
-        val specTagsArray = parseTagsArray(tagsJsonStr)
+        val tagPayload = try {
+            if (tagsJsonStr.trim().startsWith("{")) JSONObject(tagsJsonStr) else JSONObject()
+        } catch (_: Exception) { JSONObject() }
+        val specTagsArray = parseTagsArray(tagPayload.optJSONArray("specializationTags")?.toString() ?: tagsJsonStr)
+        val hashtagsArray = parseTagsArray(tagPayload.optJSONArray("tags")?.toString() ?: "[]")
         val submitPayload = JSONObject().apply {
             put("uploadId", uploadId)
             put("postType", if (isVideo) "video" else "photo")
             put("mediaUrls", JSONArray(uploadedUrls))
             put("thumbnailUrl", publicThumbUrl ?: JSONObject.NULL)
             put("caption", caption)
-            put("tags", specTagsArray)
+            put("tags", hashtagsArray)
+            put("specializationTags", specTagsArray)
             if (soundId.isNotEmpty()) put("soundId", soundId)
         }
         val insertRes = SupabaseClient.submitCreatorPost(
