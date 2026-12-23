@@ -4,16 +4,16 @@ import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
-import kotlin.coroutines.resumeWithException
-import kotlin.coroutines.resume
-import java.io.IOException
-import okhttp3.Response
-import okhttp3.Callback
-import okhttp3.Call
-import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import java.io.IOException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -534,6 +534,8 @@ object SupabaseClient {
             }
 
             val rt = currentRefreshToken?.takeIf { it.isNotBlank() } ?: return freshExisting
+            val attemptedUserId = currentUserId?.takeIf { it.isNotBlank() }
+                ?: context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.getString("user_id", null)
             try {
                 val payload = JSONObject().apply { put("refresh_token", rt) }
                 val request = Request.Builder()
@@ -548,7 +550,7 @@ object SupabaseClient {
                         val json = JSONObject(body)
                         val newAccess = json.optString("access_token", "").takeIf { it.isNotBlank() }
                         val newRefresh = json.optString("refresh_token", "").takeIf { it.isNotBlank() }
-                        val uid = json.optJSONObject("user")?.optString("id", "")?.takeIf { it.isNotBlank() } ?: currentUserId
+                        val uid = json.optJSONObject("user")?.optString("id", "")?.takeIf { it.isNotBlank() } ?: attemptedUserId
                         if (newAccess != null) {
                             // A logout or account switch may happen while the HTTP refresh is
                             // in flight. Never let the old response recreate that session.
@@ -557,7 +559,10 @@ object SupabaseClient {
                                 val stillSameSession = shouldApplyRefreshResult(
                                     explicitLogout = prefs.getBoolean(KEY_EXPLICIT_LOGOUT, false),
                                     currentRefreshToken = prefs.getString("refresh_token", null) ?: currentRefreshToken,
-                                    attemptedRefreshToken = rt
+                                    attemptedRefreshToken = rt,
+                                    currentUserId = prefs.getString("user_id", null) ?: currentUserId,
+                                    attemptedUserId = attemptedUserId,
+                                    returnedUserId = uid
                                 )
                                 if (!stillSameSession) {
                                     return currentUserToken?.takeIf {
@@ -740,6 +745,7 @@ object SupabaseClient {
                         put("action", "sign-upload")
                         put("key", r2Key)
                         put("contentType", safeMime)
+                        put("fileSize", file.length())
                         put("cacheControl", cacheControl)
                     }
                     val signRequest = Request.Builder()
@@ -753,11 +759,10 @@ object SupabaseClient {
                     var signBodyStr = ""
                     var signCode = 0
                     var signOk = false
-                    httpClient.newCall(signRequest).execute().use { signResp ->
-                        signCode = signResp.code
-                        signOk = signResp.isSuccessful
-                        signBodyStr = signResp.body?.string() ?: ""
-                    }
+                    val signResp = httpClient.executeSnapshot(signRequest)
+                    signCode = signResp.code
+                    signOk = signResp.isSuccessful
+                    signBodyStr = signResp.body
 
                     // If token is expired, refresh via refresh_token ONCE (never downgrade to ANON_KEY)
                     if (!signOk && (signCode == 401 || signCode == 403)) {
@@ -773,11 +778,10 @@ object SupabaseClient {
                                     .addHeader("Content-Type", "application/json")
                                     .post(signPayload.toString().toRequestBody("application/json".toMediaType()))
                                     .build()
-                                httpClient.newCall(retrySignReq).execute().use { retryResp ->
-                                    signCode = retryResp.code
-                                    signOk = retryResp.isSuccessful
-                                    signBodyStr = retryResp.body?.string() ?: ""
-                                }
+                                val retryResp = httpClient.executeSnapshot(retrySignReq)
+                                signCode = retryResp.code
+                                signOk = retryResp.isSuccessful
+                                signBodyStr = retryResp.body
                             }
                         }
                         if (!signOk && (signCode == 401 || signCode == 403)) {
@@ -803,19 +807,17 @@ object SupabaseClient {
                                 .addHeader("Cache-Control", cacheControl)
                                 .put(putBody)
                                 .build()
-                            uploadHttpClient.newCall(putRequest).execute().use { putResp ->
-                                if (putResp.isSuccessful) {
-                                    onProgress?.invoke(100)
-                                    val finalUrl = normalizeR2PublicUrl(rawPublicUrl, cleanBucket, cleanPath)
-                                    return@withContext UploadResult(finalUrl, putResp.code, false, null)
-                                } else {
-                                    lastCode = putResp.code
-                                    val errBody = putResp.body?.string() ?: ""
-                                    lastMsg = "Storage rejected upload (${putResp.code})."
-                                    Log.e(TAG, "R2 PUT failed ($r2Key) attempt=$attempt/$maxAttempts code=${putResp.code}: $errBody")
-                                    if (putResp.code == 400 || putResp.code == 413) {
-                                        return@withContext UploadResult(null, putResp.code, true, lastMsg)
-                                    }
+                            val putResp = uploadHttpClient.executeSnapshot(putRequest)
+                            if (putResp.isSuccessful) {
+                                onProgress?.invoke(100)
+                                val finalUrl = normalizeR2PublicUrl(rawPublicUrl, cleanBucket, cleanPath)
+                                return@withContext UploadResult(finalUrl, putResp.code, false, null)
+                            } else {
+                                lastCode = putResp.code
+                                lastMsg = "Storage rejected upload (${putResp.code})."
+                                Log.e(TAG, "R2 PUT failed ($r2Key) attempt=$attempt/$maxAttempts code=${putResp.code}: ${putResp.body}")
+                                if (putResp.code == 400 || putResp.code == 413) {
+                                    return@withContext UploadResult(null, putResp.code, true, lastMsg)
                                 }
                             }
                         } else {
@@ -917,6 +919,7 @@ object SupabaseClient {
                     put("action", "create-multipart")
                     put("key", r2Key)
                     put("contentType", mimeType)
+                    put("fileSize", file.length())
                     put("cacheControl", cacheControl)
                 }
                 val (code, json) = callStorage(createPayload)
@@ -954,6 +957,7 @@ object SupabaseClient {
                         put("action", "create-multipart")
                         put("key", r2Key)
                         put("contentType", mimeType)
+                        put("fileSize", file.length())
                         put("cacheControl", cacheControl)
                     }
                     val (createCode, createJson) = callStorage(createPayload)
@@ -1218,48 +1222,46 @@ object SupabaseClient {
                     .build()
 
                 var retryWithNewToken = false
-                httpClient.newCall(request).execute().use { response ->
-                    val respBody = response.body?.string() ?: ""
-                    if (response.isSuccessful) {
-                        val trimmed = respBody.trim()
-                        val parsed = when {
-                            trimmed.startsWith("[") -> {
-                                val arr = JSONArray(trimmed)
-                                if (arr.length() > 0) arr.getJSONObject(0) else rowJson
-                            }
-                            trimmed.startsWith("{") -> JSONObject(trimmed)
-                            else -> rowJson
+                val response = httpClient.executeSnapshot(request)
+                val respBody = response.body
+                if (response.isSuccessful) {
+                    val trimmed = respBody.trim()
+                    val parsed = when {
+                        trimmed.startsWith("[") -> {
+                            val arr = JSONArray(trimmed)
+                            if (arr.length() > 0) arr.getJSONObject(0) else rowJson
                         }
-                        return@withContext RowInsertResult(parsed, response.code, "", false)
+                        trimmed.startsWith("{") -> JSONObject(trimmed)
+                        else -> rowJson
                     }
-                    if (attempt == 0 && (response.code == 401 || response.code == 403 || respBody.contains("42501") || respBody.contains("JWT", ignoreCase = true)) && context != null) {
-                        val refreshed = refreshAccessToken(context)
-                        if (!refreshed.isNullOrBlank() && refreshed != token) {
-                            token = refreshed
-                            retryWithNewToken = true
+                    return@withContext RowInsertResult(parsed, response.code, "", false)
+                }
+                if (attempt == 0 && (response.code == 401 || response.code == 403 || respBody.contains("42501") || respBody.contains("JWT", ignoreCase = true)) && context != null) {
+                    val refreshed = refreshAccessToken(context)
+                    if (!refreshed.isNullOrBlank() && refreshed != token) {
+                        token = refreshed
+                        retryWithNewToken = true
+                    }
+                }
+                if (!retryWithNewToken) {
+                    // If SELECT RLS blocked return=representation, try return=minimal (like stories.insert)
+                    if (respBody.contains("42501") || respBody.contains("row-level security", ignoreCase = true) || respBody.contains("PGRST116")) {
+                        val minReq = Request.Builder()
+                            .url(url)
+                            .addHeader("apikey", ANON_KEY)
+                            .addHeader("Authorization", "Bearer $token")
+                            .addHeader("Content-Type", "application/json")
+                            .addHeader("Prefer", "return=minimal")
+                            .post(body)
+                            .build()
+                        val minResp = httpClient.executeSnapshot(minReq)
+                        if (minResp.isSuccessful) {
+                            return@withContext RowInsertResult(rowJson, minResp.code, "", false)
                         }
                     }
-                    if (!retryWithNewToken) {
-                        // If SELECT RLS blocked return=representation, try return=minimal (like stories.insert)
-                        if (respBody.contains("42501") || respBody.contains("row-level security", ignoreCase = true) || respBody.contains("PGRST116")) {
-                            val minReq = Request.Builder()
-                                .url(url)
-                                .addHeader("apikey", ANON_KEY)
-                                .addHeader("Authorization", "Bearer $token")
-                                .addHeader("Content-Type", "application/json")
-                                .addHeader("Prefer", "return=minimal")
-                                .post(body)
-                                .build()
-                            httpClient.newCall(minReq).execute().use { minResp ->
-                                if (minResp.isSuccessful) {
-                                    return@withContext RowInsertResult(rowJson, minResp.code, "", false)
-                                }
-                            }
-                        }
-                        val perm = response.code in 400..499 && response.code != 408 && response.code != 429
-                        Log.e(TAG, "Insert failed ($table) code=${response.code}: $respBody")
-                        return@withContext RowInsertResult(null, response.code, respBody, perm)
-                    }
+                    val perm = response.code in 400..499 && response.code != 408 && response.code != 429
+                    Log.e(TAG, "Insert failed ($table) code=" + response.code + ": " + respBody)
+                    return@withContext RowInsertResult(null, response.code, respBody, perm)
                 }
             }
             return@withContext RowInsertResult(null, 401, "Unauthorized", true)
@@ -1523,7 +1525,14 @@ internal fun isAccessTokenUsable(
 internal fun shouldApplyRefreshResult(
     explicitLogout: Boolean,
     currentRefreshToken: String?,
-    attemptedRefreshToken: String
+    attemptedRefreshToken: String,
+    currentUserId: String? = null,
+    attemptedUserId: String? = null,
+    returnedUserId: String? = null
 ): Boolean = !explicitLogout &&
     !attemptedRefreshToken.isBlank() &&
-    currentRefreshToken == attemptedRefreshToken
+    currentRefreshToken == attemptedRefreshToken &&
+    (attemptedUserId.isNullOrBlank() || (
+        currentUserId == attemptedUserId &&
+            (returnedUserId.isNullOrBlank() || returnedUserId == attemptedUserId)
+    ))
