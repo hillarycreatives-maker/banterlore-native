@@ -70,9 +70,14 @@ class UploadWorker(
         }
     }
 
-    private fun latestAuthToken(initialAuthToken: String?): String? {
-        return SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() }
-            ?: initialAuthToken?.takeIf { it.isNotBlank() }
+    private fun latestAuthToken(initialAuthToken: String?, expectedUserId: String): String? {
+        val candidates = listOfNotNull(
+            SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() },
+            initialAuthToken?.takeIf { it.isNotBlank() }
+        ).distinct()
+        return candidates.firstOrNull { token ->
+            SupabaseClient.extractJwtSub(token) == expectedUserId
+        }
     }
 
     private fun inferVideoExtAndMime(path: String): Pair<String, String> {
@@ -135,13 +140,24 @@ class UploadWorker(
     }
 
     private suspend fun handleFeedPost(uploadId: String, authToken: String?): Result {
-        val authenticatedUserId = SupabaseClient.extractJwtSub(latestAuthToken(authToken))
-        val userId = authenticatedUserId
-            ?: inputData.getString(KEY_USER_ID)?.takeIf { it.isNotBlank() }
+        val scheduledUserId = inputData.getString(KEY_USER_ID)?.takeIf { it.isNotBlank() }
+        val userId = scheduledUserId
+            ?: SupabaseClient.extractJwtSub(authToken)
             ?: SupabaseClient.currentUserId
         if (userId.isNullOrBlank()) {
             Log.e(TAG, "Missing userId for feed post upload $uploadId")
             broadcastProgress(uploadId, "profile", "post", "", 0, "error", "Please sign in to upload posts.")
+            return Result.failure()
+        }
+        val activeUserId = SupabaseClient.currentUserId
+        if (!activeUserId.isNullOrBlank() && activeUserId != userId) {
+            val message = "Your BanterLore account changed while this upload was pending. Sign in to the original account to retry."
+            broadcastProgress(uploadId, "profile", "post", "", 0, "error", message)
+            return Result.failure()
+        }
+        if (latestAuthToken(authToken, userId).isNullOrBlank()) {
+            val message = "The original upload account is no longer authenticated. Sign in again to retry."
+            broadcastProgress(uploadId, "profile", "post", "", 0, "error", message)
             return Result.failure()
         }
 
@@ -380,7 +396,13 @@ class UploadWorker(
         }
 
         broadcastProgress(uploadId, "profile", mediaType, caption, 94, "processing")
-        val latestToken = latestAuthToken(authToken)
+        val latestToken = latestAuthToken(authToken, userId)
+        if (latestToken.isNullOrBlank()) {
+            val message = "Your account changed before this post could be submitted. Sign in to the original account to retry."
+            broadcastProgress(uploadId, "profile", mediaType, caption, 0, "error", message)
+            notifyFailure(uploadId, message)
+            return Result.failure()
+        }
         val tagPayload = try {
             if (tagsJsonStr.trim().startsWith("{")) JSONObject(tagsJsonStr) else JSONObject()
         } catch (_: Exception) { JSONObject() }
