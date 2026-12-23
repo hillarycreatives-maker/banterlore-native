@@ -104,8 +104,10 @@
     if (typeof MediaRecorder === "undefined") return "";
     if (typeof MediaRecorder.isTypeSupported !== "function") return "video/webm";
     const types = [
-      "video/webm;codecs=vp9,opus",
+      "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+      "video/mp4",
       "video/webm;codecs=vp8,opus",
+      "video/webm;codecs=vp9,opus",
       "video/webm"
     ];
     for (const type of types) {
@@ -126,7 +128,7 @@
 
     const mimeType = supportedRecorderType();
     if (!mimeType || !HTMLCanvasElement.prototype.captureStream) {
-      throw new Error("This device cannot render video overlays. Please update Android System WebView and try again.");
+      throw new Error("This device cannot render the edited video. Please update Android System WebView and try again.");
     }
 
     const sourceUrl = URL.createObjectURL(file);
@@ -249,11 +251,13 @@
       if (recorder.state !== "inactive") recorder.stop();
       await recordingFinished;
 
-      const blob = new Blob(chunks, { type: recorder.mimeType || mimeType });
+      const outputMimeType = recorder.mimeType || mimeType;
+      const blob = new Blob(chunks, { type: outputMimeType });
       if (!blob.size) throw new Error("The edited video could not be rendered.");
       const baseName = String(file.name || "banterlore-video").replace(/\.[^.]+$/, "");
-      return new File([blob], baseName + "-edited.webm", {
-        type: recorder.mimeType || mimeType,
+      const outputExtension = outputMimeType.toLowerCase().includes("mp4") ? "mp4" : "webm";
+      return new File([blob], baseName + "-edited." + outputExtension, {
+        type: outputMimeType,
         lastModified: Date.now()
       });
     } catch (error) {
