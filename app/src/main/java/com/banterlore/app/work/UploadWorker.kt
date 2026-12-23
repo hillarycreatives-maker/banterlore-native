@@ -512,8 +512,8 @@ class UploadWorker(
 
         val postId = inserted.optString("id", "")
         broadcastProgress(uploadId, "profile", mediaType, caption, 100, "completed")
+        // Cancel only this upload's notification; other native uploads may still be active.
         NotificationHelper.cancelUploadNotification(applicationContext, uploadId)
-        NotificationHelper.cancelAllUploadNotifications(applicationContext)
         recordCompletedUpload(uploadId, inserted.toString())
 
         val route = if (postId.isNotEmpty()) "/post/$postId" else "/user/$userId"
