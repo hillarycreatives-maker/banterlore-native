@@ -31,10 +31,39 @@ Deno.serve(async(req:Request)=>{
       .select("permanent_price_kes,monthly_price_kes,monthly_enabled,paystack_plan_code").eq("id",true).maybeSingle();
     if(pricingError)throw pricingError;
     let googleAccountValid=false;
+    let googleCredentialsValid=false;
+    let googleCheckError:string|null=null;
     try{
       const parsed=JSON.parse(GOOGLE_SERVICE_ACCOUNT);
       googleAccountValid=!!(parsed.client_email&&parsed.private_key&&parsed.project_id);
-    }catch{}
+      if(googleAccountValid){
+        const b64url=(bytes:Uint8Array)=>btoa(String.fromCharCode(...bytes)).replace(/=/g,"").replace(/\\+/g,"-").replace(/\\//g,"_");
+        const enc=(value:string)=>new TextEncoder().encode(value);
+        const pem=String(parsed.private_key).replace(/-----BEGIN PRIVATE KEY-----/g,"").replace(/-----END PRIVATE KEY-----/g,"").replace(/\\s/g,"");
+        const keyBytes=Uint8Array.from(atob(pem),(c)=>c.charCodeAt(0));
+        const key=await crypto.subtle.importKey("pkcs8",keyBytes,{name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"},false,["sign"]);
+        const now=Math.floor(Date.now()/1000);
+        const header=b64url(enc(JSON.stringify({alg:"RS256",typ:"JWT"})));
+        const claims=b64url(enc(JSON.stringify({
+          iss:parsed.client_email,
+          scope:"https://www.googleapis.com/auth/playintegrity",
+          aud:parsed.token_uri||"https://oauth2.googleapis.com/token",
+          iat:now,exp:now+3600
+        })));
+        const input=header+"."+claims;
+        const signature=new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5",key,enc(input)));
+        const assertion=input+"."+b64url(signature);
+        const tokenResponse=await fetch(parsed.token_uri||"https://oauth2.googleapis.com/token",{
+          method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},
+          body:new URLSearchParams({grant_type:"urn:ietf:params:oauth:grant-type:jwt-bearer",assertion})
+        });
+        const tokenPayload=await tokenResponse.json().catch(()=>({}));
+        googleCredentialsValid=tokenResponse.ok&&!!tokenPayload?.access_token;
+        if(!googleCredentialsValid)googleCheckError="Google rejected the Play Integrity service-account credentials or scope";
+      }
+    }catch(error){
+      googleCheckError=error instanceof Error?error.message.slice(0,180):"Google service-account validation failed";
+    }
     let paystackCredentialsValid=false;
     let paystackCheckError:string|null=null;
     if(PAYSTACK_SECRET_KEY){
@@ -70,6 +99,8 @@ Deno.serve(async(req:Request)=>{
         supabase:{configured:true},
         play_integrity:{
           configured:googleAccountValid&&!!GOOGLE_PROJECT_NUMBER,
+          credentials_valid:googleCredentialsValid,
+          check_error:googleCheckError,
           service_account_present:!!GOOGLE_SERVICE_ACCOUNT,
           project_number_present:!!GOOGLE_PROJECT_NUMBER,
           package_name:Deno.env.get("GOOGLE_PLAY_PACKAGE_NAME")||"com.banterlore.app"
