@@ -844,7 +844,7 @@ class UploadWorker(
         val row = JSONObject().apply {
             put("user_id", userId)
             put("title", title)
-            put("artist", artist)
+            put("artist_name", artist)
             put("audio_url", audioUrl ?: videoUrl)
             put("video_url", videoUrl ?: JSONObject.NULL)
             put("image_url", coverUrl ?: JSONObject.NULL)
