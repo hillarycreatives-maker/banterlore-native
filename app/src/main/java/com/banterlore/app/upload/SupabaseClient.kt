@@ -5,6 +5,15 @@ import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resumeWithException
+import kotlin.coroutines.resume
+import java.io.IOException
+import okhttp3.Response
+import okhttp3.Callback
+import okhttp3.Call
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.isActive
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -43,6 +52,50 @@ object SupabaseClient {
         val errorBody: String = "",
         val isPermanentError: Boolean = false
     )
+
+    private data class HttpResponseSnapshot(
+        val code: Int,
+        val isSuccessful: Boolean,
+        val body: String,
+        val etag: String?
+    )
+
+    /**
+     * OkHttp's blocking execute() does not stop when a WorkManager coroutine is cancelled.
+     * Use enqueue + invokeOnCancellation so cancelling an upload actually cancels the
+     * in-flight network request before multipart cleanup begins.
+     */
+    private suspend fun OkHttpClient.executeSnapshot(request: Request): HttpResponseSnapshot =
+        suspendCancellableCoroutine { continuation ->
+            val call = newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) continuation.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (!continuation.isActive) {
+                        response.close()
+                        return
+                    }
+                    val snapshot = try {
+                        response.use {
+                            HttpResponseSnapshot(
+                                code = it.code,
+                                isSuccessful = it.isSuccessful,
+                                body = it.body?.string().orEmpty(),
+                                etag = it.header("ETag")
+                            )
+                        }
+                    } catch (e: Exception) {
+                        if (continuation.isActive) continuation.resumeWithException(e)
+                        return
+                    }
+                    if (continuation.isActive) continuation.resume(snapshot)
+                }
+            })
+        }
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -592,6 +645,29 @@ object SupabaseClient {
         }
     }
 
+    private class FileSliceRequestBody(
+        private val file: File,
+        private val contentTypeValue: okhttp3.MediaType,
+        private val offset: Long,
+        private val length: Long
+    ) : okhttp3.RequestBody() {
+        override fun contentType() = contentTypeValue
+        override fun contentLength() = length
+        override fun writeTo(sink: okio.BufferedSink) {
+            java.io.RandomAccessFile(file, "r").use { input ->
+                input.seek(offset)
+                val buffer = ByteArray(128 * 1024)
+                var remaining = length
+                while (remaining > 0L) {
+                    val read = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                    if (read <= 0) throw java.io.EOFException("Unexpected end of staged upload file")
+                    sink.write(buffer, 0, read)
+                    remaining -= read.toLong()
+                }
+            }
+        }
+    }
+
     private fun normalizeR2PublicUrl(rawUrl: String?, bucket: String, cleanPath: String): String {
         val fallback = "https://assets.buzzbee.company/$bucket/$cleanPath"
         if (rawUrl.isNullOrBlank()) return fallback
@@ -769,6 +845,330 @@ object SupabaseClient {
         } catch (e: Exception) {
             Log.e(TAG, "Exception during R2 upload: ${e.message}", e)
             return@withContext UploadResult(null, 0, false, e.message ?: "Upload failed")
+        }
+    }
+
+    suspend fun uploadFileToBucketResumableDetailed(
+        context: Context,
+        bucket: String,
+        path: String,
+        file: File,
+        mimeType: String,
+        uploadSessionKey: String,
+        authTokenOverride: String? = null,
+        onProgress: ((Int) -> Unit)? = null
+    ): UploadResult = withContext(Dispatchers.IO) {
+        if (!file.exists() || file.length() <= 0L) {
+            return@withContext UploadResult(null, 400, true, "Selected media file could not be read.")
+        }
+        if (file.length() <= 8L * 1024L * 1024L) {
+            return@withContext uploadFileToBucketDetailed(context, bucket, path, file, mimeType, authTokenOverride, onProgress)
+        }
+        try {
+            init(context)
+            var token = authTokenOverride?.takeIf { it.isNotBlank() && it != ANON_KEY }
+                ?: currentUserToken?.takeIf { it.isNotBlank() && it != ANON_KEY }
+                ?: refreshAccessToken(context)
+            if (token.isNullOrBlank() || token == ANON_KEY) {
+                return@withContext UploadResult(null, 401, true, "Your session expired. Please sign in again.")
+            }
+            val cleanBucket = bucket.trim('/')
+            val cleanPath = path.trimStart('/')
+            val r2Key = "$cleanBucket/$cleanPath"
+            val cacheControl = "public, max-age=31536000, immutable"
+            val prefs = context.getSharedPreferences("banterlore_r2_multipart", Context.MODE_PRIVATE)
+            val stateKey = "upload_" + uploadSessionKey.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(100) +
+                "_" + Integer.toHexString(r2Key.hashCode())
+            val completedUrl = prefs.getString(stateKey + "_completed", null)
+            if (!completedUrl.isNullOrBlank()) {
+                onProgress?.invoke(100)
+                return@withContext UploadResult(completedUrl, 200, false, null)
+            }
+
+            suspend fun callStorage(payload: JSONObject): Pair<Int, JSONObject?> {
+                fun buildRequest(): Request = Request.Builder()
+                    .url("$SUPABASE_URL/functions/v1/r2-storage")
+                    .addHeader("apikey", ANON_KEY)
+                    .addHeader("Authorization", "Bearer $token")
+                    .addHeader("Content-Type", "application/json")
+                    .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+                var code = 0
+                var json: JSONObject? = null
+                val response = httpClient.executeSnapshot(buildRequest())
+                code = response.code
+                json = try { JSONObject(response.body) } catch (_: Exception) { null }
+                if ((code == 401 || code == 403) && context != null) {
+                    val refreshed = refreshAccessToken(context)
+                    if (!refreshed.isNullOrBlank()) {
+                        token = refreshed
+                        val retry = httpClient.executeSnapshot(buildRequest())
+                        code = retry.code
+                        json = try { JSONObject(retry.body) } catch (_: Exception) { null }
+                    }
+                }
+                return code to json
+            }
+
+            var multipartId = prefs.getString(stateKey, null)
+            var publicUrl = "https://assets.buzzbee.company/$r2Key"
+            if (multipartId.isNullOrBlank()) {
+                val createPayload = JSONObject().apply {
+                    put("action", "create-multipart")
+                    put("key", r2Key)
+                    put("contentType", mimeType)
+                    put("cacheControl", cacheControl)
+                }
+                val (code, json) = callStorage(createPayload)
+                multipartId = json?.optString("uploadId", "")?.takeIf { it.isNotBlank() }
+                if (code !in 200..299 || multipartId.isNullOrBlank()) {
+                    return@withContext UploadResult(null, code, code in 400..499 && code != 408 && code != 429, json?.optString("error") ?: "Could not start resumable upload.")
+                }
+                publicUrl = json?.optString("publicUrl", publicUrl) ?: publicUrl
+                prefs.edit().putString(stateKey, multipartId).putString(stateKey + "_key", r2Key).commit()
+            }
+
+            var listPayload = JSONObject().apply {
+                put("action", "list-multipart")
+                put("key", r2Key)
+                put("uploadId", multipartId)
+            }
+            var listResponse = callStorage(listPayload)
+            var listCode = listResponse.first
+            var listJson = listResponse.second
+            if (listCode == 404) {
+                val headPayload = JSONObject().apply { put("action", "head-object"); put("key", r2Key) }
+                val (headCode, headJson) = callStorage(headPayload)
+                if (headCode in 200..299 && headJson?.optBoolean("exists") == true) {
+                    val recoveredUrl = normalizeR2PublicUrl(headJson.optString("publicUrl", publicUrl), cleanBucket, cleanPath)
+                    prefs.edit().remove(stateKey).remove(stateKey + "_key").putString(stateKey + "_completed", recoveredUrl).commit()
+                    onProgress?.invoke(100)
+                    return@withContext UploadResult(recoveredUrl, 200, false, null)
+                }
+                if (headCode == 404 || (headCode in 200..299 && headJson?.optBoolean("exists") == false)) {
+                    // R2 may have expired or an earlier cancellation may have aborted this
+                    // multipart ID. Start a fresh session rather than treating a recoverable
+                    // stale checkpoint as a permanent upload failure.
+                    prefs.edit().remove(stateKey).remove(stateKey + "_key").remove(stateKey + "_completed").commit()
+                    val createPayload = JSONObject().apply {
+                        put("action", "create-multipart")
+                        put("key", r2Key)
+                        put("contentType", mimeType)
+                        put("cacheControl", cacheControl)
+                    }
+                    val (createCode, createJson) = callStorage(createPayload)
+                    val freshMultipartId = createJson?.optString("uploadId", "")?.takeIf { it.isNotBlank() }
+                    if (createCode !in 200..299 || freshMultipartId.isNullOrBlank()) {
+                        return@withContext UploadResult(null, createCode, createCode in 400..499 && createCode != 408 && createCode != 429, createJson?.optString("error") ?: "Could not restart resumable upload.")
+                    }
+                    multipartId = freshMultipartId
+                    publicUrl = createJson?.optString("publicUrl", publicUrl) ?: publicUrl
+                    prefs.edit().putString(stateKey, multipartId).putString(stateKey + "_key", r2Key).commit()
+                    listPayload = JSONObject().apply {
+                        put("action", "list-multipart")
+                        put("key", r2Key)
+                        put("uploadId", multipartId)
+                    }
+                    listResponse = callStorage(listPayload)
+                    listCode = listResponse.first
+                    listJson = listResponse.second
+                }
+            }
+            if (listCode !in 200..299 || listJson == null) {
+                return@withContext UploadResult(null, listCode, listCode in 400..499 && listCode != 408 && listCode != 429, listJson?.optString("error") ?: "Could not resume R2 upload.")
+            }
+            val uploadedParts = listJson.optJSONArray("parts") ?: org.json.JSONArray()
+            val etags = LinkedHashMap<Int, String>()
+            var uploadedBytes = 0L
+            for (i in 0 until uploadedParts.length()) {
+                val part = uploadedParts.optJSONObject(i) ?: continue
+                val number = part.optInt("partNumber", 0)
+                val etag = part.optString("etag", "")
+                if (number > 0 && etag.isNotBlank()) {
+                    etags[number] = etag
+                    val size = part.optLong("size", 0L)
+                    uploadedBytes += if (size > 0L) size else minOf(8L * 1024L * 1024L, (file.length() - (number - 1L) * 8L * 1024L * 1024L).coerceAtLeast(0L))
+                }
+            }
+
+            val partSize = 8L * 1024L * 1024L
+            val totalParts = ((file.length() + partSize - 1L) / partSize).toInt()
+            if (totalParts > 10000) return@withContext UploadResult(null, 413, true, "This media file is too large for resumable upload.")
+            for (partNumber in 1..totalParts) {
+                if (etags.containsKey(partNumber)) continue
+                val offset = (partNumber - 1L) * partSize
+                val length = minOf(partSize, file.length() - offset)
+                val signPayload = JSONObject().apply {
+                    put("action", "sign-part")
+                    put("key", r2Key)
+                    put("uploadId", multipartId)
+                    put("partNumber", partNumber)
+                }
+                val (signCode, signJson) = callStorage(signPayload)
+                val partUrl = signJson?.optString("uploadUrl", "") ?: ""
+                if (signCode !in 200..299 || !partUrl.startsWith("https://")) {
+                    return@withContext UploadResult(null, signCode, signCode in 400..499 && signCode != 408 && signCode != 429, signJson?.optString("error") ?: "Could not prepare resumable upload part.")
+                }
+                val partBody = FileSliceRequestBody(file, mimeType.toMediaType(), offset, length)
+                val putRequest = Request.Builder().url(partUrl).put(partBody).build()
+                val response = uploadHttpClient.executeSnapshot(putRequest)
+                if (!response.isSuccessful) {
+                    return@withContext UploadResult(null, response.code, response.code in 400..499 && response.code != 408 && response.code != 429, "R2 rejected upload part $partNumber.")
+                }
+                val etag = response.etag?.trim().orEmpty()
+                if (etag.isBlank()) return@withContext UploadResult(null, response.code, false, "R2 did not return an upload part ETag.")
+                etags[partNumber] = etag
+                uploadedBytes += length
+                onProgress?.invoke(((uploadedBytes * 100L) / file.length()).toInt().coerceIn(0, 99))
+            }
+
+            val partsJson = org.json.JSONArray()
+            etags.toSortedMap().forEach { (number, etag) ->
+                partsJson.put(JSONObject().apply { put("partNumber", number); put("etag", etag) })
+            }
+            val completePayload = JSONObject().apply {
+                put("action", "complete-multipart")
+                put("key", r2Key)
+                put("uploadId", multipartId)
+                put("parts", partsJson)
+            }
+            val (completeCode, completeJson) = callStorage(completePayload)
+            if (completeCode !in 200..299 || completeJson?.optBoolean("ok") != true) {
+                return@withContext UploadResult(null, completeCode, completeCode in 400..499 && completeCode != 408 && completeCode != 429, completeJson?.optString("error") ?: "Could not finalize R2 upload.")
+            }
+            val finalUrl = normalizeR2PublicUrl(completeJson?.optString("publicUrl", publicUrl) ?: publicUrl, cleanBucket, cleanPath)
+            prefs.edit().remove(stateKey).remove(stateKey + "_key").putString(stateKey + "_completed", finalUrl).commit()
+            onProgress?.invoke(100)
+            UploadResult(finalUrl, completeCode, false, null)
+        } catch (e: Exception) {
+            Log.e(TAG, "Resumable R2 upload failed: ${e.message}", e)
+            UploadResult(null, 0, false, e.message ?: "Resumable upload failed.")
+        }
+    }
+
+    suspend fun abortResumableUploadSessions(
+        context: Context,
+        uploadId: String,
+        authTokenOverride: String? = null
+    ) = withContext(Dispatchers.IO) {
+        val safeId = uploadId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(100)
+        val prefs = context.getSharedPreferences("banterlore_r2_multipart", Context.MODE_PRIVATE)
+        val prefix = "upload_${safeId}"
+        var token = authTokenOverride?.takeIf { it.isNotBlank() && it != ANON_KEY }
+            ?: currentUserToken?.takeIf { it.isNotBlank() && it != ANON_KEY }
+            ?: refreshAccessToken(context)
+        if (token.isNullOrBlank() || token == ANON_KEY) return@withContext
+        val sessionKeys = prefs.all.keys.filter {
+            it.startsWith(prefix) && !it.endsWith("_key") && !it.endsWith("_completed")
+        }
+        for (stateKey in sessionKeys) {
+            val multipartId = prefs.getString(stateKey, null)?.takeIf { it.isNotBlank() } ?: continue
+            val objectKey = prefs.getString(stateKey + "_key", null)?.takeIf { it.isNotBlank() } ?: continue
+            try {
+                val payload = JSONObject().apply {
+                    put("action", "abort-multipart")
+                    put("key", objectKey)
+                    put("uploadId", multipartId)
+                }
+                var aborted = false
+                var lastCode = 0
+                for (attempt in 0..1) {
+                    val request = Request.Builder()
+                        .url("$SUPABASE_URL/functions/v1/r2-storage")
+                        .addHeader("apikey", ANON_KEY)
+                        .addHeader("Authorization", "Bearer $token")
+                        .addHeader("Content-Type", "application/json")
+                        .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                        .build()
+                    val response = withTimeout(15_000L) { httpClient.executeSnapshot(request) }
+                    lastCode = response.code
+                    if (response.isSuccessful || response.code == 404) {
+                        aborted = true
+                    } else if ((response.code == 401 || response.code == 403) && attempt == 0) {
+                        val refreshed = refreshAccessToken(context)
+                        if (!refreshed.isNullOrBlank() && refreshed != token) {
+                            token = refreshed
+                        } else {
+                            lastCode = response.code
+                        }
+                    }
+                    if (aborted) break
+                    if (attempt == 0 && (lastCode == 401 || lastCode == 403)) continue
+                    break
+                }
+                if (aborted) {
+                    prefs.edit().remove(stateKey).remove(stateKey + "_key").apply()
+                } else {
+                    Log.w(TAG, "Could not abort multipart upload for $stateKey: HTTP $lastCode")
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Multipart abort deferred for $stateKey: ${e.message}")
+            }
+        }
+    }
+
+    fun clearResumableUploadState(context: Context, uploadId: String) {
+        val safeId = uploadId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(100)
+        val prefs = context.getSharedPreferences("banterlore_r2_multipart", Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+        prefs.all.keys.filter { it.startsWith("upload_${safeId}") }.forEach { editor.remove(it) }
+        editor.apply()
+    }
+
+    suspend fun submitCreatorPost(
+        context: Context,
+        payload: JSONObject,
+        authTokenOverride: String? = null
+    ): RowInsertResult = withContext(Dispatchers.IO) {
+        try {
+            init(context)
+            var token = authTokenOverride?.takeIf { it.isNotBlank() } ?: currentUserToken
+            if (token.isNullOrBlank() || token == ANON_KEY) {
+                token = refreshAccessToken(context)
+            }
+            if (token.isNullOrBlank() || token == ANON_KEY) {
+                return@withContext RowInsertResult(null, 401, "Sign in to submit this post.", true)
+            }
+            val expectedUserId = extractJwtSub(token) ?: currentUserId
+            for (attempt in 0..1) {
+                val request = Request.Builder()
+                    .url("$SUPABASE_URL/functions/v1/creator-upload-submit")
+                    .addHeader("apikey", ANON_KEY)
+                    .addHeader("Authorization", "Bearer $token")
+                    .addHeader("Content-Type", "application/json")
+                    .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+                var retryWithFreshToken = false
+                val response = httpClient.executeSnapshot(request)
+                val body = response.body
+                if (response.isSuccessful) {
+                    val root = try { JSONObject(body) } catch (_: Exception) { JSONObject() }
+                    val post = root.optJSONObject("post")
+                    if (root.optBoolean("ok") && post != null) {
+                        return@withContext RowInsertResult(post, response.code, "", false)
+                    }
+                }
+                if (attempt == 0 && (response.code == 401 || response.code == 403)) {
+                    val refreshed = refreshAccessToken(context)
+                    if (!refreshed.isNullOrBlank() &&
+                        !expectedUserId.isNullOrBlank() &&
+                        extractJwtSub(refreshed) == expectedUserId &&
+                        refreshed != token
+                    ) {
+                        token = refreshed
+                        retryWithFreshToken = true
+                    }
+                }
+                if (!retryWithFreshToken) {
+                    val permanent = response.code in 400..499 && response.code != 408 && response.code != 429
+                    return@withContext RowInsertResult(null, response.code, body, permanent)
+                }
+                if (!retryWithFreshToken) break
+            }
+            return@withContext RowInsertResult(null, 401, "Your session changed while the post was being submitted. Please sign in again.", true)
+        } catch (e: Exception) {
+            Log.e(TAG, "Creator post submission failed: ${e.message}", e)
+            return@withContext RowInsertResult(null, 0, e.message ?: "Post submission failed", false)
         }
     }
 
