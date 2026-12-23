@@ -53,7 +53,7 @@ Deno.serve(async(req:Request)=>{
           bucket:R2_BUCKET,
           jurisdiction:"eu"
         },
-        paystack:{configured:!!PAYSTACK_SECRET_KEY,webhook_url:SUPABASE_URL.replace(/\\/$/,"")+"/functions/v1/paystack-badge-webhook"},
+        paystack:{configured:!!PAYSTACK_SECRET_KEY,webhook_url:(SUPABASE_URL.endsWith("/")?SUPABASE_URL.slice(0,-1):SUPABASE_URL)+"/functions/v1/paystack-badge-webhook"},
         verification_pricing:{
           permanent_price_kes:pricing?.permanent_price_kes||500,
           monthly_enabled:!!pricing?.monthly_enabled,
