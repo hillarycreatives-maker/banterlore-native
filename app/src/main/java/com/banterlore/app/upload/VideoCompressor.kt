@@ -56,6 +56,7 @@ object VideoCompressor {
     private const val TARGET_BITRATE_SD = 1_400_000      // 1.4 Mbps for <= 540p clips
     private const val PASS_THROUGH_MAX_BITRATE = 3_000_000L // Pass through crisp short 720p camera clips cleanly
     private const val PASS_THROUGH_TINY_BYTES = 1_500_000L // <= 1.5 MB already H.264 SDR MP4
+    private const val MAX_UPLOAD_BYTES = 150L * 1024L * 1024L
     private const val I_FRAME_INTERVAL_SEC = 1.0f
 
     data class CompressionResult(
@@ -116,7 +117,11 @@ object VideoCompressor {
         }
         val hasTrim = effectiveTrimStartMs > 0L ||
             (effectiveTrimEndMs > 0L && (probe.durationMs <= 0L || effectiveTrimEndMs < probe.durationMs - 250L))
-        val mustTranscodeForCompat = !probe.isMp4Container || !isAlreadyH264 || probe.isHdr || hasTrim
+        // Even a compatible H.264 file must be re-encoded when it exceeds the server's
+        // 150 MB creator-video limit; otherwise the pass-through path rejects a file that
+        // could have been reduced to an uploadable size.
+        val mustTranscodeForCompat = !probe.isMp4Container || !isAlreadyH264 || probe.isHdr || hasTrim ||
+            originalBytes > MAX_UPLOAD_BYTES
 
         // Balanced adaptive bitrate: crisp 2.2 Mbps for short clips, stepping down cleanly for long videos
         val targetBitrate = when {
@@ -133,6 +138,7 @@ object VideoCompressor {
 
         // Skip re-encoding if clip is already compact, H.264 SDR MP4, and <= 720p
         val alreadyOptimal = !mustTranscodeForCompat &&
+            originalBytes <= MAX_UPLOAD_BYTES &&
             probe.shortSide in 1..TARGET_MAX_SHORT_SIDE &&
             (probe.effectiveBitrate in 1..passThroughMaxBitrate || originalBytes <= PASS_THROUGH_TINY_BYTES)
 
