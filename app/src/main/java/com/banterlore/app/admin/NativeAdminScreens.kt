@@ -1444,6 +1444,12 @@ private fun MusicDistributionAdminPanel(
                     AdminStatTile("Audit events", (audit?.optInt("total") ?: 0).toString(), Modifier.weight(1f))
                 }
             }
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AdminStatTile("Audio events", (audit?.optInt("audio") ?: 0).toString(), Modifier.weight(1f))
+                    AdminStatTile("Video events", (audit?.optInt("video") ?: 0).toString(), Modifier.weight(1f))
+                }
+            }
 
             item {
                 Text("Recent distribution audit", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
