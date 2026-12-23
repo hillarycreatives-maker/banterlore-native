@@ -2445,7 +2445,7 @@ ${xe.map(I=>`<tr><td>${te(I.created_at)}</td><td>${Q(I.content_type)}</td><td>${
         o(P);
         const H=new Map;
         P.forEach(K=>H.set(K.user_id,K));
-        const{data:E,error:B}=await m.from("posted_songs").select("id, user_id, title, style, caption, image_url, audio_url, track_price, preview_start_seconds, preview_end_seconds, is_active, created_at").order("created_at",{ascending:!1});
+        const{data:E,error:B}=await m.from("posted_songs").select("id, user_id, title, style, caption, image_url, audio_url, full_audio_url, preview_url, video_url, moderation_status, track_price, preview_start_seconds, preview_end_seconds, is_active, created_at").order("created_at",{ascending:!1});
         B&&console.warn("[AdminArtistHub] song fetch notice:",B);
         const se=(E||[]).filter(K=>K&&K.id&&!delSongs[String(K.id)]).map(K=>{
           const Y=H.get(K.user_id);
