@@ -72,6 +72,9 @@ Deno.serve(async (req) => {
   if (existing) return reply({ ok: true, duplicate: true, post: existing });
 
   const tags = Array.isArray(body.tags) ? body.tags.filter((v: unknown) => typeof v === "string").slice(0, 30) : [];
+  const specializationTags = Array.isArray(body.specializationTags)
+    ? body.specializationTags.filter((v: unknown) => typeof v === "string").slice(0, 30)
+    : [];
   const row: Record<string, unknown> = {
     creator_upload_id: uploadId,
     user_id: user.id,
@@ -82,6 +85,7 @@ Deno.serve(async (req) => {
     thumbnail_url: thumbnailUrl,
     caption: typeof body.caption === "string" ? body.caption.slice(0, 5000) : null,
     tags,
+    specialization_tags: specializationTags,
     sound_id: sound?.id ?? null,
     clip_start: sound?.clip_start ?? 0,
     clip_end: sound?.clip_end ?? 30,
