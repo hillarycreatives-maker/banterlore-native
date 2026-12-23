@@ -110,6 +110,9 @@ object VideoCompressor {
         val effectiveTrimEndMs = if (trimEndMs > 0L && probe.durationMs > 0L) {
             minOf(trimEndMs, probe.durationMs)
         } else trimEndMs.coerceAtLeast(0L)
+        if (effectiveTrimEndMs > 0L && effectiveTrimEndMs <= effectiveTrimStartMs) {
+            throw IllegalArgumentException("Video trim range is outside the selected clip.")
+        }
         val hasTrim = effectiveTrimStartMs > 0L ||
             (effectiveTrimEndMs > 0L && (probe.durationMs <= 0L || effectiveTrimEndMs < probe.durationMs - 250L))
         val mustTranscodeForCompat = !probe.isMp4Container || !isAlreadyH264 || probe.isHdr || hasTrim
