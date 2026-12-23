@@ -93,12 +93,12 @@ Deno.serve(async (req) => {
     .select("id").eq("user_id", user.id).maybeSingle();
   if (profileError || !profile?.id) return reply({ error: "Creator profile is not ready for publishing" }, 409);
   const postOwnerId = profile.id as string;
-  let sound: { id: string; artist_user_id: string | null; clip_start: number; clip_end: number } | null = null;
+  let sound: { id: string; artist_user_id: string | null; clip_start: number; clip_end: number; audio_url: string } | null = null;
   const soundId = typeof body.soundId === "string" ? body.soundId.trim() : "";
   if (postType === "text" && soundId) return reply({ error: "Text posts cannot attach audio files" }, 400);
   if (soundId) {
     const { data, error } = await admin.from("sounds")
-      .select("id,artist_user_id,clip_start,clip_end,duration,is_banterlore_catalogue,moderation_status,rights_confirmed")
+      .select("id,artist_user_id,clip_start,clip_end,duration,audio_url,is_banterlore_catalogue,moderation_status,rights_confirmed")
       .eq("id", soundId).maybeSingle();
     if (error) return reply({ error: "Could not validate catalogue music" }, 500);
     if (!data || !data.is_banterlore_catalogue || data.moderation_status !== "approved" || !data.rights_confirmed) {
@@ -112,7 +112,7 @@ Deno.serve(async (req) => {
     if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end - start > 30 || end > Number(data.duration || end)) {
       return reply({ error: "Music clip must be within the approved track and no longer than 30 seconds" }, 400);
     }
-    sound = { id: data.id, artist_user_id: data.artist_user_id, clip_start: start, clip_end: end };
+    sound = { id: data.id, artist_user_id: data.artist_user_id, clip_start: start, clip_end: end, audio_url: data.audio_url };
   }
 
   const uploadId = typeof body.uploadId === "string" ? body.uploadId.trim() : "";
@@ -139,6 +139,7 @@ Deno.serve(async (req) => {
     tags,
     specialization_tags: specializationTags,
     sound_id: sound?.id ?? null,
+    audio_url: sound?.audio_url ?? null,
     clip_start: sound?.clip_start ?? 0,
     clip_end: sound?.clip_end ?? 30,
     moderation_status: "pending",
