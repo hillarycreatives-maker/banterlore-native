@@ -1,6 +1,6 @@
 import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { S3Client, PutObjectCommand, DeleteObjectCommand } from "npm:@aws-sdk/client-s3@3.362.0";
+import { S3Client, PutObjectCommand, DeleteObjectCommand, CreateMultipartUploadCommand, UploadPartCommand, CompleteMultipartUploadCommand, AbortMultipartUploadCommand, ListPartsCommand } from "npm:@aws-sdk/client-s3@3.362.0";
 import { getSignedUrl } from "npm:@aws-sdk/s3-request-presigner@3.362.0";
 
 const endpoint = Deno.env.get("R2_ENDPOINT") || "";
@@ -32,6 +32,42 @@ Deno.serve(async (req) => {
     if (authError || !user) return json({ error: "Unauthorized" }, 401);
     const body = await req.json().catch(() => ({}));
     const action = typeof body.action === "string" ? body.action : "sign-upload";
+
+    if (action === "create-multipart" || action === "list-multipart" || action === "sign-part" || action === "complete-multipart" || action === "abort-multipart") {
+      const key = typeof body.key === "string" ? body.key : "";
+      if (!validOwnedKey(key, user.id)) return json({ error: "Storage key is outside your permitted namespace" }, 403);
+      const uploadId = typeof body.uploadId === "string" ? body.uploadId : "";
+      if (action === "create-multipart") {
+        const contentType = typeof body.contentType === "string" ? body.contentType.slice(0, 120) : "application/octet-stream";
+        const cacheControl = typeof body.cacheControl === "string" ? body.cacheControl.slice(0, 160) : "public, max-age=31536000, immutable";
+        const created = await s3.send(new CreateMultipartUploadCommand({ Bucket: bucket, Key: key, ContentType: contentType, CacheControl: cacheControl }));
+        if (!created.UploadId) return json({ error: "Could not create multipart upload" }, 500);
+        return json({ uploadId: created.UploadId, key, publicUrl: `${publicBase}/${key}` });
+      }
+      if (!uploadId) return json({ error: "Multipart upload ID is required" }, 400);
+      if (action === "list-multipart") {
+        const listed = await s3.send(new ListPartsCommand({ Bucket: bucket, Key: key, UploadId: uploadId }));
+        return json({ parts: (listed.Parts || []).map(p => ({ partNumber: p.PartNumber, etag: p.ETag, size: p.Size })) });
+      }
+      if (action === "sign-part") {
+        const partNumber = Number(body.partNumber);
+        if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10000) return json({ error: "Invalid multipart part number" }, 400);
+        const uploadUrl = await getSignedUrl(s3, new UploadPartCommand({ Bucket: bucket, Key: key, UploadId: uploadId, PartNumber: partNumber }), { expiresIn: 900 });
+        return json({ uploadUrl, partNumber, expiresIn: 900 });
+      }
+      if (action === "complete-multipart") {
+        if (!Array.isArray(body.parts) || !body.parts.length) return json({ error: "Multipart completion requires uploaded parts" }, 400);
+        const parts = body.parts.map((p: any) => ({ PartNumber: Number(p.partNumber), ETag: String(p.etag || "") }))
+          .filter(p => Number.isInteger(p.PartNumber) && p.PartNumber > 0 && p.PartNumber <= 10000 && p.ETag.length > 0)
+          .sort((a, b) => a.PartNumber - b.PartNumber);
+        if (parts.length !== body.parts.length) return json({ error: "Invalid multipart part manifest" }, 400);
+        const completed = await s3.send(new CompleteMultipartUploadCommand({ Bucket: bucket, Key: key, UploadId: uploadId, MultipartUpload: { Parts: parts } }));
+        return json({ ok: true, key, publicUrl: `${publicBase}/${key}`, etag: completed.ETag || null });
+      }
+      await s3.send(new AbortMultipartUploadCommand({ Bucket: bucket, Key: key, UploadId: uploadId }));
+      return json({ ok: true });
+    }
+
     if (action === "sign-uploads") {
       if (!Array.isArray(body.files) || body.files.length < 1 || body.files.length > 20) return json({ error: "Provide 1 to 20 files" }, 400);
       const uploads = [];
