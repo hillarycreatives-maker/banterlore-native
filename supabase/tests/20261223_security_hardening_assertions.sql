@@ -37,7 +37,9 @@ BEGIN
   SELECT pg_get_functiondef('public.get_dynamic_trending_bundle(uuid,uuid[])'::regprocedure) INTO v;
   IF position('v_uid := auth.uid()' in v)=0
      OR position('public.can_view_post(up.id::text)' in v)=0
-     OR position('COALESCE(up.is_published, false)' in v)=0 THEN
+     OR position('COALESCE(up.is_published, false)' in v)=0
+     OR position('COALESCE(p.is_public, false)' in v)=0
+     OR position('COALESCE(g.is_public, true)' in v)=0 THEN
     RAISE EXCEPTION 'Trending viewer/publication/visibility guard missing';
   END IF;
 
