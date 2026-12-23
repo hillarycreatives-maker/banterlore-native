@@ -212,6 +212,10 @@ object VideoCompressor {
             try { if (outFile.exists()) outFile.delete() } catch (_: Exception) {}
         }
 
+        if (mustTranscodeForCompat) {
+            throw IllegalStateException("This video must be converted to H.264/AAC MP4 before it can be uploaded. Please retry the video preparation.")
+        }
+
         onProgress(100)
         CompressionResult(
             file = inputFile,
