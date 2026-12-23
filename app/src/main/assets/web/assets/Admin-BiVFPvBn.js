@@ -2654,6 +2654,7 @@ const BL_InviteWinBadgeAdmin=()=>{
         ),
         n.createElement("p",{className:"text-xs text-muted-foreground"},(campaign.starts_at?new Date(campaign.starts_at).toLocaleString():"Not published")+" → "+(campaign.ends_at?new Date(campaign.ends_at).toLocaleString():"—")),
         n.createElement("p",{className:"text-xs"},"5 genuine registered referrals required · 60 days · KSh 50,000 total"),
+        campaign.finalized_at&&n.createElement("p",{className:"text-xs text-muted-foreground"},"Winners finalized "+new Date(campaign.finalized_at).toLocaleString()+" · referral decisions are locked."),
         n.createElement("div",{className:"grid grid-cols-5 gap-1"},...[18000,13000,9000,5000,5000].map((v,i)=>n.createElement("div",{key:i,className:"rounded bg-background p-2 text-center"},
           n.createElement("p",{className:"text-[9px] text-muted-foreground"},"#"+(i+1)),
           n.createElement("strong",{className:"text-[10px]"},money(v))
@@ -2662,7 +2663,7 @@ const BL_InviteWinBadgeAdmin=()=>{
           campaign.status==="draft"&&button("Publish 60-day campaign",()=>run("publish",()=>m.rpc("invite_win_publish_campaign",{p_campaign_id:campaign.id})),!!busy.publish,"default"),
           campaign.status==="published"&&button("Pause campaign",()=>run("pause",()=>m.rpc("invite_win_pause_campaign",{p_campaign_id:campaign.id,p_pause:true})),!!busy.pause),
           campaign.status==="paused"&&button("Resume campaign",()=>run("resume",()=>m.rpc("invite_win_pause_campaign",{p_campaign_id:campaign.id,p_pause:false})),!!busy.resume),
-          campaign.status==="completed"&&button("Finalize winners",()=>run("finalize",()=>m.rpc("invite_win_finalize_campaign",{p_campaign_id:campaign.id})),!!busy.finalize,"default")
+          campaign.status==="completed"&&!campaign.finalized_at&&button("Finalize winners",()=>run("finalize",()=>m.rpc("invite_win_finalize_campaign",{p_campaign_id:campaign.id})),!!busy.finalize,"default")
         )
       ):n.createElement("p",{className:"text-xs text-muted-foreground"},"No Invite & Win campaign exists yet."),
       n.createElement("div",{className:"flex flex-wrap gap-2"},
@@ -2679,9 +2680,9 @@ const BL_InviteWinBadgeAdmin=()=>{
         n.createElement("p",{className:"text-[10px] text-muted-foreground"},(row.installed_at?new Date(row.installed_at).toLocaleString():"")+" "+(row.rejection_reason||"")+" "+(Array.isArray(row.risk_flags)?row.risk_flags.join(", "):"")),
         field(notes[row.id]||"",v=>setNote(row.id,v),"Review reason / notes"),
         n.createElement("div",{className:"flex gap-2 flex-wrap"},
-          ["installed","registered"].includes(row.status)&&button("Hold for review",()=>reviewAttribution(row,"under_review"),!!busy["attr_"+row.id]),
-          ["installed","registered","under_review"].includes(row.status)&&button("Reject attribution",()=>reviewAttribution(row,"rejected"),!!busy["attr_"+row.id],"destructive"),
-          row.status==="under_review"&&row.invitee_user_id&&button("Restore referral credit",()=>restoreAttribution(row),!!busy["restore_"+row.id],"default")
+          !campaign?.finalized_at&&["installed","registered"].includes(row.status)&&button("Hold for review",()=>reviewAttribution(row,"under_review"),!!busy["attr_"+row.id]),
+          !campaign?.finalized_at&&["installed","registered","under_review"].includes(row.status)&&button("Reject attribution",()=>reviewAttribution(row,"rejected"),!!busy["attr_"+row.id],"destructive"),
+          !campaign?.finalized_at&&row.status==="under_review"&&row.invitee_user_id&&button("Restore referral credit",()=>restoreAttribution(row),!!busy["restore_"+row.id],"default")
         )
       ))
     ):n.createElement("p",{className:"text-xs text-muted-foreground"},"No install attributions have been recorded.")),
