@@ -1,6 +1,11 @@
 -- Follow-up to the production-recorded 20261222222903 profile pin migration.
 -- This is intentionally a NEW forward migration: never rename or replay an applied version.
 
+-- update_user_identity reads and writes this cooldown timestamp. The deployed RPC
+-- already references it, but the production profiles table did not contain it.
+alter table public.profiles
+  add column if not exists name_last_changed_at timestamptz;
+
 -- Pin rows are visible only when the profile is public, or to its owner/admin.
 drop policy if exists "Profile pins are publicly readable" on public.profile_pinned_content;
 drop policy if exists "Profile pins respect profile privacy" on public.profile_pinned_content;
