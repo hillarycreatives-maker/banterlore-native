@@ -1,6 +1,6 @@
 name: Android branch test APK
-# Keep JVM regression tests and a debug APK build on all repair PRs.
-# Consolidated final test-branch APK build trigger.
+# Run JVM regression tests and a debug APK build for pull requests.
+# Final test-branch APKs are dispatched manually after consolidation approval.
 
 on:
   pull_request:
@@ -8,7 +8,6 @@ on:
   push:
     branches:
       - "fix/**"
-      - "testing/**"
   workflow_dispatch:
 
 permissions:
