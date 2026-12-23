@@ -64,7 +64,7 @@ Deno.serve(async (req) => {
   if (thumbnailUrl !== null && !validMediaUrl(thumbnailUrl, user.id)) return reply({ error: "Invalid thumbnail URL" }, 403);
   if (!r2) return reply({ error: "R2 verification is not configured" }, 500);
   const verifyObject = async (mediaUrl: string, expected: "video" | "image") => {
-    const objectPath = decodeURIComponent(new URL(mediaUrl).pathname).replace(/^\\/+/, "");
+    const objectPath = decodeURIComponent(new URL(mediaUrl).pathname).replace(/^\/+/, "");
     const object = await r2.send(new HeadObjectCommand({ Bucket: r2Bucket, Key: objectPath }));
     if (!object.ContentLength || object.ContentLength <= 0) throw new Error("Uploaded media object is empty");
     const mime = (object.ContentType || "").toLowerCase();
