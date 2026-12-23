@@ -26,7 +26,17 @@ jobs:
         with:
           deno-version: v2.x
 
-      - name: Type-check notification push functions
+      - name: Type-check every Supabase Edge Function
+        shell: bash
         run: |
-          deno check supabase/functions/send-notification/index.ts
-          deno check supabase/functions/dispatch-notification-outbox/index.ts
+          set -euo pipefail
+          mapfile -d '' function_files < <(find supabase/functions -mindepth 2 -maxdepth 2 -name index.ts -print0 | sort -z)
+          if [[ ${#function_files[@]} -eq 0 ]]; then
+            echo "No Supabase Edge Function entrypoints found."
+            exit 1
+          fi
+          for file in "${function_files[@]}"; do
+            echo "::group::deno check ${file}"
+            deno check "${file}"
+            echo "::endgroup::"
+          done
