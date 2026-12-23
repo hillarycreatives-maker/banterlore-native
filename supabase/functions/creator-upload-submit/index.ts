@@ -117,10 +117,40 @@ Deno.serve(async (req) => {
 
   const uploadId = typeof body.uploadId === "string" ? body.uploadId.trim() : "";
   if (!uploadId || uploadId.length > 160 || !/^[a-zA-Z0-9_-]+$/.test(uploadId)) return reply({ error: "A valid upload ID is required" }, 400);
-  const { data: existing } = await admin.from("user_posts")
+  const { data: existing, error: existingError } = await admin.from("user_posts")
     .select("id,user_id,post_type,media_url,media_urls,video_url,thumbnail_url,audio_url,caption,bg_color,tags,specialization_tags,sound_id,clip_start,clip_end,moderation_status,is_published,created_at")
     .eq("user_id", postOwnerId).eq("creator_upload_id", uploadId).maybeSingle();
-  if (existing) return reply({ ok: true, duplicate: true, post: existing });
+  if (existingError) return reply({ error: "Could not verify the existing upload" }, 500);
+  if (existing) {
+    // Repair the narrow crash window where the post insert succeeded but the Edge
+    // Function stopped before recording its catalogue-music usage ledger row.
+    if (existing.sound_id) {
+      const { data: usage, error: usageReadError } = await admin.from("post_music_usage")
+        .select("post_id").eq("post_id", existing.id).eq("sound_id", existing.sound_id).maybeSingle();
+      if (usageReadError) return reply({ error: "Could not verify catalogue music attribution" }, 500);
+      if (!usage) {
+        const { data: existingSound, error: existingSoundError } = await admin.from("sounds")
+          .select("artist_user_id").eq("id", existing.sound_id).maybeSingle();
+        if (existingSoundError || !existingSound) {
+          return reply({ error: "Could not restore catalogue music attribution" }, 500);
+        }
+        const { error: repairError } = await admin.from("post_music_usage").insert({
+          post_id: existing.id,
+          sound_id: existing.sound_id,
+          creator_user_id: user.id,
+          artist_user_id: existingSound.artist_user_id,
+          clip_start: Number(existing.clip_start ?? 0),
+          clip_end: Number(existing.clip_end ?? 30),
+          rights_confirmed_at: new Date().toISOString(),
+        });
+        if (repairError && repairError.code !== "23505") {
+          console.error("creator sound ledger repair failed", repairError);
+          return reply({ error: "Could not restore catalogue music attribution" }, 500);
+        }
+      }
+    }
+    return reply({ ok: true, duplicate: true, post: existing });
+  }
 
   const tags = Array.isArray(body.tags) ? body.tags.filter((v: unknown) => typeof v === "string").slice(0, 30) : [];
   const specializationTags = Array.isArray(body.specializationTags)
