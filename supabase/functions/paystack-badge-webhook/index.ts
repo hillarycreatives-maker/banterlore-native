@@ -76,11 +76,10 @@ async function applyBadgeCharge(reference:string, expectedUser?:string, expected
   const {data:order,error}=await admin.from("badge_purchase_orders").select("id,user_id,plan,amount_kes,currency,status,renewal_channel,paystack_transaction_id").eq("id",meta.order_id).maybeSingle();
   if(error)throw error;
   if(!order||order.user_id!==meta.user_id){
-    if(!expectedUser){
-      const refund=await refundBadgePayment(tx,order,"The paid badge order could not be found or matched to its owner");
-      return {success:true,status:refund.status==="success"?"refunded":refund.status==="failed"?"refund_failed":"refund_pending",refund_status:refund.status,refund_reference:refund.refund_reference};
-    }
-    throw new Error("Badge order ownership mismatch");
+    // Metadata has already been bound to the authenticated user (when present). Refund a
+    // verified charge whose order is missing or mismatched without touching another user's order.
+    const refund=await refundBadgePayment(tx,null,"The paid badge order could not be found or matched to its owner");
+    return {success:true,status:refund.status==="success"?"refunded":refund.status==="failed"?"refund_failed":"refund_pending",refund_status:refund.status,refund_reference:refund.refund_reference};
   }
   if(["paid_pending_identity","active"].includes(order.status)
     && String(order.paystack_transaction_id||"")!==String(tx.id)){
@@ -88,11 +87,8 @@ async function applyBadgeCharge(reference:string, expectedUser?:string, expected
     return {success:true,status:refund.status==="success"?"refunded":refund.status==="failed"?"refund_failed":"refund_pending",refund_status:refund.status,refund_reference:refund.refund_reference,reason:"Duplicate badge payment"};
   }
   if(String(tx.reference)!==reference||String(tx.currency).toUpperCase()!=="KES"||Number(tx.amount)!==Math.round(Number(order.amount_kes)*100)){
-    if(!expectedUser){
-      const refund=await refundBadgePayment(tx,order,"Verified Paystack amount, currency or reference did not match the badge purchase order");
-      return {success:true,status:refund.status==="success"?"refunded":refund.status==="failed"?"refund_failed":"refund_pending",refund_status:refund.status,refund_reference:refund.refund_reference};
-    }
-    throw new Error("Paystack amount, currency or reference does not match the badge order");
+    const refund=await refundBadgePayment(tx,order,"Verified Paystack amount, currency or reference did not match the badge purchase order");
+    return {success:true,status:refund.status==="success"?"refunded":refund.status==="failed"?"refund_failed":"refund_pending",refund_status:refund.status,refund_reference:refund.refund_reference};
   }
   if(order.status==="refunded"){
     const refund=await refundBadgePayment(tx,order,"Permanent badge inventory was exhausted or the purchase was previously marked for refund");
