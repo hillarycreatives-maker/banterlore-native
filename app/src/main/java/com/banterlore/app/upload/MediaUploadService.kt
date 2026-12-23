@@ -10,6 +10,7 @@ import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.banterlore.app.R
+import com.banterlore.app.work.WorkUploadScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -194,72 +195,23 @@ class MediaUploadService : Service() {
 
         @JvmStatic
         fun startFeedPostUpload(context: Context, mediaPath: String, contentType: String, caption: String, tags: String) {
-            val intent = Intent(context, MediaUploadService::class.java).apply {
-                action = ACTION_FEED_POST
-                putExtra(EXTRA_MEDIA_PATH, mediaPath)
-                putExtra(EXTRA_CONTENT_TYPE, contentType)
-                putExtra(EXTRA_CAPTION, caption)
-                putExtra(EXTRA_TAGS, tags)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+            // Route every creator post through the durable WorkManager/R2 pipeline.
+            WorkUploadScheduler.enqueueFeedPostUpload(context.applicationContext, mediaPath, contentType, caption, tags)
         }
 
         @JvmStatic
         fun startSongUpload(context: Context, audioPath: String, title: String, artist: String, coverPath: String, genre: String, previewStartMs: Long) {
-            val intent = Intent(context, MediaUploadService::class.java).apply {
-                action = ACTION_SONG
-                putExtra(EXTRA_AUDIO_PATH, audioPath)
-                putExtra(EXTRA_TITLE, title)
-                putExtra(EXTRA_ARTIST, artist)
-                putExtra(EXTRA_COVER_PATH, coverPath)
-                putExtra(EXTRA_GENRE, genre)
-                putExtra(EXTRA_PREVIEW_START_MS, previewStartMs)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+            WorkUploadScheduler.enqueueSongUpload(context.applicationContext, audioPath, title, artist, coverPath, genre)
         }
 
         @JvmStatic
         fun startVideoSongUpload(context: Context, audioPath: String, videoPath: String, title: String, artist: String, coverPath: String, genre: String) {
-            val intent = Intent(context, MediaUploadService::class.java).apply {
-                action = ACTION_VIDEO_SONG
-                putExtra(EXTRA_AUDIO_PATH, audioPath)
-                putExtra(EXTRA_VIDEO_PATH, videoPath)
-                putExtra(EXTRA_TITLE, title)
-                putExtra(EXTRA_ARTIST, artist)
-                putExtra(EXTRA_COVER_PATH, coverPath)
-                putExtra(EXTRA_GENRE, genre)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+            WorkUploadScheduler.enqueueVideoSongUpload(context.applicationContext, audioPath, videoPath, title, artist, coverPath, genre)
         }
 
         @JvmStatic
         fun startProductUpload(context: Context, title: String, description: String, price: Double, currency: String, buyLink: String, mediaPaths: ArrayList<String>, isPromoted: Boolean) {
-            val intent = Intent(context, MediaUploadService::class.java).apply {
-                action = ACTION_PRODUCT
-                putExtra(EXTRA_TITLE, title)
-                putExtra(EXTRA_DESC, description)
-                putExtra(EXTRA_PRICE, price)
-                putExtra(EXTRA_CURRENCY, currency)
-                putExtra(EXTRA_BUY_LINK, buyLink)
-                putStringArrayListExtra(EXTRA_MEDIA_PATHS, mediaPaths)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+            WorkUploadScheduler.enqueueProductUpload(context.applicationContext, title, mediaPaths)
         }
     }
 }
