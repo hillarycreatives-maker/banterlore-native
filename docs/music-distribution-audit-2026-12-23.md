@@ -48,18 +48,18 @@ The private bucket contains three full-master objects for the two database relea
 - Android WebView uploads use the native multipart bridge. Standalone desktop-browser uploads still use a single signed PUT.
 - After a successful coin unlock, the web playback helper calls `r2-storage` for a fresh entitlement-checked signed URL. The URL lifetime is five minutes.
 - Music-video feed rows are linked to their release and use the same private-media authorization path.
-- The music-specific Admin Artist Hub supports artist verification, release review/approval/hold/deletion, and protected audio/video preview.
+- The music-specific Admin Artist Hub supports artist verification, release review/approval/hold/deletion, protected audio/video preview, paid/free labels, on-hold filtering, and public-master warnings. Artist-claim removal cleans release and standalone-video media before resetting the claim.
 
 ## Security corrections completed in this continuation
 
-1. **Live function drift corrected:** the repository already contained private-music routing and signed-download logic, but the live `r2-storage` function was still on an older version. Deployed version 29 with JWT verification enabled.
+1. **Live function drift corrected:** the repository already contained private-music routing and signed-download logic, but the live `r2-storage` function was still on an older version. Deployed version 30 with JWT verification enabled.
 2. **Deletion path checked:** deployed `delete-post` is version 11 with private-bucket routing and linked-video dependency cleanup for protected music objects.
-3. **Legacy public masters removed:** three old public master objects were found in `app-assets`. Each had a matching private copy (matching ETag and size). The three public objects were deleted and their `assets.buzzbee.company` CDN URLs were purged. The private copies remain intact. The unrelated public cover image was retained.
-4. **Public catalogue RLS tightened:** public reads now independently require `is_active = true`, `moderation_status = 'approved'`, and a non-empty audio URL. Owner and admin access remains covered by their own policies.
-5. **Song visibility helper hardened:** `can_view_song(text)` now runs as SECURITY INVOKER instead of SECURITY DEFINER. Anonymous visibility was checked: all three approved releases remain visible, and a nonexistent ID returns false. The helper no longer appears in the music-specific SECURITY DEFINER advisor findings.
-6. **Unlock/report RPC permissions reviewed:** `unlock_music_with_coins` remains authenticated-only and SECURITY DEFINER for its wallet/ledger transaction. `get_music_distribution_admin_report()` remains SECURITY DEFINER but explicitly rejects callers who are not platform admins. These two advisor warnings are intentional privilege-boundary warnings and should remain under review.
-7. **Private delivery verified:** the private bucket contains the two masters referenced by release rows plus one duplicate private master. The public bucket no longer contains those three master objects.
-8. **Signed playback endpoint deployed:** `sign-music-download` is available in live `r2-storage` v29. It checks owner/admin/unlock entitlement and signs private media for five minutes.
+3. **Unlock identity compatibility fixed:** the unlock RPC stores ledger rows against profile IDs. The signing endpoint and both audio/video feed-state queries now resolve and check profile ID as well as auth user ID, avoiding a false locked state or a denied signed URL after a successful charge.\n4. **Legacy public masters removed:** three old public master objects were found in `app-assets`. Each had a matching private copy (matching ETag and size). The three public objects were deleted and their `assets.buzzbee.company` CDN URLs were purged. The private copies remain intact. The unrelated public cover image was retained.
+5. **Public catalogue RLS tightened:** public reads now independently require `is_active = true`, `moderation_status = 'approved'`, and a non-empty audio URL. Owner and admin access remains covered by their own policies.
+6. **Song visibility helper hardened:** `can_view_song(text)` now runs as SECURITY INVOKER instead of SECURITY DEFINER. Anonymous visibility was checked: all three approved releases remain visible, and a nonexistent ID returns false. The helper no longer appears in the music-specific SECURITY DEFINER advisor findings.
+7. **Unlock/report RPC permissions reviewed:** `unlock_music_with_coins` remains authenticated-only and SECURITY DEFINER for its wallet/ledger transaction. `get_music_distribution_admin_report()` remains SECURITY DEFINER but explicitly rejects callers who are not platform admins. These two advisor warnings are intentional privilege-boundary warnings and should remain under review.
+8. **Private delivery verified:** the private bucket contains the two masters referenced by release rows plus one duplicate private master. The public bucket no longer contains those three master objects.
+8. **Signed playback endpoint deployed:** `sign-music-download` is available in live `r2-storage` v30. It resolves both auth-user and profile IDs when checking unlock ledgers, which store profile IDs, so an already-paid customer can obtain a fresh URL after reload. It checks owner/admin/unlock entitlement and signs private media for five minutes.
 
 ## Moderation, unlocks and reporting
 
@@ -84,7 +84,7 @@ The private bucket contains three full-master objects for the two database relea
 
 | Function | Live version | JWT verification |
 |---|---:|---|
-| `r2-storage` | 29 | Enabled |
+| `r2-storage` | 30 | Enabled |
 | `delete-post` | 11 | Enabled |
 | `creator-upload-submit` | 15 | Enabled |
 
