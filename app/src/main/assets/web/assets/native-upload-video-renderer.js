@@ -1,0 +1,241 @@
+(function () {
+  "use strict";
+
+  if (window.__banterLoreRenderVideoOverlays) return;
+
+  function roundedRect(ctx, x, y, width, height, radius) {
+    const r = Math.max(0, Math.min(radius, height / 2, width / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + width, y, x + width, y + height, r);
+    ctx.arcTo(x + width, y + height, x, y + height, r);
+    ctx.arcTo(x, y + height, x, y, r);
+    ctx.arcTo(x, y, x + width, y, r);
+    ctx.closePath();
+  }
+
+  function backgroundFor(ctx, style, x, y, width, height) {
+    if (style === "primary") return "#e30613";
+    if (style === "light") return "rgba(255,255,255,.94)";
+    if (style === "gradient" || style === "neon" || style === "midnight") {
+      const g = ctx.createLinearGradient(x, y, x + width, y);
+      if (style === "gradient") {
+        g.addColorStop(0, "#9333ea");
+        g.addColorStop(.5, "#db2777");
+        g.addColorStop(1, "#e11d48");
+      } else if (style === "neon") {
+        g.addColorStop(0, "#06b6d4");
+        g.addColorStop(.5, "#10b981");
+        g.addColorStop(1, "#84cc16");
+      } else {
+        g.addColorStop(0, "#020617");
+        g.addColorStop(.5, "#1e1b4b");
+        g.addColorStop(1, "#1e3a8a");
+      }
+      return g;
+    }
+    if (style === "outline") return "rgba(0,0,0,.9)";
+    if (style === "transparent") return null;
+    return "rgba(0,0,0,.78)";
+  }
+
+  function drawText(ctx, item, width, height) {
+    const text = String(item.text || "").trim();
+    if (!text) return;
+    const x = (Number(item.leftPercent ?? 50) / 100) * width;
+    const y = (Number(item.topPercent ?? 50) / 100) * height;
+    const scale = item.size === "lg" ? .055 : item.size === "sm" ? .035 : .045;
+    const fontSize = Math.max(18, Math.round(width * scale));
+    const padX = fontSize * .7;
+    const padY = fontSize * .45;
+    ctx.save();
+    ctx.font = "700 " + fontSize + "px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const boxWidth = ctx.measureText(text).width + padX * 2;
+    const boxHeight = fontSize + padY * 2;
+    const left = x - boxWidth / 2;
+    const top = y - boxHeight / 2;
+    const fill = backgroundFor(ctx, item.bgStyle || "dark", left, top, boxWidth, boxHeight);
+    if (fill) {
+      ctx.fillStyle = fill;
+      roundedRect(ctx, left, top, boxWidth, boxHeight, Math.min(16, boxHeight / 3));
+      ctx.fill();
+    }
+    if (item.bgStyle === "outline") {
+      ctx.strokeStyle = "#fff";
+      ctx.lineWidth = Math.max(2, fontSize * .08);
+      roundedRect(ctx, left, top, boxWidth, boxHeight, Math.min(16, boxHeight / 3));
+      ctx.stroke();
+    }
+    ctx.fillStyle = item.bgStyle === "light" && item.color === "#ffffff"
+      ? "#000000" : (item.color || "#ffffff");
+    if (item.bgStyle === "transparent") {
+      ctx.shadowColor = "rgba(0,0,0,.95)";
+      ctx.shadowBlur = 8;
+    }
+    ctx.fillText(text, x, y);
+    ctx.restore();
+  }
+
+  function drawSticker(ctx, item, width, height) {
+    const label = String(item.label || item.iconName || "★").trim();
+    if (!label) return;
+    const x = width * .5;
+    const y = (Number(item.topPercent ?? 50) / 100) * height;
+    const fontSize = Math.max(24, Math.round(width * .065));
+    ctx.save();
+    ctx.font = "700 " + fontSize + "px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const boxWidth = ctx.measureText(label).width + fontSize * .9;
+    const boxHeight = fontSize * 1.55;
+    ctx.fillStyle = "rgba(0,0,0,.68)";
+    roundedRect(ctx, x - boxWidth / 2, y - boxHeight / 2, boxWidth, boxHeight, boxHeight / 3);
+    ctx.fill();
+    ctx.fillStyle = "#fff";
+    ctx.shadowColor = "rgba(0,0,0,.8)";
+    ctx.shadowBlur = 6;
+    ctx.fillText(label, x, y);
+    ctx.restore();
+  }
+
+  function supportedRecorderType() {
+    if (typeof MediaRecorder === "undefined") return "";
+    const types = [
+      "video/webm;codecs=vp9,opus",
+      "video/webm;codecs=vp8,opus",
+      "video/webm"
+    ];
+    for (const type of types) {
+      try {
+        if (MediaRecorder.isTypeSupported(type)) return type;
+      } catch (_) {}
+    }
+    return "";
+  }
+
+  window.__banterLoreRenderVideoOverlays = async function (options) {
+    const file = options && options.file;
+    const textOverlays = Array.isArray(options && options.textOverlays) ? options.textOverlays : [];
+    const stickerOverlays = Array.isArray(options && options.stickerOverlays) ? options.stickerOverlays : [];
+    if (!(file instanceof Blob)) throw new Error("The selected video could not be prepared for editing.");
+    if (!textOverlays.length && !stickerOverlays.length) return file;
+
+    const mimeType = supportedRecorderType();
+    if (!mimeType || !HTMLCanvasElement.prototype.captureStream) {
+      throw new Error("This device cannot render video overlays. Please update Android System WebView and try again.");
+    }
+
+    const sourceUrl = URL.createObjectURL(file);
+    const video = document.createElement("video");
+    video.preload = "auto";
+    video.playsInline = true;
+    video.muted = false;
+    video.volume = 1;
+    video.loop = false;
+    video.src = sourceUrl;
+
+    let audioContext = null;
+    let renderStream = null;
+    let animationFrame = 0;
+    let recorder = null;
+
+    try {
+      await new Promise((resolve, reject) => {
+        video.onloadedmetadata = resolve;
+        video.onerror = () => reject(new Error("The selected video could not be decoded for editing."));
+        video.load();
+      });
+
+      const sourceWidth = video.videoWidth || 720;
+      const sourceHeight = video.videoHeight || 1280;
+      const scale = Math.min(1, 1280 / Math.max(sourceWidth, sourceHeight));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(2, Math.round(sourceWidth * scale));
+      canvas.height = Math.max(2, Math.round(sourceHeight * scale));
+      const ctx = canvas.getContext("2d", { alpha: false });
+      if (!ctx) throw new Error("Could not prepare the video editing surface.");
+
+      renderStream = canvas.captureStream(30);
+      const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
+      if (AudioContextCtor) {
+        try {
+          audioContext = new AudioContextCtor();
+          await audioContext.resume();
+          const source = audioContext.createMediaElementSource(video);
+          const destination = audioContext.createMediaStreamDestination();
+          source.connect(destination);
+          destination.stream.getAudioTracks().forEach(track => renderStream.addTrack(track));
+        } catch (audioError) {
+          try { audioContext && audioContext.close(); } catch (_) {}
+          audioContext = null;
+          if (typeof video.captureStream === "function") {
+            try {
+              video.captureStream().getAudioTracks().forEach(track => renderStream.addTrack(track));
+            } catch (_) {}
+          }
+        }
+      } else if (typeof video.captureStream === "function") {
+        try {
+          video.captureStream().getAudioTracks().forEach(track => renderStream.addTrack(track));
+        } catch (_) {}
+      }
+
+      const drawFrame = () => {
+        if (video.readyState >= 2) {
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          textOverlays.forEach(item => drawText(ctx, item, canvas.width, canvas.height));
+          stickerOverlays.forEach(item => drawSticker(ctx, item, canvas.width, canvas.height));
+        }
+        if (!video.ended && !video.paused) animationFrame = requestAnimationFrame(drawFrame);
+      };
+
+      const chunks = [];
+      recorder = new MediaRecorder(renderStream, {
+        mimeType,
+        videoBitsPerSecond: 2500000,
+        audioBitsPerSecond: 128000
+      });
+      const recordingFinished = new Promise((resolve, reject) => {
+        recorder.ondataavailable = event => {
+          if (event.data && event.data.size > 0) chunks.push(event.data);
+        };
+        recorder.onerror = event => reject((event.error && event.error.message)
+          ? new Error(event.error.message) : new Error("Video overlay rendering failed."));
+        recorder.onstop = resolve;
+      });
+
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      textOverlays.forEach(item => drawText(ctx, item, canvas.width, canvas.height));
+      stickerOverlays.forEach(item => drawSticker(ctx, item, canvas.width, canvas.height));
+      recorder.start(1000);
+      animationFrame = requestAnimationFrame(drawFrame);
+      await video.play();
+      await new Promise((resolve, reject) => {
+        video.onended = resolve;
+        video.onerror = () => reject(new Error("Video playback stopped while rendering overlays."));
+      });
+      if (recorder.state !== "inactive") recorder.stop();
+      await recordingFinished;
+
+      const blob = new Blob(chunks, { type: recorder.mimeType || mimeType });
+      if (!blob.size) throw new Error("The edited video could not be rendered.");
+      const baseName = String(file.name || "banterlore-video").replace(/\.[^.]+$/, "");
+      return new File([blob], baseName + "-edited.webm", {
+        type: recorder.mimeType || mimeType,
+        lastModified: Date.now()
+      });
+    } catch (error) {
+      try { if (recorder && recorder.state !== "inactive") recorder.stop(); } catch (_) {}
+      throw error;
+    } finally {
+      if (animationFrame) cancelAnimationFrame(animationFrame);
+      try { video.pause(); } catch (_) {}
+      try { video.removeAttribute("src"); video.load(); } catch (_) {}
+      if (renderStream) renderStream.getTracks().forEach(track => { try { track.stop(); } catch (_) {} });
+      if (audioContext) { try { await audioContext.close(); } catch (_) {} }
+      URL.revokeObjectURL(sourceUrl);
+    }
+  };
+})();
