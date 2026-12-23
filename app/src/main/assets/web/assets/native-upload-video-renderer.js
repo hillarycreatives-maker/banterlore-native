@@ -172,6 +172,7 @@
     let audioContextResumePromise = null;
     let musicAudio = null;
     let musicLoopHandler = null;
+    let originalAudioGain = null;
     let renderStream = null;
     let animationFrame = 0;
     let recorder = null;
@@ -239,6 +240,7 @@
           mixCompressor.connect(destination);
           const source = audioContext.createMediaElementSource(video);
           const originalGain = audioContext.createGain();
+          originalAudioGain = originalGain;
           originalGain.gain.value = musicUrl ? 0.72 : 1;
           source.connect(originalGain);
           originalGain.connect(mixCompressor);
@@ -260,10 +262,19 @@
             const clipEnd = Math.min(trackDuration, requestedEnd);
             if (clipEnd <= clipStart) throw new Error("The approved music clip range is invalid.");
             musicAudio.currentTime = clipStart;
+            const restoreOriginalAudio = () => {
+              if (originalAudioGain && audioContext && audioContext.state !== "closed") {
+                originalAudioGain.gain.setTargetAtTime(1, audioContext.currentTime, 0.18);
+              }
+            };
             musicLoopHandler = () => {
-              if (musicAudio && musicAudio.currentTime >= clipEnd) musicAudio.currentTime = clipStart;
+              if (musicAudio && musicAudio.currentTime >= clipEnd - 0.04) {
+                musicAudio.pause();
+                restoreOriginalAudio();
+              }
             };
             musicAudio.addEventListener("timeupdate", musicLoopHandler);
+            musicAudio.addEventListener("ended", restoreOriginalAudio, { once: true });
             const musicSource = audioContext.createMediaElementSource(musicAudio);
             const musicGain = audioContext.createGain();
             musicGain.gain.value = 0.32;
