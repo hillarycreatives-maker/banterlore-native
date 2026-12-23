@@ -316,6 +316,21 @@ object WorkUploadScheduler {
         enqueueUploadRequest(context, uploadId, data)
     }
 
+    @JvmStatic
+    fun cancelPostUpload(context: Context, uploadId: String): Boolean {
+        val safeId = uploadId.trim()
+        if (safeId.isBlank() || safeId.length > 160 || !safeId.matches(Regex("[a-zA-Z0-9_-]+"))) return false
+        return try {
+            // Keep the active marker briefly: WorkManager cancellation is asynchronous,
+            // and cleanup must not race a worker that is still unwinding.
+            WorkManager.getInstance(context.applicationContext).cancelUniqueWork("upload_$safeId")
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "cancelPostUpload error: ${e.message}")
+            false
+        }
+    }
+
     private fun enqueueUploadRequest(context: Context, uniqueWorkName: String, data: Data, isPostUpload: Boolean = false) {
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
