@@ -1,4 +1,5 @@
 name: Android branch test APK
+# Keep JVM regression tests and a debug APK build on all repair PRs.
 
 on:
   pull_request:
