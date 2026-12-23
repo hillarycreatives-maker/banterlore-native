@@ -154,6 +154,108 @@ with check (
   )
 );
 
+-- Atomic, owner-scoped replacement for up to three ordered post/song pins.
+-- Existing post-only callers remain compatible through set_profile_pinned_posts.
+create or replace function public.set_profile_pinned_content(p_items jsonb)
+returns void
+language plpgsql
+security invoker
+set search_path = public
+as $
+declare
+  v_profile_id uuid;
+  v_item jsonb;
+  v_content_id uuid;
+  v_content_type text;
+  v_position smallint := 0;
+begin
+  select id into v_profile_id
+  from public.profiles
+  where user_id = auth.uid();
+
+  if v_profile_id is null then
+    raise exception 'Profile not found';
+  end if;
+  if jsonb_typeof(coalesce(p_items, '[]'::jsonb)) <> 'array' then
+    raise exception 'Pinned content must be an array';
+  end if;
+  if jsonb_array_length(coalesce(p_items, '[]'::jsonb)) > 3 then
+    raise exception 'A profile can have at most three pinned items';
+  end if;
+
+  for v_item in
+    select value from jsonb_array_elements(coalesce(p_items, '[]'::jsonb))
+  loop
+    v_content_id := nullif(v_item->>'content_id', '')::uuid;
+    v_content_type := lower(trim(coalesce(v_item->>'content_type', '')));
+
+    if v_content_id is null or v_content_type not in ('post', 'song') then
+      raise exception 'Each pin must contain a valid content_id and post/song content_type';
+    end if;
+
+    if v_content_type = 'post' then
+      if not exists (
+        select 1 from public.user_posts p
+        where p.id = v_content_id
+          and p.user_id = v_profile_id
+          and coalesce(p.moderation_status, 'approved') <> 'deleted'
+      ) then
+        raise exception 'Only your existing, non-deleted posts can be pinned';
+      end if;
+    else
+      if not exists (
+        select 1 from public.posted_songs s
+        where s.id = v_content_id
+          and s.user_id = v_profile_id
+          and coalesce(s.moderation_status, 'approved') <> 'deleted'
+      ) then
+        raise exception 'Only your existing, non-deleted songs can be pinned';
+      end if;
+    end if;
+
+    if exists (
+      select 1
+      from jsonb_array_elements(coalesce(p_items, '[]'::jsonb)) as prior(value)
+      where prior.value = v_item
+    ) and (
+      select count(*) from jsonb_array_elements(coalesce(p_items, '[]'::jsonb)) as dup(value)
+      where dup.value = v_item
+    ) > 1 then
+      raise exception 'Duplicate pinned content is not allowed';
+    end if;
+
+    v_position := v_position + 1;
+  end loop;
+
+  delete from public.profile_pinned_content
+  where profile_id = v_profile_id;
+
+  v_position := 0;
+  for v_item in
+    select value from jsonb_array_elements(coalesce(p_items, '[]'::jsonb))
+  loop
+    v_position := v_position + 1;
+    insert into public.profile_pinned_content(profile_id, content_id, content_type, position)
+    values (
+      v_profile_id,
+      (v_item->>'content_id')::uuid,
+      lower(trim(v_item->>'content_type')),
+      v_position
+    );
+  end loop;
+
+  update public.profiles
+  set pinned_content_id = case when jsonb_array_length(coalesce(p_items, '[]'::jsonb)) > 0
+                               then (p_items->0->>'content_id')::uuid else null end,
+      pinned_content_type = case when jsonb_array_length(coalesce(p_items, '[]'::jsonb)) > 0
+                                 then lower(trim(p_items->0->>'content_type')) else null end
+  where id = v_profile_id;
+end;
+$;
+
+revoke all on function public.set_profile_pinned_content(jsonb) from public, anon;
+grant execute on function public.set_profile_pinned_content(jsonb) to authenticated;
+
 -- Keep the legacy primary-pin columns synchronized when a pinned item is deleted.
 -- user_posts/posted_songs.user_id references profiles.id in this schema.
 create or replace function public.clear_deleted_content_pin()
