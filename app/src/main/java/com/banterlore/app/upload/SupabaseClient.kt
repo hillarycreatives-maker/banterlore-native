@@ -830,7 +830,7 @@ object SupabaseClient {
             val cacheControl = "public, max-age=31536000, immutable"
             val prefs = context.getSharedPreferences("banterlore_r2_multipart", Context.MODE_PRIVATE)
             val stateKey = "upload_" + uploadSessionKey.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(100) +
-                "_" + r2Key.hashCode().toUInt().toString(16)
+                "_" + Integer.toHexString(r2Key.hashCode())
             val completedUrl = prefs.getString(stateKey + "_completed", null)
             if (!completedUrl.isNullOrBlank()) {
                 onProgress?.invoke(100)
