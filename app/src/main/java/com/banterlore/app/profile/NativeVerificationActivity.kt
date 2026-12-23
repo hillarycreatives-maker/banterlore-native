@@ -134,12 +134,12 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                 hasPaidOrder = orders.ok && runCatching { JSONArray(orders.body).length() > 0 }.getOrDefault(false)
                 val applications = api.get("badge_identity_applications?select=id,status&user_id=eq.$uid&status=in.(pending,under_review)&limit=1")
                 identityPending = applications.ok && runCatching { JSONArray(applications.body).length() > 0 }.getOrDefault(false)
-                val profile = api.get("profiles?select=username,date_of_birth&user_id=eq.$uid&limit=1")
+                val profile = api.rpc("get_own_private_profile", JSONObject())
                 if (profile.ok) {
-                    val profileRow = runCatching { JSONArray(profile.body).optJSONObject(0) }.getOrNull()
-                    val username = profileRow?.optString("username").orEmpty()
+                    val profileRow = runCatching { JSONObject(profile.body) }.getOrNull()
+                    val username = profileRow?.optString("username").orEmpty().takeUnless { it == "null" }.orEmpty()
                     val savedDob = profileRow?.optString("date_of_birth").orEmpty()
-                    if (handle.isBlank()) handle = username
+                    if (handle.isBlank() && username.isNotBlank()) handle = username
                     if (dateOfBirth.isBlank() && savedDob.isNotBlank() && savedDob != "null") dateOfBirth = savedDob
                 }
             }
