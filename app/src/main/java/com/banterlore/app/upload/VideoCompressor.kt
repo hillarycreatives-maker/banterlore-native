@@ -40,8 +40,9 @@ import kotlin.coroutines.resume
  * by ~75%–92% into crisp, universally playable 720p H.264 SDR MP4s (~2.5 Mbps, 1-second
  * keyframes, AAC audio) so uploads are dramatically faster and feed playback starts instantly.
  *
- * Always fails safe: if any device hardware encoder rejects a clip or times out, the original
- * file is returned untouched so uploads never break.
+ * Compatible H.264 SDR MP4 inputs can pass through untouched. If a source needs conversion
+ * or the creator selected a trim range, a failed hardware export is surfaced instead of uploading
+ * an incompatible or incorrectly edited original.
  */
 @OptIn(UnstableApi::class)
 object VideoCompressor {
