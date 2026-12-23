@@ -22,6 +22,35 @@ function validOwnedKey(key: unknown, userId: string): key is string {
   ];
   return roots.some(prefix => key.startsWith(prefix)) && key.split("/").every(part => !!part && part !== "." && part !== "..");
 }
+
+type UploadPolicy = { maxBytes: number; allowedMimes?: string[]; requiresDeclaredSize: boolean };
+function uploadPolicyForKey(key: string): UploadPolicy {
+  if (/^media-uploads\/songs\/videos\/[^/]+\//.test(key)) {
+    return { maxBytes: 1024 * 1024 * 1024, allowedMimes: ["video/mp4"], requiresDeclaredSize: true };
+  }
+  if (/^media-uploads\/songs\/covers\/[^/]+\//.test(key)) {
+    return { maxBytes: 25 * 1024 * 1024, allowedMimes: ["image/webp", "image/jpeg", "image/png", "image/gif"], requiresDeclaredSize: true };
+  }
+  if (/^media-uploads\/songs\/(?!videos\/|covers\/)[^/]+\//.test(key)) {
+    return { maxBytes: 250 * 1024 * 1024, allowedMimes: ["audio/mpeg", "audio/mp4", "audio/aac", "audio/wav", "audio/ogg", "audio/flac", "audio/opus"], requiresDeclaredSize: true };
+  }
+  return { maxBytes: 1024 * 1024 * 1024, requiresDeclaredSize: false };
+}
+function validateUpload(key: string, contentType: string, fileSize: number): { error: string; status: number } | null {
+  const policy = uploadPolicyForKey(key);
+  const musicKey = policy.requiresDeclaredSize;
+  if (musicKey && (!Number.isSafeInteger(fileSize) || fileSize <= 0)) {
+    return { error: "A valid file size is required for music uploads", status: 400 };
+  }
+  if (Number.isSafeInteger(fileSize) && (fileSize <= 0 || fileSize > policy.maxBytes)) {
+    return { error: "File exceeds the server-side upload size limit", status: 413 };
+  }
+  const mime = contentType.split(";")[0].trim().toLowerCase();
+  if (policy.allowedMimes && !policy.allowedMimes.includes(mime)) {
+    return { error: "File type is not allowed for this music upload", status: 415 };
+  }
+  return null;
+}
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
@@ -41,6 +70,9 @@ Deno.serve(async (req) => {
       if (action === "create-multipart") {
         const contentType = typeof body.contentType === "string" ? body.contentType.slice(0, 120) : "application/octet-stream";
         const cacheControl = typeof body.cacheControl === "string" ? body.cacheControl.slice(0, 160) : "public, max-age=31536000, immutable";
+        const declaredSize = Number(body.fileSize);
+        const uploadValidation = validateUpload(key, contentType, declaredSize);
+        if (uploadValidation) return json({ error: uploadValidation.error }, uploadValidation.status);
         const created = await s3.send(new CreateMultipartUploadCommand({ Bucket: bucket, Key: key, ContentType: contentType, CacheControl: cacheControl }));
         if (!created.UploadId) return json({ error: "Could not create multipart upload" }, 500);
         return json({ uploadId: created.UploadId, key, publicUrl: `${publicBase}/${key}` });
@@ -71,6 +103,12 @@ Deno.serve(async (req) => {
           .sort((a, b) => a.PartNumber - b.PartNumber);
         if (parts.length !== body.parts.length) return json({ error: "Invalid multipart part manifest" }, 400);
         const completed = await s3.send(new CompleteMultipartUploadCommand({ Bucket: bucket, Key: key, UploadId: uploadId, MultipartUpload: { Parts: parts } }));
+        const head = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+        const finalValidation = validateUpload(key, head.ContentType || "", Number(head.ContentLength || 0));
+        if (finalValidation) {
+          await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
+          return json({ error: finalValidation.error }, finalValidation.status);
+        }
         return json({ ok: true, key, publicUrl: `${publicBase}/${key}`, etag: completed.ETag || null });
       }
       await s3.send(new AbortMultipartUploadCommand({ Bucket: bucket, Key: key, UploadId: uploadId }));
@@ -82,9 +120,12 @@ Deno.serve(async (req) => {
       const uploads = [];
       for (const item of body.files) {
         if (!validOwnedKey(item?.key, user.id)) return json({ error: "Upload key is outside your permitted storage namespace" }, 403);
-        const contentType = typeof item.contentType === "string" ? item.contentType.slice(0, 120) : "application/octet-stream";
+          const contentType = typeof item.contentType === "string" ? item.contentType.slice(0, 120) : "application/octet-stream";
         const cacheControl = typeof item.cacheControl === "string" ? item.cacheControl.slice(0, 160) : "public, max-age=31536000, immutable";
-        const uploadUrl = await getSignedUrl(s3, new PutObjectCommand({ Bucket: bucket, Key: item.key, ContentType: contentType, CacheControl: cacheControl }), { expiresIn: 900, signableHeaders: new Set(["host", "content-type", "cache-control"]) });
+        const fileSize = Number(item.fileSize);
+        const uploadValidation = validateUpload(item.key, contentType, fileSize);
+        if (uploadValidation) return json({ error: uploadValidation.error }, uploadValidation.status);
+        const uploadUrl = await getSignedUrl(s3, new PutObjectCommand({ Bucket: bucket, Key: item.key, ContentType: contentType, CacheControl: cacheControl, ...(Number.isSafeInteger(fileSize) ? { ContentLength: fileSize } : {}) }), { expiresIn: 900, signableHeaders: new Set(["host", "content-type", "cache-control"]) });
         uploads.push({ uploadUrl, key: item.key, publicUrl: `${publicBase}/${item.key}` });
       }
       return json({ uploads });
@@ -98,7 +139,10 @@ Deno.serve(async (req) => {
     if (action === "sign-upload") {
       const contentType = typeof body.contentType === "string" ? body.contentType.slice(0, 120) : "application/octet-stream";
       const cacheControl = typeof body.cacheControl === "string" ? body.cacheControl.slice(0, 160) : "public, max-age=31536000, immutable";
-      const uploadUrl = await getSignedUrl(s3, new PutObjectCommand({ Bucket: bucket, Key: key, ContentType: contentType, CacheControl: cacheControl }), { expiresIn: 900, signableHeaders: new Set(["host", "content-type", "cache-control"]) });
+      const fileSize = Number(body.fileSize);
+      const uploadValidation = validateUpload(key, contentType, fileSize);
+      if (uploadValidation) return json({ error: uploadValidation.error }, uploadValidation.status);
+      const uploadUrl = await getSignedUrl(s3, new PutObjectCommand({ Bucket: bucket, Key: key, ContentType: contentType, CacheControl: cacheControl, ...(Number.isSafeInteger(fileSize) ? { ContentLength: fileSize } : {}) }), { expiresIn: 900, signableHeaders: new Set(["host", "content-type", "cache-control"]) });
       return json({ uploadUrl, key, publicUrl: `${publicBase}/${key}`, expiresIn: 900 });
     }
     return json({ error: "Unknown action" }, 400);
