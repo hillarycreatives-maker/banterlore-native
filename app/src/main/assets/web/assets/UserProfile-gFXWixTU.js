@@ -32,7 +32,7 @@ const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = fal
       if (!authData?.user || authData.user.id !== userId) { setReady(true); return; }
       const [d,p,pr,ia,ord,sub,badge,onb,handleReq] = await Promise.all([
         j.rpc("invite_win_get_dashboard"),
-        j.from("profiles").select("username,date_of_birth,display_name").eq("user_id",userId).maybeSingle(),
+        j.rpc("get_own_private_profile"),
         j.from("badge_pricing_settings").select("permanent_price_kes,monthly_price_kes,monthly_enabled").eq("id",true).maybeSingle(),
         j.from("badge_identity_applications").select("status,payment_name_match,submitted_at,reviewer_notes").eq("user_id",userId).order("submitted_at",{ascending:false}).limit(1),
         j.from("badge_purchase_orders").select("plan,status,amount_kes,created_at").eq("user_id",userId).order("created_at",{ascending:false}).limit(1),
