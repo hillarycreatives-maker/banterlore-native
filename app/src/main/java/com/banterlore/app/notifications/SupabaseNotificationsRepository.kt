@@ -1100,7 +1100,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
         if (res.ok) Result.success(Unit) else Result.failure(IllegalStateException("Could not save phone number."))
     }
 
-    private fun loadNativePushRows(
+    private suspend fun loadNativePushRows(
         myIds: Set<String>,
         localDismissed: Set<String>,
         localRead: Set<String>,
@@ -1110,11 +1110,31 @@ class SupabaseNotificationsRepository(private val context: Context) {
     ): List<RawAlertRecord> {
         val storedJson = runCatching { NotificationHelper.getStoredNotificationsJson(context) }.getOrNull() ?: return emptyList()
         val arr = NativeSupabaseApi.parseJsonArray(storedJson)
+        val serverIds = (0 until arr.length()).mapNotNull { idx ->
+            arr.optJSONObject(idx)?.clean("server_notification_id")?.takeIf { it.isNotBlank() }
+        }.distinct()
+        val serverReadIds = mutableSetOf<String>()
+        if (serverIds.isNotEmpty() && myIds.isNotEmpty() && api.isAuthenticated()) {
+            val idClause = serverIds.joinToString(",") { api.enc(it) }
+            val uidClause = myIds.joinToString(",") { api.enc(it) }
+            val readRes = api.get(
+                "user_notifications?select=notification_id,is_read&user_id=in.($uidClause)&notification_id=in.($idClause)&is_read=eq.true&limit=200"
+            )
+            if (readRes.ok) {
+                val readRows = NativeSupabaseApi.parseJsonArray(readRes.body)
+                for (idx in 0 until readRows.length()) {
+                    val row = readRows.optJSONObject(idx) ?: continue
+                    row.clean("notification_id").takeIf { it.isNotBlank() }?.let(serverReadIds::add)
+                }
+            }
+        }
         val out = mutableListOf<RawAlertRecord>()
         for (i in 0 until arr.length()) {
             val p = arr.optJSONObject(i) ?: continue
             val id = p.clean("id")
             if (id.isBlank() || id in localDismissed) continue
+            val serverId = p.clean("server_notification_id")
+            if (serverId.isNotBlank() && serverId in serverReadIds) continue
             val pUid = p.clean("targetUserId").ifBlank { p.clean("user_id") }
             if (pUid.isNotBlank() && pUid !in myIds) continue
 
