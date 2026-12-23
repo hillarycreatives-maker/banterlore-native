@@ -1,0 +1,104 @@
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+const reply = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
+
+function validMediaUrl(value: unknown, userId: string): value is string {
+  if (typeof value !== "string" || value.length > 2048) return false;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:") return false;
+    const path = decodeURIComponent(url.pathname);
+    return path.includes(`/media-uploads/user-posts/${userId}/`) ||
+      path.includes(`/media-uploads/user-posts/thumbnails/${userId}/`);
+  } catch { return false; }
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  if (req.method !== "POST") return reply({ error: "Method not allowed" }, 405);
+  const url = Deno.env.get("SUPABASE_URL");
+  const anon = Deno.env.get("SUPABASE_ANON_KEY");
+  const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!url || !anon || !service) return reply({ error: "Server configuration missing" }, 500);
+  const auth = req.headers.get("Authorization") || "";
+  const userClient = createClient(url, anon, { global: { headers: { Authorization: auth } } });
+  const { data: { user }, error: authError } = await userClient.auth.getUser();
+  if (authError || !user) return reply({ error: "Unauthorized" }, 401);
+
+  const body = await req.json().catch(() => null);
+  if (!body || typeof body !== "object") return reply({ error: "Invalid request body" }, 400);
+  const postType = body.postType === "video" ? "video" : body.postType === "photo" ? "photo" : "";
+  if (!postType) return reply({ error: "Post type must be photo or video" }, 400);
+  const mediaUrls = Array.isArray(body.mediaUrls) ? body.mediaUrls : [];
+  if (!mediaUrls.length || mediaUrls.length > 20) return reply({ error: "A post must contain 1 to 20 media files" }, 400);
+  if (postType === "video" && mediaUrls.length !== 1) return reply({ error: "A video post must contain exactly one rendered video" }, 400);
+  if (postType === "photo" && mediaUrls.some((v: unknown) => typeof v === "string" && /\.(mp4|mov|webm)(\?|$)/i.test(v))) {
+    return reply({ error: "Photo carousels cannot contain video files" }, 400);
+  }
+  if (!mediaUrls.every((v: unknown) => validMediaUrl(v, user.id))) return reply({ error: "Media URL is outside the authenticated creator's storage namespace" }, 403);
+  const thumbnailUrl = body.thumbnailUrl == null ? null : body.thumbnailUrl;
+  if (thumbnailUrl !== null && !validMediaUrl(thumbnailUrl, user.id)) return reply({ error: "Invalid thumbnail URL" }, 403);
+
+  const admin = createClient(url, service, { auth: { persistSession: false } });
+  let sound: { id: string; artist_user_id: string | null; clip_start: number; clip_end: number } | null = null;
+  const soundId = typeof body.soundId === "string" ? body.soundId.trim() : "";
+  if (soundId) {
+    const { data, error } = await admin.from("sounds")
+      .select("id,artist_user_id,clip_start,clip_end,duration,is_banterlore_catalogue,moderation_status,rights_confirmed")
+      .eq("id", soundId).maybeSingle();
+    if (error) return reply({ error: "Could not validate catalogue music" }, 500);
+    if (!data || !data.is_banterlore_catalogue || data.moderation_status !== "approved" || !data.rights_confirmed) {
+      return reply({ error: "Only approved, rights-cleared BanterLore catalogue tracks can be attached" }, 400);
+    }
+    const start = Number(body.clipStart ?? data.clip_start ?? 0);
+    const end = Number(body.clipEnd ?? data.clip_end ?? Math.min(30, Number(data.duration || 30)));
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end - start > 30 || end > Number(data.duration || end)) {
+      return reply({ error: "Music clip must be within the approved track and no longer than 30 seconds" }, 400);
+    }
+    sound = { id: data.id, artist_user_id: data.artist_user_id, clip_start: start, clip_end: end };
+  }
+
+  const tags = Array.isArray(body.tags) ? body.tags.filter((v: unknown) => typeof v === "string").slice(0, 30) : [];
+  const row: Record<string, unknown> = {
+    user_id: user.id,
+    post_type: postType,
+    media_url: mediaUrls[0],
+    media_urls: postType === "photo" ? mediaUrls : null,
+    video_url: postType === "video" ? mediaUrls[0] : null,
+    thumbnail_url: thumbnailUrl,
+    caption: typeof body.caption === "string" ? body.caption.slice(0, 5000) : null,
+    tags,
+    sound_id: sound?.id ?? null,
+    clip_start: sound?.clip_start ?? 0,
+    clip_end: sound?.clip_end ?? 30,
+    moderation_status: "pending",
+    is_published: false,
+  };
+  const { data: post, error: insertError } = await admin.from("user_posts").insert(row).select("id,user_id,post_type,moderation_status,is_published,created_at").single();
+  if (insertError || !post) {
+    console.error("creator-upload-submit insert failed", insertError);
+    return reply({ error: "Could not submit post for moderation" }, 500);
+  }
+  if (sound) {
+    const { error: ledgerError } = await admin.from("creator_sound_usage_ledger").insert({
+      post_id: post.id,
+      sound_id: sound.id,
+      creator_user_id: user.id,
+      artist_user_id: sound.artist_user_id,
+      clip_start: sound.clip_start,
+      clip_end: sound.clip_end,
+    });
+    if (ledgerError) {
+      await admin.from("user_posts").delete().eq("id", post.id).eq("user_id", user.id);
+      console.error("creator sound ledger insert failed", ledgerError);
+      return reply({ error: "Could not record catalogue music usage" }, 500);
+    }
+  }
+  return reply({ ok: true, post });
+});
