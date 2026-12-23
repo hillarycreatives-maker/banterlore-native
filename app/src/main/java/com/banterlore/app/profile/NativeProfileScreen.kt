@@ -411,7 +411,22 @@ private fun ProfileHeaderSection(
             ) {
                 Box {
                     BanterLoreAvatar(p.avatarUrl, p.displayName, size = 84.dp, showRing = p.isOnline)
-                    if (p.isOnline) {
+                    if (p.isLive) {
+                        Surface(
+                            modifier = Modifier.align(Alignment.BottomCenter).offset(y = 7.dp),
+                            color = BanterRed,
+                            shape = RoundedCornerShape(6.dp),
+                            border = androidx.compose.foundation.BorderStroke(2.dp, BanterBg)
+                        ) {
+                            Text(
+                                "LIVE",
+                                color = Color.White,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    } else if (p.isOnline) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
