@@ -95,6 +95,7 @@ class SupabaseProfileRepository(private val context: Context) {
                 val viewsDef = async { fetchTotalViews(profileUserId) }
                 val verifiedDef = async { fetchIsVerified(allCandidateIds, row.optBoolean("is_verified", false)) }
                 val onlineDef = async { fetchIsOnline(allCandidateIds) }
+                val liveDef = async { fetchIsLive(allCandidateIds) }
                 val followingDef = async { if (!isOwn && !myUid.isNullOrBlank() && api.isAuthenticated()) fetchIsFollowing(myUid, allCandidateIds) else false }
                 val blockedDef = async { if (!isOwn && !myUid.isNullOrBlank() && api.isAuthenticated()) fetchIsBlocked(myUid, allCandidateIds) else false }
                 val adminDef = async { if (isOwn && !myUid.isNullOrBlank() && api.isAuthenticated()) checkIsAdmin(myUid) else false }
@@ -140,7 +141,8 @@ class SupabaseProfileRepository(private val context: Context) {
                     phoneNumber = phoneDef.await(),
                     primaryDomain = row.optString("primary_domain", "").takeIf { it != "null" } ?: "",
                     selectedDomains = jsonArrayStrings(row.optJSONArray("selected_domains")),
-                    specializations = jsonArrayStrings(row.optJSONArray("specializations"))
+                    specializations = jsonArrayStrings(row.optJSONArray("specializations")),
+                    isLive = liveDef.await()
                 )
                 Result.success(
                     ProfileBundle(
@@ -228,6 +230,18 @@ class SupabaseProfileRepository(private val context: Context) {
         if (ids.isEmpty()) return false
         val res = api.get("verification_badges?select=id&user_id=in.(${ids.joinToString(",")})&limit=1")
         return res.ok && NativeSupabaseApi.parseJsonArray(res.body).length() > 0
+    }
+
+    private suspend fun fetchIsLive(candidateIds: List<String>): Boolean {
+        val ids = candidateIds.map { it.trim() }.filter { it.matches(Regex("^[0-9a-fA-F-]{36}$")) }.distinct()
+        if (ids.isEmpty()) return false
+        return try {
+            val filter = ids.joinToString(",")
+            val response = api.get("streams?select=id&user_id=in.($filter)&is_live=eq.true&limit=1")
+            response.ok && NativeSupabaseApi.parseJsonArray(response.body).length() > 0
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private suspend fun fetchIsOnline(candidateIds: List<String>): Boolean {
