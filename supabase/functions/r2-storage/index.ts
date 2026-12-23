@@ -165,15 +165,20 @@ Deno.serve(async (req) => {
         const { data: adminFlag } = await supabase.rpc("is_platform_admin");
         isAdmin = adminFlag === true;
       } catch {}
+      const { data: viewerProfile, error: viewerProfileError } = await admin.from("profiles")
+        .select("id").eq("user_id", user.id).maybeSingle();
+      if (viewerProfileError) throw viewerProfileError;
+      // Unlock ledgers use profile IDs; include the auth ID for legacy rows.
+      const viewerIds = [...new Set([user.id, viewerProfile?.id].filter(Boolean))];
       let isUnlocked = false;
       if (mediaType === "audio") {
         const { data: unlock, error } = await admin.from("song_unlocks").select("id")
-          .eq("user_id", user.id).eq("song_id", mediaId).maybeSingle();
+          .in("user_id", viewerIds).eq("song_id", mediaId).maybeSingle();
         if (error) throw error;
         isUnlocked = Boolean(unlock);
       } else {
         const { data: unlock, error } = await admin.from("music_video_unlocks").select("id")
-          .eq("user_id", user.id).eq("post_id", mediaId).maybeSingle();
+          .in("user_id", viewerIds).eq("post_id", mediaId).maybeSingle();
         if (error) throw error;
         isUnlocked = Boolean(unlock);
       }
