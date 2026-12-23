@@ -1128,6 +1128,29 @@ class SupabaseNotificationsRepository(private val context: Context) {
             val pCommentId = NotificationsSyncHelpers.extractCommentIdFromUrl(rt)
             val pActorId = NotificationsSyncHelpers.extractActorIdFromUrl(rt)
             val pStreamId = NotificationsSyncHelpers.extractStreamIdFromUrl(rt)
+            val cid = pCommentId
+            val cTxt = (cid?.let { commentById[it]?.content } ?: NotificationsSyncHelpers.extractQuotedComment(msg))
+            val isRead = p.optBoolean("is_read", false) ||
+                p.optBoolean("read", false) ||
+                id in localRead ||
+                (seenAtMs > 0L && pTs in 1L..seenAtMs)
+            val candidate = RawAlertRecord(
+                id = id,
+                notificationId = p.clean("notification_id").ifBlank { id },
+                title = title,
+                message = msg,
+                actionUrl = rt,
+                isRead = isRead,
+                createdAt = tsIso,
+                rawType = tp,
+                actorId = pActorId,
+                actorAvatarUrl = p.clean("imageUrl").ifBlank { p.clean("image_url") }.ifBlank { null },
+                postId = pPostId,
+                targetType = NotificationsSyncHelpers.extractTargetTypeFromUrl(rt),
+                commentId = cid,
+                commentText = cTxt,
+                streamId = pStreamId
+            )
             val duplicate = existingAll.any { ex ->
                 val eTitle = ex.title.lowercase(Locale.ROOT).trim()
                 val eRoute = ex.actionUrl.orEmpty().trim()
@@ -1143,34 +1166,8 @@ class SupabaseNotificationsRepository(private val context: Context) {
                     (rt.isNotBlank() && rt != "/notifications" && eRoute == rt && closeInTime) ||
                     sameEvent
             }
-            if (duplicate) continue
-
-            val cid = pCommentId
-            val cTxt = (cid?.let { commentById[it]?.content } ?: NotificationsSyncHelpers.extractQuotedComment(msg))
-            val isRead = p.optBoolean("is_read", false) ||
-                p.optBoolean("read", false) ||
-                id in localRead ||
-                (seenAtMs > 0L && pTs in 1L..seenAtMs)
-
-            out.add(
-                RawAlertRecord(
-                    id = id,
-                    notificationId = id,
-                    title = title,
-                    message = msg,
-                    actionUrl = rt,
-                    isRead = isRead,
-                    createdAt = tsIso,
-                    rawType = tp,
-                    actorId = pActorId,
-                    actorAvatarUrl = p.clean("imageUrl").ifBlank { p.clean("image_url") }.ifBlank { null },
-                    postId = pPostId,
-                    targetType = NotificationsSyncHelpers.extractTargetTypeFromUrl(rt),
-                    commentId = cid,
-                    commentText = cTxt,
-                    streamId = pStreamId
-                )
-            )
+            if (NotificationsSyncHelpers.isDuplicatePushEvent(candidate, existingAll) || duplicate) continue
+            out.add(candidate)
         }
         return out
     }
