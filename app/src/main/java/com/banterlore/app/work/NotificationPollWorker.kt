@@ -696,6 +696,7 @@ class NotificationPollWorker(
         token: String
     ) {
         if (followedIds.isEmpty()) return
+        val mutes = fetchNotificationMutes(myIds, token) ?: return
         try {
             val sinceIso = isoHoursAgo(24)
             val idsParam = followedIds.take(60).joinToString(",")
@@ -727,6 +728,13 @@ class NotificationPollWorker(
 
                 val dedupKey = "friend_post_${userId}_$postId"
                 val contactDedup = "contact_post_${userId}_$postId"
+                if (NotificationsSyncHelpers.isMutedByRules(
+                        NotificationCategory.FRIEND, postId, null, listOf(authorId), mutes
+                    )
+                ) {
+                    NotificationHelper.markAsNotified(applicationContext, dedupKey)
+                    continue
+                }
                 if (NotificationHelper.wasAlreadyNotified(applicationContext, dedupKey) ||
                     NotificationHelper.wasAlreadyNotified(applicationContext, contactDedup)
                 ) continue
@@ -784,6 +792,7 @@ class NotificationPollWorker(
         token: String
     ) {
         if (socialCircleIds.isEmpty()) return
+        val mutes = fetchNotificationMutes(myIds, token) ?: return
         val maxHeartbeatAgeMs = 3L * 60L * 1000L
         val nowMs = System.currentTimeMillis()
         try {
@@ -812,6 +821,13 @@ class NotificationPollWorker(
                 if (freshnessMs <= 0L || (nowMs - freshnessMs) > maxHeartbeatAgeMs) continue
 
                 val dedupKey = "live_circle_${userId}_$streamId"
+                if (NotificationsSyncHelpers.isMutedByRules(
+                        NotificationCategory.LIVE, null, null, listOf(hostId), mutes
+                    )
+                ) {
+                    NotificationHelper.markAsNotified(applicationContext, dedupKey)
+                    continue
+                }
                 if (NotificationHelper.wasAlreadyNotified(applicationContext, dedupKey)) continue
 
                 val (name, avatar) = fetchSenderProfile(hostId, token)
@@ -861,6 +877,7 @@ class NotificationPollWorker(
     }
 
     private fun pollTrendingUnseenPost(userId: String, myIds: List<String>, token: String) {
+        val mutes = fetchNotificationMutes(myIds, token) ?: return
         val prefs = applicationContext.getSharedPreferences(POLL_PREFS, Context.MODE_PRIVATE)
         val cooldownKey = "last_trend_post_$userId"
         val now = System.currentTimeMillis()
@@ -896,6 +913,13 @@ class NotificationPollWorker(
                 if (views < 5 && i > 0) continue
 
                 val dedupKey = "trend_post_${userId}_$postId"
+                if (NotificationsSyncHelpers.isMutedByRules(
+                        NotificationCategory.TREND, postId, null, listOfNotNull(authorId.takeIf { it.isNotBlank() }), mutes
+                    )
+                ) {
+                    NotificationHelper.markAsNotified(applicationContext, dedupKey)
+                    continue
+                }
                 if (NotificationHelper.wasAlreadyNotified(applicationContext, dedupKey)) continue
 
                 val (name, avatar) = if (authorId.isNotEmpty()) fetchSenderProfile(authorId, token) else Pair(null, null)
@@ -933,6 +957,8 @@ class NotificationPollWorker(
     }
 
     private fun pollTrendingTopic(userId: String, token: String) {
+        val mutes = fetchNotificationMutes(listOf(userId), token) ?: return
+        if (NotificationsSyncHelpers.isMutedByRules(NotificationCategory.TREND, null, null, emptyList(), mutes)) return
         val prefs = applicationContext.getSharedPreferences(POLL_PREFS, Context.MODE_PRIVATE)
         val cooldownKey = "last_trend_topic_$userId"
         val now = System.currentTimeMillis()
