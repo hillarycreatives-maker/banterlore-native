@@ -45,12 +45,21 @@ object GroupRecommendationRanker {
         mutualFriendIds: Set<String>,
         canonicalByAlias: Map<String, String>
     ): Int {
+        fun canonicalize(id: String): String {
+            val clean = id.trim()
+            if (clean.isBlank()) return ""
+            return canonicalByAlias[clean]?.trim()?.takeIf { it.isNotBlank() } ?: clean
+        }
+
         val canonicalMembers = memberIds.asSequence()
-            .map(String::trim)
+            .map(::canonicalize)
             .filter(String::isNotBlank)
-            .map { canonicalByAlias[it] ?: it }
             .toSet()
-        return canonicalMembers.intersect(mutualFriendIds).size
+        val canonicalFriends = mutualFriendIds.asSequence()
+            .map(::canonicalize)
+            .filter(String::isNotBlank)
+            .toSet()
+        return canonicalMembers.intersect(canonicalFriends).size
     }
 
     fun reason(friendCount: Int, recentActivityCount: Int, memberCount: Int): String = when {
