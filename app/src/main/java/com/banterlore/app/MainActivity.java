@@ -11,6 +11,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
+import android.text.TextUtils;
 import android.widget.Toast;
 import android.app.DownloadManager;
 import android.os.Bundle;
