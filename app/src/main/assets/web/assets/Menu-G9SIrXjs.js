@@ -42,7 +42,7 @@ const MenuInviteProgressCard = ({ userId, userEmail, isVerified, isFromMenu = fa
     } catch (error) { console.warn("Invite Win dashboard refresh:",error?.message); }
     finally { setReady(true); }
   };
-  l.useEffect(() => { refresh(); const timer=setInterval(refresh,30000); return () => clearInterval(timer); },[userId]);
+  l.useEffect(() => { refresh(); const timer=setInterval(refresh,30000); const channel=V.channel("invite-win-leaderboard-"+userId).on("postgres_changes",{event:"INSERT",schema:"public",table:"invite_win_leaderboard_events"},()=>refresh()).subscribe(); return () => {clearInterval(timer);V.removeChannel(channel);}; },[userId]);
   const campaign = dashboard?.campaign || null;
   const referrals = Number(dashboard?.referral_count || 0);
   const target = 5;
