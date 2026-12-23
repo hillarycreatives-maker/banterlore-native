@@ -137,7 +137,7 @@ async function applyBadgeCharge(reference:string, expectedUser?:string, expected
   return {success:true,order_id:order.id,status:data.status,identity_status:data.identity_status};
 }
 async function adminRejectIdentity(req:Request,body:any){
-  const auth=(req.headers.get("Authorization")||"").replace(/^Bearer\\s+/i,"").trim();
+  const auth=(req.headers.get("Authorization")||"").replace(/^Bearer\s+/i,"").trim();
   if(!auth)throw new Error("Authentication required");
   const {data:ud,error:ue}=await admin.auth.getUser(auth);
   if(ue||!ud.user)throw new Error("Invalid admin session");
