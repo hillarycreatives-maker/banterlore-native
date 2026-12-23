@@ -1,0 +1,53 @@
+name: Banterlore Native Validation (No APK)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: banterlore-native-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    if: github.ref_name == 'testing/banterlore-final-test-20261223'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out destination test branch
+        uses: actions/checkout@v4
+        with:
+          ref: testing/banterlore-final-test-20261223
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Validate JavaScript syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          find app/src/main/assets/web -type f -name '*.js' -print0 | xargs -0 -r -n1 node --check
+
+      - name: Run Android JVM unit tests
+        run: ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest
+
+      - name: Run Android lint
+        run: ./gradlew --no-daemon --stacktrace :app:lintDebug
+
+      - name: Confirm this was validation only
+        run: |
+          echo "Validation-only workflow completed."
+          echo "No APK assembly, artifact upload, Play Store publishing, or production deployment is performed by this workflow."
