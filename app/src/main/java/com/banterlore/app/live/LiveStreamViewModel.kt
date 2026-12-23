@@ -119,8 +119,10 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
         initialized = true
         SupabaseClient.init(appCtx)
         val uid = SupabaseClient.currentUserId.orEmpty()
-        val mode = LiveMode.fromWire(initialModeWire)
-        val startStep = if (initialModeWire == "rooms" || initialModeWire == "together") 2 else 1
+        // Together remains implemented but is unavailable until its production rollout.
+        val requestedMode = LiveMode.fromWire(initialModeWire)
+        val mode = if (requestedMode == LiveMode.TOGETHER) LiveMode.SOLO else requestedMode
+        val startStep = if (mode == LiveMode.ROOMS) 2 else 1
 
         _uiState.update {
             it.copy(
@@ -495,7 +497,11 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun selectMode(mode: LiveMode) {
-        _uiState.update { it.copy(mode = mode, setupStep = 2, statusBanner = null) }
+        if (mode == LiveMode.TOGETHER) {
+            _uiState.update { it.copy(toastMessage = "This feature is currently locked and still in production. It will be available in a future update.") }
+            return
+        }
+        _uiState.update { it.copy(mode = mode, setupStep = 2, statusBanner = null, toastMessage = null) }
     }
 
     fun setSetupStep(step: Int) {
@@ -548,6 +554,10 @@ class LiveStreamViewModel(application: Application) : AndroidViewModel(applicati
     fun startBroadcast(skipGoals: Boolean = false) {
         val st = _uiState.value
         if (st.isStarting || st.isLiveActive) return
+        if (st.mode == LiveMode.TOGETHER) {
+            _uiState.update { it.copy(toastMessage = "This feature is currently locked and still in production. It will be available in a future update.") }
+            return
+        }
         if (st.myUserId.isBlank()) {
             _uiState.update { it.copy(toastMessage = "Please sign in first to go live.") }
             return
