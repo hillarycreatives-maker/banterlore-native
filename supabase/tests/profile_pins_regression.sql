@@ -5,6 +5,16 @@ declare
   v_select_qual text;
   v_count integer;
 begin
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'profiles'
+      and column_name = 'name_last_changed_at'
+      and data_type = 'timestamp with time zone'
+  ) then
+    raise exception 'Profile identity cooldown column must exist for update_user_identity';
+  end if;
+
   select qual into v_select_qual
   from pg_policies
   where schemaname = 'public'
