@@ -45,7 +45,7 @@ Deno.serve(async (req) => {
   const mediaExtensionsValid = mediaUrls.every((value: string) => {
     try {
       const pathname = new URL(value).pathname.toLowerCase();
-      return postType === "video" ? pathname.endsWith(".mp4") : /\\.(webp|gif|jpg|jpeg|png)$/.test(pathname);
+      return postType === "video" ? pathname.endsWith(".mp4") : /\.(webp|gif|jpg|jpeg|png)$/.test(pathname);
     } catch { return false; }
   });
   if (!mediaExtensionsValid) return reply({ error: postType === "video" ? "Video posts must use the optimized MP4 rendition" : "Photo posts may contain images only" }, 400);
