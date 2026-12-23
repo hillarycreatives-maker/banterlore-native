@@ -32,6 +32,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.banterlore.app.player.NativeAudioManager
 import com.banterlore.app.utils.*
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -471,6 +472,12 @@ fun NativeAdminScreen(
                             }
                         }
 
+                        AdminTab.INVITE_WIN -> {
+                            InviteWinAdminPanel(repository = repository, onMessage = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg); reload() }
+                            })
+                        }
+
                         AdminTab.CONTENT -> {
                             LazyColumn(
                                 modifier = Modifier.fillMaxSize(),
@@ -573,6 +580,157 @@ private fun AdminStatTile(label: String, value: String, modifier: Modifier = Mod
             Text(label, color = BanterMuted, fontSize = 12.sp)
             Spacer(Modifier.height(4.dp))
             Text(value, color = BanterText, fontWeight = FontWeight.Medium, fontSize = 22.sp)
+        }
+    }
+}
+
+
+@Composable
+private fun InviteWinAdminPanel(
+    repository: SupabaseAdminRepository,
+    onMessage: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var overview by remember { mutableStateOf<JSONObject?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var working by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var confirmStart by remember { mutableStateOf(false) }
+
+    fun refresh() {
+        scope.launch {
+            loading = true
+            error = null
+            repository.loadInviteWinOverview().fold(
+                onSuccess = { overview = it },
+                onFailure = { error = it.message ?: "Could not load campaign." }
+            )
+            loading = false
+        }
+    }
+
+    LaunchedEffect(Unit) { refresh() }
+
+    val campaign = overview?.optJSONObject("campaign")
+    val campaignId = campaign?.optString("id", "").orEmpty()
+    val status = campaign?.optString("status", "unknown") ?: "No campaign"
+    val prizes = campaign?.optJSONArray("prizes")
+    val prizeLines = buildList {
+        if (prizes != null) for (i in 0 until prizes.length()) {
+            val prize = prizes.optJSONObject(i) ?: continue
+            add("Place ${prize.optInt("rank")}: KSh ${prize.optDouble("amount_kes", 0.0).toLong()}")
+        }
+    }
+    val referrals = campaign?.optInt("referral_target", 5) ?: 5
+    val duration = campaign?.optInt("duration_days", 60) ?: 60
+    val pool = campaign?.optDouble("prize_pool_kes", 50000.0) ?: 50000.0
+    val canStart = campaign != null && status in listOf("draft", "paused") && campaignId.isNotBlank()
+
+    if (confirmStart) {
+        AlertDialog(
+            onDismissRequest = { if (!working) confirmStart = false },
+            containerColor = BanterSurface,
+            title = { Text("Start Invite & Win?", color = BanterText, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Text(
+                    "This publishes the campaign immediately and starts its $duration-day countdown. The leaderboard and referral eligibility window will begin now.",
+                    color = BanterMuted
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !working,
+                    onClick = {
+                        working = true
+                        scope.launch {
+                            repository.startInviteWinCampaign(campaignId).fold(
+                                onSuccess = {
+                                    confirmStart = false
+                                    onMessage("Invite & Win campaign started.")
+                                    refresh()
+                                },
+                                onFailure = { onMessage(it.message ?: "Campaign could not be started.") }
+                            )
+                            working = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BanterRed)
+                ) { Text(if (working) "Starting…" else "Start competition") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmStart = false }, enabled = !working) {
+                    Text("Cancel", color = BanterMuted)
+                }
+            }
+        )
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("INVITE & WIN CONTROL", color = BanterRed, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Text("Review the global competition and control when its 60-day clock begins.", color = BanterMuted, fontSize = 12.sp)
+                }
+                IconButton(onClick = { refresh() }, enabled = !loading) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "Refresh campaign", tint = BanterText)
+                }
+            }
+        }
+        if (loading) {
+            item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = BanterRed) } }
+        } else if (error != null) {
+            item {
+                Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp)) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(error.orEmpty(), color = BanterRed)
+                        OutlinedButton(onClick = { refresh() }) { Text("Retry") }
+                    }
+                }
+            }
+        } else if (campaign == null) {
+            item { Text("No Invite & Win campaign is configured.", color = BanterMuted) }
+        } else {
+            item {
+                Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                        Text(campaign.optString("name", "Invite & Win campaign"), color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                        Text("STATUS: ${status.uppercase()}", color = if (status == "published") Color(0xFF16A34A) else BanterRed, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text("$duration days • $referrals genuine registered referrals to qualify", color = BanterMuted, fontSize = 13.sp)
+                        Text("Prize pool: KSh ${pool.toLong()}", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        Text("Prize breakdown", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                        prizeLines.forEach { line -> Text(line, color = BanterMuted, fontSize = 13.sp) }
+                        val starts = campaign.optString("starts_at", "").takeIf { it.isNotBlank() && it != "null" }
+                        val ends = campaign.optString("ends_at", "").takeIf { it.isNotBlank() && it != "null" }
+                        Text("Starts: ${starts ?: "Not started"}", color = BanterMuted, fontSize = 11.sp)
+                        Text("Ends: ${ends ?: "Not scheduled"}", color = BanterMuted, fontSize = 11.sp)
+                    }
+                }
+            }
+            item {
+                if (canStart) {
+                    Button(
+                        onClick = { confirmStart = true },
+                        enabled = !working,
+                        colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().height(52.dp)
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Start 60-Day Competition", fontWeight = FontWeight.SemiBold)
+                    }
+                    Text("Only an admin can start it. The start action is immediate and is recorded in the admin audit log.", color = BanterMuted, fontSize = 11.sp)
+                } else if (status == "published") {
+                    Text("Competition is live. Its countdown is already running.", color = Color(0xFF16A34A), fontWeight = FontWeight.Medium)
+                } else {
+                    Text("This campaign cannot be started from its current status.", color = BanterMuted, fontSize = 12.sp)
+                }
+            }
         }
     }
 }
