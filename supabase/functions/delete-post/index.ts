@@ -287,7 +287,7 @@ async function isCallerAdmin(
 }
 
 async function wipeSingleRecord(
-  adminClient: ReturnType<typeof createClient>,
+  adminClient: AnySupabaseClient,
   table: "user_posts" | "posted_songs",
   row: Record<string, unknown>,
 ): Promise<{ deletedId: string; r2Deleted: string[]; r2Failed: string[] }> {
