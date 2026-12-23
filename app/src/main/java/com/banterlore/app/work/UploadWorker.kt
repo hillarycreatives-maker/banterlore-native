@@ -555,6 +555,7 @@ class UploadWorker(
         }
 
         SupabaseClient.clearResumableUploadState(applicationContext, uploadId)
+        SupabaseClient.clearResumableUploadState(applicationContext, uploadId)
         clearCachedUploadState(uploadId)
         NotificationHelper.cancelUploadNotification(applicationContext, uploadId)
         NotificationHelper.showNotification(
@@ -720,6 +721,7 @@ class UploadWorker(
             }
         }
 
+        SupabaseClient.clearResumableUploadState(applicationContext, uploadId)
         clearCachedUploadState(uploadId)
         NotificationHelper.cancelUploadNotification(applicationContext, uploadId)
         NotificationHelper.showNotification(
@@ -884,6 +886,7 @@ class UploadWorker(
         }
 
         broadcastProgress(uploadId, "shop", "product", title, 100, "completed")
+        SupabaseClient.clearResumableUploadState(applicationContext, uploadId)
         clearCachedUploadState(uploadId)
         NotificationHelper.cancelUploadNotification(applicationContext, uploadId)
         NotificationHelper.showNotification(
