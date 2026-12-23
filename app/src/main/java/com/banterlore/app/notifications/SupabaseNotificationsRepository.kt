@@ -839,11 +839,26 @@ class SupabaseNotificationsRepository(private val context: Context) {
             it.isNotBlank() && !it.startsWith("synth_") && !it.startsWith("push_") && !it.startsWith("contact_") && !it.startsWith("notif_")
         }
         if (dbIds.isNotEmpty() && api.isAuthenticated()) {
-            val uid = api.currentUserId()
-            val myIds = (api.getMyAllIds() + listOfNotNull(uid)).distinct()
-            val filter = NotificationsSyncHelpers.buildReadUpdateFilter(myIds, dbIds)
-            if (filter != null) {
-                api.patch("user_notifications?$filter", JSONObject().put("is_read", true), prefer = "return=minimal")
+            val myIds = api.getMyAllIds()
+            val filter = if (myIds.isNotEmpty()) {
+                "user_id=in.(${myIds.joinToString(",")})&id=in.(${dbIds.joinToString(",")})"
+            } else {
+                "id=in.(${dbIds.joinToString(",")})"
+            }
+            api.patch("user_notifications?$filter", JSONObject().put("is_read", true), prefer = "return=minimal")
+        }
+        val serverNotificationId = item.notificationId
+        if (serverNotificationId.isNotBlank() && serverNotificationId != item.id &&
+            !serverNotificationId.startsWith("push_") && !serverNotificationId.startsWith("synth_") &&
+            api.isAuthenticated()
+        ) {
+            val myIds = api.getMyAllIds()
+            if (myIds.isNotEmpty()) {
+                api.patch(
+                    "user_notifications?user_id=in.(${myIds.joinToString(",")})&notification_id=eq.${api.enc(serverNotificationId)}",
+                    JSONObject().put("is_read", true),
+                    prefer = "return=minimal"
+                )
             }
         }
     }
@@ -1097,7 +1112,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
         if (res.ok) Result.success(Unit) else Result.failure(IllegalStateException("Could not save phone number."))
     }
 
-    private fun loadNativePushRows(
+    private suspend fun loadNativePushRows(
         myIds: Set<String>,
         localDismissed: Set<String>,
         localRead: Set<String>,
@@ -1107,17 +1122,37 @@ class SupabaseNotificationsRepository(private val context: Context) {
     ): List<RawAlertRecord> {
         val storedJson = runCatching { NotificationHelper.getStoredNotificationsJson(context) }.getOrNull() ?: return emptyList()
         val arr = NativeSupabaseApi.parseJsonArray(storedJson)
+        val serverIds = (0 until arr.length()).mapNotNull { idx ->
+            arr.optJSONObject(idx)?.clean("server_notification_id")?.takeIf { it.isNotBlank() }
+        }.distinct()
+        val serverReadIds = mutableSetOf<String>()
+        if (serverIds.isNotEmpty() && myIds.isNotEmpty() && api.isAuthenticated()) {
+            val idClause = serverIds.joinToString(",") { api.enc(it) }
+            val uidClause = myIds.joinToString(",") { api.enc(it) }
+            val readRes = api.get(
+                "user_notifications?select=notification_id,is_read&user_id=in.($uidClause)&notification_id=in.($idClause)&is_read=eq.true&limit=200"
+            )
+            if (readRes.ok) {
+                val readRows = NativeSupabaseApi.parseJsonArray(readRes.body)
+                for (idx in 0 until readRows.length()) {
+                    val row = readRows.optJSONObject(idx) ?: continue
+                    row.clean("notification_id").takeIf { it.isNotBlank() }?.let(serverReadIds::add)
+                }
+            }
+        }
         val out = mutableListOf<RawAlertRecord>()
         for (i in 0 until arr.length()) {
             val p = arr.optJSONObject(i) ?: continue
             val id = p.clean("id")
             if (id.isBlank() || id in localDismissed) continue
+            val serverId = p.clean("server_notification_id")
+            if (serverId.isNotBlank() && serverId in serverReadIds) continue
             val pUid = p.clean("targetUserId").ifBlank { p.clean("user_id") }
             if (pUid.isNotBlank() && pUid !in myIds) continue
 
             val rt = p.clean("action_url").ifBlank { p.clean("route") }.ifBlank { "/notifications" }
             val tp = p.clean("type").lowercase(Locale.ROOT)
-            // Preserve OS push records locally; message categories are filtered from the in-app center.
+            // Keep message pushes in the local tray so the in-app notification center mirrors OS alerts.
             val title = p.clean("title").ifBlank { "BanterLore" }
             val msg = p.clean("message")
             if (NotificationsSyncHelpers.isRemovedLaughNotif(title, msg, tp)) continue
@@ -1125,31 +1160,42 @@ class SupabaseNotificationsRepository(private val context: Context) {
 
             val tsIso = p.clean("created_at").ifBlank { Instant.now().toString() }
             val pTs = NotificationsSyncHelpers.parseIsoMillis(tsIso)
+            val pTitleLow = title.lowercase(Locale.ROOT).trim()
+            val duplicate = existingAll.any { ex ->
+                val eTitle = ex.title.lowercase(Locale.ROOT).trim()
+                val eRoute = ex.actionUrl.orEmpty().trim()
+                val eTs = NotificationsSyncHelpers.parseIsoMillis(ex.createdAt)
+                (eTitle == pTitleLow && abs(eTs - pTs) < 300_000L) ||
+                    (rt.isNotBlank() && rt != "/notifications" && eRoute == rt && abs(eTs - pTs) < 300_000L)
+            }
+            if (duplicate) continue
+
             val cid = NotificationsSyncHelpers.extractCommentIdFromUrl(rt)
             val cTxt = (cid?.let { commentById[it]?.content } ?: NotificationsSyncHelpers.extractQuotedComment(msg))
             val isRead = p.optBoolean("is_read", false) ||
                 p.optBoolean("read", false) ||
                 id in localRead ||
                 (seenAtMs > 0L && pTs in 1L..seenAtMs)
-            val candidate = RawAlertRecord(
-                id = id,
-                notificationId = p.clean("notification_id").ifBlank { id },
-                title = title,
-                message = msg,
-                actionUrl = rt,
-                isRead = isRead,
-                createdAt = tsIso,
-                rawType = tp,
-                actorId = NotificationsSyncHelpers.extractActorIdFromUrl(rt),
-                actorAvatarUrl = p.clean("imageUrl").ifBlank { p.clean("image_url") }.ifBlank { null },
-                postId = NotificationsSyncHelpers.extractPostIdFromUrl(rt),
-                targetType = NotificationsSyncHelpers.extractTargetTypeFromUrl(rt),
-                commentId = cid,
-                commentText = cTxt,
-                streamId = NotificationsSyncHelpers.extractStreamIdFromUrl(rt)
+
+            out.add(
+                RawAlertRecord(
+                    id = id,
+                    notificationId = p.clean("server_notification_id").ifBlank { id },
+                    title = title,
+                    message = msg,
+                    actionUrl = rt,
+                    isRead = isRead,
+                    createdAt = tsIso,
+                    rawType = tp,
+                    actorId = NotificationsSyncHelpers.extractActorIdFromUrl(rt),
+                    actorAvatarUrl = p.clean("imageUrl").ifBlank { p.clean("image_url") }.ifBlank { null },
+                    postId = NotificationsSyncHelpers.extractPostIdFromUrl(rt),
+                    targetType = NotificationsSyncHelpers.extractTargetTypeFromUrl(rt),
+                    commentId = cid,
+                    commentText = cTxt,
+                    streamId = NotificationsSyncHelpers.extractStreamIdFromUrl(rt)
+                )
             )
-            if (NotificationsSyncHelpers.isDuplicatePushEvent(candidate, existingAll)) continue
-            out.add(candidate)
         }
         return out
     }
