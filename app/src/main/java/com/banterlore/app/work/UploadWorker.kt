@@ -370,11 +370,6 @@ class UploadWorker(
 
         broadcastProgress(uploadId, "profile", mediaType, caption, 94, "processing")
         val latestToken = latestAuthToken(authToken)
-        val jwtSub = SupabaseClient.extractJwtSub(latestToken)
-        val primaryUserId = jwtSub ?: userId
-        val resolvedProfileId = SupabaseClient.resolveProfileId(primaryUserId, latestToken, applicationContext)
-            ?: SupabaseClient.resolveProfileId(userId, latestToken, applicationContext)
-            ?: primaryUserId
         val tagPayload = try {
             if (tagsJsonStr.trim().startsWith("{")) JSONObject(tagsJsonStr) else JSONObject()
         } catch (_: Exception) { JSONObject() }
