@@ -398,7 +398,7 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,artistName:artistNameProp,on
               children:[
                 e.jsxDEV("div",{className:"w-12 h-12 rounded-full border border-border bg-background flex items-center justify-center text-primary",children:e.jsxDEV(Y,{size:22},void 0,!1,void 0,this)},void 0,!1,void 0,this),
                 e.jsxDEV("p",{className:"text-sm font-semibold text-foreground",children:"Choose Audio from Local Storage"},void 0,!1,void 0,this),
-                e.jsxDEV("p",{className:"text-xs text-muted-foreground",children:"MP3, WAV, M4A, AAC or FLAC (up to 80MB)"},void 0,!1,void 0,this)
+                e.jsxDEV("p",{className:"text-xs text-muted-foreground",children:"MP3, WAV, M4A, AAC or FLAC (up to 250MB)"},void 0,!1,void 0,this)
               ]
             },void 0,!0,void 0,this)
             :e.jsxDEV("div",{className:"rounded-xl border border-border bg-card p-4 space-y-3",children:[
