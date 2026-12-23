@@ -1076,7 +1076,8 @@ private fun BadgeSalesAdminPanel(
                 Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text("Badge system configuration", color = BanterText, fontWeight = FontWeight.SemiBold)
-                        Text("Play Integrity: ${if (play?.optBoolean("configured") == true) "Configured" else "Needs configuration"}", color = if (play?.optBoolean("configured") == true) Color(0xFF16A34A) else BanterRed, fontSize = 12.sp)
+                        Text("Play Integrity: ${if (play?.optBoolean("credentials_valid") == true) "Google credentials valid" else if (play?.optBoolean("configured") == true) "Credentials rejected or unavailable" else "Needs configuration"}", color = if (play?.optBoolean("credentials_valid") == true) Color(0xFF16A34A) else BanterRed, fontSize = 12.sp)
+                        play?.optString("check_error")?.takeIf { it.isNotBlank() && it != "null" }?.let { Text(it, color = BanterRed, fontSize = 10.sp) }
                         Text("Private EU identity storage: ${if (storageReady) "Configured and reachable" else "Needs attention"}", color = if (storageReady) Color(0xFF16A34A) else BanterRed, fontSize = 12.sp)
                         Text("Identity bucket: ${storage?.optString("bucket") ?: "Unknown"}", color = BanterMuted, fontSize = 11.sp)
                         if (!storageReady && storageError != null) Text("Storage access check: $storageError", color = BanterRed, fontSize = 10.sp)
