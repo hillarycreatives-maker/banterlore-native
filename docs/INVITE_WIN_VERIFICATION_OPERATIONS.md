@@ -23,8 +23,8 @@ This document describes the replacement referral competition and paid verificati
 - Monthly verification is enabled at KSh 200 per month in the live pricing configuration. Card checkout uses Paystack recurring billing; M-Pesa renewal is manual.
 - Card-based monthly subscriptions use Paystack recurring billing. M-Pesa monthly subscriptions are manual and expose renewal during the final five days of the paid period.
 - Users can cancel card auto-renewal while the subscription is active or past due. The paid period remains active until its end.
-- Initial and recurring successful Paystack transactions are verified server-side before entitlements are granted. Recurring payments are idempotent and recorded in the user's payment history.
-- Payments that cannot be fulfilled, including exhausted permanent inventory or an invalid/missing order, are sent through Paystack's refund API and recorded in the admin refund ledger.
+- Initial and recurring successful Paystack transactions are verified server-side before entitlements are granted. The subscription-created event only links the subscription record; it does not activate a badge or complete identity review. Recurring payment webhooks are idempotent, so a retried invoice event cannot extend the paid period twice, and each payment is recorded in the user's payment history.
+- Payments that cannot be fulfilled, including exhausted permanent inventory or an invalid/missing order, are sent through Paystack's refund API and recorded in the admin refund ledger. Pending or failed refunds remain visible to administrators, block another purchase by that user until resolved and continue to reserve permanent inventory. Duplicate-charge refunds do not change the original paid order.
 
 ## Identity and private document storage
 
@@ -44,7 +44,7 @@ This document describes the replacement referral competition and paid verificati
 
 ## Admin Center
 
-The **Invite & Win / Verification** panel provides:
+The **Invite & Win** tab and **Badge Sales** tab provide:
 - campaign publishing, pause/resume, expiry/finalization and winner payout recording;
 - referral integrity review and restoration before finalization;
 - identity application review and private ID-document access;
@@ -52,13 +52,13 @@ The **Invite & Win / Verification** panel provides:
 - creator onboarding assessment;
 - supervised permanent-badge handle-change approval;
 - purchase, subscription, payment-history and refund ledgers;
-- integration configuration health for Play Integrity, R2 and Paystack.
+- a Badge Sales integration-health check for Play Integrity configuration, Paystack secret presence and live access to the private EU R2 bucket.
 
 The legacy invitation progress bar, coin reward controls, old invite modal and legacy invite RPCs have been retired. The old device ledger remains read-inaccessible for historical preservation; the new system does not write to it.
 
 ## Required Edge Function configuration
 
-The admin integration-health panel checks presence/shape without exposing secret values.
+The admin integration-health panel never exposes secret values. It checks the Play Integrity service-account JSON shape and project-number presence, Paystack secret presence, and performs an authenticated `HeadBucket` request against the private EU R2 bucket using the configured S3 credentials.
 
 - `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`: raw service-account JSON used by the Invite & Win Play Integrity verifier.
 - `GOOGLE_PLAY_PROJECT_NUMBER`: optional; the BanterLore Play project number has a code default.
@@ -66,8 +66,9 @@ The admin integration-health panel checks presence/shape without exposing secret
 - `PAYSTACK_SECRET_KEY`: used by checkout, subscription management, webhook verification and refunds.
 - Configure the Paystack dashboard webhook URL as `https://yjninmwqalgwkqbqythw.supabase.co/functions/v1/paystack-badge-webhook` so charge, subscription and recurring invoice events reach the deployed verifier.
 - `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`: scoped credentials for the private R2 bucket.
-- `R2_ENDPOINT` or `R2_IDENTITY_ENDPOINT`, or `R2_ACCOUNT_ID`: private R2 S3 endpoint configuration.
-- `R2_BUCKET`: optional; defaults to `banterlore-private-identity`.
+- `R2_IDENTITY_ENDPOINT` or `R2_ACCOUNT_ID`: the endpoint must use the EU jurisdiction host `https://<account-id>.eu.r2.cloudflarestorage.com`.
+- `R2_IDENTITY_BUCKET`: optional; defaults to `banterlore-private-identity`. Do not point identity storage at a general media bucket.
+- Scope `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` to this private bucket with the object permissions needed for signed upload, read, head and delete operations.
 
 Do not put any of these secrets in the Android app, web bundle, repository, logs or admin UI.
 
