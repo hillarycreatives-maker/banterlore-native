@@ -120,7 +120,7 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,artistName:artistNameProp,on
     if(!r)return;
     const okType=(r.type&&r.type.startsWith("audio/"))||/\.(mp3|wav|m4a|aac|ogg|flac|opus|webm|mp4)$/i.test(r.name||"");
     if(!okType){u.error("Please select an audio file (.mp3, .wav, .m4a, .aac, .flac)");return;}
-    if(r.size>80*1024*1024){u.error("Audio file must be under 80MB");return;}
+    if(r.size>250*1024*1024){u.error("Audio file must be 250MB or smaller");return;}
     stopAudio();
     if(blobUrlRef.current){try{URL.revokeObjectURL(blobUrlRef.current);}catch{}}
     const url=URL.createObjectURL(r);
@@ -258,8 +258,7 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,artistName:artistNameProp,on
         preview_start_seconds:0,
         preview_end_seconds:30,
         clip_start:0,
-        clip_end:30,
-        is_active:!0
+        clip_end:30
       };
 
       const _sid=String(_track.id||"");
@@ -312,7 +311,7 @@ function oe({open:_,onOpenChange:f,track:s,userId:T,artistName:artistNameProp,on
       pr.completeExternalUpload(upId);
       try{window.__banterLoreClearFeedCaches&&window.__banterLoreClearFeedCaches();}catch{}
       window.dispatchEvent(new CustomEvent("banterlore:refresh-artist-catalog",{detail:{silent:!0}}));
-      u.success(`"${_track.title}" full song is now live on Banterlore!`);
+      u.success(`"${_track.title}" full song was uploaded and submitted for moderation.`);
       _onPub&&_onPub(_saved);
     }catch(err){
       pr.updateExternalUpload(upId,{status:"error",error:(err&&err.message)||"Upload failed"});
