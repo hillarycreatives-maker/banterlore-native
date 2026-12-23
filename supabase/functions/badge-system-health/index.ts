@@ -1,0 +1,69 @@
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const SUPABASE_URL=Deno.env.get("SUPABASE_URL")||"";
+const SUPABASE_ANON_KEY=Deno.env.get("SUPABASE_ANON_KEY")||"";
+const SUPABASE_SERVICE_ROLE_KEY=Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")||"";
+const PAYSTACK_SECRET_KEY=Deno.env.get("PAYSTACK_SECRET_KEY")||"";
+const R2_ACCOUNT_ID=Deno.env.get("R2_ACCOUNT_ID")||"";
+const R2_ENDPOINT=Deno.env.get("R2_IDENTITY_ENDPOINT")||Deno.env.get("R2_ENDPOINT")||(R2_ACCOUNT_ID?`https://${R2_ACCOUNT_ID}.eu.r2.cloudflarestorage.com`:"");
+const R2_ACCESS_KEY_ID=Deno.env.get("R2_ACCESS_KEY_ID")||"";
+const R2_SECRET_ACCESS_KEY=Deno.env.get("R2_SECRET_ACCESS_KEY")||"";
+const R2_BUCKET=Deno.env.get("R2_BUCKET")||"banterlore-private-identity";
+const GOOGLE_SERVICE_ACCOUNT=Deno.env.get("GOOGLE_PLAY_SERVICE_ACCOUNT_JSON")||"";
+const GOOGLE_PROJECT_NUMBER=Deno.env.get("GOOGLE_PLAY_CLOUD_PROJECT_NUMBER")||"";
+const cors={"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"authorization, x-client-info, apikey, content-type","Access-Control-Allow-Methods":"POST, OPTIONS"};
+const json=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers:{...cors,"Content-Type":"application/json"}});
+
+Deno.serve(async(req:Request)=>{
+  if(req.method==="OPTIONS")return new Response("ok",{headers:cors});
+  if(req.method!=="POST")return json({error:"Method not allowed"},405);
+  if(!SUPABASE_URL||!SUPABASE_ANON_KEY||!SUPABASE_SERVICE_ROLE_KEY)return json({error:"Supabase configuration is missing"},503);
+  try{
+    const auth=req.headers.get("Authorization")||"";
+    const userClient=createClient(SUPABASE_URL,SUPABASE_ANON_KEY,{global:{headers:{Authorization:auth}}});
+    const {data:userData,error:userError}=await userClient.auth.getUser();
+    if(userError||!userData.user)return json({error:"Authentication required"},401);
+    const {data:isAdmin,error:adminError}=await userClient.rpc("is_platform_admin");
+    if(adminError||isAdmin!==true)return json({error:"Platform admin privileges required"},403);
+    const service=createClient(SUPABASE_URL,SUPABASE_SERVICE_ROLE_KEY);
+    const {data:pricing,error:pricingError}=await service.from("badge_pricing_settings")
+      .select("permanent_price_kes,monthly_price_kes,monthly_enabled,paystack_plan_code").eq("id",true).maybeSingle();
+    if(pricingError)throw pricingError;
+    let googleAccountValid=false;
+    try{
+      const parsed=JSON.parse(GOOGLE_SERVICE_ACCOUNT);
+      googleAccountValid=!!(parsed.client_email&&parsed.private_key&&parsed.project_id);
+    }catch{}
+    return json({
+      success:true,
+      checked_at:new Date().toISOString(),
+      integrations:{
+        supabase:{configured:true},
+        play_integrity:{
+          configured:googleAccountValid&&!!GOOGLE_PROJECT_NUMBER,
+          service_account_present:!!GOOGLE_SERVICE_ACCOUNT,
+          project_number_present:!!GOOGLE_PROJECT_NUMBER,
+          package_name:Deno.env.get("GOOGLE_PLAY_PACKAGE_NAME")||"com.banterlore.app"
+        },
+        identity_storage:{
+          configured:!!(R2_ENDPOINT&&R2_ACCESS_KEY_ID&&R2_SECRET_ACCESS_KEY&&R2_BUCKET),
+          endpoint_present:!!R2_ENDPOINT,
+          access_key_present:!!R2_ACCESS_KEY_ID,
+          secret_present:!!R2_SECRET_ACCESS_KEY,
+          bucket:R2_BUCKET,
+          jurisdiction:"eu"
+        },
+        paystack:{configured:!!PAYSTACK_SECRET_KEY},
+        verification_pricing:{
+          permanent_price_kes:pricing?.permanent_price_kes||500,
+          monthly_enabled:!!pricing?.monthly_enabled,
+          monthly_price_kes:pricing?.monthly_price_kes??null,
+          monthly_plan_ready:!!pricing?.paystack_plan_code
+        }
+      }
+    });
+  }catch(error){
+    console.error("badge-system-health",error instanceof Error?error.message:"unknown");
+    return json({error:error instanceof Error?error.message:"Could not inspect system configuration"},500);
+  }
+});
