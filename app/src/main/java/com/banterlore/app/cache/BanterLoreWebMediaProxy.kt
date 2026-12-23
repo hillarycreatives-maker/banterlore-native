@@ -217,6 +217,11 @@ object BanterLoreWebMediaProxy {
     @JvmStatic
     fun hasRamVideoHead(url: String): Boolean = ramVideoHeadCache.get(url) != null
 
+    @JvmStatic
+    fun clearRamVideoHeads() {
+        ramVideoHeadCache.evictAll()
+    }
+
     /**
      * Promotes the first 512 KB of a disk-cached video into lock-free L1 RAM so WebView's
      * initial Range: bytes=0-... request returns in < 0.1 ms with zero disk or lock latency.
