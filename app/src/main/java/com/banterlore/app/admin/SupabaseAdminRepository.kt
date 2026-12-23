@@ -299,6 +299,30 @@ class SupabaseAdminRepository(context: Context) {
         }
     }
 
+
+    suspend fun loadInviteWinOverview(): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        val response = api.rpc("invite_win_admin_get_overview", JSONObject())
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not load Invite & Win campaign.")))
+        try {
+            val root = JSONObject(response.body)
+            Result.success(root)
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Invite & Win overview returned invalid data.", e))
+        }
+    }
+
+    suspend fun startInviteWinCampaign(campaignId: String): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        val response = api.rpc("invite_win_publish_campaign", JSONObject().put("p_campaign_id", campaignId))
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not start Invite & Win.")))
+        try {
+            Result.success(JSONObject(response.body))
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Campaign start returned invalid data.", e))
+        }
+    }
+
     fun buildAiSnapshotJson(s: AdminSnapshot): String {
         val obj = JSONObject()
         obj.put("pending_reports", JSONArray().apply {
