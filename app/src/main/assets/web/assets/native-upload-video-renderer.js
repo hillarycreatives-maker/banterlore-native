@@ -120,8 +120,9 @@
     const file = options && options.file;
     const textOverlays = Array.isArray(options && options.textOverlays) ? options.textOverlays : [];
     const stickerOverlays = Array.isArray(options && options.stickerOverlays) ? options.stickerOverlays : [];
+    const musicUrl = typeof (options && options.musicUrl) === "string" ? options.musicUrl.trim() : "";
     if (!(file instanceof Blob)) throw new Error("The selected video could not be prepared for editing.");
-    if (!textOverlays.length && !stickerOverlays.length) return file;
+    if (!textOverlays.length && !stickerOverlays.length && !musicUrl) return file;
 
     const mimeType = supportedRecorderType();
     if (!mimeType || !HTMLCanvasElement.prototype.captureStream) {
@@ -138,6 +139,7 @@
     video.src = sourceUrl;
 
     let audioContext = null;
+    let musicAudio = null;
     let renderStream = null;
     let animationFrame = 0;
     let recorder = null;
@@ -164,19 +166,44 @@
         try {
           audioContext = new AudioContextCtor();
           await audioContext.resume();
-          const source = audioContext.createMediaElementSource(video);
           const destination = audioContext.createMediaStreamDestination();
-          source.connect(destination);
+          const source = audioContext.createMediaElementSource(video);
+          const originalGain = audioContext.createGain();
+          originalGain.gain.value = musicUrl ? 0.78 : 1;
+          source.connect(originalGain);
+          originalGain.connect(destination);
+
+          if (musicUrl) {
+            musicAudio = document.createElement("audio");
+            musicAudio.preload = "auto";
+            musicAudio.crossOrigin = "anonymous";
+            musicAudio.loop = true;
+            musicAudio.src = musicUrl;
+            await new Promise((resolve, reject) => {
+              musicAudio.oncanplay = resolve;
+              musicAudio.onerror = () => reject(new Error("The selected music track could not be loaded for the video."));
+              musicAudio.load();
+            });
+            const musicSource = audioContext.createMediaElementSource(musicAudio);
+            const musicGain = audioContext.createGain();
+            musicGain.gain.value = 0.48;
+            musicSource.connect(musicGain);
+            musicGain.connect(destination);
+          }
+
           destination.stream.getAudioTracks().forEach(track => renderStream.addTrack(track));
         } catch (audioError) {
-          try { audioContext && audioContext.close(); } catch (_) {}
+          try { audioContext && await audioContext.close(); } catch (_) {}
           audioContext = null;
+          if (musicUrl) throw audioError;
           if (typeof video.captureStream === "function") {
             try {
               video.captureStream().getAudioTracks().forEach(track => renderStream.addTrack(track));
             } catch (_) {}
           }
         }
+      } else if (musicUrl) {
+        throw new Error("This device cannot mix music into the edited video. Please update Android System WebView and try again.");
       } else if (typeof video.captureStream === "function") {
         try {
           video.captureStream().getAudioTracks().forEach(track => renderStream.addTrack(track));
@@ -214,9 +241,10 @@
       animationFrame = requestAnimationFrame(drawFrame);
       const playbackFinished = new Promise((resolve, reject) => {
         video.onended = resolve;
-        video.onerror = () => reject(new Error("Video playback stopped while rendering overlays."));
+        video.onerror = () => reject(new Error("Video playback stopped while rendering the edited video."));
       });
       await video.play();
+      if (musicAudio) await musicAudio.play();
       await playbackFinished;
       if (recorder.state !== "inactive") recorder.stop();
       await recordingFinished;
@@ -234,6 +262,7 @@
     } finally {
       if (animationFrame) cancelAnimationFrame(animationFrame);
       try { video.pause(); } catch (_) {}
+      try { if (musicAudio) { musicAudio.pause(); musicAudio.removeAttribute("src"); musicAudio.load(); } } catch (_) {}
       try { video.removeAttribute("src"); video.load(); } catch (_) {}
       if (renderStream) renderStream.getTracks().forEach(track => { try { track.stop(); } catch (_) {} });
       if (audioContext) { try { await audioContext.close(); } catch (_) {} }
