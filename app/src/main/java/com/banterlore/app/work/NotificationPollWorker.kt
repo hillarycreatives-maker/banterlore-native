@@ -282,6 +282,8 @@ class NotificationPollWorker(
 
             NotificationHelper.markAsNotified(applicationContext, dedupKey)
             val notifId = abs(("dm_partner_$senderId").hashCode())
+            if (!isCurrentPollingAccount(userId)) return
+
             NotificationHelper.showNotification(
                 applicationContext,
                 senderName,
@@ -407,6 +409,8 @@ class NotificationPollWorker(
                     actionUrl.startsWith("/messages") -> "message"
                     else -> "social"
                 }
+                if (!isCurrentPollingAccount(userId)) return
+
                 NotificationHelper.showNotification(
                     applicationContext,
                     title,
@@ -488,6 +492,8 @@ class NotificationPollWorker(
                 val route = "/post/$postId?actor=${Uri.encode(actorId)}&comment=${Uri.encode(cmtId)}&openComments=1"
 
                 NotificationHelper.markAsNotified(applicationContext, dedupKey)
+                if (!isCurrentPollingAccount(userId)) return
+
                 NotificationHelper.showNotification(
                     applicationContext,
                     "$displayName commented on your post",
@@ -654,6 +660,8 @@ class NotificationPollWorker(
                 }
 
                 NotificationHelper.markAsNotified(applicationContext, dedupKey)
+                if (!isCurrentPollingAccount(userId)) return
+
                 NotificationHelper.showNotification(
                     applicationContext,
                     "New post from $displayName",
@@ -731,6 +739,8 @@ class NotificationPollWorker(
                 val thumb = stream.optString("thumbnail_url", "").takeIf { it.isNotBlank() && it != "null" } ?: avatar
 
                 NotificationHelper.markAsNotified(applicationContext, dedupKey)
+                if (!isCurrentPollingAccount(userId)) return
+
                 NotificationHelper.showNotification(
                     applicationContext,
                     "$hostName is LIVE now",
@@ -819,6 +829,8 @@ class NotificationPollWorker(
                 NotificationHelper.markAsNotified(applicationContext, dedupKey)
                 prefs.edit().putLong(cooldownKey, now).apply()
                 markRecommendationSent(userId, now)
+                if (!isCurrentPollingAccount(userId)) return
+
                 NotificationHelper.showNotification(
                     applicationContext,
                     "Trending on BanterLore",
@@ -910,6 +922,8 @@ class NotificationPollWorker(
                 markRecommendationSent(userId, now)
 
                 val encoded = Uri.encode(topic)
+                if (!isCurrentPollingAccount(userId)) return
+
                 NotificationHelper.showNotification(
                     applicationContext,
                     "Trending topic: $topic",
