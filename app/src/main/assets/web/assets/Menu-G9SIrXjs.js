@@ -32,7 +32,7 @@ const MenuInviteProgressCard = ({ userId, userEmail, isVerified, isFromMenu = fa
       if (!authData?.user || authData.user.id !== userId) { setReady(true); return; }
       const [d,p,pr,ia,ord,sub,badge,onb,handleReq] = await Promise.all([
         V.rpc("invite_win_get_dashboard"),
-        V.from("profiles").select("username,date_of_birth,display_name").eq("user_id",userId).maybeSingle(),
+        V.rpc("get_own_private_profile"),
         V.from("badge_pricing_settings").select("permanent_price_kes,monthly_price_kes,monthly_enabled").eq("id",true).maybeSingle(),
         V.from("badge_identity_applications").select("status,payment_name_match,submitted_at,reviewer_notes").eq("user_id",userId).order("submitted_at",{ascending:false}).limit(1),
         V.from("badge_purchase_orders").select("plan,status,amount_kes,created_at").eq("user_id",userId).order("created_at",{ascending:false}).limit(1),
