@@ -1358,6 +1358,16 @@ public class MainActivity extends Activity {
         if (route == null || route.trim().isEmpty()) return;
 
         pendingNotificationTargetUserId = intent.getStringExtra("target_user_id");
+        String openedPushRecordId = intent.getStringExtra("native_push_record_id");
+        String openedServerNotificationId = intent.getStringExtra("server_notification_id");
+        if (!TextUtils.isEmpty(openedPushRecordId)) {
+            NotificationHelper.markNotificationAsRead(this, openedPushRecordId);
+        }
+        if (!TextUtils.isEmpty(openedServerNotificationId) && !TextUtils.isEmpty(pendingNotificationTargetUserId)) {
+            NotificationHelper.markServerNotificationAsRead(this, openedServerNotificationId, pendingNotificationTargetUserId);
+        }
+        intent.removeExtra("native_push_record_id");
+        intent.removeExtra("server_notification_id");
         pendingNotificationTargetEmail = intent.getStringExtra("target_email");
         pendingNotificationTargetHandle = intent.getStringExtra("target_handle");
         pendingNotificationTargetDisplayName = intent.getStringExtra("target_display_name");
