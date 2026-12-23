@@ -6,6 +6,113 @@
 alter table public.profiles
   add column if not exists name_last_changed_at timestamptz;
 
+-- Keep the profile identity RPC in migration source. The deployed function
+-- referenced name_last_changed_at before that column existed.
+create or replace function public.update_user_identity(
+  p_user_id uuid,
+  p_new_display_name text,
+  p_new_handle text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $function$
+declare
+  v_current_display_name text;
+  v_current_handle text;
+  v_is_verified boolean;
+  v_name_last_changed timestamptz;
+  v_days_since_change integer;
+  v_badge_revoked boolean := false;
+  v_clean_name text;
+  v_clean_handle text;
+  v_existing_handle_user uuid;
+begin
+  if not public.is_trusted_db_bypass()
+     and (auth.uid() is null or auth.uid() <> p_user_id) then
+    return jsonb_build_object('success', false, 'error', 'Unauthorized');
+  end if;
+
+  select display_name, username, is_verified, name_last_changed_at
+  into v_current_display_name, v_current_handle, v_is_verified, v_name_last_changed
+  from public.profiles
+  where user_id = p_user_id;
+
+  if not found then
+    return jsonb_build_object('success', false, 'error', 'Profile not found');
+  end if;
+
+  v_clean_name := trim(coalesce(p_new_display_name, ''));
+  v_clean_handle := replace(lower(trim(coalesce(p_new_handle, ''))), '@', '');
+
+  if v_clean_name = '' then
+    return jsonb_build_object('success', false, 'error', 'Display name cannot be empty');
+  end if;
+  if v_clean_handle = '' then
+    return jsonb_build_object('success', false, 'error', 'Handle cannot be empty');
+  end if;
+
+  if v_name_last_changed is not null then
+    v_days_since_change := floor(extract(epoch from (now() - v_name_last_changed)) / 86400)::integer;
+    if v_days_since_change < 30 then
+      return jsonb_build_object(
+        'success', false,
+        'error', 'Name and handle edits are locked for ' || (30 - v_days_since_change) || ' more days',
+        'remaining_days', (30 - v_days_since_change)
+      );
+    end if;
+  end if;
+
+  if v_clean_handle <> lower(coalesce(v_current_handle, '')) then
+    select user_id into v_existing_handle_user
+    from public.profiles
+    where lower(username) = v_clean_handle and user_id <> p_user_id
+    limit 1;
+
+    if v_existing_handle_user is not null then
+      return jsonb_build_object('success', false, 'error', 'Handle is already taken by another creator');
+    end if;
+  end if;
+
+  if v_clean_name <> coalesce(v_current_display_name, '')
+     or v_clean_handle <> lower(coalesce(v_current_handle, '')) then
+    if coalesce(v_is_verified, false) then
+      v_badge_revoked := true;
+    end if;
+
+    perform set_config('app.bypass_profile_guard', 'on', true);
+    update public.profiles
+    set display_name = v_clean_name,
+        username = v_clean_handle,
+        is_verified = case when v_badge_revoked then false else is_verified end,
+        name_last_changed_at = now()
+    where user_id = p_user_id;
+
+    return jsonb_build_object(
+      'success', true,
+      'display_name', v_clean_name,
+      'handle', v_clean_handle,
+      'is_verified', case when v_badge_revoked then false else v_is_verified end,
+      'badge_revoked', v_badge_revoked,
+      'locked_for_days', 30
+    );
+  end if;
+
+  return jsonb_build_object(
+    'success', true,
+    'display_name', v_clean_name,
+    'handle', v_clean_handle,
+    'is_verified', v_is_verified,
+    'badge_revoked', false,
+    'locked_for_days', 0
+  );
+end;
+$function$;
+
+revoke all on function public.update_user_identity(uuid, text, text) from public, anon;
+grant execute on function public.update_user_identity(uuid, text, text) to authenticated, service_role;
+
 -- Pin rows are visible only when the profile is public, or to its owner/admin.
 drop policy if exists "Profile pins are publicly readable" on public.profile_pinned_content;
 drop policy if exists "Profile pins respect profile privacy" on public.profile_pinned_content;
