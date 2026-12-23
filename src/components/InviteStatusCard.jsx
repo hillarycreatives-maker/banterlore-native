@@ -64,7 +64,10 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
   useEffect(() => {
     refresh();
     const timer = window.setInterval(refresh, 30000);
-    return () => window.clearInterval(timer);
+    const channel = supabase.channel("invite-win-leaderboard-" + userId)
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "invite_win_leaderboard_events" }, () => refresh())
+      .subscribe();
+    return () => { window.clearInterval(timer); supabase.removeChannel(channel); };
   }, [refresh]);
 
   const copyInvite = async () => {
