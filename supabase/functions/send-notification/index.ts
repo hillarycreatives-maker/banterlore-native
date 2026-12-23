@@ -132,6 +132,25 @@ async function resolveAndValidateRecipients(rawIds: string[]): Promise<ResolvedR
   return Array.from(deduped.values());
 }
 
+async function verifyRecipientsFollowAuthor(
+  recipients: ResolvedRecipient[],
+  authorIds: string[],
+): Promise<{ ok: boolean; unavailable?: boolean }> {
+  if (!recipients.length) return { ok: false };
+  const recipientAliases = [...new Set(recipients.flatMap((recipient) => recipient.allIds))];
+  const { data, error } = await supabaseAdmin
+    .from("follows")
+    .select("follower_id")
+    .in("follower_id", recipientAliases)
+    .in("following_id", authorIds);
+  if (error) {
+    console.error("[send-notification] follower recipient check failed:", error.message);
+    return { ok: false, unavailable: true };
+  }
+  const followerIds = new Set((data || []).map((row) => String(row.follower_id)));
+  return { ok: recipients.every((recipient) => recipient.allIds.some((id) => followerIds.has(id))) };
+}
+
 async function isBlockedPair(callerIds: string[], targetIds: string[]): Promise<boolean> {
   const [aRes, bRes] = await Promise.all([
     supabaseAdmin.from("blocked_users").select("id").in("blocker_id", targetIds).in("blocked_id", callerIds).limit(1).maybeSingle(),
@@ -223,6 +242,22 @@ async function verifyEventAuthorization(params: {
     }
 
     case "moderation_report": {
+      if (!caller.isModerator && !caller.isPlatformAdmin) {
+        return { ok: false, status: 403, error: "Moderator privileges required for moderation reports" };
+      }
+      if (!recipients.length) return { ok: false, status: 400, error: "At least one moderation recipient is required" };
+      const recipientAliases = [...new Set(recipients.flatMap((recipient) => recipient.allIds))];
+      const { data: roleRows, error: roleError } = await supabaseAdmin
+        .from("user_roles")
+        .select("user_id, role")
+        .in("user_id", recipientAliases);
+      if (roleError) return { ok: false, status: 503, error: "Could not verify moderation recipients" };
+      const moderatorIds = new Set((roleRows || [])
+        .filter((row) => MODERATOR_ROLES.has(String(row.role || "").toLowerCase()))
+        .map((row) => String(row.user_id)));
+      if (!recipients.every((recipient) => recipient.allIds.some((id) => moderatorIds.has(id)))) {
+        return { ok: false, status: 403, error: "Moderation reports may only target moderators" };
+      }
       return { ok: true, canonicalActionUrl: actionUrl || "/admin", auditAction: null };
     }
 
@@ -273,14 +308,26 @@ async function verifyEventAuthorization(params: {
         .limit(1)
         .maybeSingle();
       if (!memberRow) {
-        const { data: msgRow } = await supabaseAdmin
-          .from("group_messages")
-          .select("id")
-          .eq("group_id", eventId)
-          .in("sender_id", caller.callerIds)
-          .limit(1)
-          .maybeSingle();
-        if (!msgRow) return { ok: false, status: 403, error: "Verified group membership or message not found" };
+        return { ok: false, status: 403, error: "Only current group members may send group notifications" };
+      }
+
+      // A valid sender must not be able to fan out a group push to arbitrary accounts.
+      const recipientAliases = [...new Set(recipients.flatMap((recipient) => recipient.allIds))];
+      const { data: recipientMemberships, error: membershipError } = await supabaseAdmin
+        .from("group_members")
+        .select("user_id")
+        .eq("group_id", eventId)
+        .in("user_id", recipientAliases);
+      if (membershipError) {
+        console.error("[send-notification] group recipient membership check failed:", membershipError.message);
+        return { ok: false, status: 503, error: "Could not verify group notification recipients" };
+      }
+      const groupMemberIds = new Set((recipientMemberships || []).map((row) => String(row.user_id)));
+      const allRecipientsAreMembers = recipients.every((recipient) =>
+        recipient.allIds.some((id) => groupMemberIds.has(id))
+      );
+      if (!allRecipientsAreMembers) {
+        return { ok: false, status: 403, error: "Every group notification recipient must be a member of the target group" };
       }
       return { ok: true, canonicalActionUrl: actionUrl || `/messages/groups/${eventId}`, auditAction: null };
     }
@@ -295,6 +342,10 @@ async function verifyEventAuthorization(params: {
         .maybeSingle();
       if (!streamRow || !caller.callerIds.includes(String(streamRow.user_id || ""))) {
         if (!caller.isPlatformAdmin) return { ok: false, status: 403, error: "Only the stream host may send live_started alerts" };
+      } else {
+        const followerCheck = await verifyRecipientsFollowAuthor(recipients, caller.callerIds);
+        if (followerCheck.unavailable) return { ok: false, status: 503, error: "Could not verify live alert recipients" };
+        if (!followerCheck.ok) return { ok: false, status: 403, error: "Live alerts may only target followers of the stream host" };
       }
       return { ok: true, canonicalActionUrl: actionUrl || `/live?stream=${eventId}&from=push`, auditAction: null };
     }
@@ -304,6 +355,15 @@ async function verifyEventAuthorization(params: {
       const recipient = recipients[0];
       if (caller.callerIds.includes(recipient.authUserId)) return { ok: false, status: 403, error: "Cannot notify yourself for a gift" };
       if (await isBlockedPair(caller.callerIds, recipient.allIds)) return { ok: false, status: 403, error: "Notification blocked by user privacy rules" };
+      if (!eventId || !UUID_RE.test(eventId)) return { ok: false, status: 400, error: "Gift notification requires a valid gift transaction eventId" };
+      const { data: giftRow, error: giftError } = await supabaseAdmin
+        .from("gift_transactions")
+        .select("id")
+        .eq("id", eventId)
+        .in("sender_id", caller.callerIds)
+        .in("recipient_id", recipient.allIds)
+        .maybeSingle();
+      if (giftError || !giftRow) return { ok: false, status: 403, error: "Verified gift transaction not found for recipient" };
       return { ok: true, canonicalActionUrl: actionUrl || "/notifications", auditAction: null };
     }
 
@@ -361,15 +421,16 @@ async function verifyEventAuthorization(params: {
       if (caller.callerIds.includes(recipient.authUserId)) return { ok: false, status: 403, error: "Cannot notify yourself for a comment" };
       if (!eventId || !UUID_RE.test(eventId)) return { ok: false, status: 400, error: "Comment notification requires a valid content eventId" };
       if (await isBlockedPair(caller.callerIds, recipient.allIds)) return { ok: false, status: 403, error: "Notification blocked by user privacy rules" };
-      const [{ data: c1 }, { data: c2 }, { data: c3 }, { data: postRow }, { data: songRow }, { data: storyRow }] = await Promise.all([
+      const [{ data: c1 }, { data: c2 }, { data: c3 }, { data: c4 }, { data: postRow }, { data: songRow }, { data: storyRow }] = await Promise.all([
         supabaseAdmin.from("comments").select("id, parent_id").eq("post_id", eventId).in("user_id", caller.callerIds).order("created_at", { ascending: false }).limit(1).maybeSingle(),
         supabaseAdmin.from("comments").select("id, parent_id").eq("media_id", eventId).in("user_id", caller.callerIds).order("created_at", { ascending: false }).limit(1).maybeSingle(),
         supabaseAdmin.from("comments").select("id, parent_id").eq("story_id", eventId).in("user_id", caller.callerIds).order("created_at", { ascending: false }).limit(1).maybeSingle(),
+        supabaseAdmin.from("comments").select("id, parent_id").eq("song_id", eventId).in("user_id", caller.callerIds).order("created_at", { ascending: false }).limit(1).maybeSingle(),
         supabaseAdmin.from("user_posts").select("id, user_id").eq("id", eventId).maybeSingle(),
         supabaseAdmin.from("posted_songs").select("id, user_id").eq("id", eventId).maybeSingle(),
         supabaseAdmin.from("stories").select("id, user_id, author_id").eq("id", eventId).maybeSingle(),
       ]);
-      const cRow = c1 || c2 || c3;
+      const cRow = c1 || c2 || c3 || c4;
       if (!cRow) return { ok: false, status: 403, error: "Verified comment record not found" };
       let validRecipient = false;
       const contentOwner = postRow?.user_id || songRow?.user_id || storyRow?.user_id || storyRow?.author_id || null;
@@ -389,10 +450,16 @@ async function verifyEventAuthorization(params: {
       if (caller.callerIds.includes(recipient.authUserId)) return { ok: false, status: 403, error: "Cannot notify yourself for liking your own comment" };
       if (!eventId || !UUID_RE.test(eventId)) return { ok: false, status: 400, error: "Comment like notification requires a valid eventId" };
       if (await isBlockedPair(caller.callerIds, recipient.allIds)) return { ok: false, status: 403, error: "Notification blocked by user privacy rules" };
-      const { data: commentRow } = await supabaseAdmin.from("comments").select("id, user_id, post_id, media_id").eq("id", eventId).maybeSingle();
-      if (commentRow && !recipient.allIds.includes(String(commentRow.user_id))) return { ok: false, status: 403, error: "Recipient does not own the liked comment" };
-      const targetPostId = commentRow?.post_id || commentRow?.media_id || eventId;
-      return { ok: true, canonicalActionUrl: actionUrl || `/post/${targetPostId}?comment=${eventId}`, auditAction: null };
+      const [{ data: commentRow, error: commentError }, { data: reactionRow, error: reactionError }] = await Promise.all([
+        supabaseAdmin.from("comments").select("id, user_id, post_id, media_id, song_id, story_id").eq("id", eventId).maybeSingle(),
+        supabaseAdmin.from("reactions").select("id").eq("content_id", eventId).eq("content_type", "comment").in("user_id", caller.callerIds).limit(1).maybeSingle(),
+      ]);
+      if (commentError || !commentRow) return { ok: false, status: 403, error: "Verified liked comment not found" };
+      if (reactionError || !reactionRow) return { ok: false, status: 403, error: "Verified comment reaction not found" };
+      if (!recipient.allIds.includes(String(commentRow.user_id))) return { ok: false, status: 403, error: "Recipient does not own the liked comment" };
+      const targetPostId = commentRow.post_id || commentRow.media_id || commentRow.song_id || commentRow.story_id || eventId;
+      const targetRoute = commentRow.song_id ? "song" : commentRow.story_id ? "story" : "post";
+      return { ok: true, canonicalActionUrl: actionUrl || `/${targetRoute}/${targetPostId}?comment=${eventId}`, auditAction: null };
     }
 
     case "comment_reply": {
@@ -401,9 +468,34 @@ async function verifyEventAuthorization(params: {
       if (caller.callerIds.includes(recipient.authUserId)) return { ok: false, status: 403, error: "Cannot notify yourself for replying to your own comment" };
       if (!eventId || !UUID_RE.test(eventId)) return { ok: false, status: 400, error: "Comment reply notification requires a valid eventId" };
       if (await isBlockedPair(caller.callerIds, recipient.allIds)) return { ok: false, status: 403, error: "Notification blocked by user privacy rules" };
-      const { data: commentRow } = await supabaseAdmin.from("comments").select("id, user_id, post_id, media_id, parent_id").eq("id", eventId).maybeSingle();
-      const targetPostId = commentRow?.post_id || commentRow?.media_id || eventId;
-      return { ok: true, canonicalActionUrl: actionUrl || `/post/${targetPostId}?comment=${eventId}`, auditAction: null };
+      const { data: commentRow, error: commentError } = await supabaseAdmin
+        .from("comments")
+        .select("id, user_id, post_id, media_id, song_id, story_id, parent_id")
+        .eq("id", eventId)
+        .maybeSingle();
+      if (commentError || !commentRow || !commentRow.parent_id) {
+        return { ok: false, status: 403, error: "Verified reply comment not found" };
+      }
+      if (!caller.callerIds.includes(String(commentRow.user_id))) {
+        return { ok: false, status: 403, error: "Reply author does not match notification caller" };
+      }
+      const { data: parentComment, error: parentError } = await supabaseAdmin
+        .from("comments")
+        .select("id, user_id, post_id, media_id, song_id, story_id")
+        .eq("id", commentRow.parent_id)
+        .maybeSingle();
+      if (parentError || !parentComment || !recipient.allIds.includes(String(parentComment.user_id))) {
+        return { ok: false, status: 403, error: "Recipient is not the author of the replied-to comment" };
+      }
+      if ((commentRow.post_id || null) !== (parentComment.post_id || null)
+          || (commentRow.media_id || null) !== (parentComment.media_id || null)
+          || (commentRow.song_id || null) !== (parentComment.song_id || null)
+          || (commentRow.story_id || null) !== (parentComment.story_id || null)) {
+        return { ok: false, status: 403, error: "Reply and parent comment do not belong to the same content" };
+      }
+      const targetPostId = commentRow.post_id || commentRow.media_id || commentRow.song_id || commentRow.story_id || eventId;
+      const targetRoute = commentRow.song_id ? "song" : commentRow.story_id ? "story" : "post";
+      return { ok: true, canonicalActionUrl: actionUrl || `/${targetRoute}/${targetPostId}?comment=${eventId}`, auditAction: null };
     }
 
     case "banter_share": {
@@ -413,14 +505,21 @@ async function verifyEventAuthorization(params: {
       if (!eventId || !UUID_RE.test(eventId)) return { ok: false, status: 400, error: "Banter share notification requires a valid eventId" };
       if (await isBlockedPair(caller.callerIds, recipient.allIds)) return { ok: false, status: 403, error: "Notification blocked by user privacy rules" };
       const tenMinAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
-      const [{ data: dmShare }, { data: postRow }, { data: songRow }] = await Promise.all([
-        supabaseAdmin.from("direct_messages").select("id").in("sender_id", caller.callerIds).gte("created_at", tenMinAgo).limit(1).maybeSingle(),
+      const [{ data: dmShare, error: dmShareError }, { data: postRow }, { data: songRow }] = await Promise.all([
+        supabaseAdmin.from("direct_messages")
+          .select("id")
+          .in("sender_id", caller.callerIds)
+          .in("receiver_id", recipient.allIds)
+          .gte("created_at", tenMinAgo)
+          .or(`message.ilike.%${eventId}%,media_url.ilike.%${eventId}%`)
+          .limit(1)
+          .maybeSingle(),
         supabaseAdmin.from("user_posts").select("id, user_id").eq("id", eventId).maybeSingle(),
         supabaseAdmin.from("posted_songs").select("id, user_id").eq("id", eventId).maybeSingle(),
       ]);
       const ownerId = postRow?.user_id || songRow?.user_id || null;
-      if (!dmShare || !ownerId || !recipient.allIds.includes(String(ownerId))) {
-        return { ok: false, status: 403, error: "Verified banter share and content owner not found" };
+      if (dmShareError || !dmShare || !ownerId || !recipient.allIds.includes(String(ownerId))) {
+        return { ok: false, status: 403, error: "Verified share message to the content owner not found" };
       }
       return { ok: true, canonicalActionUrl: actionUrl || (songRow ? `/song/${eventId}` : `/post/${eventId}`), auditAction: null };
     }
@@ -439,6 +538,9 @@ async function verifyEventAuthorization(params: {
         if (!ownerId || !caller.callerIds.includes(String(ownerId))) {
           return { ok: false, status: 403, error: "Only the post author may broadcast friend_post alerts to followers" };
         }
+        const followerCheck = await verifyRecipientsFollowAuthor(recipients, caller.callerIds);
+        if (followerCheck.unavailable) return { ok: false, status: 503, error: "Could not verify friend activity recipients" };
+        if (!followerCheck.ok) return { ok: false, status: 403, error: "Friend activity recipients must follow the author" };
       }
       return { ok: true, canonicalActionUrl: actionUrl || (eventId && UUID_RE.test(eventId) ? `/post/${eventId}` : "/notifications"), auditAction: null };
     }
@@ -664,11 +766,26 @@ async function filterOutMutedRecipients(params: {
   const { recipientAuthIds, eventType, callerIds, eventId, actionUrl } = params;
   if (!recipientAuthIds.length || eventType === "admin_broadcast" || eventType === "admin_announcement") return recipientAuthIds;
   try {
-    const { data: muteRows } = await supabaseAdmin.from("user_notification_mutes").select("user_id, mute_type, target_id").in("user_id", recipientAuthIds);
+    const { data: muteRows, error: muteError } = await supabaseAdmin.from("user_notification_mutes").select("user_id, mute_type, target_id").in("user_id", recipientAuthIds);
+    if (muteError) {
+      console.warn("[send-notification] Could not verify mute preferences; suppressing dispatch:", muteError.message);
+      return [];
+    }
     if (!muteRows?.length) return recipientAuthIds;
     const postId = extractPostIdFromRoute(actionUrl) || (eventId && UUID_RE.test(eventId) ? eventId : null);
     const commentId = extractCommentIdFromRoute(actionUrl) || ((eventType === "comment_like" || eventType === "comment_reply") && eventId && UUID_RE.test(eventId) ? eventId : null);
     const aliases = new Set<string>([eventType.toLowerCase()]);
+    if (eventType === "direct_message" || eventType === "group_message") aliases.add("message");
+    if (eventType === "live_started") aliases.add("live");
+    if (eventType === "trend_topic") aliases.add("trend");
+    if (eventType === "friend_post" || eventType === "friend_activity") aliases.add("friend");
+    if (eventType === "suggestion" || eventType === "daily_highlight") aliases.add("suggest");
+    if (eventType === "friend_connection") aliases.add("follow");
+    if (eventType === "release_approved" || eventType === "verification_granted" ||
+        eventType === "moderation_feedback" || eventType === "content_warning" ||
+        eventType === "report_received" || eventType === "moderation_report" ||
+        eventType === "support_update" || eventType === "payout" ||
+        eventType === "withdrawal" || eventType === "unlock") aliases.add("system");
     if (eventType === "repost" || eventType === "banter_share") aliases.add("share");
     if (eventType === "friend_post") aliases.add("friend_activity");
     if (eventType === "friend_activity") aliases.add("friend_post");
@@ -683,8 +800,8 @@ async function filterOutMutedRecipients(params: {
     }
     return recipientAuthIds.filter((id) => !muted.has(id));
   } catch (e) {
-    console.warn("[send-notification] Mute filter warning:", e);
-    return recipientAuthIds;
+    console.warn("[send-notification] Mute filter warning; suppressing dispatch:", e);
+    return [];
   }
 }
 
@@ -871,7 +988,16 @@ serve(async (req: Request) => {
           const nowIso = new Date().toISOString();
           await Promise.all([
             supabaseAdmin.from("notifications").update({ title: finalTitle, message: finalMessage, original_message: finalMessage, action_url: authz.canonicalActionUrl, sender_id: caller.callerAuthId, created_at: nowIso }).eq("id", existingGroupNotif.id),
-            supabaseAdmin.from("user_notifications").upsert({ user_id: recipientAuthIds[0], notification_id: existingGroupNotif.id, is_read: false, personalized_message: finalMessage, created_at: nowIso }, { onConflict: "notification_id,user_id" }),
+            supabaseAdmin.from("user_notifications").upsert(
+              recipientAuthIds.map((userId) => ({
+                user_id: userId,
+                notification_id: existingGroupNotif.id,
+                is_read: false,
+                personalized_message: finalMessage,
+                created_at: nowIso,
+              })),
+              { onConflict: "notification_id,user_id" },
+            ),
           ]);
           await sendFcmBackgroundPushes({
             recipientAuthIds,
@@ -884,7 +1010,7 @@ serve(async (req: Request) => {
             imageUrl: payload?.imageUrl ? String(payload.imageUrl) : null,
             actorId: caller.callerAuthId,
           });
-          return jsonResponse({ success: true, grouped: true, notificationId: existingGroupNotif.id, recipients: 1, sent: 1 });
+          return jsonResponse({ success: true, grouped: true, notificationId: existingGroupNotif.id, recipients: recipientAuthIds.length, sent: recipientAuthIds.length });
         }
       }
     }
