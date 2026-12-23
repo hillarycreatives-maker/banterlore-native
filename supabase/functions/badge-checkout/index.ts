@@ -45,7 +45,7 @@ Deno.serve(async(req)=>{
    payment=await ps('/transaction/initialize',tx);
   }
   const reference=String(payment.reference||'');if(!reference)throw new Error('Paystack did not return a payment reference');
-  const {error:saveError}=await admin.from('badge_purchase_orders').update({status:'initialized',paystack_reference:reference,checkout_url:payment.authorization_url||null,metadata:{...metadata,display_text:payment.display_text||null},updated_at:new Date().toISOString()}).eq('id',o.order_id).eq('user_id',user.id);
+  const {error:saveError}=await admin.from('badge_purchase_orders').update({status:'initialized',paystack_reference:reference,checkout_url:payment.authorization_url||null,metadata:{...metadata,display_text:payment.display_text||null},reserved_until:new Date(Date.now()+(renewal==='mpesa_manual'?10*60*1000:24*60*60*1000)).toISOString(),updated_at:new Date().toISOString()}).eq('id',o.order_id).eq('user_id',user.id);
   if(saveError)throw saveError;
   if(renewal==='mpesa_manual')return json({success:true,requires_action:true,display_text:payment.display_text||'Check your phone and approve the M-Pesa STK prompt.',reference,order_id:o.order_id,amount_kes:amount,currency:'KES',plan,renewal_channel:renewal,paystack_status:payment.status||'pay_offline'});
   return json({success:true,order_id:o.order_id,authorization_url:payment.authorization_url,reference,amount_kes:amount,currency:'KES',plan,renewal_channel:renewal});
