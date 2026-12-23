@@ -1061,6 +1061,10 @@ private fun BadgeSalesAdminPanel(
             val integrations = health?.optJSONObject("integrations")
             val play = integrations?.optJSONObject("play_integrity")
             val storage = integrations?.optJSONObject("identity_storage")
+            val storageReady = storage?.optBoolean("configured") == true &&
+                storage?.optBoolean("endpoint_is_eu") == true &&
+                storage?.optBoolean("bucket_accessible") == true
+            val storageError = storage?.optString("bucket_access_error")?.takeIf { it.isNotBlank() && it != "null" }
             val paystack = integrations?.optJSONObject("paystack")
             val pricingHealth = integrations?.optJSONObject("verification_pricing")
             item {
@@ -1068,8 +1072,9 @@ private fun BadgeSalesAdminPanel(
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text("Badge system configuration", color = BanterText, fontWeight = FontWeight.SemiBold)
                         Text("Play Integrity: ${if (play?.optBoolean("configured") == true) "Configured" else "Needs configuration"}", color = if (play?.optBoolean("configured") == true) Color(0xFF16A34A) else BanterRed, fontSize = 12.sp)
-                        Text("Private EU identity storage: ${if (storage?.optBoolean("configured") == true && storage?.optBoolean("endpoint_is_eu") == true) "Configured" else "Needs configuration"}", color = if (storage?.optBoolean("configured") == true && storage?.optBoolean("endpoint_is_eu") == true) Color(0xFF16A34A) else BanterRed, fontSize = 12.sp)
+                        Text("Private EU identity storage: ${if (storageReady) "Configured and reachable" else "Needs attention"}", color = if (storageReady) Color(0xFF16A34A) else BanterRed, fontSize = 12.sp)
                         Text("Identity bucket: ${storage?.optString("bucket") ?: "Unknown"}", color = BanterMuted, fontSize = 11.sp)
+                        if (!storageReady && storageError != null) Text("Storage access check: $storageError", color = BanterRed, fontSize = 10.sp)
                         Text("Paystack: ${if (paystack?.optBoolean("configured") == true) "Configured" else "Missing secret"}", color = if (paystack?.optBoolean("configured") == true) Color(0xFF16A34A) else BanterRed, fontSize = 12.sp)
                         Text("Permanent price: KSh ${pricingHealth?.optString("permanent_price_kes") ?: "—"}", color = BanterMuted, fontSize = 11.sp)
                         Text("Monthly price: ${if (pricingHealth?.optBoolean("monthly_enabled") == true) "KSh " + pricingHealth.optString("monthly_price_kes") else "Disabled"}", color = BanterMuted, fontSize = 11.sp)
