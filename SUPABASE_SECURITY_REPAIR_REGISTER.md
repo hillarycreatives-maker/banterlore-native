@@ -8,11 +8,14 @@
 ## Evidence captured (2026-12-23)
 
 - Live Supabase security advisor: 14 RLS-enabled tables without policies; 3 mutable function search paths; 52 SECURITY DEFINER functions executable by anon/PUBLIC.
-- Live performance advisor: 29 findings. Full individual details require triage; warnings are not automatically vulnerabilities.
+- Live performance advisor: 22 unindexed foreign-key findings and 29 auth/RLS initialization-plan warnings. These are performance findings, not confirmed data-exposure vulnerabilities. Full query-plan and workload validation is still required.
 - Confirmed unrestricted SELECT policies: `profiles`, `comments`, `groups`, `post_views`, `reactions`, and `reposts`. Follows also require visibility review.
 - `get_public_profile(uuid)` did not filter private profiles.
 - `group_join_requests_update_admin` admitted the requester in both USING and WITH CHECK.
 - `get_dynamic_trending_bundle(uuid,uuid[])` trusted `p_viewer_id`, included posts without publication/moderation/visibility filters, and derived hashtags from similarly insufficiently filtered posts.
+- `can_view_post(text)` did not reject unpublished posts for non-owners.
+- `get_posts_view_counts(uuid[])` could return aggregate view counts for arbitrary post IDs without checking target visibility.
+- `post_views` also had a permissive INSERT policy; direct writes could supply arbitrary viewer/device fields. Existing SECURITY DEFINER `record_post_view` overloads derive authenticated identity from `auth.uid()` and are the intended write path.
 - `approve_group_join_request(uuid)` performed an administrator check, but its policy/RPC boundary needed hardening against self-approval and anonymous invocation.
 - `record_device_invite_install(text,text)` accepts caller-supplied inviter and device hash. No cryptographic proof/attestation is present in the inspected implementation. A safe complete fix requires a trusted signed invite/install assertion and a compatible client/server flow; do not claim this is solved by validating UUID syntax.
 - RLS-without-policy advisor examples include internal/operational tables (notification queues, rate limits, verification requests, security questions, etc.). Treat as intentional deny-by-default pending ownership/use-case review, not automatically a defect.
