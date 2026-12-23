@@ -72,6 +72,25 @@ Deno.serve(async (req: Request) => {
       return json({ success: true, download_url: downloadUrl, expires_in: 120 });
     }
 
+    if (action === "submit-application") {
+      if (!owner) return json({ error: "Access denied" }, 403);
+      const object = await s3.send(new GetObjectCommand({ Bucket: PRIVATE_BUCKET, Key: key }));
+      const bytes = await object.Body?.transformToByteArray();
+      if (!bytes || bytes.byteLength < 1 || bytes.byteLength > 10 * 1024 * 1024) return json({ error: "Identity document is missing or too large" }, 400);
+      const digest = await crypto.subtle.digest("SHA-256", bytes);
+      const sha256 = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+      const { data, error } = await userClient.rpc("badge_submit_identity_application", {
+        p_legal_name: String(body.legal_name || ""),
+        p_date_of_birth: String(body.date_of_birth || ""),
+        p_handle: String(body.handle || ""),
+        p_document_type: String(body.document_type || ""),
+        p_document_key: key,
+        p_document_sha256: sha256,
+      });
+      if (error) throw error;
+      return json(data);
+    }
+
     if (action === "delete") {
       if (!owner && !adminAccess) return json({ error: "Access denied" }, 403);
       await s3.send(new DeleteObjectCommand({ Bucket: PRIVATE_BUCKET, Key: key }));
