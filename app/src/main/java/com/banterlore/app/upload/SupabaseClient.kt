@@ -997,23 +997,37 @@ object SupabaseClient {
                     put("key", objectKey)
                     put("uploadId", multipartId)
                 }
-                val request = Request.Builder()
-                    .url("$SUPABASE_URL/functions/v1/r2-storage")
-                    .addHeader("apikey", ANON_KEY)
-                    .addHeader("Authorization", "Bearer $token")
-                    .addHeader("Content-Type", "application/json")
-                    .post(payload.toString().toRequestBody("application/json".toMediaType()))
-                    .build()
-                httpClient.newCall(request).execute().use { response ->
-                    if (response.isSuccessful || response.code == 404) {
-                        prefs.edit().remove(stateKey).remove(stateKey + "_key").apply()
-                    } else if (response.code == 401 || response.code == 403) {
-                        val refreshed = refreshAccessToken(context)
-                        if (!refreshed.isNullOrBlank()) token = refreshed
-                        Log.w(TAG, "Could not abort multipart upload for $stateKey: HTTP ${response.code}")
-                    } else {
-                        Log.w(TAG, "Could not abort multipart upload for $stateKey: HTTP ${response.code}")
+                var aborted = false
+                var lastCode = 0
+                for (attempt in 0..1) {
+                    val request = Request.Builder()
+                        .url("$SUPABASE_URL/functions/v1/r2-storage")
+                        .addHeader("apikey", ANON_KEY)
+                        .addHeader("Authorization", "Bearer $token")
+                        .addHeader("Content-Type", "application/json")
+                        .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                        .build()
+                    httpClient.newCall(request).execute().use { response ->
+                        lastCode = response.code
+                        if (response.isSuccessful || response.code == 404) {
+                            aborted = true
+                        } else if ((response.code == 401 || response.code == 403) && attempt == 0) {
+                            val refreshed = refreshAccessToken(context)
+                            if (!refreshed.isNullOrBlank() && refreshed != token) {
+                                token = refreshed
+                            } else {
+                                lastCode = response.code
+                            }
+                        }
                     }
+                    if (aborted) break
+                    if (attempt == 0 && (lastCode == 401 || lastCode == 403)) continue
+                    break
+                }
+                if (aborted) {
+                    prefs.edit().remove(stateKey).remove(stateKey + "_key").apply()
+                } else {
+                    Log.w(TAG, "Could not abort multipart upload for $stateKey: HTTP $lastCode")
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Multipart abort deferred for $stateKey: ${e.message}")
