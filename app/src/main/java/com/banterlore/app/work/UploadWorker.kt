@@ -55,7 +55,12 @@ class UploadWorker(
             result
         } catch (e: Exception) {
             Log.e(TAG, "Unexpected error in UploadWorker ($kind)", e)
-            if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
+            val message = e.message ?: ""
+            if (message.contains("must be converted to H.264/AAC MP4", ignoreCase = true)) {
+                WorkUploadScheduler.clearPostUploadActive(applicationContext, uploadId)
+                notifyFailure(uploadId, message)
+                Result.failure()
+            } else if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
                 Result.retry()
             } else {
                 WorkUploadScheduler.clearPostUploadActive(applicationContext, uploadId)
