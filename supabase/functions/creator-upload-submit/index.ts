@@ -101,7 +101,7 @@ Deno.serve(async (req) => {
       .select("id,artist_user_id,clip_start,clip_end,duration,audio_url,is_banterlore_catalogue,moderation_status,rights_confirmed")
       .eq("id", soundId).maybeSingle();
     if (error) return reply({ error: "Could not validate catalogue music" }, 500);
-    if (!data || !data.is_banterlore_catalogue || data.moderation_status !== "approved" || !data.rights_confirmed) {
+    if (!data || !data.audio_url || !data.is_banterlore_catalogue || data.moderation_status !== "approved" || !data.rights_confirmed) {
       return reply({ error: "Only approved, rights-cleared BanterLore catalogue tracks can be attached" }, 400);
     }
     const trackDuration = Number(data.duration || 30);
