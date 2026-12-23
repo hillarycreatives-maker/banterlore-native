@@ -14,10 +14,12 @@ import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.io.File
@@ -167,7 +169,7 @@ object BanterLoreMediaCache {
             if (bypassedUrls.contains(url)) continue
             if (activePreCacheJobs.containsKey(url)) continue
 
-            val job = scope.launch {
+            val job = scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     preCacheSemaphore.withPermit {
                         val cache = getSimpleCache(appContext)
@@ -213,10 +215,17 @@ object BanterLoreMediaCache {
                 } catch (e: Exception) {
                     Log.d(TAG, "Pre-cache finished with notice for $url: ${e.message}")
                 } finally {
-                    activePreCacheJobs.remove(url)
+                    currentCoroutineContext()[Job]?.let { completedJob ->
+                        activePreCacheJobs.remove(url, completedJob)
+                    }
                 }
             }
-            activePreCacheJobs[url] = job
+            val existingJob = activePreCacheJobs.putIfAbsent(url, job)
+            if (existingJob == null) {
+                job.start()
+            } else {
+                job.cancel()
+            }
         }
     }
 
@@ -350,12 +359,21 @@ object BanterLoreMediaCache {
     fun clearCache(context: Context) {
         scope.launch {
             try {
+                // Stop writers before releasing SimpleCache so no background job can write into
+                // a cache instance that is being torn down.
+                activeCacheWriters.values.forEach { writer ->
+                    try { writer.cancel() } catch (_: Exception) {}
+                }
+                activePreCacheJobs.values.forEach { job ->
+                    try { job.cancel() } catch (_: Exception) {}
+                }
+                activeCacheWriters.clear()
+                activePreCacheJobs.clear()
                 simpleCacheInstance?.release()
                 simpleCacheInstance = null
                 val cacheDir = File(context.cacheDir, "banterlore_media_cache")
                 cacheDir.deleteRecursively()
                 preCachedUrls.clear()
-                activePreCacheJobs.clear()
                 Log.i(TAG, "BanterLore media cache cleared")
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to clear media cache", e)
