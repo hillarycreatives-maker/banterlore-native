@@ -102,21 +102,21 @@ class VideoPreloadManager(private val context: Context) {
      * unified BanterLoreMediaCache queue, automatically cancelling stale out-of-window jobs.
      */
     fun preloadUpcomingVideos(currentIndex: Int, videoUrls: List<String>) {
-        if (videoUrls.isEmpty()) return
-        val windowStart = currentIndex + 1
-        val windowEnd = minOf(currentIndex + 3, videoUrls.lastIndex)
-        if (windowStart > windowEnd) return
-
         val wantedUrls = ArrayList<String>(3)
-        for (idx in windowStart..windowEnd) {
-            val url = videoUrls.getOrNull(idx)?.trim().orEmpty()
-            if (url.startsWith("http") && url != activeUrl && !cacheBypassedUrls.contains(url)) {
-                wantedUrls.add(url)
+        if (videoUrls.isNotEmpty()) {
+            val windowStart = currentIndex + 1
+            val windowEnd = minOf(currentIndex + 3, videoUrls.lastIndex)
+            if (windowStart <= windowEnd) {
+                for (idx in windowStart..windowEnd) {
+                    val url = videoUrls.getOrNull(idx)?.trim().orEmpty()
+                    if (url.startsWith("http") && url != activeUrl && !cacheBypassedUrls.contains(url)) {
+                        wantedUrls.add(url)
+                    }
+                }
             }
         }
-        if (wantedUrls.isNotEmpty()) {
-            BanterLoreMediaCache.preCacheMedia(appContext, wantedUrls, PRELOAD_BYTES)
-        }
+        // Passing an empty list also clears stale preloads when the feed reaches its end.
+        BanterLoreMediaCache.preCacheMedia(appContext, wantedUrls, PRELOAD_BYTES)
     }
 
     fun markCacheBypassed(videoUrl: String) {
