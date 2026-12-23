@@ -37,7 +37,7 @@ Deno.serve(async(req:Request)=>{
       const parsed=JSON.parse(GOOGLE_SERVICE_ACCOUNT);
       googleAccountValid=!!(parsed.client_email&&parsed.private_key&&parsed.project_id);
       if(googleAccountValid){
-        const b64url=(bytes:Uint8Array)=>btoa(String.fromCharCode(...bytes)).replace(/=/g,"").replace(/\+/g,"-").replace(/\//g,"_");
+        const b64url=(bytes:Uint8Array)=>btoa(String.fromCharCode(...bytes)).replaceAll("=","").replaceAll("+","-").replaceAll("/","_");
         const enc=(value:string)=>new TextEncoder().encode(value);
         const pem=String(parsed.private_key).replace(/-----BEGIN PRIVATE KEY-----/g,"").replace(/-----END PRIVATE KEY-----/g,"").replace(/\\s/g,"");
         const keyBytes=Uint8Array.from(atob(pem),(c)=>c.charCodeAt(0));
