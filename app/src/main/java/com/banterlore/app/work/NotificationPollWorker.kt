@@ -439,7 +439,9 @@ class NotificationPollWorker(
                 val message = row.optString("personalized_message", "").ifBlank {
                     notifObj?.optString("message", "You have a new update.") ?: "You have a new update."
                 }
-                val notifType = notifObj?.optString("event_type", "")?.ifBlank { notifObj.optString("type", "") }?.ifBlank { "" } ?: ""
+                val notifType = notifObj?.let { obj ->
+                    obj.optString("event_type", "").ifBlank { obj.optString("type", "") }
+                }.orEmpty()
                 var actionUrl = notifObj?.optString("action_url", "/notifications")?.ifBlank { "/notifications" }
                     ?: "/notifications"
 
