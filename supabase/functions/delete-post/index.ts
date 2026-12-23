@@ -490,7 +490,7 @@ Deno.serve(async (req: Request) => {
     if (candidateIds.length > 0) {
       let sq = adminClient
         .from("posted_songs")
-        .select("id, user_id, audio_url, image_url, cover_art_url, storage_path, preview_url, full_audio_url")
+        .select("id, user_id, audio_url, video_url, image_url, cover_art_url, storage_path, preview_url, full_audio_url")
         .in("id", candidateIds);
       if (callerProfileId) sq = sq.eq("user_id", callerProfileId);
       const { data: matchedSongs, error: matchedSongsError } = await sq;
