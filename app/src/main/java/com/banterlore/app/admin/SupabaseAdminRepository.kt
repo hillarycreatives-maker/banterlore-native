@@ -300,6 +300,15 @@ class SupabaseAdminRepository(context: Context) {
     }
 
 
+    suspend fun loadMusicDistributionAdminReport(): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        val response = api.rpc("get_music_distribution_admin_report", JSONObject())
+        if (!response.ok) return@withContext Result.failure(
+            IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not load music distribution report."))
+        )
+        runCatching { JSONObject(response.body) }
+    }
+
     suspend fun loadBadgeAdminOverview(): Result<JSONObject> = withContext(Dispatchers.IO) {
         if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
         val response = api.rpc("badge_admin_get_sales_overview", JSONObject())
