@@ -918,7 +918,7 @@ object SupabaseClient {
                         return@withContext UploadResult(null, createCode, createCode in 400..499 && createCode != 408 && createCode != 429, createJson?.optString("error") ?: "Could not restart resumable upload.")
                     }
                     multipartId = freshMultipartId
-                    publicUrl = createJson.optString("publicUrl", publicUrl)
+                    publicUrl = createJson?.optString("publicUrl", publicUrl) ?: publicUrl
                     prefs.edit().putString(stateKey, multipartId).putString(stateKey + "_key", r2Key).commit()
                     listPayload = JSONObject().apply {
                         put("action", "list-multipart")
