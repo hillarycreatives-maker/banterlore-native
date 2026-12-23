@@ -196,11 +196,18 @@
           audioContext = new AudioContextCtor();
           await audioContext.resume();
           const destination = audioContext.createMediaStreamDestination();
+          const mixCompressor = audioContext.createDynamicsCompressor();
+          mixCompressor.threshold.value = -8;
+          mixCompressor.knee.value = 8;
+          mixCompressor.ratio.value = 4;
+          mixCompressor.attack.value = 0.003;
+          mixCompressor.release.value = 0.25;
+          mixCompressor.connect(destination);
           const source = audioContext.createMediaElementSource(video);
           const originalGain = audioContext.createGain();
-          originalGain.gain.value = musicUrl ? 0.78 : 1;
+          originalGain.gain.value = musicUrl ? 0.72 : 1;
           source.connect(originalGain);
-          originalGain.connect(destination);
+          originalGain.connect(mixCompressor);
 
           if (musicUrl) {
             musicAudio = document.createElement("audio");
@@ -225,9 +232,9 @@
             musicAudio.addEventListener("timeupdate", musicLoopHandler);
             const musicSource = audioContext.createMediaElementSource(musicAudio);
             const musicGain = audioContext.createGain();
-            musicGain.gain.value = 0.48;
+            musicGain.gain.value = 0.32;
             musicSource.connect(musicGain);
-            musicGain.connect(destination);
+            musicGain.connect(mixCompressor);
           }
 
           destination.stream.getAudioTracks().forEach(track => renderStream.addTrack(track));
