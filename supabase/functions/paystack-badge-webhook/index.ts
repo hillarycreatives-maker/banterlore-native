@@ -18,6 +18,12 @@ async function applyBadgeCharge(reference:string, expectedUser?:string, expected
   if(error)throw error;
   if(!order||order.user_id!==meta.user_id)throw new Error("Badge order ownership mismatch");
   if(String(tx.reference)!==reference||String(tx.currency).toUpperCase()!=="KES"||Number(tx.amount)!==Math.round(Number(order.amount_kes)*100))throw new Error("Paystack amount, currency or reference does not match the badge order");
+  if(order.status==="expired"||order.status==="failed"){
+    const {error:restoreError}=await admin.from("badge_purchase_orders").update({
+      status:"initialized",reserved_until:new Date(Date.now()+60*60*1000).toISOString(),updated_at:new Date().toISOString()
+    }).eq("id",order.id);
+    if(restoreError)throw restoreError;
+  }
   const customer=tx.customer||{};
   const {data,error:rpcError}=await admin.rpc("badge_apply_verified_payment",{
     p_order_id:order.id,p_paystack_reference:reference,p_paystack_transaction_id:String(tx.id),
@@ -27,6 +33,41 @@ async function applyBadgeCharge(reference:string, expectedUser?:string, expected
   });
   if(rpcError)throw rpcError;
   if(data?.success!==true)throw new Error(data?.error||"Badge payment could not be applied");
+  if(order.plan==="monthly"){
+    const {data:subscription,error:subscriptionError}=await admin.from("badge_subscriptions").select("id").eq("order_id",order.id).maybeSingle();
+    if(subscriptionError)throw subscriptionError;
+    if(subscription){
+      const subscriptionCode=String(tx.subscription?.subscription_code||tx.subscription_code||"");
+      const pendingResult=subscriptionCode
+        ? await admin.from("badge_pending_subscription_secrets").select("paystack_subscription_code,paystack_customer_code,paystack_email_token").eq("paystack_subscription_code",subscriptionCode).maybeSingle()
+        : customer.customer_code
+          ? await admin.from("badge_pending_subscription_secrets").select("paystack_subscription_code,paystack_customer_code,paystack_email_token").eq("paystack_customer_code",String(customer.customer_code)).maybeSingle()
+          : {data:null,error:null};
+      if(pendingResult.error)throw pendingResult.error;
+      const pendingSecret=pendingResult.data;
+      if(pendingSecret){
+        const {error:linkError}=await admin.from("badge_subscriptions").update({
+          paystack_subscription_code:pendingSecret.paystack_subscription_code,
+          paystack_customer_code:pendingSecret.paystack_customer_code||customer.customer_code||null
+        }).eq("id",subscription.id);
+        if(linkError)throw linkError;
+        const {error:secretError}=await admin.from("badge_subscription_secrets").upsert({
+          subscription_id:subscription.id,paystack_email_token:pendingSecret.paystack_email_token
+        },{onConflict:"subscription_id"});
+        if(secretError)throw secretError;
+        const {error:deleteError}=await admin.from("badge_pending_subscription_secrets").delete().eq("paystack_subscription_code",pendingSecret.paystack_subscription_code);
+        if(deleteError)throw deleteError;
+      }
+      const {error:historyError}=await admin.from("badge_subscription_payments").upsert({
+        subscription_id:subscription.id,user_id:order.user_id,order_id:order.id,
+        paystack_reference:reference,paystack_transaction_id:String(tx.id),
+        amount_kes:Number(tx.amount)/100,currency:"KES",status:"success",
+        paid_at:tx.paid_at?new Date(tx.paid_at).toISOString():new Date().toISOString(),
+        metadata:{source:"initial_badge_charge",renewal_channel:order.renewal_channel}
+      },{onConflict:"paystack_reference",ignoreDuplicates:true});
+      if(historyError)throw historyError;
+    }
+  }
   return {success:true,order_id:order.id,status:data.status,identity_status:data.identity_status};
 }
 async function handleSubscriptionEvent(event:string,data:any){
@@ -45,19 +86,42 @@ async function handleSubscriptionEvent(event:string,data:any){
     if(findError)throw findError;
     const row=rows?.[0];
     if(!row)return {received:true,ignored:"subscription_order_not_found"};
-    const {error:updateError}=await admin.from("badge_subscriptions").update({
-      paystack_subscription_code:code,paystack_customer_code:customerCode||null,status:"pending",updated_at:new Date().toISOString()
-    }).eq("id",row.id);
-    if(updateError)throw updateError;
-    if(emailToken){
-      const {error:secretError}=await admin.from("badge_subscription_secrets").upsert({
-        subscription_id:row.id,paystack_email_token:emailToken,updated_at:new Date().toISOString()
-      },{onConflict:"subscription_id"});
-      if(secretError)throw secretError;
+    if(row){
+      const {error:updateError}=await admin.from("badge_subscriptions").update({
+        paystack_subscription_code:code,paystack_customer_code:customerCode||null,updated_at:new Date().toISOString()
+      }).eq("id",row.id);
+      if(updateError)throw updateError;
+      if(emailToken){
+        const {error:secretError}=await admin.from("badge_subscription_secrets").upsert({
+          subscription_id:row.id,paystack_email_token:emailToken,updated_at:new Date().toISOString()
+        },{onConflict:"subscription_id"});
+        if(secretError)throw secretError;
+      }
+    }else if(emailToken){
+      const {error:pendingError}=await admin.from("badge_pending_subscription_secrets").upsert({
+        paystack_subscription_code:code,paystack_customer_code:customerCode||null,
+        paystack_email_token:emailToken
+      },{onConflict:"paystack_subscription_code"});
+      if(pendingError)throw pendingError;
     }
-    return {received:true,subscription_code:code,secret_stored:!!emailToken};
+    return {received:true,subscription_code:code,secret_stored:!!emailToken,subscription_row_found:!!row};
   }
   const periodEnd=data?.next_payment_date||sub?.next_payment_date||null;
+  if(event==="invoice.payment_success"){
+    const reference=String(data?.reference||data?.transaction?.reference||"");
+    if(!reference)throw new Error("Paystack recurring invoice has no transaction reference");
+    const tx=await verifyTransaction(reference);
+    if(String(tx.status)!=="success")throw new Error("Recurring payment has not been verified as successful");
+    const {data:result,error}=await admin.rpc("badge_apply_verified_subscription_payment",{
+      p_subscription_code:code,p_paystack_reference:reference,
+      p_paystack_transaction_id:String(tx.id),p_amount_subunits:Number(tx.amount),
+      p_currency:String(tx.currency||"").toUpperCase(),
+      p_period_end:periodEnd?new Date(periodEnd).toISOString():null
+    });
+    if(error)throw error;
+    if(result?.success!==true)throw new Error(result?.error||"Recurring badge payment could not be applied");
+    return result;
+  }
   const {data:result,error}=await admin.rpc("badge_apply_subscription_event",{
     p_subscription_code:code,p_event:event,p_period_start:null,
     p_period_end:periodEnd?new Date(periodEnd).toISOString():null,
