@@ -890,9 +890,8 @@ class UploadWorker(
                     async(Dispatchers.IO) {
                         if (resultUrls[idx] != null) return@async null
                         uploadSemaphore.withPermit {
-                            val isVid = path.endsWith(".mp4", ignoreCase = true) ||
-                                path.endsWith(".webm", ignoreCase = true) ||
-                                path.endsWith(".mov", ignoreCase = true)
+                            val isVid = listOf(".mp4", ".webm", ".mov", ".m4v", ".3gp", ".mkv")
+                                .any { path.endsWith(it, ignoreCase = true) }
                             var fileToUpload = f
                             var preparedTempFile: File? = null
                             var fastStartTempFile: File? = null
