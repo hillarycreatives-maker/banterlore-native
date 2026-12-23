@@ -239,6 +239,23 @@ class AppLogicUnitTest {
     }
 
     @Test
+    fun notificationMuteRulesCoverCommentFriendLiveAndTrendingFallbacks() {
+        val mutes = listOf(
+            NotificationMuteItem(muteType = "category", targetId = "comment", reason = "Comments"),
+            NotificationMuteItem(muteType = "category", targetId = "friend", reason = "Friend activity"),
+            NotificationMuteItem(muteType = "category", targetId = "live", reason = "Live"),
+            NotificationMuteItem(muteType = "category", targetId = "trend", reason = "Trending"),
+            NotificationMuteItem(muteType = "post", targetId = "post-1", reason = "Post"),
+            NotificationMuteItem(muteType = "comment", targetId = "comment-1", reason = "Comment"),
+            NotificationMuteItem(muteType = "user", targetId = "actor-1", reason = "Creator")
+        )
+        assertTrue(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.COMMENT, "post-1", "comment-1", listOf("actor-1"), mutes))
+        assertTrue(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.FRIEND, "post-2", null, listOf("actor-1"), mutes))
+        assertTrue(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.LIVE, null, null, listOf("actor-1"), mutes))
+        assertTrue(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.TREND, "post-2", null, emptyList(), mutes))
+    }
+
+    @Test
     fun notificationsSyncHelpers_songContentClassificationHandlesNullableIds() {
         val songs = setOf("song-1", "song-2")
         assertTrue(NotificationsSyncHelpers.isSongContent("song", null, songs))
