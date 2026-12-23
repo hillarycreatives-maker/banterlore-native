@@ -2461,10 +2461,17 @@ ${xe.map(I=>`<tr><td>${te(I.created_at)}</td><td>${Q(I.content_type)}</td><td>${
       }finally{h(!1)}
     },[]);
   n.useEffect(()=>{k()},[k]);
-  const g=V=>{
-    if(!V.audio_url){ne.error("No audio file attached to this release");return}
+  const g=async V=>{
     if(D===V.id&&C.current){C.current.pause(),v(null);return}
-    C.current?C.current.src=V.audio_url:C.current=new Audio(V.audio_url);
+    let audioSrc=V.preview_url||V.audio_url||null;
+    if(V.full_audio_url&&String(V.full_audio_url).startsWith("private://")){
+      try{
+        const signed=await m.functions.invoke("r2-storage",{body:{action:"sign-music-download",mediaId:V.id,mediaType:"audio"}});
+        if(!signed.error&&signed.data&&signed.data.signedUrl)audioSrc=signed.data.signedUrl;
+      }catch(err){console.warn("[AdminArtistHub] private audio preview failed:",err)}
+    }
+    if(!audioSrc){ne.error("No playable audio or protected master is attached to this release");return}
+    if(C.current){C.current.pause();C.current.src=audioSrc}else C.current=new Audio(audioSrc);
     const U=V.preview_start_seconds||0;
     C.current.currentTime=U;
     C.current.play().catch(()=>ne.error("Could not play audio"));
