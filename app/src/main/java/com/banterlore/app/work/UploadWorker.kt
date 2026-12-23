@@ -70,13 +70,17 @@ class UploadWorker(
         }
     }
 
-    private fun latestAuthToken(initialAuthToken: String?, expectedUserId: String): String? {
+    private fun latestAuthToken(initialAuthToken: String?, expectedUserId: String? = null): String? {
         val candidates = listOfNotNull(
             SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() },
             initialAuthToken?.takeIf { it.isNotBlank() }
         ).distinct()
-        return candidates.firstOrNull { token ->
-            SupabaseClient.extractJwtSub(token) == expectedUserId
+        return if (expectedUserId.isNullOrBlank()) {
+            candidates.firstOrNull()
+        } else {
+            candidates.firstOrNull { token ->
+                SupabaseClient.extractJwtSub(token) == expectedUserId
+            }
         }
     }
 
