@@ -107,7 +107,9 @@ Deno.serve(async (req: Request) => {
         await s3.send(new DeleteObjectCommand({ Bucket: PRIVATE_BUCKET, Key: key }));
         return json({ error: "The uploaded document does not match its declared JPG, PNG or PDF format" }, 400);
       }
-      const digest = await crypto.subtle.digest("SHA-256", bytes);
+      const digestInput = new Uint8Array(bytes.byteLength);
+      digestInput.set(bytes);
+      const digest = await crypto.subtle.digest("SHA-256", digestInput.buffer);
       const sha256 = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
       const { data, error } = await userClient.rpc("badge_submit_identity_application", {
         p_legal_name: String(body.legal_name || ""),
