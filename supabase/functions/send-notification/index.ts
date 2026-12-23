@@ -688,6 +688,7 @@ async function filterOutMutedRecipients(params: {
     const postId = extractPostIdFromRoute(actionUrl) || (eventId && UUID_RE.test(eventId) ? eventId : null);
     const commentId = extractCommentIdFromRoute(actionUrl) || ((eventType === "comment_like" || eventType === "comment_reply") && eventId && UUID_RE.test(eventId) ? eventId : null);
     const aliases = new Set<string>([eventType.toLowerCase()]);
+    if (eventType === "direct_message" || eventType === "group_message") aliases.add("message");
     if (eventType === "repost" || eventType === "banter_share") aliases.add("share");
     if (eventType === "friend_post") aliases.add("friend_activity");
     if (eventType === "friend_activity") aliases.add("friend_post");
