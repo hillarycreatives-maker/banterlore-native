@@ -275,6 +275,7 @@ DECLARE v_count integer;
 BEGIN
   UPDATE public.badge_subscriptions SET status='expired',updated_at=now()
   WHERE status IN ('active','past_due','cancelled') AND current_period_end IS NOT NULL AND current_period_end<=now();
+  PERFORM set_config('app.bypass_profile_guard','on',true);
   WITH expired AS (
     DELETE FROM public.verification_badges
     WHERE entitlement_type='monthly' AND expires_at IS NOT NULL AND expires_at<=now()
@@ -285,7 +286,7 @@ BEGIN
   GET DIAGNOSTICS v_count=ROW_COUNT;
   RETURN v_count;
 END;
-$;
+$$;
 REVOKE ALL ON FUNCTION public.expire_monthly_badge_entitlements() FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.expire_monthly_badge_entitlements() TO service_role;
 COMMIT;
