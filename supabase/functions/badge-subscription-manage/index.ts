@@ -18,7 +18,7 @@ Deno.serve(async(req:Request)=>{
   const user=ud.user;
   const body=await req.json().catch(()=>({}));
   if(String(body.action||"")!=="cancel")return json({error:"Unsupported subscription action"},400);
-  const {data:sub,error:se}=await admin.from("badge_subscriptions").select("id,user_id,paystack_subscription_code,status,renewal_channel,current_period_end,cancel_at_period_end").eq("user_id",user.id).eq("status","active").eq("renewal_channel","card").order("created_at",{ascending:false}).limit(1).maybeSingle();
+  const {data:sub,error:se}=await admin.from("badge_subscriptions").select("id,user_id,paystack_subscription_code,status,renewal_channel,current_period_end,cancel_at_period_end").eq("user_id",user.id).in("status",["active","past_due"]).eq("renewal_channel","card").order("created_at",{ascending:false}).limit(1).maybeSingle();
   if(se)throw se;
   if(!sub)return json({error:"No active auto-renewing monthly subscription was found"},404);
   if(sub.cancel_at_period_end)return json({success:true,message:"Automatic renewal is already cancelled. Your badge remains active until the current paid period ends.",expires_at:sub.current_period_end});
