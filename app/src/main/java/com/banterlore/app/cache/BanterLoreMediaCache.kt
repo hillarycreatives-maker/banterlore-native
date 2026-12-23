@@ -149,7 +149,7 @@ object BanterLoreMediaCache {
         val orderedWanted = LinkedHashSet<String>()
         for (raw in urls) {
             val u = raw.trim()
-            if (u.startsWith("http")) orderedWanted.add(u)
+            if (u.startsWith("http") && !u.contains(".mpd", ignoreCase = true)) orderedWanted.add(u)
         }
         if (orderedWanted.isEmpty()) return
 
