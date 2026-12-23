@@ -260,7 +260,7 @@ fun NativeChatThreadScreen(
             val merged = repository.mergeMessages(res.getOrThrow(), messages)
             messages = merged
             repository.markThreadRead(initialPartner.userId, initialPartner.altId)
-            if (messages.isNotEmpty() && initialCached.isEmpty()) {
+            if (messages.isNotEmpty()) {
                 runCatching { listState.scrollToItem(messages.lastIndex) }
             }
         }
