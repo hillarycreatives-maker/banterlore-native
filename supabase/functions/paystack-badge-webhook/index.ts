@@ -35,19 +35,32 @@ async function handleSubscriptionEvent(event:string,data:any){
   if(!code)return {received:true,ignored:"missing_subscription_code"};
   if(event==="subscription.create"){
     const customerCode=String(sub.customer?.customer_code||data?.customer?.customer_code||"");
+    const emailToken=String(sub.email_token||data?.email_token||"");
     const meta=sub.metadata||data?.metadata||{};
-    let query=admin.from("badge_subscriptions").update({paystack_subscription_code:code,paystack_customer_code:customerCode||null,status:"pending",updated_at:new Date().toISOString()});
-    if(meta.order_id) query=query.eq("order_id",String(meta.order_id));
-    else if(customerCode) query=query.eq("paystack_customer_code",customerCode).order("created_at",{ascending:false}).limit(1);
-    const {error}=await query;
-    if(error)throw error;
-    return {received:true,subscription_code:code};
+    let query=admin.from("badge_subscriptions").select("id,order_id,user_id").order("created_at",{ascending:false}).limit(1);
+    if(meta.order_id)query=query.eq("order_id",String(meta.order_id));
+    else if(customerCode)query=query.eq("paystack_customer_code",customerCode);
+    else return {received:true,ignored:"subscription_without_order_reference"};
+    const {data:rows,error:findError}=await query;
+    if(findError)throw findError;
+    const row=rows?.[0];
+    if(!row)return {received:true,ignored:"subscription_order_not_found"};
+    const {error:updateError}=await admin.from("badge_subscriptions").update({
+      paystack_subscription_code:code,paystack_customer_code:customerCode||null,status:"pending",updated_at:new Date().toISOString()
+    }).eq("id",row.id);
+    if(updateError)throw updateError;
+    if(emailToken){
+      const {error:secretError}=await admin.from("badge_subscription_secrets").upsert({
+        subscription_id:row.id,paystack_email_token:emailToken,updated_at:new Date().toISOString()
+      },{onConflict:"subscription_id"});
+      if(secretError)throw secretError;
+    }
+    return {received:true,subscription_code:code,secret_stored:!!emailToken};
   }
-  const map:any={"invoice.payment_success":"invoice.payment_success","invoice.payment_failed":"invoice.payment_failed","subscription.disable":"subscription.disable"};
   const periodEnd=data?.next_payment_date||sub?.next_payment_date||null;
   const {data:result,error}=await admin.rpc("badge_apply_subscription_event",{
-    p_subscription_code:code,p_event:map[event]||event,
-    p_period_start:null,p_period_end:periodEnd?new Date(periodEnd).toISOString():null,
+    p_subscription_code:code,p_event:event,p_period_start:null,
+    p_period_end:periodEnd?new Date(periodEnd).toISOString():null,
     p_transaction_reference:data?.reference||null
   });
   if(error)throw error;
@@ -76,6 +89,14 @@ Deno.serve(async(req:Request)=>{
       const meta=data.metadata||{};
       if(meta.type!=="badge_purchase")return json({received:true,ignored:"retired_or_non_badge_payment"});
       return json(await applyBadgeCharge(String(data.reference||"")));
+    }
+    if(event==="charge.failed"){
+      const meta=data.metadata||{};
+      if(meta.type!=="badge_purchase"||!meta.order_id)return json({received:true,ignored:"non_badge_charge"});
+      const {error}=await admin.from("badge_purchase_orders").update({status:"failed",updated_at:new Date().toISOString()})
+        .eq("id",String(meta.order_id)).eq("user_id",String(meta.user_id||""));
+      if(error)throw error;
+      return json({received:true,status:"failed",order_id:meta.order_id});
     }
     if(["subscription.create","invoice.payment_success","invoice.payment_failed","subscription.disable"].includes(event)){
       return json(await handleSubscriptionEvent(event,data));
