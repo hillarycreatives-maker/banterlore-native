@@ -147,6 +147,8 @@
     const textOverlays = Array.isArray(options && options.textOverlays) ? options.textOverlays : [];
     const stickerOverlays = Array.isArray(options && options.stickerOverlays) ? options.stickerOverlays : [];
     const musicUrl = typeof (options && options.musicUrl) === "string" ? options.musicUrl.trim() : "";
+    const musicStartSeconds = Math.max(0, Number(options && options.musicStartSeconds) || 0);
+    const musicEndSeconds = Math.max(0, Number(options && options.musicEndSeconds) || 30);
     if (!(file instanceof Blob)) throw new Error("The selected video could not be prepared for editing.");
     if (!textOverlays.length && !stickerOverlays.length && !musicUrl) return file;
 
@@ -166,6 +168,7 @@
 
     let audioContext = null;
     let musicAudio = null;
+    let musicLoopHandler = null;
     let renderStream = null;
     let animationFrame = 0;
     let recorder = null;
@@ -203,13 +206,23 @@
             musicAudio = document.createElement("audio");
             musicAudio.preload = "auto";
             musicAudio.crossOrigin = "anonymous";
-            musicAudio.loop = true;
+            musicAudio.loop = false;
             musicAudio.src = musicUrl;
             await new Promise((resolve, reject) => {
               musicAudio.oncanplay = resolve;
               musicAudio.onerror = () => reject(new Error("The selected music track could not be loaded for the video."));
               musicAudio.load();
             });
+            const trackDuration = Number.isFinite(musicAudio.duration) ? musicAudio.duration : musicEndSeconds;
+            const clipStart = Math.max(0, Math.min(musicStartSeconds, Math.max(0, trackDuration - 0.1)));
+            const requestedEnd = musicEndSeconds > clipStart ? musicEndSeconds : Math.min(trackDuration, clipStart + 30);
+            const clipEnd = Math.min(trackDuration, requestedEnd);
+            if (clipEnd <= clipStart) throw new Error("The approved music clip range is invalid.");
+            musicAudio.currentTime = clipStart;
+            musicLoopHandler = () => {
+              if (musicAudio && musicAudio.currentTime >= clipEnd) musicAudio.currentTime = clipStart;
+            };
+            musicAudio.addEventListener("timeupdate", musicLoopHandler);
             const musicSource = audioContext.createMediaElementSource(musicAudio);
             const musicGain = audioContext.createGain();
             musicGain.gain.value = 0.48;
@@ -290,7 +303,7 @@
     } finally {
       if (animationFrame) cancelAnimationFrame(animationFrame);
       try { video.pause(); } catch (_) {}
-      try { if (musicAudio) { musicAudio.pause(); musicAudio.removeAttribute("src"); musicAudio.load(); } } catch (_) {}
+      try { if (musicAudio) { musicAudio.pause(); if (musicLoopHandler) musicAudio.removeEventListener("timeupdate", musicLoopHandler); musicAudio.removeAttribute("src"); musicAudio.load(); } } catch (_) {}
       try { video.removeAttribute("src"); video.load(); } catch (_) {}
       if (renderStream) renderStream.getTracks().forEach(track => { try { track.stop(); } catch (_) {} });
       if (audioContext) { try { await audioContext.close(); } catch (_) {} }
