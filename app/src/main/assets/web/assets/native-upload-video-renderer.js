@@ -48,12 +48,35 @@
     const fontSize = Math.max(18, Math.round(width * scale));
     const padX = fontSize * .7;
     const padY = fontSize * .45;
+    const lineHeight = fontSize * 1.2;
+    const maxTextWidth = width * .82;
     ctx.save();
     ctx.font = "700 " + fontSize + "px sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    const boxWidth = ctx.measureText(text).width + padX * 2;
-    const boxHeight = fontSize + padY * 2;
+
+    const lines = [];
+    String(text).split(/\n/).forEach(paragraph => {
+      const words = paragraph.split(/\s+/).filter(Boolean);
+      let line = "";
+      words.forEach(word => {
+        const candidate = line ? line + " " + word : word;
+        if (line && ctx.measureText(candidate).width > maxTextWidth) {
+          lines.push(line);
+          line = word;
+        } else {
+          line = candidate;
+        }
+      });
+      if (line) lines.push(line);
+    });
+    if (!lines.length) { ctx.restore(); return; }
+
+    const visibleLines = lines.slice(0, 8);
+    if (lines.length > 8) visibleLines[7] = visibleLines[7].replace(/[.…]*$/, "…");
+    const widestLine = Math.min(maxTextWidth, Math.max(...visibleLines.map(line => ctx.measureText(line).width)));
+    const boxWidth = widestLine + padX * 2;
+    const boxHeight = lineHeight * visibleLines.length + padY * 2;
     const left = x - boxWidth / 2;
     const top = y - boxHeight / 2;
     const fill = backgroundFor(ctx, item.bgStyle || "dark", left, top, boxWidth, boxHeight);
@@ -74,14 +97,15 @@
       ctx.shadowColor = "rgba(0,0,0,.95)";
       ctx.shadowBlur = 8;
     }
-    ctx.fillText(text, x, y);
+    visibleLines.forEach((line, index) => {
+      ctx.fillText(line, x, y + (index - (visibleLines.length - 1) / 2) * lineHeight, maxTextWidth);
+    });
     ctx.restore();
   }
-
   function drawSticker(ctx, item, width, height) {
     const label = String(item.label || item.iconName || "★").trim();
     if (!label) return;
-    const x = width * .5;
+    const x = (Number(item.leftPercent ?? 50) / 100) * width;
     const y = (Number(item.topPercent ?? 50) / 100) * height;
     const fontSize = Math.max(24, Math.round(width * .065));
     ctx.save();
