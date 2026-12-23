@@ -170,9 +170,15 @@ fun PostCommentHubSheet(
         onCommentAdded()
         val isSongPost = post.postType == "song" || post.postType == "song_clip"
         coroutineScope.launch {
-            val saved = repository.addComment(post.id, text, isSong = isSongPost, ownerId = post.userId)
-            comments = comments.map { if (it.id == optimisticId) saved else it }
-            isSubmittingComment = false
+            try {
+                val saved = repository.addComment(post.id, text, isSong = isSongPost, ownerId = post.userId)
+                comments = comments.map { if (it.id == optimisticId) saved else it }
+            } catch (error: Exception) {
+                comments = comments.filterNot { it.id == optimisticId }
+                Toast.makeText(context, error.message ?: "Comment could not be sent. Try again.", Toast.LENGTH_LONG).show()
+            } finally {
+                isSubmittingComment = false
+            }
         }
     }
 
@@ -670,6 +676,27 @@ fun PostCommentHubSheet(
                         contentDescription = "Send comment",
                         tint = if (canSend) Color(0xFF1877F2) else Color(0xFFBCC0C4),
                         modifier = Modifier.size(23.dp)
+                    )
+                }
+
+                // Dedicated lower-right send affordance, matching the chat send control.
+                FilledIconButton(
+                    onClick = { postCommentText(commentInputText) },
+                    enabled = canSend,
+                    modifier = Modifier
+                        .padding(start = 2.dp)
+                        .size(42.dp)
+                        .testTag("comment_floating_send_button"),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = Color(0xFF0D9488),
+                        disabledContainerColor = Color(0xFFE2E8F0)
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "Send comment",
+                        tint = if (canSend) Color.White else Color(0xFF94A3B8),
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
