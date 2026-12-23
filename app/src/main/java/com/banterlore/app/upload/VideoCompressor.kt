@@ -103,7 +103,15 @@ object VideoCompressor {
 
         val probe = inspectVideo(inputFile)
         val isAlreadyH264 = probe.videoMime.equals(MimeTypes.VIDEO_H264, ignoreCase = true)
-        val hasTrim = trimStartMs > 0L || trimEndMs > 0L
+        if (trimEndMs > 0L && trimEndMs <= trimStartMs) {
+            throw IllegalArgumentException("Video trim end must be after trim start.")
+        }
+        val effectiveTrimStartMs = trimStartMs.coerceAtLeast(0L)
+        val effectiveTrimEndMs = if (trimEndMs > 0L && probe.durationMs > 0L) {
+            minOf(trimEndMs, probe.durationMs)
+        } else trimEndMs.coerceAtLeast(0L)
+        val hasTrim = effectiveTrimStartMs > 0L ||
+            (effectiveTrimEndMs > 0L && (probe.durationMs <= 0L || effectiveTrimEndMs < probe.durationMs - 250L))
         val mustTranscodeForCompat = !probe.isMp4Container || !isAlreadyH264 || probe.isHdr || hasTrim
 
         // Balanced adaptive bitrate: crisp 2.2 Mbps for short clips, stepping down cleanly for long videos
@@ -179,8 +187,8 @@ object VideoCompressor {
                 targetHeight = targetHeight,
                 targetBitrate = targetBitrate,
                 toneMapHdrToSdr = probe.isHdr,
-                trimStartMs = trimStartMs,
-                trimEndMs = trimEndMs,
+                trimStartMs = effectiveTrimStartMs,
+                trimEndMs = if (hasTrim) effectiveTrimEndMs else 0L,
                 onProgress = onProgress
             )
         } ?: false
@@ -292,9 +300,6 @@ object VideoCompressor {
                 if (trimStartMs > 0L || trimEndMs > 0L) {
                     val clipStart = trimStartMs.coerceAtLeast(0L)
                     val clipEnd = if (trimEndMs > clipStart) trimEndMs else C.TIME_UNSET
-                    if (clipEnd != C.TIME_UNSET && clipEnd <= clipStart) {
-                        throw IllegalArgumentException("Video trim end must be after trim start.")
-                    }
                     mediaItemBuilder.setClippingConfiguration(
                         MediaItem.ClippingConfiguration.Builder()
                             .setStartPositionMs(clipStart)
