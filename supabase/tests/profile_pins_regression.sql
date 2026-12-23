@@ -15,6 +15,19 @@ begin
     raise exception 'Profile identity cooldown column must exist for update_user_identity';
   end if;
 
+  if not exists (
+    select 1
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public'
+      and p.proname = 'update_user_identity'
+      and p.prosecdef = true
+      and pg_get_functiondef(p.oid) ilike '%auth.uid()%'
+      and pg_get_functiondef(p.oid) ilike '%name_last_changed_at%'
+  ) then
+    raise exception 'Profile identity RPC must be owner-authorized and use the cooldown column';
+  end if;
+
   select qual into v_select_qual
   from pg_policies
   where schemaname = 'public'
