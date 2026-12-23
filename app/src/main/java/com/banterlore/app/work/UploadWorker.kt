@@ -454,10 +454,14 @@ class UploadWorker(
             return if (!insertRes.isPermanentError && runAttemptCount < MAX_RETRY_ATTEMPTS) {
                 Result.retry()
             } else {
-                val msg = if (insertRes.code == 401 || insertRes.code == 403) {
-                    "Session expired. Please sign in and retry."
-                } else {
-                    "Media uploaded, but publishing the post failed."
+                val serverMessage = try {
+                    JSONObject(insertRes.errorBody).optString("error", "").trim().take(240)
+                } catch (_: Exception) { "" }
+                val msg = when {
+                    insertRes.code == 401 || insertRes.code == 403 ->
+                        "Session expired. Please sign in and retry."
+                    serverMessage.isNotBlank() -> serverMessage
+                    else -> "Media uploaded, but publishing the post failed."
                 }
                 broadcastProgress(uploadId, "profile", mediaType, caption, 0, "error", msg)
                 notifyFailure(uploadId, msg)
