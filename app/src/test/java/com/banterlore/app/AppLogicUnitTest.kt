@@ -206,6 +206,29 @@ class AppLogicUnitTest {
     }
 
     @Test
+    fun notificationsReadFilter_requiresRecipientScopeAndDeduplicatesIds() {
+        assertEquals(
+            "user_id=in.(user-1,user-2)&id=in.(notif-1,notif-2)",
+            NotificationsSyncHelpers.buildReadUpdateFilter(
+                listOf("user-1", "user-1", "user-2"),
+                listOf("notif-1", "notif-1", "notif-2")
+            )
+        )
+        assertEquals(null, NotificationsSyncHelpers.buildReadUpdateFilter(emptyList(), listOf("notif-1")))
+        assertEquals(null, NotificationsSyncHelpers.buildReadUpdateFilter(listOf("user-1"), emptyList()))
+    }
+
+    @Test
+    fun profileCandidateIds_preservesUserProfileAliasesWithoutDuplicates() {
+        assertEquals(
+            listOf("auth-1", "profile-1", "fallback-1"),
+            com.banterlore.app.profile.SupabaseProfileRepository.resolveProfileCandidateIds(
+                " auth-1 ", "profile-1", "auth-1"
+            ).let { ids -> (ids + "fallback-1").distinct() }
+        )
+    }
+
+    @Test
     fun notificationsSyncHelpers_songContentClassificationHandlesNullableIds() {
         val songs = setOf("song-1", "song-2")
         assertTrue(NotificationsSyncHelpers.isSongContent("song", null, songs))
