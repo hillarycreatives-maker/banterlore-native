@@ -300,6 +300,54 @@ class SupabaseAdminRepository(context: Context) {
     }
 
 
+    suspend fun loadBadgeAdminOverview(): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        try {
+            val pricing = api.get("badge_pricing_settings?select=permanent_price_kes,monthly_price_kes,monthly_enabled&id=eq.true")
+            if (!pricing.ok) throw IllegalStateException(NativeSupabaseApi.extractErrorMessage(pricing.body, "Could not load badge pricing."))
+            val applications = api.get("badge_identity_applications?select=id,user_id,legal_name,date_of_birth,handle_at_submission,payment_name,payment_name_match,payment_identity_verified_by_admin,id_document_type,id_document_key,status,submitted_at,reviewer_notes&status=in.(pending,under_review,resubmission_required)&order=submitted_at.asc&limit=100")
+            if (!applications.ok) throw IllegalStateException(NativeSupabaseApi.extractErrorMessage(applications.body, "Could not load identity applications."))
+            Result.success(JSONObject().put("pricing", JSONArray(pricing.body)).put("applications", JSONArray(applications.body)))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getBadgeIdentityDocumentUrl(objectKey: String): Result<String> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        val response = api.invokeEdgeFunction("badge-identity-storage", JSONObject()
+            .put("action", "sign-download").put("object_key", objectKey))
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not open identity document.")))
+        runCatching {
+            JSONObject(response.body).optString("download_url").takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("Private document URL was not returned.")
+        }
+    }
+
+    suspend fun reviewBadgeIdentity(applicationId: String, decision: String, notes: String): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        if (decision !in listOf("approved", "rejected", "resubmission_required")) return@withContext Result.failure(IllegalArgumentException("Invalid identity review decision."))
+        val response = api.rpc("badge_admin_review_identity", JSONObject()
+            .put("p_application_id", applicationId).put("p_decision", decision).put("p_notes", notes))
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not review identity application.")))
+        runCatching { JSONObject(response.body) }
+    }
+
+    suspend fun setBadgeMonthlyPrice(priceKes: Double, enabled: Boolean): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        val response = api.rpc("badge_admin_set_monthly_price", JSONObject()
+            .put("p_price_kes", priceKes).put("p_enabled", enabled))
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not update monthly badge pricing.")))
+        runCatching { JSONObject(response.body) }
+    }
+
+    suspend fun setBadgePermanentPrice(priceKes: Double): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
+        val response = api.rpc("badge_admin_set_permanent_price", JSONObject().put("p_price_kes", priceKes))
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not update permanent badge pricing.")))
+        runCatching { JSONObject(response.body) }
+    }
+
     suspend fun loadInviteWinOverview(): Result<JSONObject> = withContext(Dispatchers.IO) {
         if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Admin privileges required."))
         val response = api.rpc("invite_win_admin_get_overview", JSONObject())
