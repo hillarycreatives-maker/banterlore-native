@@ -152,6 +152,9 @@
     const videoStartSeconds = Math.max(0, Number(options && options.videoStartSeconds) || 0);
     const videoEndSeconds = Math.max(0, Number(options && options.videoEndSeconds) || 0);
     if (!(file instanceof Blob)) throw new Error("The selected video could not be prepared for editing.");
+    if (musicUrl && (musicEndSeconds <= musicStartSeconds || musicEndSeconds - musicStartSeconds > 30)) {
+      throw new Error("The selected soundtrack must use its approved clip of 30 seconds or less.");
+    }
     if (!textOverlays.length && !stickerOverlays.length && !musicUrl) return file;
 
     const mimeType = supportedRecorderType();
