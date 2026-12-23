@@ -39,7 +39,16 @@ object WorkUploadScheduler {
         try {
             val prefs = context.applicationContext.getSharedPreferences(UploadWorker.PREFS_UPLOAD_EVENTS, Context.MODE_PRIVATE)
             val obj = org.json.JSONObject(prefs.getString(KEY_USER_CANCELLED_POST_UPLOADS, "{}") ?: "{}")
-            obj.put(safeId, System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            val keys = obj.keys()
+            val expired = ArrayList<String>()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val age = now - obj.optLong(key, 0L)
+                if (age !in 0..USER_CANCEL_TTL_MS) expired.add(key)
+            }
+            expired.forEach { obj.remove(it) }
+            obj.put(safeId, now)
             prefs.edit().putString(KEY_USER_CANCELLED_POST_UPLOADS, obj.toString()).apply()
         } catch (e: Exception) {
             Log.w(TAG, "Could not mark explicit upload cancellation: ${e.message}")
