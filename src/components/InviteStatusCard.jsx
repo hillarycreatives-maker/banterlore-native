@@ -21,6 +21,7 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
   const [identity, setIdentity] = useState(null);
   const [order, setOrder] = useState(null);
   const [subscription, setSubscription] = useState(null);
+  const [subscriptionPayments, setSubscriptionPayments] = useState([]);
   const [onboarding, setOnboarding] = useState(null);
   const [handleRequest, setHandleRequest] = useState(null);
   const [originalContent, setOriginalContent] = useState(false);
@@ -46,7 +47,7 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
     try {
       const { data: auth } = await supabase.auth.getUser();
       if (!auth?.user || auth.user.id !== userId) { setLoading(false); return; }
-      const [d, p, pr, ia, ord, sub, badge, onb, handleReq] = await Promise.all([
+      const [d, p, pr, ia, ord, sub, badge, onb, handleReq, payments] = await Promise.all([
         supabase.rpc("invite_win_get_dashboard"),
         supabase.rpc("get_own_private_profile"),
         supabase.from("badge_pricing_settings").select("permanent_price_kes,monthly_price_kes,monthly_enabled").eq("id", true).maybeSingle(),
@@ -56,6 +57,7 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
         supabase.from("verification_badges").select("entitlement_type,expires_at").eq("user_id", userId).limit(1).maybeSingle(),
         supabase.from("creator_onboarding_reviews").select("id,status,ends_at,original_content_declared,watermark_free_declared,ai_generated_content_declared,ai_content_details,reviewer_notes").eq("user_id",userId).order("created_at",{ascending:false}).limit(1),
         supabase.from("badge_handle_change_requests").select("status,current_handle,requested_handle,reviewer_notes,created_at").eq("user_id",userId).order("created_at",{ascending:false}).limit(1),
+        supabase.from("badge_subscription_payments").select("amount_kes,currency,status,paid_at,paystack_reference").eq("user_id",userId).order("paid_at",{ascending:false}).limit(5),
       ]);
       if (d.data) setDashboard(d.data);
       if (p.data) { setProfile({ ...p.data, active_badge: badge.data || null }); setDateOfBirth(p.data.date_of_birth || ""); }
@@ -65,6 +67,7 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
       setSubscription(sub.data?.[0] || null);
       setOnboarding(onb.data?.[0] || null);
       setHandleRequest(handleReq.data?.[0] || null);
+      setSubscriptionPayments(payments.data || []);
       if (onb.data?.[0]) {
         setOriginalContent(!!onb.data[0].original_content_declared);
         setWatermarkFree(!!onb.data[0].watermark_free_declared);
@@ -283,6 +286,10 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
         {subscription?.renewal_channel === "card" && subscription?.status === "active" && !subscription?.cancel_at_period_end && <button onClick={cancelAutoRenew} disabled={busy} className="w-full rounded-xl border border-border px-3 py-2 text-xs font-semibold">Cancel automatic monthly renewal</button>}
         {subscription?.cancel_at_period_end && <p className="text-xs text-muted-foreground">Automatic renewal is cancelled. Your badge remains active until the paid period ends.</p>}
         {subscription?.renewal_channel === "mpesa_manual" && subscription?.status === "active" && <p className="text-xs text-muted-foreground">M-Pesa renewal is manual; no automatic charge will be made.</p>}
+        {subscriptionPayments.length > 0 && <details className="rounded-xl border border-border p-3">
+          <summary className="cursor-pointer text-xs font-semibold">Monthly payment history</summary>
+          <div className="mt-2 space-y-2">{subscriptionPayments.map((payment) => <div key={payment.paystack_reference} className="flex justify-between text-xs"><span className="text-muted-foreground">{new Date(payment.paid_at).toLocaleDateString()}</span><strong>{money(payment.amount_kes)}</strong></div>)}</div>
+        </details>}
         {identity && <p className="rounded-lg bg-muted/50 p-2 text-xs">Identity application: {identity.status.replaceAll("_", " ")} · {identity.payment_name_match ? "payment name matched" : "payment name review required"}</p>}
         {badge?.entitlement_type === "permanent" && onboarding && <div className="space-y-2 rounded-xl bg-muted/40 p-3">
           <div className="text-xs font-bold">30-day Creator Onboarding</div>
