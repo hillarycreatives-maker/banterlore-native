@@ -2648,7 +2648,7 @@ const BL_InviteWinBadgeAdmin=()=>{
       ...[
         ["Play Integrity",health.play_integrity?.configured,health.play_integrity?.configured?"Service account and project number configured":"Google Play service account configuration missing"],
         ["Private identity storage",health.identity_storage?.configured,"Bucket: "+(health.identity_storage?.bucket||"not configured")],
-        ["Paystack",health.paystack?.configured,health.paystack?.configured?"Payment secret configured":"PAYSTACK_SECRET_KEY is missing"]
+        ["Paystack",health.paystack?.configured,health.paystack?.configured?"Secret configured · webhook URL: "+(health.paystack?.webhook_url||"see docs"):"PAYSTACK_SECRET_KEY is missing"]
       ].map((x,i)=>n.createElement("div",{key:i,className:"rounded-lg border border-border p-3"},
         n.createElement("div",{className:"flex items-center justify-between gap-2"},
           n.createElement("strong",{className:"text-xs"},x[0]),
