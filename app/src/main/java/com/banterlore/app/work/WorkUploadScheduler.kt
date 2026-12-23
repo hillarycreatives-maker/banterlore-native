@@ -110,6 +110,41 @@ object WorkUploadScheduler {
         return false
     }
 
+    /**
+     * Conservative cleanup gate: if WorkManager cannot be queried, preserve staged
+     * media. These files are the durable source for uploads waiting on connectivity.
+     */
+    @JvmStatic
+    fun canCleanupStagedUploads(context: Context): Boolean {
+        val appCtx = context.applicationContext
+        val workInfos = try {
+            WorkManager.getInstance(appCtx).getWorkInfosByTag("banterlore_post_upload").get()
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot verify post upload state; preserving staged files: ${e.message}")
+            return false
+        }
+        if (workInfos.any {
+                it.state == androidx.work.WorkInfo.State.RUNNING ||
+                    it.state == androidx.work.WorkInfo.State.ENQUEUED ||
+                    it.state == androidx.work.WorkInfo.State.BLOCKED
+            }) return false
+
+        return try {
+            val prefs = appCtx.getSharedPreferences(UploadWorker.PREFS_UPLOAD_EVENTS, Context.MODE_PRIVATE)
+            val obj = org.json.JSONObject(prefs.getString(KEY_ACTIVE_POST_UPLOADS, "{}") ?: "{}")
+            val now = System.currentTimeMillis()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val timestamp = obj.optLong(keys.next(), 0L)
+                if (now - timestamp in 0..ACTIVE_UPLOAD_TTL_MS) return false
+            }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot verify active upload markers; preserving staged files: ${e.message}")
+            false
+        }
+    }
+
     fun getStagedUploadDir(context: Context): File {
         val dir = File(context.filesDir, "pending_uploads")
         if (!dir.exists()) dir.mkdirs()
