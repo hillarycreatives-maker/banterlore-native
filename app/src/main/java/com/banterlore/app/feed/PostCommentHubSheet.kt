@@ -167,12 +167,12 @@ fun PostCommentHubSheet(
             timeAgo = "just now"
         )
         comments = listOf(optimistic) + comments
-        onCommentAdded()
         val isSongPost = post.postType == "song" || post.postType == "song_clip"
         coroutineScope.launch {
             try {
                 val saved = repository.addComment(post.id, text, isSong = isSongPost, ownerId = post.userId)
                 comments = comments.map { if (it.id == optimisticId) saved else it }
+                onCommentAdded()
             } catch (error: Exception) {
                 comments = comments.filterNot { it.id == optimisticId }
                 commentInputText = text
