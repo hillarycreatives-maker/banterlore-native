@@ -63,6 +63,7 @@ The admin integration-health panel checks presence/shape without exposing secret
 - `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`: raw service-account JSON used by the Invite & Win Play Integrity verifier.
 - `GOOGLE_PLAY_PROJECT_NUMBER`: optional; the BanterLore Play project number has a code default.
 - `PAYSTACK_SECRET_KEY`: used by checkout, subscription management, webhook verification and refunds.
+- Configure the Paystack dashboard webhook URL as `https://yjninmwqalgwkqbqythw.supabase.co/functions/v1/paystack-badge-webhook` so charge, subscription and recurring invoice events reach the deployed verifier.
 - `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`: scoped credentials for the private R2 bucket.
 - `R2_ENDPOINT` or `R2_IDENTITY_ENDPOINT`, or `R2_ACCOUNT_ID`: private R2 S3 endpoint configuration.
 - `R2_BUCKET`: optional; defaults to `banterlore-private-identity`.
