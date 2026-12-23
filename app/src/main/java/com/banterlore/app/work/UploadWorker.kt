@@ -383,7 +383,9 @@ class UploadWorker(
             }
             put("thumbnail_url", publicThumbUrl ?: JSONObject.NULL)
             put("post_type", if (isVideo) "video" else "photo")
-            put("moderation_status", "approved")
+            // A creator upload is never published by the client. The moderation
+            // workflow must explicitly approve and publish it server-side.
+            put("is_published", false)
             if (soundId.isNotEmpty()) {
                 put("sound_id", soundId)
             }
@@ -470,8 +472,8 @@ class UploadWorker(
         val route = if (postId.isNotEmpty()) "/post/$postId" else "/user/$userId"
         NotificationHelper.showNotification(
             applicationContext,
-            "Post published!",
-            "Your post is now live on your profile under Recent Media and on Explore.",
+            "Post submitted for review",
+            "Your upload is complete and is waiting for Banterlore moderation before it appears publicly.",
             Math.abs(uploadId.hashCode()),
             route,
             "center",

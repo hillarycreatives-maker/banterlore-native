@@ -171,6 +171,7 @@ dependencies {
     // Google Play In-App Updates & Install Referrer (Deferred Deep Linking)
     implementation("com.google.android.play:app-update-ktx:2.1.0")
     implementation("com.android.installreferrer:installreferrer:2.2")
+    implementation("com.google.android.play:integrity:1.4.0")
     testImplementation(libs.junit)
     // androidTestImplementation(libs.androidx.junit)
     // androidTestImplementation(libs.androidx.espresso.core)
