@@ -5294,7 +5294,7 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public boolean hasActivePostUpload(String uploadId) {
+        public boolean hasActivePostUploadById(String uploadId) {
             return WorkUploadScheduler.hasActivePostUpload(MainActivity.this, uploadId);
         }
 
