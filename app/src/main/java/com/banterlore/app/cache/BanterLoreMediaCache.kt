@@ -80,7 +80,7 @@ object BanterLoreMediaCache {
         if (clean.isEmpty() || !clean.startsWith("http")) return
         cancelPreCache(clean)
         val cache = simpleCacheInstance ?: return
-        if (!clean.contains(".m3u8", ignoreCase = true) && !BanterLoreWebMediaProxy.hasRamVideoHead(clean)) {
+        if (!clean.contains(".m3u8", ignoreCase = true) && !clean.contains(".mpd", ignoreCase = true) && !BanterLoreWebMediaProxy.hasRamVideoHead(clean)) {
             scope.launch {
                 try {
                     BanterLoreWebMediaProxy.warmRamVideoHeadFromCache(cache, clean)
@@ -308,7 +308,7 @@ object BanterLoreMediaCache {
 
         for (rawUrl in urls) {
             val url = rawUrl.trim()
-            if (url.isEmpty() || !url.startsWith("http")) continue
+            if (url.isEmpty() || !url.startsWith("http") || url.contains(".mpd", ignoreCase = true)) continue
             if (preCachedUrls.contains(url)) continue
             try {
                 if (cache.isCached(url, 0, bytesToPrecache.coerceAtMost(512 * 1024L))) {
