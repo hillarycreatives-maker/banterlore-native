@@ -5919,7 +5919,9 @@ public class MainActivity extends Activity {
                 String mediaType,
                 String caption,
                 String tagsJson,
-                String soundId
+                String soundId,
+                long trimStartMs,
+                long trimEndMs
         ) {
             if (userId != null && !userId.isEmpty() && accessToken != null && !accessToken.isEmpty()) {
                 SupabaseClient.persistSession(MainActivity.this, userId, accessToken, null, null);
@@ -5934,7 +5936,9 @@ public class MainActivity extends Activity {
                     mediaType != null ? mediaType : "video",
                     caption != null ? caption : "",
                     tagsJson != null ? tagsJson : "[]",
-                    soundId
+                    soundId,
+                    trimStartMs,
+                    trimEndMs
             );
         }
 
