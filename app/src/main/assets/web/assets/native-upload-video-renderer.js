@@ -198,8 +198,9 @@
       });
 
       const sourceDuration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+      if (sourceDuration > 0 && videoStartSeconds >= sourceDuration) throw new Error("The selected video trim range is invalid.");
+      if (videoEndSeconds > 0 && videoEndSeconds <= videoStartSeconds) throw new Error("The selected video trim range is invalid.");
       const clipStart = Math.max(0, Math.min(videoStartSeconds, sourceDuration > 0 ? Math.max(0, sourceDuration - 0.1) : videoStartSeconds));
-      if (videoEndSeconds > 0 && videoEndSeconds <= clipStart) throw new Error("The selected video trim range is invalid.");
       const requestedVideoEnd = videoEndSeconds > 0 ? videoEndSeconds : sourceDuration;
       const clipEnd = sourceDuration > 0 ? Math.min(sourceDuration, requestedVideoEnd || sourceDuration) : requestedVideoEnd;
       if (clipEnd > 0 && clipEnd <= clipStart) throw new Error("The selected video trim range is invalid.");
