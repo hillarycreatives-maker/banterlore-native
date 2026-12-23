@@ -89,6 +89,17 @@ begin
     select 1 from pg_proc p
     join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'public'
+      and p.proname = 'validate_profile_pinned_content'
+      and pg_get_functiondef(p.oid) ilike '%is_active%'
+      and pg_get_functiondef(p.oid) ilike '%posted_songs%'
+  ) then
+    raise exception 'Song pin validation must reject inactive songs';
+  end if;
+
+  if not exists (
+    select 1 from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public'
       and p.proname = 'set_profile_pinned_content'
       and p.prosecdef = false
       and pg_get_functiondef(p.oid) ilike '%posted_songs%'
