@@ -308,14 +308,7 @@ async function verifyEventAuthorization(params: {
         .limit(1)
         .maybeSingle();
       if (!memberRow) {
-        const { data: msgRow } = await supabaseAdmin
-          .from("group_messages")
-          .select("id")
-          .eq("group_id", eventId)
-          .in("sender_id", caller.callerIds)
-          .limit(1)
-          .maybeSingle();
-        if (!msgRow) return { ok: false, status: 403, error: "Verified group membership or message not found" };
+        return { ok: false, status: 403, error: "Only current group members may send group notifications" };
       }
 
       // A valid sender must not be able to fan out a group push to arbitrary accounts.
