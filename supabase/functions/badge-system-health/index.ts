@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { S3Client, HeadBucketCommand } from "npm:@aws-sdk/client-s3@3.362.0";
 
 const SUPABASE_URL=Deno.env.get("SUPABASE_URL")||"";
 const SUPABASE_ANON_KEY=Deno.env.get("SUPABASE_ANON_KEY")||"";
@@ -34,6 +35,20 @@ Deno.serve(async(req:Request)=>{
       const parsed=JSON.parse(GOOGLE_SERVICE_ACCOUNT);
       googleAccountValid=!!(parsed.client_email&&parsed.private_key&&parsed.project_id);
     }catch{}
+    let identityBucketAccessible=false;
+    let identityBucketError:string|null=null;
+    if(R2_ENDPOINT&&R2_ACCESS_KEY_ID&&R2_SECRET_ACCESS_KEY&&R2_BUCKET){
+      try{
+        const r2=new S3Client({
+          endpoint:R2_ENDPOINT,region:"auto",forcePathStyle:true,
+          credentials:{accessKeyId:R2_ACCESS_KEY_ID,secretAccessKey:R2_SECRET_ACCESS_KEY}
+        });
+        await r2.send(new HeadBucketCommand({Bucket:R2_BUCKET}));
+        identityBucketAccessible=true;
+      }catch(error){
+        identityBucketError=error instanceof Error?error.message.slice(0,240):"R2 bucket access failed";
+      }
+    }
     return json({
       success:true,
       checked_at:new Date().toISOString(),
@@ -47,6 +62,9 @@ Deno.serve(async(req:Request)=>{
         },
         identity_storage:{
           configured:!!(R2_ENDPOINT&&R2_ACCESS_KEY_ID&&R2_SECRET_ACCESS_KEY&&R2_BUCKET),
+          bucket_accessible:identityBucketAccessible,
+          bucket_access_error:identityBucketError,
+          endpoint_is_eu:R2_ENDPOINT.includes(".eu.r2.cloudflarestorage.com"),
           endpoint_present:!!R2_ENDPOINT,
           access_key_present:!!R2_ACCESS_KEY_ID,
           secret_present:!!R2_SECRET_ACCESS_KEY,
