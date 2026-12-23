@@ -1,291 +1,138 @@
 import{E as Nr,u as xr,bd as ii,s as j,bA as vi,j as e,p as yt,bm as Et,q as jt,bj as _t,r as Dt,S as wt,B as W,A as Pi,o as Vt,a as yi,b as Ei,d as ji,e as _i,f as Di,g as wi,h as Vi,bB as kt,bC as St,I as Ut,bD as ki,bE as fr,bF as Ct,M as gr,P as _e,bG as Si,bH as Mt,C as ar,bI as Ui,O as Ce,R as Ci,bJ as fe,X as F,N as C,aY as Tt,b6 as At,bK as zt,bL as ti,a2 as ur,$ as je,a3 as mr,bg as si,bM as li,bN as ni,as as Ue,bO as It,bP as Lt,af as Bt,bQ as le,_ as qe,b4 as Rt,Q as Ot,aj as oi,aM as $t,K as Ft,V as qt,b2 as Ht,b3 as ci,av as Wt,bR as ai,at as Yt,bS as Gt,bl as Jt,bT as Xt,bU as ui,a_ as Kt,ab as mi,a6 as Qt,J as He,b8 as Zt,a7 as es,a8 as rs,ac as is}from"./index-BlZXKlh4.js";import{r as t,c9 as ts,ca as ss,cb as ls,cc as ns,cd as os,o as Je,bp as Mi,bq as cs,Z as as,X as Ge,bi as us,bJ as ms,N as br,e as ds,aU as hs,d as Ti,_ as fs,az as bs,C as di,E as hi,ce as ps,a6 as Ns,a3 as Ai,at as xs,ad as vr,A as De,L as zi,aB as fi,a1 as pr,a0 as Ii,ai as Pr,cf as gs,u as vs,I as Ps,ak as ys,K as Es,cg as js,ch as _s,a9 as Li,i as Bi,v as dr,aO as Ds,t as ws,b1 as We,M as Vs,U as ks,y as Ss,q as Ye,bl as Us,bd as Cs,S as hr,cl as _BlGrid,F as bi,p as pi}from"./vendor-lucide-DK1Ma6XY.js";import{S as Ms,I as Ts}from"./ImageCropperModal-jkZapl-J.js";import{u as As,C as zs}from"./ConnectionStatus-BraaVGQ-.js";import{P as Is}from"./PublishTrackModal-DccvWR3F.js";import{S as Ls}from"./StoryViewer-nSTBqFLT.js";import{m as ne,A as Bs}from"./vendor-framer-DK7bNqiV.js";import{r as _blReactDOM}from"./vendor-recharts-DYZCVu2z.js";import"./vendor-supabase-f4bNl52y.js";import"./vendor-firebase-CGblQaaN.js";import"./storySettings-CuI1Rebw.js";import{BanterShareSheet as _ProfileShareSheet}from"./banter-share-sheet.js";
 const InviteProgressBarCard = ({ userId, userEmail, isVerified, isFromMenu = false }) => {
-  const nav = gr();
-  const [status, setStatus] = t.useState({ valid_invites_count: 0, pending_invites_count: 0, target_invites: 10, can_claim_badge: false, is_verified: isVerified || false });
-  const [copied, setCopied] = t.useState(false);
-  const [paying, setPaying] = t.useState(false);
-  const [dropdownOpen, setDropdownOpen] = t.useState(() => {
-    try { return typeof window !== "undefined" && (window.location.search.includes("invite=open") || window.location.hash.includes("invite")); } catch (_) { return false; }
-  });
-  const [dismissed, setDismissed] = t.useState(() => {
-    try { return localStorage.getItem("banterlore_invite_profile_dismissed") === "true"; } catch (_) { return false; }
-  });
-  const [systemStopped, setSystemStopped] = t.useState(() => {
-    try { return localStorage.getItem("banterlore_invites_system_stopped") === "true"; } catch (_) { return false; }
-  });
-  const [legalNameInput, setLegalNameInput] = t.useState("");
-  const [payCountry, setPayCountry] = t.useState("GLOBAL");
-  t.useEffect(() => {
-    const handleStop = (ev) => {
-      setSystemStopped(Boolean(ev?.detail?.stopped ?? (localStorage.getItem("banterlore_invites_system_stopped") === "true")));
-    };
-    const handleProfUpd = (ev) => { if (ev?.detail?.profile?.is_verified && (!ev?.detail?.profile?.user_id || ev?.detail?.profile?.user_id === userId)) { setStatus(prev => ({ ...prev, is_verified: true })); try { localStorage.setItem("banterlore_invite_completed_" + userId, "true"); } catch (_) {} } }; window.addEventListener("banterlore-profile-cache-updated", handleProfUpd); window.addEventListener("banterlore:invites_system_stopped", handleStop);
-    return () => { window.removeEventListener("banterlore-profile-cache-updated", handleProfUpd); window.removeEventListener("banterlore:invites_system_stopped", handleStop); };
-  }, []);
-  t.useEffect(() => {
-    if (!isFromMenu && typeof window !== "undefined") {
-      const onVis = () => {
-        try { setDismissed(localStorage.getItem("banterlore_invite_profile_dismissed") === "true"); } catch (_) {}
-      };
-      window.addEventListener("banterlore:invite_profile_restored", onVis);
-      return () => window.removeEventListener("banterlore:invite_profile_restored", onVis);
-    }
-  }, [isFromMenu]);
-  t.useEffect(() => {
-    if (!userId) return;
+  const h = t.createElement;
+  const [dashboard,setDashboard] = t.useState(null);
+  const [pricing,setPricing] = t.useState(null);
+  const [profile,setProfile] = t.useState({});
+  const [identity,setIdentity] = t.useState(null);
+  const [order,setOrder] = t.useState(null);
+  const [subscription,setSubscription] = t.useState(null);
+  const [expanded,setExpanded] = t.useState(false);
+  const [showTop100,setShowTop100] = t.useState(false);
+  const [legalName,setLegalName] = t.useState("");
+  const [dob,setDob] = t.useState("");
+  const [docType,setDocType] = t.useState("national_id");
+  const [docFile,setDocFile] = t.useState(null);
+  const [busy,setBusy] = t.useState(false);
+  const [message,setMessage] = t.useState("");
+  const [copied,setCopied] = t.useState(false);
+  const [ready,setReady] = t.useState(false);
+  const refresh = async () => {
+    if (!userId) { setReady(true); return; }
     try {
-      const cached = localStorage.getItem(`banterlore_invite_status_${userId}`);
-      if (cached) setStatus(JSON.parse(cached));
-    } catch (_) {}
-    const fetchStatus = async () => { try { try { const [{ data: pRow }, { data: bRow }] = await Promise.all([j.from("profiles").select("is_verified").eq("user_id", userId).maybeSingle(), j.from("verification_badges").select("id").eq("user_id", userId).limit(1)]); if (Boolean(pRow?.is_verified) || (Array.isArray(bRow) && bRow.length > 0)) { setStatus(prev => ({ ...prev, is_verified: true })); try { localStorage.setItem("banterlore_invite_completed_" + userId, "true"); } catch (_) {} return; } } catch (_) {} let { data, error } = await j.rpc("get_invite_status", { p_user_id: userId });
-        if (error) {
-          const alt = await j.rpc("get_user_invite_progress", { p_user_id: userId });
-          if (!alt.error) { data = alt.data; error = null; }
-        }
-        if (!error && data) {
-          const s = {
-            valid_invites_count: Number(data.valid_invites_count || 0),
-            pending_invites_count: Number(data.pending_invites_count || 0),
-            target_invites: Number(data.target_invites || 10),
-            can_claim_badge: Boolean(data.can_claim_badge),
-            is_verified: Boolean(data.is_verified || isVerified)
-          };
-          setStatus(s);
-          try { localStorage.setItem(`banterlore_invite_status_${userId}`, JSON.stringify(s)); } catch (_) {}
-          if (s.is_verified) { try { localStorage.setItem("banterlore_invite_completed_" + userId, "true"); } catch (_) {} }
-        }
-      } catch (_) {}
-    };
-    fetchStatus();
-    const ch = j.channel(`inv_userprofile_${userId}`).on("postgres_changes",{event:"*",schema:"public",table:"invites",filter:`inviter_id=eq.${userId}`},()=>fetchStatus()).subscribe();
-    return () => { try { j.removeChannel(ch); } catch (_) {} };
-  }, [userId, isVerified]);
-  if (systemStopped) return null;
-  try {
-    if (Boolean(isVerified) || Boolean(status.is_verified) || localStorage.getItem("banterlore_invite_completed_" + userId) === "true") { return null; }
-  } catch (_) {}
-  if (!isFromMenu && dismissed) return null;
-
-  const myId = userId || "me";
-  const inviteUrl = `https://banterlore.app/join?ref=${myId}`;
-  const valid = status.valid_invites_count || 0;
-  const pending = status.pending_invites_count || 0;
-  const target = status.target_invites || 10;
-  const progressPercent = Math.min(100, Math.round((valid / target) * 100));
-
-  const handleCopy = () => {
-    try {
-      if (window.AndroidBridge && window.AndroidBridge.copyToClipboard) {
-        window.AndroidBridge.copyToClipboard(inviteUrl);
-      } else if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(inviteUrl);
-      } else {
-        const el = document.createElement("textarea");
-        el.value = inviteUrl;
-        document.body.appendChild(el);
-        el.select();
-        document.execCommand("copy");
-        document.body.removeChild(el);
-      }
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch (_) {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    }
+      const {data:authData} = await j.auth.getUser();
+      if (!authData?.user || authData.user.id !== userId) { setReady(true); return; }
+      const [d,p,pr,ia,ord,sub,badge] = await Promise.all([
+        j.rpc("invite_win_get_dashboard"),
+        j.from("profiles").select("username,date_of_birth,display_name").eq("user_id",userId).maybeSingle(),
+        j.from("badge_pricing_settings").select("permanent_price_kes,monthly_price_kes,monthly_enabled").eq("id",true).maybeSingle(),
+        j.from("badge_identity_applications").select("status,payment_name_match,submitted_at,reviewer_notes").eq("user_id",userId).order("submitted_at",{ascending:false}).limit(1),
+        j.from("badge_purchase_orders").select("plan,status,amount_kes,created_at").eq("user_id",userId).order("created_at",{ascending:false}).limit(1),
+        j.from("badge_subscriptions").select("status,current_period_end,renewal_channel,cancel_at_period_end").eq("user_id",userId).order("created_at",{ascending:false}).limit(1),
+        j.from("verification_badges").select("entitlement_type,expires_at").eq("user_id",userId).limit(1).maybeSingle()
+      ]);
+      if (d?.data) setDashboard(d.data);
+      if (p?.data) { setProfile(p.data); setDob(p.data.date_of_birth || ""); }
+      if (pr?.data) setPricing(pr.data);
+      setIdentity(ia?.data?.[0] || null);
+      setOrder(ord?.data?.[0] || null);
+      setSubscription(sub?.data?.[0] || null);
+      if (badge?.data) setProfile(old => ({...old,active_badge:badge.data}));
+    } catch (error) { console.warn("Invite Win dashboard refresh:",error?.message); }
+    finally { setReady(true); }
   };
-
-  const handleDismiss = (ev) => {
-    if (ev) ev.stopPropagation();
-    try { localStorage.setItem("banterlore_invite_profile_dismissed", "true"); } catch (_) {}
-    setDismissed(true);
+  t.useEffect(() => { refresh(); const timer=setInterval(refresh,30000); return () => clearInterval(timer); },[userId]);
+  const campaign = dashboard?.campaign || null;
+  const referrals = Number(dashboard?.referral_count || 0);
+  const target = 5;
+  const inviteUrl = "https://banterlore.app/join?ref=" + encodeURIComponent(userId || "");
+  const leaderboard = Array.isArray(dashboard?.leaderboard) ? dashboard.leaderboard : [];
+  const winners = Array.isArray(dashboard?.winners) ? dashboard.winners : [];
+  const copyLink = async () => { try { if (window.AndroidBridge?.copyToClipboard) window.AndroidBridge.copyToClipboard(inviteUrl); else if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(inviteUrl); else { const x=document.createElement("textarea");x.value=inviteUrl;document.body.appendChild(x);x.select();document.execCommand("copy");x.remove(); } setCopied(true);setTimeout(()=>setCopied(false),1800); } catch { setMessage("Could not copy the invite link."); } };
+  const checkout = async (plan,renewal) => { if(busy)return;setBusy(true);setMessage("");try{const {data,error}=await j.functions.invoke("badge-checkout",{body:{plan,renewal_channel:renewal}});if(error)throw error;if(!data?.success||!data?.authorization_url)throw new Error(data?.error||"Could not start checkout");if(window.AndroidBridge?.openExternalBrowser)window.AndroidBridge.openExternalBrowser(data.authorization_url);else window.location.assign(data.authorization_url);}catch(error){setMessage(error?.message||"Checkout could not be started.");}finally{setBusy(false);} };
+  const submitIdentity = async () => {
+    if(busy)return;
+    if(!legalName.trim()||!dob||!docFile){setMessage("Enter your legal name and date of birth, then select an identity document.");return;}
+    const age=new Date().getFullYear()-new Date(dob).getFullYear();
+    const birth=new Date(dob);const today=new Date();const actualAge=age-((today.getMonth()<birth.getMonth()||(today.getMonth()===birth.getMonth()&&today.getDate()<birth.getDate()))?1:0);
+    if(actualAge<18){setMessage("Verification is available only to people aged 18 or older.");return;}
+    if(docFile.size>10*1024*1024){setMessage("Identity document must be 10 MB or smaller.");return;}
+    setBusy(true);setMessage("");
+    try{
+      const {error:dobError}=await j.from("profiles").update({date_of_birth:dob}).eq("user_id",userId);
+      if(dobError)throw new Error("Save your date of birth in your profile before submitting identity verification.");
+      const {data:sign,error:signError}=await j.functions.invoke("badge-identity-storage",{body:{action:"sign-upload",content_type:docFile.type,size_bytes:docFile.size}});
+      if(signError||!sign?.upload_url||!sign?.object_key)throw signError||new Error("Could not prepare secure identity upload");
+      const upload=await fetch(sign.upload_url,{method:"PUT",headers:{"Content-Type":docFile.type,"x-amz-meta-owner":userId},body:docFile});
+      if(!upload.ok)throw new Error("Identity document upload failed");
+      const {data:check,error:checkError}=await j.functions.invoke("badge-identity-storage",{body:{action:"sign-download",object_key:sign.object_key}});
+      if(checkError||!check?.success)throw checkError||new Error("Uploaded document could not be verified in private storage");
+      const bytes=await docFile.arrayBuffer();const digest=await crypto.subtle.digest("SHA-256",bytes);const hash=Array.from(new Uint8Array(digest)).map(v=>v.toString(16).padStart(2,"0")).join("");
+      const {data:submitted,error:submitError}=await j.rpc("badge_submit_identity_application",{p_legal_name:legalName.trim(),p_date_of_birth:dob,p_handle:profile.username||"",p_document_type:docType,p_document_key:sign.object_key,p_document_sha256:hash});
+      if(submitError)throw submitError;
+      setMessage(submitted?.payment_name_match?"Identity application submitted. Your legal name matches your payment identity and is awaiting review.":"Identity application submitted. The review team will compare your document with your payment identity.");
+      setDocFile(null);await refresh();
+    }catch(error){setMessage(error?.message||"Identity application could not be submitted.");}finally{setBusy(false);}
   };
-
-  const handleRestore = (ev) => {
-    if (ev) ev.stopPropagation();
-    try { localStorage.removeItem("banterlore_invite_profile_dismissed"); } catch (_) {}
-    setDismissed(false);
-    try { window.dispatchEvent(new CustomEvent("banterlore:invite_profile_restored")); } catch (_) {}
-  };
-
-  const loadPs = () => new Promise((res, rej) => {
-    if (window.PaystackPop) return res(window.PaystackPop);
-    const ex = document.querySelector('script[src*="js.paystack.co/v1/inline.js"]');
-    if (ex) { ex.addEventListener("load", () => res(window.PaystackPop)); ex.addEventListener("error", () => rej(new Error("Paystack load failed"))); return; }
-    const sc = document.createElement("script");
-    sc.src = "https://js.paystack.co/v1/inline.js";
-    sc.async = true;
-    sc.onload = () => res(window.PaystackPop);
-    sc.onerror = () => rej(new Error("Paystack checkout unavailable"));
-    document.head.appendChild(sc);
-  });
-  const C_MAP = { GLOBAL: { c: "KES", a: 200 }, KE: { c: "KES", a: 200 }, NG: { c: "NGN", a: 2600 }, GH: { c: "GHS", a: 24 }, ZA: { c: "ZAR", a: 28 } };
-  const handleClaim = async () => {
-    if (paying) return;
-    setPaying(true);
-    try {
-      const PaystackPop = await loadPs();
-      const cfg = C_MAP[payCountry] || C_MAP.GLOBAL;
-      const rawEm = String(userEmail || "").trim();
-      const cid = String(myId || "member").replace(/[^a-zA-Z0-9]/g, "").slice(0, 18) || "member";
-      const email = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(rawEm) ? rawEm : `pay_${cid}@banterlore.app`;
-      const handler = PaystackPop.setup({
-        key: "pk_live_c85ddb9b3427b3e4ab6a70b1d4e7fb289efd7c45",
-        email,
-        amount: cfg.a,
-        currency: cfg.c,
-        metadata: { user_id: myId, type: "badge_verification", source: "invite_progress_bar", legal_name: legalNameInput.trim() || undefined, expected_ksh: 2 },
-        callback: async (response) => {
-          try {
-            const vRes = await j.functions.invoke("paystack-badge-webhook", { body: { action: "verify_reference", reference: response.reference, user_id: myId, full_name: legalNameInput.trim() || undefined } });
-            const vName = vRes?.data?.verified_name || legalNameInput.trim();
-            if (!vRes?.data?.success) { throw new Error(vRes?.data?.error || "Badge payment verification failed"); }
-            window.dispatchEvent(new CustomEvent("banterlore-profile-cache-updated", { detail: { profile: { user_id: myId, is_verified: true, ...(vName ? { display_name: vName } : {}) } } }));
-            fetchStatus();
-          } catch (_) {} finally { setPaying(false); }
-        },
-        onClose: () => setPaying(false)
-      });
-      handler.openIframe();
-    } catch (_) {
-      setPaying(false);
-    }
-  };
-
-  if (isFromMenu) {
-    return e.jsxDEV("div", {
-      style: { width: "100%", marginTop: "8px", marginBottom: "8px", background: "linear-gradient(135deg, #1C1C22 0%, #121216 100%)", border: "1px solid #2D2D35", borderRadius: "14px", color: "#FFFFFF", overflow: "hidden", boxShadow: "0 6px 18px rgba(0,0,0,0.3)" },
-      children: [
-        e.jsxDEV("button", {
-          type: "button",
-          onClick: () => setDropdownOpen(v => !v),
-          style: { width: "100%", padding: "12px 14px", background: "transparent", border: "none", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", color: "#FFFFFF", cursor: "pointer", textAlign: "left" },
-          children: [
-            e.jsxDEV("div", {
-              style: { display: "flex", alignItems: "center", gap: "8px", minWidth: 0 },
-              children: [
-                e.jsxDEV("span", { style: { fontSize: "16px" }, children: "🎁" }, void 0, false),
-                e.jsxDEV("span", { style: { fontWeight: 700, fontSize: "13px", color: "#FFFFFF" }, children: "Invite Friends & Win" }, void 0, false)
-              ]
-            }, void 0, true),
-            e.jsxDEV("div", {
-              style: { display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 },
-              children: [
-                e.jsxDEV("span", { style: { fontSize: "11px", fontWeight: 700, color: "#6BD6B0", background: "rgba(107,214,176,0.14)", border: "1px solid rgba(107,214,176,0.35)", borderRadius: "999px", padding: "2px 8px" }, children: `${valid} / ${target}` }, void 0, false),
-                e.jsxDEV("span", { style: { fontSize: "11px", color: "#A1A1AA" }, children: dropdownOpen ? "▲" : "▼" }, void 0, false)
-              ]
-            }, void 0, true)
-          ]
-        }, void 0, true),
-        dropdownOpen && e.jsxDEV("div", {
-          style: { padding: "10px 14px 14px 14px", borderTop: "1px solid #2D2D35", textAlign: "left" },
-          children: [
-            e.jsxDEV("div", {
-              style: { width: "100%", height: "9px", background: "#25252A", borderRadius: "999px", overflow: "hidden", border: "1px solid #33333A" },
-              children: e.jsxDEV("div", {
-                style: { width: `${Math.max(4, progressPercent)}%`, height: "100%", background: "linear-gradient(90deg, #EF3154, #F4AE53, #6BD6B0)", borderRadius: "999px", transition: "width 0.4s ease" }
-              }, void 0, false)
-            }, void 0, false),
-            pending > 0 && e.jsxDEV("p", {
-              style: { marginTop: "6px", fontSize: "11px", color: "#F4AE53", fontWeight: 500 },
-              children: `⏳ ${pending} unique new install(s) counted.`
-            }, void 0, false),
-            e.jsxDEV("div", {
-              style: { marginTop: "10px", padding: "8px", background: "#121214", border: "1px solid #2D2D35", borderRadius: "10px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" },
-              children: [
-                e.jsxDEV("div", {
-                  style: { minWidth: 0, flex: 1 },
-                  children: [
-                    e.jsxDEV("p", { style: { margin: 0, fontSize: "9px", textTransform: "uppercase", fontWeight: 700, color: "#A1A1AA" }, children: "Your Invite Link" }, void 0, false),
-                    e.jsxDEV("p", { style: { margin: "2px 0 0 0", fontSize: "11px", color: "#FFFFFF", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontFamily: "monospace" }, children: inviteUrl }, void 0, false)
-                  ]
-                }, void 0, true),
-                e.jsxDEV("button", {
-                  type: "button",
-                  onClick: handleCopy,
-                  style: { padding: "6px 10px", background: "#25252A", border: "1px solid #3A3A42", color: "#FFFFFF", fontSize: "11px", fontWeight: 600, borderRadius: "8px", cursor: "pointer", flexShrink: 0 },
-                  children: copied ? "Copied!" : "Copy Link"
-                }, void 0, false)
-              ]
-            }, void 0, true),
-            e.jsxDEV("div", {
-              style: { marginTop: "10px", padding: "10px", background: "#16161B", border: "1px solid #2D2D35", borderRadius: "10px", fontSize: "11px", color: "#D1D1D6", lineHeight: 1.5 },
-              children: [
-                e.jsxDEV("p", { style: { margin: "0 0 4px 0", color: "#F4AE53", fontWeight: 700 }, children: "🪙 2 Coins = 1 KSh (10 Free Coins = 5 KSh)" }, void 0, false),
-                e.jsxDEV("p", { style: { margin: "0 0 4px 0", color: "#D1D1D6" }, children: "Each song costs 1 coin (KSh 0.50) — get 10 free song unlocks, video song unlocks, and gifts." }, void 0, false),
-                e.jsxDEV("p", { style: { margin: 0, color: "#FF6B86", fontWeight: 600 }, children: "Unique new devices that install BanterLore via your link count +1 immediately. Verify identity with KSh 2 via Paystack at 10/10." }, void 0, false)
-              ]
-            }, void 0, true),
-            status.can_claim_badge && !status.is_verified && e.jsxDEV("div", {
-              style: { marginTop: "10px", display: "flex", flexDirection: "column", gap: "6px" },
-              children: [
-                e.jsxDEV("input", { type: "text", value: legalNameInput, onChange: ev => setLegalNameInput(ev.target.value), placeholder: "Legal Full Name (for Verification Badge)", style: { width: "100%", padding: "7px 10px", background: "#141418", border: "1px solid #3A3A42", color: "#FFFFFF", fontSize: "11px", borderRadius: "8px" } }, void 0, false),
-                e.jsxDEV("select", { value: payCountry, onChange: ev => setPayCountry(ev.target.value), style: { width: "100%", padding: "7px 10px", background: "#141418", border: "1px solid #3A3A42", color: "#FFFFFF", fontSize: "11px", borderRadius: "8px" }, children: [
-                  e.jsxDEV("option", { value: "GLOBAL", children: "All Countries — Global Card (≈ KSh 2)" }, void 0, false),
-                  e.jsxDEV("option", { value: "KE", children: "Kenya — M-Pesa / Card (KSh 2)" }, void 0, false),
-                  e.jsxDEV("option", { value: "NG", children: "Nigeria — NGN (≈ ₦26 / KSh 2)" }, void 0, false),
-                  e.jsxDEV("option", { value: "GH", children: "Ghana — GHS (≈ GH₵0.24 / KSh 2)" }, void 0, false),
-                  e.jsxDEV("option", { value: "ZA", children: "South Africa — ZAR (≈ R0.28 / KSh 2)" }, void 0, false)
-                ] }, void 0, true),
-                e.jsxDEV("button", { type: "button", onClick: handleClaim, disabled: paying, style: { width: "100%", padding: "8px 12px", background: "linear-gradient(90deg, #EF3154, #F4AE53)", border: "none", color: "#FFFFFF", fontWeight: 700, fontSize: "12px", borderRadius: "10px", cursor: "pointer" }, children: paying ? "Connecting Paystack..." : "Claim Verification Badge (KSh 2 Worldwide)" }, void 0, false)
-              ]
-            }, void 0, true),
-            dismissed && e.jsxDEV("button", {
-              type: "button",
-              onClick: handleRestore,
-              style: { marginTop: "8px", width: "100%", padding: "6px 10px", background: "#25252A", border: "1px solid #3A3A42", color: "#E4E4E7", fontSize: "11px", fontWeight: 600, borderRadius: "8px", cursor: "pointer" },
-              children: "Restore Progress Bar on Profile"
-            }, void 0, false)
-          ]
-        }, void 0, true)
-      ]
-    }, void 0, true);
-  }
-
-  return e.jsxDEV("div", {
-    style: { width: "100%", maxWidth: "340px", margin: "10px auto 0 auto", padding: "10px 12px", background: "linear-gradient(135deg, #1C1C22 0%, #121216 100%)", border: "1px solid #2D2D35", borderRadius: "14px", color: "#FFFFFF", textAlign: "left", boxShadow: "0 6px 18px rgba(0,0,0,0.3)" },
-    children: [
-      e.jsxDEV("div", {
-        style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" },
-        children: [
-          e.jsxDEV("div", {
-            style: { display: "flex", alignItems: "center", gap: "6px", minWidth: 0 },
-            children: [
-              e.jsxDEV("span", { style: { fontSize: "14px" }, children: "🎁" }, void 0, false),
-              e.jsxDEV("span", { style: { fontWeight: 700, fontSize: "12px", color: "#FFFFFF" }, children: "Invite Progress" }, void 0, false),
-              e.jsxDEV("span", { style: { fontSize: "11px", fontWeight: 700, color: "#6BD6B0", background: "rgba(107,214,176,0.14)", border: "1px solid rgba(107,214,176,0.35)", borderRadius: "999px", padding: "1px 7px" }, children: `${valid}/${target}` }, void 0, false)
-            ]
-          }, void 0, true),
-          e.jsxDEV("div", {
-            style: { display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 },
-            children: [
-              e.jsxDEV("button", {
-                type: "button",
-                onClick: () => nav("/menu?invite=open"),
-                style: { padding: "3px 8px", borderRadius: "8px", background: "rgba(239,49,84,0.16)", border: "1px solid rgba(239,49,84,0.38)", color: "#FF6B86", fontSize: "10px", fontWeight: 700, cursor: "pointer" },
-                children: "More ➔"
-              }, void 0, false),
-              e.jsxDEV("button", {
-                type: "button",
-                onClick: handleDismiss,
-                "aria-label": "Hide invite progress",
-                style: { width: "22px", height: "22px", borderRadius: "999px", background: "#25252A", border: "1px solid #3A3A42", color: "#D4D4D8", fontSize: "11px", fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" },
-                children: "✕"
-              }, void 0, false)
-            ]
-          }, void 0, true)
-        ]
-      }, void 0, true),
-      e.jsxDEV("div", {
-        style: { marginTop: "7px", width: "100%", height: "7px", background: "#25252A", borderRadius: "999px", overflow: "hidden", border: "1px solid #33333A" },
-        children: e.jsxDEV("div", {
-          style: { width: `${Math.max(4, progressPercent)}%`, height: "100%", background: "linear-gradient(90deg, #EF3154, #F4AE53, #6BD6B0)", borderRadius: "999px", transition: "width 0.4s ease" }
-        }, void 0, false)
-      }, void 0, false),
-
-    ]
-  }, void 0, true);
-};
+  if(!ready)return h("div",{style:{padding:12,color:"#9CA3AF",fontSize:12}},"Loading BanterLore rewards…");
+  if(!dashboard&&!profile.username)return null;
+  const shell={background:"#15151B",border:"1px solid #30303A",borderRadius:16,padding:14,color:"#F4F4F5",margin:"10px 0",fontFamily:"Inter, sans-serif"};
+  const button={background:"#292932",border:"1px solid #444451",borderRadius:10,color:"#F4F4F5",padding:"9px 12px",fontWeight:700,fontSize:12,cursor:"pointer"};
+  const prizeRows=[["1st","KSh 18,000"],["2nd","KSh 13,000"],["3rd","KSh 9,000"],["4th","KSh 5,000"],["5th","KSh 5,000"]];
+  const left=campaign?.ends_at?Math.max(0,new Date(campaign.ends_at).getTime()-Date.now()):0;
+  const daysLeft=campaign?.ends_at?Math.ceil(left/86400000):null;
+  const activeBadge=profile.active_badge||null;
+  const badgeText=activeBadge?.entitlement_type==="permanent"?"Permanent verification active":activeBadge?.entitlement_type==="monthly"?"Monthly verification active":"No active paid badge";
+  const rankText=dashboard?.rank?("Your global position: #"+dashboard.rank):"You are not yet in the qualified leaderboard";
+  const inputStyle={width:"100%",boxSizing:"border-box",padding:"10px",borderRadius:9,border:"1px solid #41414C",background:"#0E0E13",color:"#FFFFFF",fontSize:13,marginTop:6};
+  return h("div",{style:{...shell,width:"100%",maxWidth:isFromMenu?"100%":520,boxSizing:"border-box"}},
+    h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10}},
+      h("div",null,h("div",{style:{fontWeight:800,fontSize:15}},"🎁 Invite & Win"),h("div",{style:{fontSize:11,color:"#A1A1AA",marginTop:3}},"Global 60-day competition"))
+      h("button",{style:button,onClick:()=>setExpanded(v=>!v)},expanded?"Hide details":"Open competition")
+    ),
+    h("div",{style:{marginTop:12,display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}},
+      h("div",{style:{background:"#20202A",borderRadius:11,padding:10}},h("div",{style:{fontSize:10,color:"#A1A1AA"}},"TOTAL PRIZES"),h("div",{style:{fontSize:18,fontWeight:800,color:"#F4AE53"}},"KSh 50,000")),
+      h("div",{style:{background:"#20202A",borderRadius:11,padding:10}},h("div",{style:{fontSize:10,color:"#A1A1AA"}},"YOUR REFERRALS"),h("div",{style:{fontSize:18,fontWeight:800}} ,referrals+" / 5"))
+    ),
+    h("div",{style:{height:7,background:"#30303A",borderRadius:20,overflow:"hidden",marginTop:9}},h("div",{style:{width:Math.min(100,referrals/5*100)+"%",height:"100%",background:"#E8A84C"}})),
+    h("div",{style:{fontSize:11,color:"#A1A1AA",marginTop:7}},campaign?(daysLeft===0?"Competition ended":daysLeft+" days remaining"): "The competition will open when BanterLore publishes it."),
+    h("div",{style:{fontSize:12,fontWeight:700,marginTop:6}},rankText),
+    h("div",{style:{display:"flex",gap:7,marginTop:10}},h("div",{style:{flex:1,minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",fontSize:10,fontFamily:"monospace",padding:"9px",background:"#0E0E13",borderRadius:8}},inviteUrl),h("button",{style:button,onClick:copyLink},copied?"Copied":"Copy link")),
+    expanded?h("div",{style:{marginTop:12}},
+      h("div",{style:{fontSize:12,fontWeight:800,marginBottom:7}},"Prize distribution"),
+      h("div",{style:{display:"grid",gridTemplateColumns:"repeat(5,minmax(0,1fr))",gap:4}},prizeRows.map((p,i)=>h("div",{key:i,style:{background:"#22222C",borderRadius:8,padding:"7px 3px",textAlign:"center"}},h("div",{style:{fontSize:10,color:"#A1A1AA"}},p[0]),h("div",{style:{fontSize:10,fontWeight:800,marginTop:4}},p[1])))),
+      h("p",{style:{fontSize:11,color:"#D4D4D8",lineHeight:1.5,margin:"9px 0"}},"Invite a new person through your unique link. A referral is credited only after a first-time Play Store install passes Play Integrity and that new user creates an account on the same eligible device. Existing accounts, reinstallers, duplicate devices and self-referrals do not count. No first post is required."),
+      h("p",{style:{fontSize:10,color:"#A1A1AA"}},"Tied places share the combined prize money for the positions they occupy."),
+      h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginTop:10}},h("strong",{style:{fontSize:12}},"Global leaderboard"),h("button",{style:button,onClick:()=>setShowTop100(v=>!v)},showTop100?"Show top 10":"View top 100")),
+      h("div",{style:{marginTop:7}},(showTop100?leaderboard:leaderboard.slice(0,10)).map((row,i)=>h("div",{key:row.user_id||i,style:{display:"flex",alignItems:"center",justifyContent:"space-between",gap:8,padding:"7px 2px",borderBottom:"1px solid #2B2B34",fontSize:11}},h("span",{style:{minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}},(row.rank||i+1)+". "+(row.display_name||row.username||"Creator")),h("strong",null,String(row.referrals||0)+" referrals")))),
+      winners.length?h("div",{style:{marginTop:10}},h("strong",{style:{fontSize:12}},"Confirmed winners"),winners.map((w,i)=>h("div",{key:i,style:{fontSize:11,padding:"5px 0",color:"#D4D4D8"}}, "#"+w.rank+" · "+(w.prize_kes||0)+" KSh · "+(w.payout_status||"pending")))):null
+    ):null,
+    h("div",{style:{height:1,background:"#30303A",margin:"15px 0"}}),
+    h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}},h("div",null,h("div",{style:{fontSize:14,fontWeight:800}},"✓ Verification badge"),h("div",{style:{fontSize:10,color:"#A1A1AA",marginTop:3}},"One identical badge for permanent and monthly members")),h("span",{style:{fontSize:10,fontWeight:800,color:activeBadge?"#63D7A7":"#A1A1AA"}},activeBadge?"VERIFIED":"NOT VERIFIED")),
+    h("div",{style:{fontSize:11,color:"#D4D4D8",marginTop:8}},badgeText),
+    activeBadge?.entitlement_type==="monthly"?h("div",{style:{fontSize:10,color:"#A1A1AA",marginTop:4}},"Current period ends: "+(activeBadge.expires_at?new Date(activeBadge.expires_at).toLocaleDateString():"pending")):null,
+    identity?h("div",{style:{marginTop:9,padding:9,background:"#20202A",borderRadius:9,fontSize:11}}, "Identity application: "+identity.status.replaceAll("_"," ")+(identity.payment_name_match?" · payment name matched":" · payment name review required")):null,
+    order?.status==="paid_pending_identity"?h("div",{style:{marginTop:8,fontSize:11,color:"#F4AE53"}},"Payment received. Submit your identity document to complete verification."):null,
+    !activeBadge?h("div",{style:{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8,marginTop:10}},
+      h("button",{style:{...button,background:"#B98535",borderColor:"#B98535",color:"#111111"},disabled:busy,onClick:()=>checkout("permanent","card")},busy?"Please wait":"Permanent · KSh 500"),
+      h("div",{style:{fontSize:10,color:"#A1A1AA",alignSelf:"center"}},"Only 500 permanent badges available. Includes 30 days of Creator Onboarding."),
+      pricing?.monthly_enabled&&pricing?.monthly_price_kes?h("button",{style:button,disabled:busy,onClick:()=>checkout("monthly","card")},"Monthly · KSh "+pricing.monthly_price_kes+" (auto-renew)"):h("div",{style:{fontSize:10,color:"#A1A1AA",alignSelf:"center"}},"Monthly price will appear when configured."),
+      pricing?.monthly_enabled&&pricing?.monthly_price_kes?h("button",{style:button,disabled:busy,onClick:()=>checkout("monthly","mpesa_manual")},"Monthly · M-Pesa manual"):null
+    ):null,
+    !activeBadge?h("div",{style:{marginTop:10,padding:10,background:"#20202A",borderRadius:10}},
+      h("div",{style:{fontWeight:700,fontSize:12}},"Identity verification · 18+"),
+      h("p",{style:{fontSize:10,color:"#A1A1AA",lineHeight:1.45,margin:"5px 0"}},"Upload a government-issued ID using private Cloudflare R2 storage. Your identity must match the payment account name. The badge is activated only after an administrator reviews and approves your application."),
+      h("input",{style:inputStyle,value:legalName,onChange:e=>setLegalName(e.target.value),placeholder:"Full legal name as shown on ID"}),
+      h("label",{style:{display:"block",fontSize:10,color:"#A1A1AA",marginTop:8}},"Date of birth"),
+      h("input",{style:inputStyle,type:"date",value:dob,onChange:e=>setDob(e.target.value)}),
+      h("select",{style:inputStyle,value:docType,onChange:e=>setDocType(e.target.value)},h("option",{value:"national_id"},"National ID"),h("option",{value:"passport"},"Passport"),h("option",{value:"drivers_license"},"Driver’s licence")),
+      h("input",{style:{...inputStyle,padding:8},type:"file",accept:"image/jpeg,image/png,application/pdf",onChange:e=>setDocFile(e.target.files?.[0]||null)}),
+      h("button",{style:{...button,width:"100%",marginTop:9},disabled:busy,onClick:submitIdentity},busy?"Submitting securely…":"Submit identity for review")
+    ):null,
+    message?h("div",{style:{fontSize:11,color:"#F4AE53",marginTop:9,lineHeight:1.45}},message):null,
+    h("div",{style:{fontSize:10,color:"#888894",marginTop:10,lineHeight:1.45}},"Monthly badge holders have their handle locked while the subscription is active. Permanent badge holders use supervised handle-change assistance. Permanent purchase includes 30 days of Creator Onboarding, including originality, watermark and AI-content declarations.")
+  );
+};;
 if (typeof window !== "undefined") { window.InviteProgressBarCard = InviteProgressBarCard; }const Rs=({size:i=16})=>e.jsxDEV("svg",{viewBox:"0 0 24 24",width:i,height:i,fill:"currentColor",children:e.jsxDEV("path",{d:"M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-2.88 2.5 2.89 2.89 0 0 1-2.89-2.89 2.89 2.89 0 0 1 2.89-2.89c.28 0 .54.04.79.1v-3.5a6.37 6.37 0 0 0-.79-.05A6.34 6.34 0 0 0 3.15 15a6.34 6.34 0 0 0 6.34 6.34 6.34 6.34 0 0 0 6.34-6.34V8.87a8.28 8.28 0 0 0 4.76 1.5v-3.4a4.85 4.85 0 0 1-1-.28z"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/ProfileMoreSheet.tsx",lineNumber:25,columnNumber:5},void 0)},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/ProfileMoreSheet.tsx",lineNumber:24,columnNumber:3},void 0),Os=({size:i=16})=>e.jsxDEV("svg",{viewBox:"0 0 24 24",width:i,height:i,fill:"currentColor",children:e.jsxDEV("path",{d:"M12.206.793c.99 0 4.347.276 5.93 3.821.529 1.193.403 3.219.299 4.847l-.003.06c-.012.18-.022.345-.03.51.075.045.203.09.401.09.3-.016.659-.12.959-.289.175-.09.4-.2.679-.2.349 0 .62.135.79.36.18.24.209.555.149.885-.135.63-.649.855-1.08 1.05-.126.06-.254.12-.361.18-.209.119-.484.229-.748.329l.06.083c.476.689 1.11 1.36 1.884 2.011.279.239.59.45.929.63.3.165.509.315.6.5.15.3.06.66-.12.899-.36.465-.96.565-1.529.6-.21.014-.39.015-.569.015a8.012 8.012 0 0 1-1.186-.09c-.3-.044-.54-.104-.74-.164-.3-.09-.57-.179-.839-.269-.18-.06-.36-.12-.519-.149-.21-.044-.39-.06-.569-.06-.185 0-.36.016-.54.06a8.35 8.35 0 0 0-.539.15c-.271.089-.54.179-.839.268-.2.06-.44.12-.74.165a8.012 8.012 0 0 1-1.186.09c-.18 0-.36-.001-.569-.015-.569-.035-1.169-.135-1.529-.6-.18-.24-.27-.6-.12-.9.09-.184.301-.334.601-.5.339-.18.65-.39.929-.63.775-.65 1.409-1.322 1.884-2.011l.06-.083a5.82 5.82 0 0 1-.749-.329c-.105-.06-.234-.12-.36-.18-.431-.195-.945-.42-1.08-1.05-.06-.33-.03-.645.15-.885.17-.225.44-.36.79-.36.279 0 .504.11.679.2.3.17.659.274.959.29.198 0 .326-.046.401-.091a35.99 35.99 0 0 1-.033-.569c-.104-1.628-.23-3.654.299-4.847C7.86 1.069 11.216.793 12.206.793z"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/ProfileMoreSheet.tsx",lineNumber:31,columnNumber:5},void 0)},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/ProfileMoreSheet.tsx",lineNumber:30,columnNumber:3},void 0),$s=({size:i=16})=>e.jsxDEV("svg",{viewBox:"0 0 24 24",width:i,height:i,fill:"currentColor",children:e.jsxDEV("path",{d:"M11.944 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0a12 12 0 0 0-.056 0zm4.962 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.479.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/ProfileMoreSheet.tsx",lineNumber:37,columnNumber:5},void 0)},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/ProfileMoreSheet.tsx",lineNumber:36,columnNumber:3},void 0),Fs=({size:i=16})=>e.jsxDEV("svg",{viewBox:"0 0 24 24",width:i,height:i,fill:"currentColor",children:e.jsxDEV("path",{d:"M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 0 1-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 0 1-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 0 1 2.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0 0 12.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 0 0 5.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 0 0-3.48-8.413z"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/ProfileMoreSheet.tsx",lineNumber:43,columnNumber:5},void 0)},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/ProfileMoreSheet.tsx",lineNumber:42,columnNumber:3},void 0),qs=({size:i=16})=>e.jsxDEV("svg",{viewBox:"0 0 24 24",width:i,height:i,fill:"currentColor",children:e.jsxDEV("path",{d:"M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189z"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/ProfileMoreSheet.tsx",lineNumber:49,columnNumber:5},void 0)},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/ProfileMoreSheet.tsx",lineNumber:48,columnNumber:3},void 0),Hs=({size:i=16})=>e.jsxDEV("svg",{viewBox:"0 0 24 24",width:i,height:i,fill:"currentColor",children:e.jsxDEV("path",{d:"M12.017 0C5.396 0 .029 5.367.029 11.987c0 5.079 3.158 9.417 7.618 11.162-.105-.949-.199-2.403.041-3.439.219-.937 1.406-5.957 1.406-5.957s-.359-.72-.359-1.781c0-1.668.967-2.914 2.171-2.914 1.023 0 1.518.769 1.518 1.69 0 1.029-.655 2.568-.994 3.995-.283 1.194.599 2.169 1.777 2.169 2.133 0 3.772-2.249 3.772-5.495 0-2.873-2.064-4.882-5.012-4.882-3.414 0-5.418 2.561-5.418 5.207 0 1.031.397 2.138.893 2.738.098.119.112.224.083.345l-.333 1.36c-.053.22-.174.267-.402.161-1.499-.698-2.436-2.889-2.436-4.649 0-3.785 2.75-7.262 7.929-7.262 4.163 0 7.398 2.967 7.398 6.931 0 4.136-2.607 7.464-6.227 7.464-1.216 0-2.359-.631-2.75-1.378l-.748 2.853c-.271 1.043-1.002 2.35-1.492 3.146C9.57 23.812 10.763 24 12.017 24c6.624 0 11.99-5.367 11.99-11.988C24.007 5.367 18.641.001 12.017.001z"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/ProfileMoreSheet.tsx",lineNumber:55,columnNumber:5},void 0)},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/ProfileMoreSheet.tsx",lineNumber:54,columnNumber:3},void 0),Ws=({size:i=16})=>e.jsxDEV("svg",{viewBox:"0 0 24 24",width:i,height:i,fill:"currentColor",children:e.jsxDEV("path",{d:"M12 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0zm5.01 4.744c.688 0 1.25.561 1.25 1.249a1.25 1.25 0 0 1-2.498.056l-2.597-.547-.8 3.747c1.824.07 3.48.632 4.674 1.488.308-.309.73-.491 1.207-.491.968 0 1.754.786 1.754 1.754 0 .716-.435 1.333-1.01 1.614a3.111 3.111 0 0 1 .042.52c0 2.694-3.13 4.87-7.004 4.87-3.874 0-7.004-2.176-7.004-4.87 0-.183.015-.366.043-.534A1.748 1.748 0 0 1 4.028 12c0-.968.786-1.754 1.754-1.754.463 0 .898.196 1.207.49 1.207-.883 2.878-1.43 4.744-1.487l.885-4.182a.342.342 0 0 1 .14-.197.35.35 0 0 1 .238-.042l2.906.617a1.214 1.214 0 0 1 1.108-.701zM9.25 12C8.561 12 8 12.562 8 13.25c0 .687.561 1.248 1.25 1.248.687 0 1.248-.561 1.248-1.249 0-.688-.561-1.249-1.249-1.249zm5.5 0c-.687 0-1.248.561-1.248 1.25 0 .687.561 1.248 1.249 1.248.688 0 1.249-.561 1.249-1.249 0-.687-.562-1.249-1.25-1.249zm-5.466 3.99a.327.327 0 0 0-.231.094.33.33 0 0 0 0 .463c.842.842 2.484.913 2.961.913.477 0 2.105-.056 2.961-.913a.361.361 0 0 0 .029-.463.33.33 0 0 0-.464 0c-.547.533-1.684.73-2.512.73-.828 0-1.979-.196-2.512-.73a.326.326 0 0 0-.232-.095z"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/ProfileMoreSheet.tsx",lineNumber:61,columnNumber:5},void 0)},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/ProfileMoreSheet.tsx",lineNumber:60,columnNumber:3},void 0),Ys=({size:i=16})=>e.jsxDEV("svg",{viewBox:"0 0 24 24",width:i,height:i,fill:"currentColor",children:e.jsxDEV("path",{d:"M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-1.141-.418.122-.779-.179-.899-.539-.12-.421.18-.78.54-.9 4.56-1.021 8.52-.6 11.64 1.32.42.18.479.659.301 1.02zm1.44-3.3c-.301.42-.841.6-1.262.3-3.239-1.98-8.159-2.58-11.939-1.38-.479.12-1.02-.12-1.14-.6-.12-.48.12-1.021.6-1.141C9.6 9.9 15 10.561 18.72 12.84c.361.181.54.78.241 1.2zm.12-3.36C15.24 8.4 8.82 8.16 5.16 9.301c-.6.179-1.2-.181-1.38-.721-.18-.601.18-1.2.72-1.381 4.26-1.26 11.28-1.02 15.721 1.621.539.3.719 1.02.419 1.56-.299.421-1.02.599-1.559.3z"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/ProfileMoreSheet.tsx",lineNumber:67,columnNumber:5},void 0)},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/ProfileMoreSheet.tsx",lineNumber:66,columnNumber:3},void 0),Gs=({size:i=16})=>e.jsxDEV("svg",{viewBox:"0 0 24 24",width:i,height:i,fill:"currentColor",children:e.jsxDEV("path",{d:"M12.186 24h-.007c-3.581-.024-6.334-1.205-8.184-3.509C2.35 18.44 1.5 15.586 1.472 12.01v-.017c.03-3.579.879-6.43 2.525-8.482C5.845 1.205 8.6.024 12.18 0h.014c2.746.02 5.043.725 6.826 2.098 1.677 1.29 2.858 3.13 3.509 5.467l-2.04.569c-1.104-3.96-3.898-5.984-8.304-6.015-2.91.022-5.11.936-6.54 2.717C4.307 6.504 3.616 8.914 3.589 12c.027 3.086.718 5.496 2.057 7.164 1.43 1.783 3.631 2.698 6.54 2.717 2.623-.02 4.358-.631 5.8-2.045 1.647-1.613 1.618-3.593 1.09-4.798-.31-.71-.873-1.3-1.634-1.75-.192 1.352-.622 2.446-1.284 3.272-.886 1.102-2.14 1.704-3.73 1.79-1.202.065-2.361-.218-3.259-.801-1.063-.689-1.685-1.74-1.752-2.96-.065-1.17.408-2.253 1.323-3.015.812-.675 1.927-1.073 3.228-1.148 1.018-.059 1.982.043 2.868.295-.06-.666-.273-1.187-.637-1.544-.455-.448-1.18-.681-2.157-.694l-.013.001c-.808.008-1.497.202-2.048.579a2.235 2.235 0 0 0-.747.89l-1.797-.81c.326-.72.818-1.345 1.455-1.853.937-.75 2.136-1.136 3.552-1.136h.054c1.413.021 2.524.456 3.303 1.292.615.66 1 1.514 1.145 2.535.474.186.91.41 1.306.669 1.09.713 1.9 1.6 2.36 2.656.78 1.8.839 4.61-1.288 6.702-1.824 1.793-4.058 2.562-7.236 2.587zM12.09 14.47c-1.008.06-2.308.39-2.308 1.57.015.476.21.876.58 1.116.468.303 1.088.44 1.747.403 1.407-.077 2.91-.832 2.842-3.537a7.034 7.034 0 0 0-2.861-.552z"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/ProfileMoreSheet.tsx",lineNumber:73,columnNumber:5},void 0)},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/ProfileMoreSheet.tsx",lineNumber:72,columnNumber:3},void 0),Js=({size:i=16})=>e.jsxDEV("svg",{viewBox:"0 0 24 24",width:i,height:i,fill:"currentColor",children:e.jsxDEV("path",{d:"M11.571 4.714h1.715v5.143H11.57zm4.715 0H18v5.143h-1.714zM6 0L1.714 4.286v15.428h5.143V24l4.286-4.286h3.428L22.286 12V0zm14.571 11.143l-3.428 3.428h-3.429l-3 3v-3H6.857V1.714h13.714z"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/ProfileMoreSheet.tsx",lineNumber:79,columnNumber:5},void 0)},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/ProfileMoreSheet.tsx",lineNumber:78,columnNumber:3},void 0),Xs=({size:i=16})=>e.jsxDEV("svg",{viewBox:"0 0 24 24",width:i,height:i,fill:"currentColor",children:e.jsxDEV("path",{d:"M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/ProfileMoreSheet.tsx",lineNumber:85,columnNumber:5},void 0)},void 0,!1,{fileName:"/tmp/hcu-chronicle-hub/src/components/ProfileMoreSheet.tsx",lineNumber:84,columnNumber:3},void 0),Ni=[{key:"instagram",label:"Instagram",icon:ts,placeholder:"https://instagram.com/username",color:"text-pink-500"},{key:"twitter",label:"X (Twitter)",icon:Xs,placeholder:"https://x.com/username",color:"text-foreground"},{key:"tiktok",label:"TikTok",icon:Rs,placeholder:"https://tiktok.com/@username",color:"text-foreground"},{key:"youtube",label:"YouTube",icon:ss,placeholder:"https://youtube.com/@channel",color:"text-red-500"},{key:"facebook",label:"Facebook",icon:ls,placeholder:"https://facebook.com/username",color:"text-blue-500"},{key:"github",label:"GitHub",icon:ns,placeholder:"https://github.com/username",color:"text-foreground"},{key:"linkedin",label:"LinkedIn",icon:os,placeholder:"https://linkedin.com/in/username",color:"text-blue-600"},{key:"telegram",label:"Telegram",icon:$s,placeholder:"https://t.me/username",color:"text-sky-500"},{key:"snapchat",label:"Snapchat",icon:Os,placeholder:"https://snapchat.com/add/username",color:"text-yellow-400"},{key:"whatsapp",label:"WhatsApp",icon:Fs,placeholder:"https://wa.me/254...",color:"text-green-500"},{key:"discord",label:"Discord",icon:qs,placeholder:"https://discord.gg/invite",color:"text-indigo-500"},{key:"spotify",label:"Spotify",icon:Ys,placeholder:"https://open.spotify.com/artist/...",color:"text-green-500"},{key:"pinterest",label:"Pinterest",icon:Hs,placeholder:"https://pinterest.com/username",color:"text-red-600"},{key:"reddit",label:"Reddit",icon:Ws,placeholder:"https://reddit.com/u/username",color:"text-orange-500"},{key:"threads",label:"Threads",icon:Gs,placeholder:"https://threads.net/@username",color:"text-foreground"},{key:"twitch",label:"Twitch",icon:Js,placeholder:"https://twitch.tv/username",color:"text-purple-500"},{key:"soundcloud",label:"SoundCloud",icon:Je,placeholder:"https://soundcloud.com/username",color:"text-orange-500"},{key:"website",label:"Website",icon:Mi,placeholder:"https://yourwebsite.com",color:"text-primary"},{key:"other",label:"Other",icon:cs,placeholder:"https://...",color:"text-muted-foreground"}],Ks=({userId:i,joinDate:l,phone:E,showPhone:R,email:Y,showEmail:Z,isOwn:g,onShare:D,linkCopied:w,primaryDomain:L,selectedDomains:h=[],specializations:d=[],isVerified:s=!1,niche:O=null})=>{var Le;const{user:M}=Nr(),{toast:z}=xr(),[b,T]=t.useState(!1),[_,U]=t.useState([]),[B,p]=t.useState(!1),[P,I]=t.useState(null),[u,y]=t.useState(""),[X,q]=t.useState(!1),[be,K]=t.useState(null),[ee,oe]=t.useState(!1),[pe,yr]=t.useState(null),[Er,Me]=t.useState(0),[_blLiveMeta,_setBlLiveMeta]=t.useState(null),[_blStats,_setBlStats]=t.useState({posts:0,likes:0,lives:0}),[_blRecStatus,_setBlRecStatus]=t.useState({recommended:!0,reason:"",expiresAt:null,burned:!1});t.useEffect(()=>{if(!b)return;if(typeof document<"u"&&!document.getElementById("banterlore-profile-more-style")){const st=document.createElement("style");st.id="banterlore-profile-more-style";st.textContent="body.banterlore-profile-more-open [data-nav-locked='true'], body.banterlore-profile-more-open nav { display: none !important; visibility: hidden !important; pointer-events: none !important; }";document.head.appendChild(st)}document.body.classList.add("banterlore-profile-more-open");const prevOverflow=document.body.style.overflow;document.body.style.overflow="hidden";const _hasOverlay=()=>Boolean(document.querySelector('[data-share-page="true"], [data-report-page="true"], [role="alertdialog"]'));const $=ae=>{if(_hasOverlay())return;ae.preventDefault(),ae.stopPropagation(),T(!1)};const onKey=ae=>{if(ae.key==="Escape"&&!_hasOverlay()){ae.preventDefault(),ae.stopPropagation(),T(!1)}};return window.addEventListener(ii,$),window.addEventListener("keydown",onKey),()=>{window.removeEventListener(ii,$);window.removeEventListener("keydown",onKey);document.body.classList.remove("banterlore-profile-more-open");setTimeout(()=>{try{if(!document.querySelector('[role="dialog"][data-state="open"], [data-share-page="true"], [data-report-page="true"], [data-profile-more-page="true"], [data-song-upload-page="true"], [data-mv-upload-page="true"]')){document.body.style.overflow=prevOverflow||"";document.body.style.pointerEvents="";document.documentElement.style.pointerEvents=""}}catch{}},80)}},[b]),t.useEffect(()=>{
     if(!i)return;
     let dead=!1;
