@@ -172,7 +172,6 @@ class UploadWorker(
                 return Result.failure()
             }
 
-            val ts = System.currentTimeMillis()
             broadcastProgress(uploadId, "profile", mediaType, caption, 5, "uploading")
 
             if (isVideo) {
@@ -355,7 +354,6 @@ class UploadWorker(
                     "png" -> "image/png"
                     else -> "image/jpeg"
                 }
-                val ts = System.currentTimeMillis()
                 val thumbRes = SupabaseClient.uploadFileToBucketDetailed(
                     context = applicationContext,
                     bucket = "media-uploads",
