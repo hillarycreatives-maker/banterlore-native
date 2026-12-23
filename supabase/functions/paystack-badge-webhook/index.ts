@@ -5,7 +5,7 @@ const PAYSTACK=Deno.env.get("PAYSTACK_SECRET_KEY")||"";
 const admin=createClient(URL,SERVICE);
 const cors={"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"authorization, x-client-info, apikey, content-type, x-paystack-signature","Access-Control-Allow-Methods":"POST, OPTIONS"};
 const json=(v:unknown,s=200)=>new Response(JSON.stringify(v),{status:s,headers:{...cors,"Content-Type":"application/json"}});
-async function validSignature(raw:string,sig:string|null){if(!sig||!PAYSTACK)return false;const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(PAYSTACK),{name:"HMAC",hash:"SHA-512"},false,["sign"]);const mac=await crypto.subtle.sign("HMAC",key,new TextEncoder().encode(raw));const hex=Array.from(new Uint8Array(mac)).map(b=>b.toString(16).padStart(2,"0")).join("");return hex===sig;}
+async function validSignature(raw:string,sig:string|null){if(!sig||!PAYSTACK)return false;const normalized=sig.trim().toLowerCase();if(!/^[a-f0-9]{128}$/.test(normalized))return false;const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(PAYSTACK),{name:"HMAC",hash:"SHA-512"},false,["verify"]);const bytes=new Uint8Array(normalized.match(/.{2}/g)!.map(x=>parseInt(x,16)));return crypto.subtle.verify("HMAC",key,bytes,new TextEncoder().encode(raw));}
 async function verifyTransaction(reference:string){const r=await fetch("https://api.paystack.co/transaction/verify/"+encodeURIComponent(reference),{headers:{Authorization:"Bearer "+PAYSTACK}});const d=await r.json();if(!r.ok||!d?.status||d?.data?.status!=="success")throw new Error("Paystack transaction is not verified as successful");return d.data;}
 function paymentName(data:any){const c=data?.customer||{};const n=[c.first_name,c.last_name].filter(Boolean).join(" ").trim();return n||(data?.authorization?.account_name||data?.authorization?.sender_name||"").trim()||null;}
 async function refundBadgePayment(tx:any,order:any,reason:string){
@@ -15,6 +15,8 @@ async function refundBadgePayment(tx:any,order:any,reason:string){
     .select("id,status,paystack_refund_reference").eq("paystack_transaction_id",transactionId).maybeSingle();
   if(existingError)throw existingError;
   if(existing?.status==="success")return {status:"success",refund_reference:existing.paystack_refund_reference};
+  if(existing?.status==="pending")return {status:"pending",refund_reference:existing.paystack_refund_reference};
+  if(existing?.status==="failed")return {status:"failed",refund_reference:existing.paystack_refund_reference};
   const record={
     order_id:order?.id||null,user_id:order?.user_id||tx?.metadata?.user_id||null,
     paystack_transaction_id:transactionId,paystack_reference:String(tx.reference||""),
@@ -35,15 +37,17 @@ async function refundBadgePayment(tx:any,order:any,reason:string){
     await admin.from("badge_refund_records").update({
       status:"failed",response:payload||{},updated_at:new Date().toISOString()
     }).eq("paystack_transaction_id",transactionId);
-    throw new Error(payload?.message||"Paystack could not refund the unfulfillable badge payment");
+    return {status:"failed",refund_reference:null};
   }
+  const providerStatus=String(payload?.data?.status||"pending").toLowerCase();
+  const ledgerStatus=providerStatus==="processed"?"success":providerStatus==="failed"?"failed":"pending";
   const refundReference=String(payload?.data?.refund_reference||payload?.data?.id||"")||null;
   const {error:updateError}=await admin.from("badge_refund_records").update({
-    status:"success",paystack_refund_reference:refundReference,
+    status:ledgerStatus,paystack_refund_reference:refundReference,
     response:payload||{already_refunded:true},updated_at:new Date().toISOString()
   }).eq("paystack_transaction_id",transactionId);
   if(updateError)throw updateError;
-  return {status:"success",refund_reference:refundReference};
+  return {status:ledgerStatus,refund_reference:refundReference};
 }
 async function applyBadgeCharge(reference:string, expectedUser?:string, expectedOrder?:string){
   const tx=await verifyTransaction(reference);
@@ -56,14 +60,14 @@ async function applyBadgeCharge(reference:string, expectedUser?:string, expected
   if(!order||order.user_id!==meta.user_id){
     if(!expectedUser){
       const refund=await refundBadgePayment(tx,order,"The paid badge order could not be found or matched to its owner");
-      return {success:true,status:"refunded",refund_reference:refund.refund_reference};
+      return {success:true,status:refund.status==="success"?"refunded":refund.status==="failed"?"refund_failed":"refund_pending",refund_status:refund.status,refund_reference:refund.refund_reference};
     }
     throw new Error("Badge order ownership mismatch");
   }
   if(["paid_pending_identity","active"].includes(order.status)
     && String(order.paystack_transaction_id||"")!==String(tx.id)){
     const refund=await refundBadgePayment(tx,order,"A second successful Paystack charge was received for an already-paid badge order");
-    return {success:true,status:"refunded",refund_reference:refund.refund_reference,reason:"Duplicate badge payment"};
+    return {success:true,status:refund.status==="success"?"refunded":refund.status==="failed"?"refund_failed":"refund_pending",refund_status:refund.status,refund_reference:refund.refund_reference,reason:"Duplicate badge payment"};
   }
   if(String(tx.reference)!==reference||String(tx.currency).toUpperCase()!=="KES"||Number(tx.amount)!==Math.round(Number(order.amount_kes)*100)){
     if(!expectedUser){
@@ -92,7 +96,7 @@ async function applyBadgeCharge(reference:string, expectedUser?:string, expected
   if(rpcError)throw rpcError;
   if(data?.success!==true){
     const refund=await refundBadgePayment(tx,order,data?.error||"Badge payment could not be applied");
-    return {success:true,status:"refunded",refund_reference:refund.refund_reference,reason:data?.error||"Badge payment could not be applied"};
+    return {success:true,status:refund.status==="success"?"refunded":refund.status==="failed"?"refund_failed":"refund_pending",refund_status:refund.status,refund_reference:refund.refund_reference,reason:data?.error||"Badge payment could not be applied"};
   }
   if(order.plan==="monthly"){
     const {data:subscription,error:subscriptionError}=await admin.from("badge_subscriptions").select("id").eq("order_id",order.id).maybeSingle();
@@ -131,6 +135,76 @@ async function applyBadgeCharge(reference:string, expectedUser?:string, expected
   }
   return {success:true,order_id:order.id,status:data.status,identity_status:data.identity_status};
 }
+async function adminRejectIdentity(req:Request,body:any){
+  const auth=(req.headers.get("Authorization")||"").replace(/^Bearer\\s+/i,"").trim();
+  if(!auth)throw new Error("Authentication required");
+  const {data:ud,error:ue}=await admin.auth.getUser(auth);
+  if(ue||!ud.user)throw new Error("Invalid admin session");
+  const userClient=createClient(URL,ANON,{global:{headers:{Authorization:"Bearer "+auth}}});
+  const {data:isAdmin,error:adminError}=await userClient.rpc("is_platform_admin");
+  if(adminError||isAdmin!==true)throw new Error("Platform admin privileges required");
+  const applicationId=String(body.application_id||"").trim();
+  const reason=String(body.reason||"Identity application rejected by administrator").trim().slice(0,500);
+  if(!applicationId)throw new Error("Identity application ID is required");
+  const {data:application,error:applicationError}=await admin.from("badge_identity_applications")
+    .select("id,user_id,status").eq("id",applicationId).maybeSingle();
+  if(applicationError)throw applicationError;
+  if(!application)throw new Error("Identity application not found");
+  const {data:order,error:orderError}=await admin.from("badge_purchase_orders")
+    .select("id,user_id,plan,amount_kes,currency,status,paystack_reference,paystack_transaction_id")
+    .eq("user_id",application.user_id)
+    .in("status",["paid_pending_identity","refund_pending","refund_failed","refunded"])
+    .order("paid_at",{ascending:false}).limit(1).maybeSingle();
+  if(orderError)throw orderError;
+  let refundStatus="not_required";
+  let refundReference:string|null=null;
+  if(order){
+    if(!order.paystack_reference)throw new Error("Paid badge order has no Paystack reference; manual refund review is required");
+    const tx=await verifyTransaction(String(order.paystack_reference));
+    const meta=tx?.metadata||{};
+    if(meta.type!=="badge_purchase"||String(meta.order_id)!==String(order.id)||String(meta.user_id)!==String(order.user_id))
+      throw new Error("Verified Paystack transaction does not match the badge purchase order");
+    if(String(tx.currency).toUpperCase()!=="KES"||Number(tx.amount)!==Math.round(Number(order.amount_kes)*100))
+      throw new Error("Verified Paystack amount or currency does not match the badge purchase order");
+    const refund=await refundBadgePayment(tx,order,reason);
+    refundStatus=refund.status;
+    refundReference=refund.refund_reference||null;
+    const orderStatus=refund.status==="success"?"refunded":refund.status==="failed"?"refund_failed":"refund_pending";
+    const {error:updateOrderError}=await admin.from("badge_purchase_orders")
+      .update({status:orderStatus,updated_at:new Date().toISOString()}).eq("id",order.id);
+    if(updateOrderError)throw updateOrderError;
+  }
+  const {data:review,error:reviewError}=await userClient.rpc("badge_admin_review_identity",{
+    p_application_id:applicationId,p_decision:"rejected",p_notes:reason
+  });
+  if(reviewError)throw reviewError;
+  return {success:true,application_id:applicationId,status:"rejected",refund_status:refundStatus,refund_reference:refundReference};
+}
+
+async function applyRefundEvent(event:string,data:any){
+  const transactionReference=String(data?.transaction_reference||data?.transaction?.reference||"").trim();
+  if(!transactionReference)return {received:true,ignored:"refund_event_without_transaction_reference"};
+  const nextStatus=event==="refund.processed"?"success":
+    (event==="refund.failed"||event==="refund.needs-attention")?"failed":"pending";
+  const {data:record,error}=await admin.from("badge_refund_records")
+    .select("id,order_id").eq("paystack_reference",transactionReference).maybeSingle();
+  if(error)throw error;
+  if(!record)return {received:true,ignored:"refund_ledger_record_not_found"};
+  const refundReference=String(data?.refund_reference||data?.id||"")||null;
+  const {error:updateError}=await admin.from("badge_refund_records").update({
+    status:nextStatus,paystack_refund_reference:refundReference||undefined,
+    response:data||{},updated_at:new Date().toISOString()
+  }).eq("id",record.id);
+  if(updateError)throw updateError;
+  if(record.order_id){
+    const orderStatus=nextStatus==="success"?"refunded":nextStatus==="failed"?"refund_failed":"refund_pending";
+    const {error:orderUpdateError}=await admin.from("badge_purchase_orders")
+      .update({status:orderStatus,updated_at:new Date().toISOString()}).eq("id",record.order_id);
+    if(orderUpdateError)throw orderUpdateError;
+  }
+  return {received:true,refund_status:nextStatus,transaction_reference:transactionReference};
+}
+
 async function handleSubscriptionEvent(event:string,data:any){
   const sub=data?.subscription||data||{};
   const code=String(sub.subscription_code||data?.subscription_code||"");
@@ -197,6 +271,9 @@ Deno.serve(async(req:Request)=>{
   try{
     const raw=await req.text();
     let payload:any;try{payload=JSON.parse(raw);}catch{return json({error:"Invalid JSON"},400);}
+    if(payload?.action==="admin_reject_and_refund"){
+      return json(await adminRejectIdentity(req,payload));
+    }
     if(payload?.action==="verify_reference"){
       const auth=(req.headers.get("Authorization")||"").replace(/^Bearer\s+/i,"").trim();
       if(!auth)return json({error:"Authentication required"},401);
@@ -206,9 +283,12 @@ Deno.serve(async(req:Request)=>{
       if(!reference)return json({error:"Payment reference required"},400);
       return json(await applyBadgeCharge(reference,ud.user.id,String(payload.order_id||"")||undefined));
     }
-    if(!await validSignature(raw,req.headers.get("x-paystack-signature")))return json({error:"Invalid Paystack signature"},401);
+    if(!await validSignature(raw,req.headers.get("paystack-signature")||req.headers.get("x-paystack-signature")))return json({error:"Invalid Paystack signature"},401);
     const event=String(payload.event||"");
     const data=payload.data||{};
+    if(["refund.pending","refund.processing","refund.processed","refund.failed","refund.needs-attention"].includes(event)){
+      return json(await applyRefundEvent(event,data));
+    }
     if(event==="charge.success"){
       const meta=data.metadata||{};
       if(meta.type!=="badge_purchase")return json({received:true,ignored:"retired_or_non_badge_payment"});
