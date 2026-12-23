@@ -995,25 +995,44 @@ object SupabaseClient {
             if (token.isNullOrBlank() || token == ANON_KEY) {
                 return@withContext RowInsertResult(null, 401, "Sign in to submit this post.", true)
             }
-            val request = Request.Builder()
-                .url("$SUPABASE_URL/functions/v1/creator-upload-submit")
-                .addHeader("apikey", ANON_KEY)
-                .addHeader("Authorization", "Bearer $token")
-                .addHeader("Content-Type", "application/json")
-                .post(payload.toString().toRequestBody("application/json".toMediaType()))
-                .build()
-            httpClient.newCall(request).execute().use { response ->
-                val body = response.body?.string() ?: ""
-                if (response.isSuccessful) {
-                    val root = JSONObject(body)
-                    val post = root.optJSONObject("post")
-                    if (root.optBoolean("ok") && post != null) {
-                        return@withContext RowInsertResult(post, response.code, "", false)
+            val expectedUserId = extractJwtSub(token) ?: currentUserId
+            for (attempt in 0..1) {
+                val request = Request.Builder()
+                    .url("$SUPABASE_URL/functions/v1/creator-upload-submit")
+                    .addHeader("apikey", ANON_KEY)
+                    .addHeader("Authorization", "Bearer $token")
+                    .addHeader("Content-Type", "application/json")
+                    .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+                var retryWithFreshToken = false
+                httpClient.newCall(request).execute().use { response ->
+                    val body = response.body?.string() ?: ""
+                    if (response.isSuccessful) {
+                        val root = JSONObject(body)
+                        val post = root.optJSONObject("post")
+                        if (root.optBoolean("ok") && post != null) {
+                            return@withContext RowInsertResult(post, response.code, "", false)
+                        }
+                    }
+                    if (attempt == 0 && (response.code == 401 || response.code == 403)) {
+                        val refreshed = refreshAccessToken(context)
+                        if (!refreshed.isNullOrBlank() &&
+                            !expectedUserId.isNullOrBlank() &&
+                            extractJwtSub(refreshed) == expectedUserId &&
+                            refreshed != token
+                        ) {
+                            token = refreshed
+                            retryWithFreshToken = true
+                        }
+                    }
+                    if (!retryWithFreshToken) {
+                        val permanent = response.code in 400..499 && response.code != 408 && response.code != 429
+                        return@withContext RowInsertResult(null, response.code, body, permanent)
                     }
                 }
-                val permanent = response.code in 400..499 && response.code != 408 && response.code != 429
-                return@withContext RowInsertResult(null, response.code, body, permanent)
+                if (!retryWithFreshToken) break
             }
+            return@withContext RowInsertResult(null, 401, "Your session changed while the post was being submitted. Please sign in again.", true)
         } catch (e: Exception) {
             Log.e(TAG, "Creator post submission failed: ${e.message}", e)
             return@withContext RowInsertResult(null, 0, e.message ?: "Post submission failed", false)
