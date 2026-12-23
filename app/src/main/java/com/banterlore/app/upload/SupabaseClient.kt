@@ -875,7 +875,7 @@ object SupabaseClient {
                 if (code !in 200..299 || multipartId.isNullOrBlank()) {
                     return@withContext UploadResult(null, code, code in 400..499 && code != 408 && code != 429, json?.optString("error") ?: "Could not start resumable upload.")
                 }
-                publicUrl = json.optString("publicUrl", publicUrl)
+                publicUrl = json?.optString("publicUrl", publicUrl) ?: publicUrl
                 prefs.edit().putString(stateKey, multipartId).commit()
             }
 
@@ -950,7 +950,7 @@ object SupabaseClient {
             }
             prefs.edit().remove(stateKey).commit()
             onProgress?.invoke(100)
-            val finalUrl = normalizeR2PublicUrl(completeJson.optString("publicUrl", publicUrl), cleanBucket, cleanPath)
+            val finalUrl = normalizeR2PublicUrl(completeJson?.optString("publicUrl", publicUrl) ?: publicUrl, cleanBucket, cleanPath)
             UploadResult(finalUrl, completeCode, false, null)
         } catch (e: Exception) {
             Log.e(TAG, "Resumable R2 upload failed: ${e.message}", e)
