@@ -147,9 +147,12 @@ function collectMediaKeysFromRow(row: Record<string, unknown>): string[] {
 }
 
 function isPrivateMusicKey(key: string): boolean {
-  return /^audio-uploads\\/[^/]+\\/artist-tracks\\//.test(key) ||
-    /^media-uploads\\/songs\\/(?:masters|videos)\\/[^/]+\\//.test(key) ||
-    /^media-uploads\\/music_videos\\/[^/]+\\//.test(key);
+  return (
+    (key.startsWith("audio-uploads/") && key.split("/")[2] === "artist-tracks") ||
+    key.startsWith("media-uploads/songs/masters/") ||
+    key.startsWith("media-uploads/songs/videos/") ||
+    key.startsWith("media-uploads/music_videos/")
+  );
 }
 
 // --- Pure WebCrypto AWS Signature V4 DELETE for Cloudflare R2 ---
