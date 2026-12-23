@@ -375,6 +375,7 @@ class UploadWorker(
             ?: primaryUserId
         val specTagsArray = parseTagsArray(tagsJsonStr)
         val submitPayload = JSONObject().apply {
+            put("uploadId", uploadId)
             put("postType", if (isVideo) "video" else "photo")
             put("mediaUrls", JSONArray(uploadedUrls))
             put("thumbnailUrl", publicThumbUrl ?: JSONObject.NULL)
