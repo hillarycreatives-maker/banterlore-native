@@ -474,10 +474,10 @@ class UploadWorker(
                 "/artist-profile"
             )
             val (audExt, audMime) = inferAudioExtAndMime(audioFile.name)
-            val res = SupabaseClient.uploadFileToBucketDetailed(
+            val res = SupabaseClient.uploadFileToBucketResumableDetailed(
                 context = applicationContext,
                 bucket = "media-uploads",
-                path = "songs/$userId/$ts.$audExt",
+                path = "songs/$userId/$uploadId.$audExt",
                 file = audioFile,
                 mimeType = audMime,
                 authTokenOverride = authToken,
@@ -505,10 +505,10 @@ class UploadWorker(
                     MediaPreparationHelper.prepareImageFileForUpload(applicationContext, coverFile, 1280)
                 } else null
                 val fileToUpload = preparedCover ?: coverFile
-                val covRes = SupabaseClient.uploadFileToBucketDetailed(
+                val covRes = SupabaseClient.uploadFileToBucketResumableDetailed(
                     context = applicationContext,
                     bucket = "media-uploads",
-                    path = "songs/covers/$userId/$ts.webp",
+                    path = "songs/covers/$userId/$uploadId.webp",
                     file = fileToUpload,
                     mimeType = "image/webp",
                     authTokenOverride = authToken
@@ -607,10 +607,10 @@ class UploadWorker(
             } else {
                 compressed.file
             }
-            val vidRes = SupabaseClient.uploadFileToBucketDetailed(
+            val vidRes = SupabaseClient.uploadFileToBucketResumableDetailed(
                 context = applicationContext,
                 bucket = "media-uploads",
-                path = "songs/videos/$userId/$ts.$vidExt",
+                path = "songs/videos/$userId/$uploadId.$vidExt",
                 file = fileToUpload,
                 mimeType = vidMime,
                 authTokenOverride = authToken,
@@ -633,10 +633,10 @@ class UploadWorker(
         }
         if (audioUrl == null && audioFile.exists() && audioFile.length() > 0L) {
             val (audExt, audMime) = inferAudioExtAndMime(audioFile.name)
-            val audRes = SupabaseClient.uploadFileToBucketDetailed(
+            val audRes = SupabaseClient.uploadFileToBucketResumableDetailed(
                 context = applicationContext,
                 bucket = "media-uploads",
-                path = "songs/$userId/$ts.$audExt",
+                path = "songs/$userId/${uploadId}_audio.$audExt",
                 file = audioFile,
                 mimeType = audMime,
                 authTokenOverride = authToken
@@ -666,10 +666,10 @@ class UploadWorker(
                     MediaPreparationHelper.prepareImageFileForUpload(applicationContext, coverFile, 1280)
                 } else null
                 val fileToUpload = preparedCover ?: coverFile
-                val covRes = SupabaseClient.uploadFileToBucketDetailed(
+                val covRes = SupabaseClient.uploadFileToBucketResumableDetailed(
                     context = applicationContext,
                     bucket = "media-uploads",
-                    path = "songs/covers/$userId/$ts.webp",
+                    path = "songs/covers/$userId/${uploadId}_cover.webp",
                     file = fileToUpload,
                     mimeType = "image/webp",
                     authTokenOverride = authToken
@@ -815,10 +815,10 @@ class UploadWorker(
                                 }
                                 "webp" to "image/webp"
                             }
-                            val res = SupabaseClient.uploadFileToBucketDetailed(
+                            val res = SupabaseClient.uploadFileToBucketResumableDetailed(
                                 context = applicationContext,
                                 bucket = "media-uploads",
-                                path = "shop/$userId/${ts}_$idx.$ext",
+                                path = "shop/$userId/${uploadId}_$idx.$ext",
                                 file = fileToUpload,
                                 mimeType = mime,
                                 authTokenOverride = latestAuthToken(authToken),
