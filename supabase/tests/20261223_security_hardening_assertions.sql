@@ -44,6 +44,24 @@ BEGIN
   IF has_function_privilege('anon','public.approve_group_join_request(uuid)','EXECUTE') THEN
     RAISE EXCEPTION 'anon can execute approval RPC';
   END IF;
+
+  SELECT qual INTO v FROM pg_policies
+  WHERE schemaname='public' AND tablename='group_join_requests'
+    AND policyname='group_join_requests_update_admin_only';
+  IF v IS NULL OR position('user_id' in v)>0 THEN
+    RAISE EXCEPTION 'Requester is still included in group request UPDATE policy';
+  END IF;
+
+  SELECT pg_get_functiondef('public.can_view_post(text)'::regprocedure) INTO v;
+  IF position('v_is_published' in v)=0 THEN
+    RAISE EXCEPTION 'can_view_post does not enforce publication state';
+  END IF;
+
+  SELECT pg_get_functiondef('public.get_posts_view_counts(uuid[])'::regprocedure) INTO v;
+  IF position('public.can_view_post' in v)=0
+     OR position('public.can_view_song' in v)=0 THEN
+    RAISE EXCEPTION 'Batch view count RPC does not filter inaccessible targets';
+  END IF;
 END $$;
 
 -- Manual role-based tests with distinct owner/member/requester/admin accounts
