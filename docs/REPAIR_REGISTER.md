@@ -39,3 +39,10 @@ This register tracks implementation, evidence, and remaining blockers across the
 - Do not merge or deploy from this task.
 - Do not apply production migrations or perform real account/content deletion.
 - Keep PR #7 draft until its feature head is synchronized with the final-integration base containing the canonical pin migration.
+
+
+### Account/content deletion branch reconciliation — 2026-12-24
+
+- The remaining two commits on `fix/account-content-deletion-20261223` contain documentation-only updates; the branch's code changes are already represented in this final test branch.
+- Updated `docs/ACCOUNT_CONTENT_DELETION_AUDIT.md` from the source branch to carry forward the latest read-only findings: deployed `delete-post` is ACTIVE v11 with JWT verification enabled; its deployed source differs from the repository implementation, including cleanup references for `video_view_events`, `shop_campaigns`, and `content_reports` that are absent from the fetched deployed source.
+- No account-deletion endpoint or destructive behavior is being introduced in this consolidation. Existing account deletion remains disabled as already implemented in the source work.
