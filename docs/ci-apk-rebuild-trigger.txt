@@ -1,0 +1,1 @@
+Temporary CI trigger for rebuilding the consolidated Banterlore final test APK after fixing the missing android.text.TextUtils import. This file is not intended to be merged into the final testing branch.
