@@ -1,6 +1,8 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { S3Client, HeadObjectCommand } from "npm:@aws-sdk/client-s3@3.362.0";
 
+import { isMusicClipWithinCatalogBounds } from "./music-clip-validation.mjs";
+
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
@@ -46,6 +48,24 @@ Deno.serve(async (req) => {
   if (!body || typeof body !== "object") return reply({ error: "Invalid request body" }, 400);
   const postType = body.postType === "video" ? "video" : body.postType === "photo" ? "photo" : body.postType === "text" ? "text" : "";
   if (!postType) return reply({ error: "Post type must be text, photo, or video" }, 400);
+  const originalityCategory = body.originalityCategory;
+  if (!["original", "ai_assisted", "ai_generated"].includes(originalityCategory)) {
+    return reply({ error: "A valid content originality declaration is required" }, 400);
+  }
+  if (body.aiInvolvement !== (originalityCategory !== "original")) {
+    return reply({ error: "AI involvement declaration does not match the selected content category" }, 400);
+  }
+  if (body.ownershipLicenseConfirmed !== true) {
+    return reply({ error: "Ownership or publishing permission must be confirmed" }, 400);
+  }
+  const declarationVersion = typeof body.declarationVersion === "string" ? body.declarationVersion.trim() : "";
+  if (!declarationVersion || declarationVersion.length > 80) return reply({ error: "A valid declaration version is required" }, 400);
+  const visibility = body.visibility;
+  if (!["public", "followers", "private"].includes(visibility)) return reply({ error: "Invalid post visibility" }, 400);
+  if (typeof body.commentsEnabled !== "boolean") return reply({ error: "Comment preference is required" }, 400);
+  if (typeof body.accessibilityText !== "string" || body.accessibilityText.length > 500) {
+    return reply({ error: "Accessibility description must be 500 characters or fewer" }, 400);
+  }
   const mediaUrls = Array.isArray(body.mediaUrls) ? body.mediaUrls : [];
   if (postType === "text") {
     if (mediaUrls.length) return reply({ error: "Text posts cannot contain media files" }, 400);
@@ -105,13 +125,13 @@ Deno.serve(async (req) => {
     if (!data || !data.audio_url || !data.is_banterlore_catalogue || data.moderation_status !== "approved" || !data.rights_confirmed) {
       return reply({ error: "Only approved, rights-cleared BanterLore catalogue tracks can be attached" }, 400);
     }
-    const trackDuration = Number(data.duration || 30);
-    const defaultStart = Number(data.clip_start || 0);
-    const defaultEnd = Math.min(Number(data.clip_end || 30), trackDuration);
+    const trackDuration = Number(data.duration ?? 30);
+    const defaultStart = Number(data.clip_start ?? 0);
+    const defaultEnd = Math.min(Number(data.clip_end ?? trackDuration), trackDuration);
     const start = Number(body.clipStart ?? defaultStart);
     const end = Number(body.clipEnd ?? defaultEnd);
-    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end - start > 30 || end > Number(data.duration || end)) {
-      return reply({ error: "Music clip must be within the approved track and no longer than 30 seconds" }, 400);
+    if (!isMusicClipWithinCatalogBounds(start, end, defaultStart, defaultEnd, trackDuration)) {
+      return reply({ error: "Music clip must stay within the approved catalogue segment and be no longer than 30 seconds" }, 400);
     }
     sound = { id: data.id, artist_user_id: data.artist_user_id, clip_start: start, clip_end: end, audio_url: data.audio_url };
   }
@@ -170,6 +190,14 @@ Deno.serve(async (req) => {
     tags,
     specialization_tags: specializationTags,
     sound_id: sound?.id ?? null,
+    originality_category: originalityCategory,
+    ai_involvement: body.aiInvolvement,
+    ownership_license_confirmed: true,
+    declaration_version: declarationVersion,
+    declared_at: new Date().toISOString(),
+    visibility,
+    comments_disabled: !body.commentsEnabled,
+    accessibility_text: body.accessibilityText.trim() || null,
     // Video edits already contain the soundtrack in their rendered audio mix.
     // Preserve sound_id and clip metadata for rights attribution, but avoid a
     // second independent audio stream during feed playback.
