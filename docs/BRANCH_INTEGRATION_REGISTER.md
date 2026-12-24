@@ -290,3 +290,8 @@ The remaining hard blockers are therefore:
 9. External DSP delivery and automated rights/fingerprint scanning are not implemented by this native consolidation.
 
 **Disposition:** branch-path reconciliation is complete; final internal validation and final APK handover are **not complete**. Do not mark the project build-ready until the blockers above are resolved or explicitly accepted and the destination validation run passes.
+
+
+### Register publication
+
+This Round 3 audit addendum was committed to the authorized destination branch as `f1419b98ffad010b7cfcb59be82ce8e7fb986656`. No Android build or APK workflow was triggered by this documentation-only commit. The branch tree audit SHA above remains the exact source snapshot used for the 24 recursive comparisons; this commit advances only the register document.
