@@ -1,6 +1,6 @@
 # Account and content deletion repair audit
 
-Date: 2026-12-23  
+Date: 2026-12-24  
 Repository branch: `fix/account-content-deletion-20261223`  
 Supabase project: `yjninmwqalgwkqbqythw`
 
@@ -10,11 +10,11 @@ Repository-side only. Production inspection was read-only. No production rows, u
 
 ## Confirmed live state
 
-- Supabase reports `delete-post` ACTIVE at version 7 with JWT verification enabled.
+- Supabase reports `delete-post` ACTIVE at version 11 with JWT verification enabled (observed 2026-12-24).
 - The live Edge Function inventory contains no `burn-user` function.
 - The live migration ledger ends with `20261222222903 / profile_pins_and_delete_safety`; no account-deletion migration/RPC was identified.
 - The live trigger inventory contains no account-deletion trigger.
-- The deployed `delete-post` function was retrieved separately from repository source. Do not assume the deployed v7 implementation and repository source are identical.
+- The deployed `delete-post` v11 function was retrieved separately from repository source. A fresh comparison confirms the deployed source and this branch's repository source are not byte-identical. The repository branch contains explicit cleanup references for `video_view_events`, `shop_campaigns`, and `content_reports`; those references were not present in the fetched v11 source. This is a source-drift finding only: do not infer that all other logic is identical, and do not deploy until the complete diff and dependencies have been reconciled.
 - The native settings flow was previously audited as sign-out-only. No complete account-delete client flow was present in the reviewed scope.
 
 ## Database dependency findings (read-only production catalog)
@@ -39,13 +39,14 @@ No speculative account endpoint, migration, RPC, or UI call was added: doing so 
 
 ## delete-post repository repair
 
-The repository source was updated so reconcile query failures and per-record cleanup failures are surfaced as partial failure (HTTP 207), rather than silently reported as success. Profile lookup errors now fail closed before authorizing ownership. The soft-deleted post query includes video/audio media columns previously omitted from cleanup selection.
+The repository source was updated so reconcile query failures and per-record cleanup failures are surfaced as partial failure, rather than silently reported as success. Profile lookup errors now fail closed before authorizing ownership. The soft-deleted post query includes video/audio media columns previously omitted from cleanup selection.
 
 The per-record flow attempts media cleanup before dependent rows and the parent row. Failed media/dependent-row cleanup retains the parent content row so a retry can continue. R2 deletion treats an already-missing object as success. The existing content cleanup still needs a full schema-backed pass over all polymorphic references and a staging test suite.
 
 ## Verification and blockers
 
-- Read-only live Edge Function inventory/version check: completed.
+- Read-only live Edge Function inventory/version check: completed; `delete-post` is ACTIVE v11 with JWT verification enabled.
+- Live v11 versus repository source comparison: completed; source drift confirmed. Repository-only cleanup references include `video_view_events`, `shop_campaigns`, and `content_reports`; absent from fetched v11 source. Full reconciliation is outstanding.
 - Read-only FK, trigger, ownership-column, storage-bucket and storage-policy inspection: completed.
 - Repository source update: committed on this isolated branch.
 - Runtime tests for unauthorized deletion, ownership, repeated requests, partial failures, storage and related-record cleanup: not run; no isolated staging project/disposable accounts are available in this task context.
