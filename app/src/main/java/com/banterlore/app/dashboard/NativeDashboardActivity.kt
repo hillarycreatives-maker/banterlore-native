@@ -28,6 +28,9 @@ class NativeDashboardActivity : ComponentActivity() {
                     onBack = { finish() },
                     onOpenPost = { postId ->
                         startActivity(Intent(this, NativeFeedActivity::class.java).putExtra("initial_post_id", postId))
+                    },
+                    onOpenVerification = {
+                        startActivity(com.banterlore.app.profile.NativeVerificationActivity.createIntent(this))
                     }
                 )
             }

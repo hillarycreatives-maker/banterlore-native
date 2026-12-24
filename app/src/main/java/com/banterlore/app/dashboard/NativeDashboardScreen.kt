@@ -37,7 +37,8 @@ import java.util.Locale
 fun NativeDashboardScreen(
     repository: SupabaseDashboardRepository,
     onBack: () -> Unit,
-    onOpenPost: (String) -> Unit
+    onOpenPost: (String) -> Unit,
+    onOpenVerification: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -297,6 +298,41 @@ fun NativeDashboardScreen(
                             KpiCard("Gift Coins", formatCompactCount(b.giftEarningsCoins), Modifier.weight(1f))
                             KpiCard("Song Unlocks", formatCompactCount(b.songEarningsCoins), Modifier.weight(1f))
                             KpiCard("Followers", formatCompactCount(b.followersCount), Modifier.weight(1f))
+                        }
+                    }
+
+                    item {
+                        Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Invite & Win", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                                val invite = b.inviteWin
+                                if (invite == null) {
+                                    Text("Invite status will appear when the competition is available.", color = BanterMuted, fontSize = 12.sp)
+                                } else {
+                                    Text(
+                                        if (invite.campaignStatus == "published") {
+                                            "${invite.referralCount}/5 genuine referrals${invite.rank?.let { " • Rank #$it" } ?: ""}"
+                                        } else {
+                                            "Competition is ${invite.campaignStatus}."
+                                        },
+                                        color = BanterText,
+                                        fontSize = 13.sp
+                                    )
+                                    LinearProgressIndicator(
+                                        progress = { (invite.referralCount / 5f).coerceIn(0f, 1f) },
+                                        color = BanterRed,
+                                        trackColor = BanterSurfaceVariant,
+                                        modifier = Modifier.fillMaxWidth().height(7.dp)
+                                    )
+                                    Text("Invite eligible new users and track your competition progress here.", color = BanterMuted, fontSize = 11.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenVerification,
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                ) {
+                                    Text(if (b.isVerified) "Manage Verification Badge" else "Purchase Verification Badge")
+                                }
+                            }
                         }
                     }
 

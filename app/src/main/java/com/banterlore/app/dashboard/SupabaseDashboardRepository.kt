@@ -33,6 +33,7 @@ class SupabaseDashboardRepository(context: Context) {
                 val subsDef = async { api.get("subscriptions?select=id&subscribed_to_id=eq.$uid") }
                 val verBadgeDef = async { api.get("verification_badges?select=id&user_id=eq.$uid&limit=1") }
                 val verReqDef = async { api.get("verification_requests?select=status&user_id=eq.$uid&order=created_at.desc&limit=1") }
+                val inviteWinDef = async { api.rpc("invite_win_get_dashboard", JSONObject()) }
                 val giftsDef = async { api.get("gift_transactions?select=receiver_share&receiver_id=eq.$uid&limit=200") }
                 val songTxDef = async { api.get("coin_transactions?select=amount&user_id=eq.$uid&transaction_type=eq.song_unlock_earning&limit=200") }
                 val postsDef = async {
@@ -93,6 +94,19 @@ class SupabaseDashboardRepository(context: Context) {
                 val subsArr = subsDef.await().let { if (it.ok) NativeSupabaseApi.parseJsonArray(it.body) else null }
                 val hasBadge = verBadgeDef.await().let { it.ok && NativeSupabaseApi.parseJsonArray(it.body).length() > 0 }
                 val verReqRow = verReqDef.await().let { if (it.ok) NativeSupabaseApi.parseJsonArray(it.body).optJSONObject(0) else null }
+                val inviteWin = inviteWinDef.await().let { response ->
+                    if (!response.ok || response.body.isBlank()) null else runCatching {
+                        val root = if (response.body.trim().startsWith("[") ) {
+                            NativeSupabaseApi.parseJsonArray(response.body).optJSONObject(0)
+                        } else JSONObject(response.body)
+                        val campaign = root?.optJSONObject("campaign")
+                        InviteWinSummary(
+                            campaignStatus = campaign?.optString("status", "draft") ?: "draft",
+                            referralCount = root?.optInt("referral_count", 0) ?: 0,
+                            rank = if (root?.has("rank") == true && !root.isNull("rank")) root.optInt("rank") else null
+                        )
+                    }.getOrNull()
+                }
 
                 var giftCoins = 0L
                 giftsDef.await().let { r ->
@@ -192,6 +206,7 @@ class SupabaseDashboardRepository(context: Context) {
                         subscribersFreeAllContent = profRow?.optBoolean("subscribers_free_all_content", false) ?: false,
                         topPosts = topPosts,
                         withdrawals = withdrawals,
+                        inviteWin = inviteWin,
                         dailyAnalytics = dailyAnalytics
                     )
                 )

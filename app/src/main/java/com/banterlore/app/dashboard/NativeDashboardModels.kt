@@ -22,7 +22,14 @@ data class DashboardBundle(
     val subscribersFreeAllContent: Boolean,
     val topPosts: List<DashboardPostMetric>,
     val withdrawals: List<WithdrawalHistoryItem>,
+    val inviteWin: InviteWinSummary? = null,
     val dailyAnalytics: List<CreatorDailyMetric> = emptyList()
+)
+
+data class InviteWinSummary(
+    val campaignStatus: String,
+    val referralCount: Int,
+    val rank: Int?
 )
 
 data class DashboardPostMetric(

@@ -1526,8 +1526,18 @@ public class MainActivity extends Activity {
             startActivity(com.banterlore.app.notifications.NativeNotificationsActivity.createIntent(this, clean));
             return true;
         }
-        // Keep /dashboard, /blocked-users, /transactions, and /profile on the original web views
-        // so Settings and Dashboard always match the original app and stay connected to live account data.
+        // Normal dashboard/profile routes use the already-implemented native surfaces. Explicit
+        // force_web routes remain available as a safe fallback for web-only inspection/debugging.
+        if ((clean.equals("/dashboard") || clean.startsWith("/dashboard?"))
+                && !clean.contains("force_web=1")) {
+            startActivity(com.banterlore.app.dashboard.NativeDashboardActivity.createIntent(this));
+            return true;
+        }
+        if ((clean.equals("/profile") || clean.startsWith("/profile?"))
+                && !clean.contains("force_web=1")) {
+            startActivity(com.banterlore.app.profile.NativeProfileActivity.createOwnIntent(this));
+            return true;
+        }
         if (clean.equals("/admin") || clean.startsWith("/admin?")) {
             if (!isAuthed) return false;
             startActivity(com.banterlore.app.admin.NativeAdminActivity.createIntent(this));
@@ -5214,16 +5224,19 @@ public class MainActivity extends Activity {
         public void openNativeProfile(String userIdOrUsername) {
             runOnUiThread(() -> {
                 String clean = userIdOrUsername != null ? userIdOrUsername.trim() : "";
-                String route = clean.isEmpty()
-                        ? "/profile?force_web=1"
-                        : "/user/" + Uri.encode(clean) + "?force_web=1";
-                executeRouteNavigation(route);
+                if (clean.isEmpty()) {
+                    startActivity(com.banterlore.app.profile.NativeProfileActivity.createOwnIntent(MainActivity.this));
+                } else {
+                    startActivity(com.banterlore.app.profile.NativeProfileActivity.createUserIntent(MainActivity.this, clean));
+                }
             });
         }
 
         @JavascriptInterface
         public void openNativeSettings() {
-            runOnUiThread(() -> executeRouteNavigation("/profile?force_web=1"));
+            runOnUiThread(() -> startActivity(
+                    com.banterlore.app.profile.NativeProfileActivity.createSettingsIntent(MainActivity.this)
+            ));
         }
 
         @JavascriptInterface
@@ -5238,7 +5251,9 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void openNativeDashboard() {
-            runOnUiThread(() -> executeRouteNavigation("/dashboard?force_web=1"));
+            runOnUiThread(() -> startActivity(
+                    com.banterlore.app.dashboard.NativeDashboardActivity.createIntent(MainActivity.this)
+            ));
         }
 
         @JavascriptInterface
@@ -7245,4 +7260,3 @@ public class MainActivity extends Activity {
         return null;
     }
 }
-
