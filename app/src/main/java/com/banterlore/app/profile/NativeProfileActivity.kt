@@ -93,6 +93,8 @@ class NativeProfileActivity : ComponentActivity() {
                         onRetry = { reload() },
                         onBack = { finish() },
                         onOpenSettings = { inSettings = true },
+                        onOpenBlockedUsers = { startActivity(createBlockedUsersIntent(this)) },
+                        onOpenTransactions = { startActivity(createTransactionsIntent(this)) },
                         onOpenDashboard = { startActivity(NativeDashboardActivity.createIntent(this)) },
                         onOpenAdmin = { startActivity(NativeAdminActivity.createIntent(this)) },
                         onOpenMessage = { uid, name, avatar ->

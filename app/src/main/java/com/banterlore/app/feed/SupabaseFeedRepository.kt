@@ -397,7 +397,12 @@ class SupabaseFeedRepository(private val context: Context) {
                     getViewsCount = { it.viewsCount.toLong() },
                     getLikesCount = { it.likesCount.toLong() },
                     seedOverride = seed,
-                    getAffinityScore = { post -> if (post.isFollowing) 2.8 else 0.0 }
+                    getAffinityScore = { post ->
+                        (if (post.isFollowing) 2.8 else 0.0) +
+                            (if (post.isSubscribed) 2.4 else 0.0) +
+                            (if (post.isLiked) 1.6 else 0.0) +
+                            (if (post.isReposted) 1.0 else 0.0)
+                    }
                 )
                 cachedRankedPool = ranked
                 cachedPoolSeed = seed
@@ -429,7 +434,12 @@ class SupabaseFeedRepository(private val context: Context) {
                 getViewsCount = { it.viewsCount.toLong() },
                 getLikesCount = { it.likesCount.toLong() },
                 seedOverride = seed,
-                getAffinityScore = { post -> if (post.isFollowing) 2.8 else 0.0 }
+                getAffinityScore = { post ->
+                    (if (post.isFollowing) 2.8 else 0.0) +
+                        (if (post.isSubscribed) 2.4 else 0.0) +
+                        (if (post.isLiked) 1.6 else 0.0) +
+                        (if (post.isReposted) 1.0 else 0.0)
+                }
             )
             FeedLoadResult(posts = ranked, hasMore = jsonArray.length() >= safeLimit, errorMessage = null)
         } catch (e: Exception) {

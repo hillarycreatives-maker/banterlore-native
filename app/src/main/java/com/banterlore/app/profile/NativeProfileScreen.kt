@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.*
@@ -56,6 +57,8 @@ fun NativeProfileScreen(
     onRetry: () -> Unit,
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenBlockedUsers: () -> Unit,
+    onOpenTransactions: () -> Unit,
     onOpenDashboard: () -> Unit,
     onOpenAdmin: () -> Unit,
     onOpenMessage: (userId: String, name: String, avatar: String?) -> Unit,
@@ -147,8 +150,36 @@ fun NativeProfileScreen(
                         IconButton(onClick = onOpenDashboard, modifier = Modifier.testTag("profile_dashboard_button")) {
                             Icon(Icons.Filled.Analytics, contentDescription = "Creator Dashboard", tint = BanterText)
                         }
-                        IconButton(onClick = onOpenSettings, modifier = Modifier.testTag("profile_settings_button")) {
-                            Icon(Icons.Filled.Settings, contentDescription = "Settings", tint = BanterText)
+                        Box {
+                            IconButton(onClick = { showMenu = true }, modifier = Modifier.testTag("profile_more_button")) {
+                                Icon(Icons.Filled.MoreVert, contentDescription = "Profile menu", tint = BanterText)
+                            }
+                            DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("Edit Profile") },
+                                    leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                                    onClick = {
+                                        showMenu = false
+                                        onOpenSettings()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Blocked Users") },
+                                    leadingIcon = { Icon(Icons.Filled.Block, contentDescription = null) },
+                                    onClick = {
+                                        showMenu = false
+                                        onOpenBlockedUsers()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Transactions") },
+                                    leadingIcon = { Icon(Icons.Filled.ReceiptLong, contentDescription = null) },
+                                    onClick = {
+                                        showMenu = false
+                                        onOpenTransactions()
+                                    }
+                                )
+                            }
                         }
                     } else if (prof != null) {
                         Box {

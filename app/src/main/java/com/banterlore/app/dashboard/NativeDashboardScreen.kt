@@ -286,6 +286,61 @@ fun NativeDashboardScreen(
                     }
 
                     item {
+                        Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Verification Badge", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                                Text(
+                                    if (b.isVerified) "Your creator profile has an active verification badge."
+                                    else "Build trust with a verification badge on your creator profile.",
+                                    color = BanterMuted,
+                                    fontSize = 12.sp
+                                )
+                                OutlinedButton(
+                                    onClick = onOpenVerification,
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                ) {
+                                    Text(if (b.isVerified) "Manage Verification Badge" else "Purchase Verification Badge")
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Invite & Win", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                                val invite = b.inviteWin
+                                when {
+                                    invite == null -> {
+                                        Text("Invite & Win is not currently available.", color = BanterMuted, fontSize = 12.sp)
+                                    }
+                                    invite.campaignStatus.lowercase() != "published" -> {
+                                        Text(
+                                            "The campaign is ${invite.campaignStatus.lowercase()}. Details will appear when an admin starts it.",
+                                            color = BanterMuted,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                    else -> {
+                                        Text(
+                                            "${invite.referralCount}/5 genuine referrals${invite.rank?.let { " • Rank #$it" } ?: ""}",
+                                            color = BanterText,
+                                            fontSize = 13.sp
+                                        )
+                                        LinearProgressIndicator(
+                                            progress = { (invite.referralCount / 5f).coerceIn(0f, 1f) },
+                                            color = BanterRed,
+                                            trackColor = BanterSurfaceVariant,
+                                            modifier = Modifier.fillMaxWidth().height(7.dp)
+                                        )
+                                        Text("Invite eligible new users and track your competition progress here.", color = BanterMuted, fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             KpiCard("Organic Views", formatCompactCount(b.organicViews90d), Modifier.weight(1f))
                             KpiCard("Monetizable Views", b.monetizableViews?.let { formatCompactCount(it) } ?: "Locked", Modifier.weight(1f))
@@ -298,41 +353,6 @@ fun NativeDashboardScreen(
                             KpiCard("Gift Coins", formatCompactCount(b.giftEarningsCoins), Modifier.weight(1f))
                             KpiCard("Song Unlocks", formatCompactCount(b.songEarningsCoins), Modifier.weight(1f))
                             KpiCard("Followers", formatCompactCount(b.followersCount), Modifier.weight(1f))
-                        }
-                    }
-
-                    item {
-                        Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Invite & Win", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
-                                val invite = b.inviteWin
-                                if (invite == null) {
-                                    Text("Invite status will appear when the competition is available.", color = BanterMuted, fontSize = 12.sp)
-                                } else {
-                                    Text(
-                                        if (invite.campaignStatus == "published") {
-                                            "${invite.referralCount}/5 genuine referrals${invite.rank?.let { " • Rank #$it" } ?: ""}"
-                                        } else {
-                                            "Competition is ${invite.campaignStatus}."
-                                        },
-                                        color = BanterText,
-                                        fontSize = 13.sp
-                                    )
-                                    LinearProgressIndicator(
-                                        progress = { (invite.referralCount / 5f).coerceIn(0f, 1f) },
-                                        color = BanterRed,
-                                        trackColor = BanterSurfaceVariant,
-                                        modifier = Modifier.fillMaxWidth().height(7.dp)
-                                    )
-                                    Text("Invite eligible new users and track your competition progress here.", color = BanterMuted, fontSize = 11.sp)
-                                }
-                                OutlinedButton(
-                                    onClick = onOpenVerification,
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                ) {
-                                    Text(if (b.isVerified) "Manage Verification Badge" else "Purchase Verification Badge")
-                                }
-                            }
                         }
                     }
 

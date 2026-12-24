@@ -3127,13 +3127,35 @@ public class MainActivity extends Activity {
         if (webView == null || pendingAuthCallback == null) return;
         final String callback = pendingAuthCallback;
         String escaped = JSONObject.quote(callback);
-        webView.evaluateJavascript(
-                "(function(){var u=" + escaped + ";" +
-                        "if(typeof window.__banterLoreAndroidAuthCallback==='function'){" +
-                        "window.__banterLoreAndroidAuthCallback(u);return true;}return false;})()",
+                webView.evaluateJavascript(
+                        "(function(){var u=" + escaped + ";" +
+                                "if(typeof window.__banterLoreAndroidAuthCallback==='function'){" +
+                                "window.__banterLoreAndroidAuthCallback(u);return true;}return false;})()",
                 result -> {
-                    if ("true".equals(result)) pendingAuthCallback = null;
+                    if ("true".equals(result)) {
+                        pendingAuthCallback = null;
+                        // The web callback establishes the Supabase session asynchronously.
+                        // Check shortly afterward so a newly selected email reaches the native
+                        // profile onboarding before the user starts using the main app.
+                        splashHandler.postDelayed(this::launchOnboardingIfRequired, 1400L);
+                    }
                 });
+    }
+
+    private void launchOnboardingIfRequired() {
+        if (isFinishing() || isDestroyed()) return;
+        try {
+            SupabaseClient.init(this);
+            String userId = SupabaseClient.getCurrentUserId();
+            String token = SupabaseClient.getCurrentUserToken();
+            if (userId == null || userId.trim().isEmpty() || token == null || token.trim().isEmpty()) return;
+            SharedPreferences prefs = getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE);
+            if (prefs.getBoolean("onboarding_completed_" + userId.trim(), false)) return;
+            Intent onboarding = new Intent(this, OnboardingActivity.class).putExtra("user_id", userId.trim());
+            startActivity(onboarding);
+        } catch (Throwable error) {
+            Log.w("BanterLoreOnboarding", "Unable to launch post-auth onboarding: " + error.getMessage());
+        }
     }
 
     public void syncOnboardedNameWithWebClient(WebView view) {
