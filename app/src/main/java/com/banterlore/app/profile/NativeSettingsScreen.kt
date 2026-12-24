@@ -442,6 +442,24 @@ fun NativeSettingsScreen(
                     )
 
                     if (initialProfile.isOwnProfile) {
+                        Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                                SettingsActionRow(
+                                    "Invite & Win",
+                                    "Track referrals and competition progress",
+                                    Icons.Filled.Analytics,
+                                    onClick = onOpenDashboard
+                                )
+                                HorizontalDivider(color = BanterBorder)
+                                SettingsActionRow(
+                                    "Verification Badge",
+                                    "Purchase or manage your verification badge",
+                                    Icons.Filled.Check,
+                                    onClick = onOpenVerification
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
                         Text("Personal Account Details", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
                         Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -481,8 +499,6 @@ fun NativeSettingsScreen(
                                 SettingsActionRow("Admin Center & Gemini Co-Admin", "Moderation, reports, AI review", Icons.Filled.AdminPanelSettings, onClick = onOpenAdmin)
                                 HorizontalDivider(color = BanterBorder)
                             }
-                            SettingsActionRow("Verification Badge", "Purchase permanent or monthly verification and submit identity documents", Icons.Filled.Check, onClick = onOpenVerification)
-                            HorizontalDivider(color = BanterBorder)
                             SettingsActionRow("Coin Transactions", "Purchase, gift & earning history", Icons.Filled.ReceiptLong) {
                                 subPage = SettingsSubPage.TRANSACTIONS
                             }

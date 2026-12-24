@@ -461,7 +461,7 @@ class AppLogicUnitTest {
             com.banterlore.app.search.GroupRecommendationRanker.Signals(friendMemberCount = 0, recentActivityCount = 0, memberCount = 500, ageHours = 720.0)
         )
         assertTrue(friendDriven > dormantLarge)
-        assertEquals("2 mutual friends are here", ranker.reason(2, 0, 500))
+        assertEquals("2 people you follow are here", ranker.reason(2, 0, 500))
         assertEquals("Active discussions this week", ranker.reason(0, 5, 500))
     }
 
