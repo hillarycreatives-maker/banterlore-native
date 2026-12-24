@@ -30,7 +30,7 @@ class SupabaseSearchRepository(private val context: Context) {
         private const val KEY_RECENT_PREFIX = "recent_searches_json_"
         private const val MAX_RECENT = 12
         private const val POST_SELECT =
-            "id,user_id,post_type,caption,video_url,media_url,media_urls,audio_url,thumbnail_url,bg_color,created_at,views_count,shares_count,moderation_status"
+            "id,user_id,post_type,caption,video_url,media_url,media_urls,audio_url,thumbnail_url,bg_color,created_at,views_count,likes_count,comments_count,shares_count,moderation_status"
         private const val PEOPLE_SELECT_FULL =
             "id,user_id,display_name,username,avatar_url,bio,is_public,is_verified,is_artist,apple_music_artist_id,primary_domain,specializations"
         private const val PEOPLE_SELECT_MIN =
@@ -502,7 +502,15 @@ class SupabaseSearchRepository(private val context: Context) {
                 getCreatedAtIso = { it.createdAt },
                 getViewsCount = { it.viewsCount },
                 getLikesCount = { it.likesCount },
-                seedOverride = seed
+                seedOverride = seed,
+                getAffinityScore = { post ->
+                    (if (post.isAuthorFollowing) 2.8 else 0.0) +
+                        (if (post.isLiked) 1.6 else 0.0) +
+                        (if (post.isReposted) 1.0 else 0.0)
+                },
+                getTopicTags = { com.banterlore.app.feed.FeedPreferenceScoring.extractTopics(it.caption) },
+                getCommentsCount = { it.commentsCount },
+                getRepostsCount = { maxOf(it.repostsCount, it.sharesCount) }
             )
             if (currentAccountScope() == accountScope) {
                 cachedDiscoveryPool = rankedPool
@@ -549,7 +557,15 @@ class SupabaseSearchRepository(private val context: Context) {
                 getCreatedAtIso = { it.createdAt },
                 getViewsCount = { it.viewsCount },
                 getLikesCount = { it.likesCount },
-                seedOverride = seed
+                seedOverride = seed,
+                getAffinityScore = { post ->
+                    (if (post.isAuthorFollowing) 2.8 else 0.0) +
+                        (if (post.isLiked) 1.6 else 0.0) +
+                        (if (post.isReposted) 1.0 else 0.0)
+                },
+                getTopicTags = { com.banterlore.app.feed.FeedPreferenceScoring.extractTopics(it.caption) },
+                getCommentsCount = { it.commentsCount },
+                getRepostsCount = { maxOf(it.repostsCount, it.sharesCount) }
             ).take(safeLimit)
         }
         val hydrated = hydratePostsFull(rawPosts)
@@ -1171,6 +1187,8 @@ class SupabaseSearchRepository(private val context: Context) {
                     bgColor = cleanJsonStr(o, "bg_color").takeIf { it.isNotBlank() },
                     viewsCount = o.optLong("views_count", 0L).coerceAtLeast(0L),
                     sharesCount = o.optLong("shares_count", 0L).coerceAtLeast(0L),
+                    likesCount = o.optLong("likes_count", 0L).coerceAtLeast(0L),
+                    commentsCount = o.optLong("comments_count", 0L).coerceAtLeast(0L),
                     createdAt = cleanJsonStr(o, "created_at")
                 )
             )

@@ -168,10 +168,15 @@ fun PostCommentHubSheet(
         )
         comments = listOf(optimistic) + comments
         val isSongPost = post.postType == "song" || post.postType == "song_clip"
+        val submittingAccountId = SupabaseClient.currentUserId?.takeIf { it.isNotBlank() } ?: "anonymous"
         coroutineScope.launch {
             try {
                 val saved = repository.addComment(post.id, text, isSong = isSongPost, ownerId = post.userId)
                 comments = comments.map { if (it.id == optimisticId) saved else it }
+                FeedRotationManager.recordPreferenceSignal(
+                    context, post.id, post.userId, post.caption,
+                    FeedPreferenceSignal.COMMENTED, expectedAccountId = submittingAccountId
+                )
                 onCommentAdded()
             } catch (error: Exception) {
                 comments = comments.filterNot { it.id == optimisticId }

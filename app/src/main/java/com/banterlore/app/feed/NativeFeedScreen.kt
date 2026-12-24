@@ -735,7 +735,8 @@ fun NativeFeedScreen(
                                         isAppResumed = isAppResumed,
                                         resumeEpoch = resumeEpoch,
                                         preloadManager = preloadManager,
-                                        repository = repository
+                                        repository = repository,
+                                        accountScope = feedAccountId
                                     )
                                 }
 
@@ -1032,8 +1033,10 @@ private fun NativeVideoPlayerSurface(
     isAppResumed: Boolean,
     resumeEpoch: Int,
     preloadManager: VideoPreloadManager,
-    repository: SupabaseFeedRepository
+    repository: SupabaseFeedRepository,
+    accountScope: String
 ) {
+    val context = LocalContext.current
     val videoUrl = post.mediaUrl.trim()
     var isUserPaused by remember(post.id) { mutableStateOf(false) }
     var isMuted by remember(post.id) { mutableStateOf(false) }
@@ -1086,22 +1089,45 @@ private fun NativeVideoPlayerSurface(
 
     var monetizablePlaybackRecorded by remember(post.id) { mutableStateOf(false) }
     var accumulatedPlaybackMs by remember(post.id) { mutableStateOf(0L) }
+    var mediaDurationMs by remember(post.id, videoUrl) { mutableLongStateOf(0L) }
+    var completedPlayback by remember(post.id, videoUrl) { mutableStateOf(false) }
+    val currentWatchedMs by rememberUpdatedState(accumulatedPlaybackMs)
+    val feedbackWatchedMs by rememberUpdatedState(accumulatedPlaybackMs)
+    val feedbackDurationMs by rememberUpdatedState(maxOf(mediaDurationMs, exoPlayer.duration.takeIf { it > 0L } ?: 0L))
+    val feedbackCompleted by rememberUpdatedState(completedPlayback)
+
+    DisposableEffect(post.id, videoUrl, accountScope) {
+        onDispose {
+            FeedRotationManager.recordPlaybackFeedback(
+                context = context,
+                postId = post.id,
+                creatorId = post.userId,
+                caption = post.caption,
+                watchedMs = feedbackWatchedMs,
+                durationMs = feedbackDurationMs,
+                completed = feedbackCompleted,
+                expectedAccountId = accountScope
+            )
+        }
+    }
+
     LaunchedEffect(exoPlayer, post.id) {
         var lastTick = SystemClock.elapsedRealtime()
-        while (!monetizablePlaybackRecorded && accumulatedPlaybackMs < 30_000L) {
+        while (true) {
             delay(250L)
             val now = SystemClock.elapsedRealtime()
             val delta = (now - lastTick).coerceAtLeast(0L)
             lastTick = now
+            if (exoPlayer.duration > 0L) mediaDurationMs = exoPlayer.duration
             if (currentIsActive && currentIsAppResumed && !currentIsUserPaused &&
                 exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY
             ) {
                 accumulatedPlaybackMs += delta
             }
-        }
-        if (accumulatedPlaybackMs >= 30_000L && !monetizablePlaybackRecorded) {
-            monetizablePlaybackRecorded = true
-            repository.recordQualifiedVideoPlayback(post.id, post.postType, post.userId)
+            if (accumulatedPlaybackMs >= 30_000L && !monetizablePlaybackRecorded) {
+                monetizablePlaybackRecorded = true
+                repository.recordQualifiedVideoPlayback(post.id, post.postType, post.userId)
+            }
         }
     }
 
@@ -1178,6 +1204,7 @@ private fun NativeVideoPlayerSurface(
                     Player.STATE_READY -> {
                         playbackFailed = false
                         isBuffering = false
+                        if (exoPlayer.duration > 0L) mediaDurationMs = exoPlayer.duration
                         if (exoPlayer.videoSize.width > 0 && exoPlayer.videoSize.height > 0) {
                             isLandscapeVideo = exoPlayer.videoSize.width > exoPlayer.videoSize.height
                         }
@@ -1187,6 +1214,7 @@ private fun NativeVideoPlayerSurface(
                         }
                     }
                     Player.STATE_ENDED -> {
+                        if (currentWatchedMs >= 1_000L) completedPlayback = true
                         exoPlayer.seekTo(0L)
                         if (currentIsActive && !currentIsUserPaused) exoPlayer.play()
                     }
