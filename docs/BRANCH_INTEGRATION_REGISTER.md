@@ -295,3 +295,11 @@ The remaining hard blockers are therefore:
 ### Register publication
 
 This Round 3 audit addendum was committed to the authorized destination branch as `f1419b98ffad010b7cfcb59be82ce8e7fb986656`. No Android build or APK workflow was triggered by this documentation-only commit. The branch tree audit SHA above remains the exact source snapshot used for the 24 recursive comparisons; this commit advances only the register document.
+
+
+### Round 4 — native chat system-back correction (2026-12-24)
+
+- A direct source review of `NativeChatActivity` found that the screen maintained its own Compose `backStack` and wired in-screen Back controls to `pop()`, but did not intercept Android system Back. Nested DM/group settings, starred messages, and other nested routes could therefore exit the Activity instead of returning to the previous chat route.
+- Added Compose `BackHandler(enabled = backStack.size > 1)` to route system Back through the existing `pop()` function. At the root route, normal Activity Back behavior remains unchanged.
+- Commit: `0d726b2e4a1caa7cd178e8718df64abbd0e37cda`.
+- Status: **Integrated but not runtime-tested**. Requires Kotlin compilation, JVM validation, and device navigation checks; no APK build was triggered.
