@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.material3.AlertDialog
@@ -98,6 +99,12 @@ class NativeChatActivity : ComponentActivity() {
                     } else {
                         finish()
                     }
+                }
+
+                // Keep Android system Back consistent with the in-screen chat navigation stack.
+                // At the root route, allow the Activity's normal Back behavior to finish the screen.
+                BackHandler(enabled = backStack.size > 1) {
+                    pop()
                 }
 
                 LaunchedEffect(currentRoute) {
