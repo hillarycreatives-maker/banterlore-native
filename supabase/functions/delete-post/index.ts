@@ -350,20 +350,13 @@ async function wipeSingleRecord(
     adminClient.from("reposts").delete().in("song_id", cleanupIds),
     adminClient.from("post_favorites").delete().in("post_id", cleanupIds),
     adminClient.from("post_hashtags").delete().in("post_id", cleanupIds),
-    adminClient.from("notifications").delete().in("post_id", cleanupIds),
     adminClient.from("notifications").delete().in("event_id", cleanupIds),
-    adminClient.from("shop_campaigns").delete().in("video_post_id", cleanupIds),
     adminClient.from("video_view_events").delete().in("content_id", cleanupIds),
     adminClient.from("music_video_unlocks").delete().in("post_id", cleanupIds),
     adminClient.from("profiles").update({
       pinned_content_id: null,
       pinned_content_type: null,
     }).in("pinned_content_id", cleanupIds),
-    adminClient.from("content_reports").update({
-      status: "actioned",
-      reviewed_at: new Date().toISOString(),
-      admin_notes: "Content permanently removed",
-    }).in("content_id", cleanupIds).eq("status", "pending"),
   ]);
   const cleanupError = cleanup.find((result) => result.error)?.error;
   if (cleanupError) throw new Error(`Related-record cleanup failed: ${cleanupError.message}`);
@@ -579,6 +572,28 @@ Deno.serve(async (req: Request) => {
 
   try {
     const result = await wipeSingleRecord(adminClient, table, existingRow as Record<string, unknown>);
+    if (callerIsAdmin) {
+      const { data: actorRoleRows, error: actorRoleError } = await adminClient
+        .from("user_roles").select("role").eq("user_id", caller.id);
+      if (!actorRoleError) {
+        const actorRoles = (actorRoleRows || []).map((row: any) => String(row.role));
+        const { error: auditError } = await adminClient.from("admin_audit_logs").insert({
+          actor_id: caller.id,
+          actor_roles: actorRoles,
+          action: contentType === "song" ? "DELETE_RELEASE" : "DELETE_POST",
+          target_type: contentType === "song" ? "release" : "post",
+          target_count: 1,
+          title: contentType === "song" ? "Music release permanently deleted" : "Post permanently deleted",
+          action_url: null,
+          metadata: {
+            target_id: postId,
+            r2_objects_deleted: result.r2Deleted.length,
+            r2_objects_failed: result.r2Failed.length,
+          },
+        });
+        if (auditError) console.warn("[delete-post] admin audit log failed:", auditError.message);
+      }
+    }
     return jsonResponse(req, { success: true, ...result });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to delete post";
