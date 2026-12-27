@@ -124,6 +124,7 @@ public class MainActivity extends Activity {
     private WebViewAssetLoader assetLoader;
     private String pendingAuthCallback;
     private String pendingNotificationRoute;
+    private boolean nativeExploreAutoLaunchPending = true;
     private String pendingNotificationTargetUserId;
     private String pendingNotificationTargetEmail;
     private String pendingNotificationTargetHandle;
