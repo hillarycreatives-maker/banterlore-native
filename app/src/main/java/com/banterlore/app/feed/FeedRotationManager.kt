@@ -124,8 +124,10 @@ object FeedRotationManager {
         val appContext = context.applicationContext
         SupabaseClient.init(appContext)
         val accountId = SupabaseClient.currentUserId?.takeIf { it.isNotBlank() } ?: "anonymous"
+        var accountChanged = false
         synchronized(accountLock) {
             if (activeAccountId != accountId || !initialized.get()) {
+                accountChanged = true
                 seenMap.clear()
                 pendingSync.clear()
                 preferenceScores.clear()
@@ -140,7 +142,7 @@ object FeedRotationManager {
                 initialized.set(true)
             }
         }
-        if (activeAccountId != "anonymous") syncPreferenceScoresAsync(appContext, force = true)
+        if (accountChanged && activeAccountId != "anonymous") syncPreferenceScoresAsync(appContext, force = true)
     }
 
     @JvmStatic
@@ -255,6 +257,7 @@ object FeedRotationManager {
         synchronized(accountLock) {
             if (expectedAccountId != null && activeAccountId != expectedAccountId) return
             val now = System.currentTimeMillis()
+            updatePreferenceScore("metric:signal:${signal.name.lowercase()}", 0.01, now)
             updatePreferenceScore("post:$cleanPostId", delta, now)
             val cleanCreatorId = creatorId.trim()
             if (cleanCreatorId.isNotBlank()) {
@@ -262,7 +265,7 @@ object FeedRotationManager {
                 updatePreferenceScore("creator:$cleanCreatorId", delta * creatorMultiplier, now)
             }
             val topicMultiplier = if (signal == FeedPreferenceSignal.NOT_INTERESTED) 0.45 else 0.40
-            FeedPreferenceScoring.extractTopics(caption).forEach { topic ->
+            FeedPreferenceScoring.extractContentTopics(caption).forEach { topic ->
                 updatePreferenceScore("topic:$topic", delta * topicMultiplier, now)
             }
             persistLocal(appContext)
