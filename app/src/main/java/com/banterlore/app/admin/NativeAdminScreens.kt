@@ -99,7 +99,7 @@ fun NativeAdminScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             snapshot = null
-            errorMessage = null
+            errorMsg = null
             loading = true
             reload()
         }
