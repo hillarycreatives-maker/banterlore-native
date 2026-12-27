@@ -6876,6 +6876,24 @@ public class MainActivity extends Activity {
             });
         }
 
+        private boolean requireAdminAiAccess(String requestId) {
+            boolean allowed = false;
+            try {
+                allowed = new com.banterlore.app.admin.SupabaseAdminRepository(MainActivity.this)
+                        .verifyAdminAccessBlocking();
+            } catch (Throwable error) {
+                Log.w("BanterLoreAI", "Could not verify native admin access", error);
+            }
+            if (!allowed) {
+                dispatchAiResultToWeb(
+                        requestId,
+                        false,
+                        "{\"error\":\"Administrator privileges required.\"}"
+                );
+            }
+            return allowed;
+        }
+
         @JavascriptInterface
         public boolean isNativeAiAvailable() {
             return true;
@@ -6898,6 +6916,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void aiAnalyzeAdminTool(String requestId, String toolName, String summaryJson, String adminQuestion) {
+            if (!requireAdminAiAccess(requestId)) return;
             BanterLoreAiEngine.analyzeAdminToolAsync(
                     requestId == null ? "" : requestId,
                     toolName == null ? "Admin Center" : toolName,
@@ -6912,6 +6931,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void aiAdminChat(String requestId, String historyJson, String userMessage, String liveContextJson) {
+            if (!requireAdminAiAccess(requestId)) return;
             BanterLoreAiEngine.adminChatAsync(
                     requestId == null ? "" : requestId,
                     historyJson,

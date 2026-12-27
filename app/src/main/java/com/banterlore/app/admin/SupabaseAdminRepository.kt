@@ -4,6 +4,7 @@ import android.content.Context
 import com.banterlore.app.network.NativeSupabaseApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -21,6 +22,8 @@ class SupabaseAdminRepository(context: Context) {
             role == "admin" || role == "super_admin"
         }
     }
+
+    fun verifyAdminAccessBlocking(): Boolean = runBlocking(Dispatchers.IO) { verifyAdminAccess() }
 
     private suspend fun adminAction(action: String, payload: JSONObject = JSONObject()): Result<Unit> =
         withContext(Dispatchers.IO) {
