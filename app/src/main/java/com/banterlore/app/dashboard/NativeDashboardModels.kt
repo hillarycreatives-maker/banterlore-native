@@ -29,7 +29,9 @@ data class DashboardBundle(
     val accountCreatedAt: String = "",
     val boostCampaigns: List<DashboardBoostCampaign> = emptyList(),
     val analyticsError: String? = null,
-    val boostsError: String? = null
+    val boostsError: String? = null,
+    val contentError: String? = null,
+    val withdrawalsError: String? = null
 )
 
 data class InviteWinSummary(
