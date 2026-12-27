@@ -328,8 +328,10 @@ Deno.serve(async (req: Request) => {
       const targetId = String(payload.userId || "");
       const grant = payload.grant === true;
       const requestId = String(payload.requestId || "");
+      const badgeType = String(payload.badgeType || "verified");
+      if (!["verified", "blue", "red"].includes(badgeType)) return json({ error: "Unsupported badge type" }, 400);
       const { data, error } = await userClient.rpc("admin_set_verification_badge", {
-        p_target_user_id: targetId, p_grant: grant, p_badge_type: "verified",
+        p_target_user_id: targetId, p_grant: grant, p_badge_type: badgeType,
       });
       if (error) throw error;
       if (requestId) {
@@ -396,8 +398,13 @@ Deno.serve(async (req: Request) => {
       const postId = String(payload.postId || "");
       const status = String(payload.status || "");
       if (!["active", "blurred", "held"].includes(status)) return json({ error: "Unsupported post status" }, 400);
+      const updateValues = status === "blurred"
+        ? { moderation_status: "blurred", xenon_status: "flagged_blurred", xenon_reason: String(payload.reason || "Sensitive content — viewer discretion advised").slice(0, 500) }
+        : status === "held"
+          ? { moderation_status: "held", xenon_status: "flagged", xenon_reason: String(payload.reason || "Held for moderator review").slice(0, 500) }
+          : { moderation_status: "active", xenon_status: "clean", xenon_reason: null };
       const { data, error } = await admin.from("user_posts")
-        .update({ moderation_status: status }).eq("id", postId).select("id");
+        .update(updateValues).eq("id", postId).select("id");
       if (error) throw error;
       if (!data?.length) return json({ error: "Post not found" }, 404);
       await writeAudit(admin, authData.user.id, roles, "SET_POST_MODERATION",
