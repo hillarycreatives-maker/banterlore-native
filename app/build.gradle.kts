@@ -62,12 +62,6 @@ android {
                 keyPassword = ciKeyPassword
             }
         }
-        create("debugConfig") {
-            storeFile = file("${rootDir}/debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
-        }
     }
 
     defaultConfig {
@@ -84,7 +78,7 @@ android {
 
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("debugConfig")
+            // Use Android Gradle Plugin default debug signing; no checked-in keystore required.
         }
         release {
             isMinifyEnabled = true
@@ -155,6 +149,7 @@ dependencies {
     val media3Version = "1.4.1"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
+    implementation("androidx.media3:media3-exoplayer-dash:$media3Version")
     implementation("androidx.media3:media3-session:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-datasource:$media3Version")
@@ -176,6 +171,7 @@ dependencies {
     // Google Play In-App Updates & Install Referrer (Deferred Deep Linking)
     implementation("com.google.android.play:app-update-ktx:2.1.0")
     implementation("com.android.installreferrer:installreferrer:2.2")
+    implementation("com.google.android.play:integrity:1.4.0")
     testImplementation(libs.junit)
     // androidTestImplementation(libs.androidx.junit)
     // androidTestImplementation(libs.androidx.espresso.core)

@@ -25,12 +25,15 @@ class SupabaseDashboardRepository(context: Context) {
                 val walletDef = async { api.get("wallets?select=balance&user_id=eq.$uid&limit=1") }
                 val profDef = async { api.get("profiles?select=is_verified,subscription_price_ksh,subscribers_free_all_content&user_id=eq.$uid&limit=1") }
                 val statsDef = async { api.rpc("get_creator_90day_stats", JSONObject().put("_user_id", uid)) }
+                val monetizationDef = async { api.rpc("get_creator_monetizable_view_count", JSONObject()) }
+                val dailyAnalyticsDef = async { api.rpc("get_creator_daily_analytics", JSONObject().put("p_days", 30)) }
                 val criteriaDef = async { api.get("monetization_criteria?select=*&limit=1") }
                 val economyDef = async { api.get("platform_economy_settings?select=*&limit=1") }
                 val followDef = async { api.rpc("get_follow_counts", JSONObject().put("p_user_id", uid)) }
                 val subsDef = async { api.get("subscriptions?select=id&subscribed_to_id=eq.$uid") }
                 val verBadgeDef = async { api.get("verification_badges?select=id&user_id=eq.$uid&limit=1") }
                 val verReqDef = async { api.get("verification_requests?select=status&user_id=eq.$uid&order=created_at.desc&limit=1") }
+                val inviteWinDef = async { api.rpc("invite_win_get_dashboard", JSONObject()) }
                 val giftsDef = async { api.get("gift_transactions?select=receiver_share&receiver_id=eq.$uid&limit=200") }
                 val songTxDef = async { api.get("coin_transactions?select=amount&user_id=eq.$uid&transaction_type=eq.song_unlock_earning&limit=200") }
                 val postsDef = async {
@@ -54,6 +57,31 @@ class SupabaseDashboardRepository(context: Context) {
                     }
                 }
                 val criteriaRow = criteriaDef.await().let { if (it.ok) NativeSupabaseApi.parseJsonArray(it.body).optJSONObject(0) else null }
+                val dailyAnalytics = mutableListOf<CreatorDailyMetric>()
+                dailyAnalyticsDef.await().let { response ->
+                    if (response.ok) {
+                        val rows = NativeSupabaseApi.parseJsonArray(response.body)
+                        for (i in 0 until rows.length()) {
+                            val row = rows.optJSONObject(i) ?: continue
+                            dailyAnalytics.add(
+                                CreatorDailyMetric(
+                                    day = row.optString("activity_day", ""),
+                                    organicViews = row.optLong("organic_views", 0L),
+                                    boostedViews = row.optLong("boosted_views", 0L),
+                                    newFollowers = row.optLong("new_followers", 0L),
+                                    newSubscribers = row.optLong("new_subscribers", 0L)
+                                )
+                            )
+                        }
+                    }
+                }
+                val monetizationObj = monetizationDef.await().let { r ->
+                    if (!r.ok) null else when {
+                        r.body.trim().startsWith("[") -> NativeSupabaseApi.parseJsonArray(r.body).optJSONObject(0)
+                        r.body.trim().startsWith("{") -> JSONObject(r.body)
+                        else -> null
+                    }
+                }
                 val economyRow = economyDef.await().let { if (it.ok) NativeSupabaseApi.parseJsonArray(it.body).optJSONObject(0) else null }
                 val followObj = followDef.await().let { r ->
                     if (!r.ok) null
@@ -66,6 +94,19 @@ class SupabaseDashboardRepository(context: Context) {
                 val subsArr = subsDef.await().let { if (it.ok) NativeSupabaseApi.parseJsonArray(it.body) else null }
                 val hasBadge = verBadgeDef.await().let { it.ok && NativeSupabaseApi.parseJsonArray(it.body).length() > 0 }
                 val verReqRow = verReqDef.await().let { if (it.ok) NativeSupabaseApi.parseJsonArray(it.body).optJSONObject(0) else null }
+                val inviteWin = inviteWinDef.await().let { response ->
+                    if (!response.ok || response.body.isBlank()) null else runCatching {
+                        val root = if (response.body.trim().startsWith("[") ) {
+                            NativeSupabaseApi.parseJsonArray(response.body).optJSONObject(0)
+                        } else JSONObject(response.body)
+                        val campaign = root?.optJSONObject("campaign")
+                        InviteWinSummary(
+                            campaignStatus = campaign?.optString("status", "draft") ?: "draft",
+                            referralCount = root?.optInt("referral_count", 0) ?: 0,
+                            rank = if (root?.has("rank") == true && !root.isNull("rank")) root.optInt("rank") else null
+                        )
+                    }.getOrNull()
+                }
 
                 var giftCoins = 0L
                 giftsDef.await().let { r ->
@@ -150,18 +191,23 @@ class SupabaseDashboardRepository(context: Context) {
                         followersCount = exactFollowers,
                         subscribersCount = exactSubs,
                         views90d = effectiveViews,
-                        watchHours90d = statsObj?.optDouble("watch_hours", statsObj.optDouble("total_watch_hours", 0.0)) ?: 0.0,
+                        organicViews90d = monetizationObj?.optLong("organic_views_90d", 0L) ?: 0L,
+                        subscribers30d = monetizationObj?.optLong("subscribers_30d", 0L) ?: 0L,
+                        monetizableViews = if (monetizationObj?.optBoolean("is_eligible", false) == true && monetizationObj?.has("monetizable_views") == true && monetizationObj?.isNull("monetizable_views") == false) monetizationObj.optLong("monetizable_views") else null,
+                        isMonetizationEligible = monetizationObj?.optBoolean("is_eligible", false) ?: false,
                         giftEarningsCoins = giftCoins,
                         songEarningsCoins = songCoins,
-                        minFollowers = criteriaRow?.optLong("min_followers", 500L)?.coerceAtLeast(1L) ?: 500L,
-                        minSubscribers = criteriaRow?.optLong("min_subscribers", 10L)?.coerceAtLeast(1L) ?: 10L,
-                        minWatchHours = criteriaRow?.optDouble("min_watch_hours", 100.0)?.coerceAtLeast(1.0) ?: 100.0,
+                        minOrganicViews = 100_000L,
+                        minFollowers = 5_000L,
+                        minSubscribers = 50L,
                         isVerified = hasBadge || (profRow?.optBoolean("is_verified", false) ?: false),
                         verificationStatus = verReqRow?.optString("status", "none")?.takeIf { it.isNotBlank() && it != "null" } ?: "none",
                         subscriptionPriceKsh = profRow?.optInt("subscription_price_ksh", 0) ?: 0,
                         subscribersFreeAllContent = profRow?.optBoolean("subscribers_free_all_content", false) ?: false,
                         topPosts = topPosts,
-                        withdrawals = withdrawals
+                        withdrawals = withdrawals,
+                        inviteWin = inviteWin,
+                        dailyAnalytics = dailyAnalytics
                     )
                 )
             }

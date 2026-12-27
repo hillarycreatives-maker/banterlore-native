@@ -30,7 +30,11 @@ object InstallReferrerHelper {
     private const val KEY_CHECKED = "referrer_checked"
     private const val KEY_PENDING_ROUTE = "pending_referrer_route"
     private const val KEY_PENDING_INVITE_REF = "pending_invite_ref"
-    private const val KEY_INSTALL_RECORDED = "silent_invite_install_recorded"
+    private const val KEY_INSTALL_RECORDED = "invite_win_install_attributed"
+    private const val KEY_REGISTRATION_RECORDED = "invite_win_registration_credited"
+    private const val KEY_INSTALL_BEGIN_MS = "invite_win_install_begin_ms"
+    private const val KEY_REFERRER_CLICK_MS = "invite_win_referrer_click_ms"
+    private const val KEY_REFERRER_SOURCE_VALID = "invite_win_play_referrer_valid"
     private const val KEY_FALLBACK_DEVICE_ID = "fallback_device_uuid"
     private val jsonMediaType = "application/json".toMediaType()
     private val httpClient: OkHttpClient by lazy {
@@ -83,7 +87,14 @@ object InstallReferrerHelper {
                                 editor.remove(KEY_PENDING_ROUTE)
                             }
                             if (!inviteRef.isNullOrBlank()) {
+                                val installBeginMs = (details?.installBeginTimestampSeconds ?: 0L) * 1000L
+                                val clickMs = (details?.referrerClickTimestampSeconds ?: 0L) * 1000L
                                 editor.putString(KEY_PENDING_INVITE_REF, inviteRef)
+                                editor.putLong(KEY_INSTALL_BEGIN_MS, installBeginMs)
+                                editor.putLong(KEY_REFERRER_CLICK_MS, clickMs)
+                                editor.putBoolean(KEY_REFERRER_SOURCE_VALID, installBeginMs > 0L && clickMs > 0L && clickMs <= installBeginMs)
+                            } else {
+                                editor.remove(KEY_REFERRER_SOURCE_VALID)
                             }
                             editor.apply()
 
@@ -148,44 +159,117 @@ object InstallReferrerHelper {
 
     @JvmStatic
     fun recordSilentInviteInstall(context: Context, inviterRef: String?) {
-        val cleanRef = inviterRef?.trim().orEmpty()
-        if (cleanRef.isBlank()) return
+        val inviterId = inviterRef?.trim().orEmpty()
+        if (inviterId.isBlank()) return
         val appContext = context.applicationContext
         val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (prefs.getBoolean(KEY_INSTALL_RECORDED, false)) return
-
-        // Persist pending ref as backup before network call
-        prefs.edit().putString(KEY_PENDING_INVITE_REF, cleanRef).apply()
-
+        prefs.edit().putString(KEY_PENDING_INVITE_REF, inviterId).apply()
+        if (!prefs.getBoolean(KEY_REFERRER_SOURCE_VALID, false)) {
+            Log.d(TAG, "Invite Win install attribution deferred until a verified Play Install Referrer is available")
+            return
+        }
         Thread {
             try {
                 val deviceHash = getHashedDeviceId(appContext)
-                val body = JSONObject()
-                    .put("p_inviter_id", cleanRef)
-                    .put("p_device_hash", deviceHash)
-                    .toString()
-                val req = Request.Builder()
-                    .url("${SupabaseClient.SUPABASE_URL}/rest/v1/rpc/record_device_invite_install")
-                    .addHeader("apikey", SupabaseClient.ANON_KEY)
-                    .addHeader("Authorization", "Bearer ${SupabaseClient.ANON_KEY}")
-                    .addHeader("Content-Type", "application/json")
-                    .post(body.toRequestBody(jsonMediaType))
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    val text = resp.body?.string().orEmpty()
-                    if (resp.isSuccessful) {
-                        val json = runCatching { JSONObject(text) }.getOrNull()
-                        val status = json?.optString("status").orEmpty()
-                        Log.d(TAG, "Silent invite install response: $status")
-                        prefs.edit().putBoolean(KEY_INSTALL_RECORDED, true).apply()
-                    } else {
-                        Log.w(TAG, "Silent invite install HTTP ${resp.code}: $text")
+                val installBeginMs = prefs.getLong(KEY_INSTALL_BEGIN_MS, 0L)
+                val clickMs = prefs.getLong(KEY_REFERRER_CLICK_MS, 0L)
+                if (installBeginMs <= 0L || clickMs <= 0L || clickMs > installBeginMs) {
+                    Log.d(TAG, "Invite Win install attribution requires valid Google Play install and click timestamps")
+                    return@Thread
+                }
+                val requestHash = sha256Hex("capture_install|" + inviterId + "|" + deviceHash + "|" + installBeginMs + "|" + clickMs)
+                InviteWinIntegrityHelper.requestToken(appContext, requestHash) { integrityToken, integrityError ->
+                    if (integrityToken.isNullOrBlank()) {
+                        Log.w(TAG, "Invite Win install attribution deferred: " + (integrityError?.message ?: "Play Integrity unavailable"))
+                        return@requestToken
                     }
+                    Thread {
+                        try {
+                            val body = JSONObject()
+                                .put("action", "capture_install")
+                                .put("inviter_user_id", inviterId)
+                                .put("device_hash", deviceHash)
+                                .put("install_begin_ms", installBeginMs)
+                                .put("referrer_click_ms", clickMs)
+                                .put("request_hash", requestHash)
+                                .put("integrity_token", integrityToken)
+                                .toString()
+                            val req = Request.Builder()
+                                .url(SupabaseClient.SUPABASE_URL + "/functions/v1/invite-win-attribution")
+                                .addHeader("apikey", SupabaseClient.ANON_KEY)
+                                .addHeader("Content-Type", "application/json")
+                                .post(body.toRequestBody(jsonMediaType))
+                                .build()
+                            httpClient.newCall(req).execute().use { resp ->
+                                val responseText = resp.body?.string().orEmpty()
+                                val result = runCatching { JSONObject(responseText) }.getOrNull()
+                                if (resp.isSuccessful && result?.optBoolean("success", false) == true) {
+                                    prefs.edit().putBoolean(KEY_INSTALL_RECORDED, true).apply()
+                                    Log.d(TAG, "Invite Win install attribution: " + result.optString("status"))
+                                    val currentToken = SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() && it != SupabaseClient.ANON_KEY }
+                                    if (currentToken != null) completeInviteWinRegistrationAsync(appContext, currentToken, deviceHash)
+                                } else {
+                                    Log.w(TAG, "Invite Win install attribution deferred HTTP " + resp.code + ": " + (result?.optString("error") ?: "request rejected"))
+                                }
+                            }
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Invite Win install attribution failed: " + e.message)
+                        }
+                    }.start()
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Silent invite install failed: ${e.message}")
+                Log.w(TAG, "Invite Win install attribution setup failed: " + e.message)
             }
         }.start()
+    }
+
+    private fun sha256Hex(value: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun completeInviteWinRegistrationAsync(context: Context, accessToken: String, deviceHash: String) {
+        val userId = SupabaseClient.currentUserId?.takeIf { it.isNotBlank() } ?: return
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_REGISTRATION_RECORDED, false)) return
+        if (getPendingInviteRef(context).isNullOrBlank()) return
+        val requestHash = sha256Hex("complete_registration|" + userId + "|" + deviceHash)
+        InviteWinIntegrityHelper.requestToken(context.applicationContext, requestHash) { integrityToken, integrityError ->
+            if (integrityToken.isNullOrBlank()) {
+                Log.w(TAG, "Invite Win registration attribution deferred: " + (integrityError?.message ?: "Play Integrity unavailable"))
+                return@requestToken
+            }
+            Thread {
+                try {
+                    val body = JSONObject()
+                        .put("action", "complete_registration")
+                        .put("device_hash", deviceHash)
+                        .put("request_hash", requestHash)
+                        .put("integrity_token", integrityToken)
+                        .toString()
+                    val req = Request.Builder()
+                        .url(SupabaseClient.SUPABASE_URL + "/functions/v1/invite-win-attribution")
+                        .addHeader("apikey", SupabaseClient.ANON_KEY)
+                        .addHeader("Authorization", "Bearer " + accessToken)
+                        .addHeader("Content-Type", "application/json")
+                        .post(body.toRequestBody(jsonMediaType))
+                        .build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        val responseText = resp.body?.string().orEmpty()
+                        val result = runCatching { JSONObject(responseText) }.getOrNull()
+                        if (resp.isSuccessful && result?.optBoolean("success", false) == true) {
+                            prefs.edit().putBoolean(KEY_REGISTRATION_RECORDED, true).apply()
+                            Log.d(TAG, "Invite Win registration attribution: " + result.optString("status"))
+                        } else {
+                            Log.w(TAG, "Invite Win registration attribution deferred HTTP " + resp.code + ": " + (result?.optString("error") ?: "request rejected"))
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Invite Win registration attribution failed: " + e.message)
+                }
+            }.start()
+        }
     }
 
     @JvmStatic
@@ -196,6 +280,15 @@ object InstallReferrerHelper {
                 SupabaseClient.init(appContext)
                 val token = SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() && it != SupabaseClient.ANON_KEY }
                     ?: return@Thread
+                val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                val pendingRef = prefs.getString(KEY_PENDING_INVITE_REF, null)?.takeIf { it.isNotBlank() }
+                val installRecorded = prefs.getBoolean(KEY_INSTALL_RECORDED, false)
+                if (pendingRef != null && !installRecorded &&
+                    prefs.getBoolean(KEY_REFERRER_SOURCE_VALID, false)) {
+                    // Capture the Play install first. Registration must not race ahead of
+                    // the server-side attribution row, or the invitee can be lost forever.
+                    recordSilentInviteInstall(appContext, pendingRef)
+                }
                 val deviceHash = getHashedDeviceId(appContext)
                 val body = JSONObject()
                     .put("p_device_hash", deviceHash)
@@ -209,6 +302,9 @@ object InstallReferrerHelper {
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
                     Log.d(TAG, "Device hash link status: ${resp.code}")
+                }
+                if (prefs.getBoolean(KEY_INSTALL_RECORDED, false)) {
+                    completeInviteWinRegistrationAsync(appContext, token, deviceHash)
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Device hash link failed: ${e.message}")
@@ -247,7 +343,7 @@ object InstallReferrerHelper {
         if (ref.isNullOrBlank()) {
             prefs.edit().remove(KEY_PENDING_INVITE_REF).apply()
         } else {
-            prefs.edit().putString(KEY_PENDING_INVITE_REF, ref.trim()).apply()
+            prefs.edit().putString(KEY_PENDING_INVITE_REF, ref.trim()).remove(KEY_REFERRER_SOURCE_VALID).apply()
         }
     }
 

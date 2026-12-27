@@ -7,18 +7,29 @@ data class DashboardBundle(
     val followersCount: Long,
     val subscribersCount: Long,
     val views90d: Long,
-    val watchHours90d: Double,
+    val organicViews90d: Long,
+    val subscribers30d: Long,
+    val monetizableViews: Long?,
+    val isMonetizationEligible: Boolean,
     val giftEarningsCoins: Long,
     val songEarningsCoins: Long,
+    val minOrganicViews: Long,
     val minFollowers: Long,
     val minSubscribers: Long,
-    val minWatchHours: Double,
     val isVerified: Boolean,
     val verificationStatus: String,
     val subscriptionPriceKsh: Int,
     val subscribersFreeAllContent: Boolean,
     val topPosts: List<DashboardPostMetric>,
-    val withdrawals: List<WithdrawalHistoryItem>
+    val withdrawals: List<WithdrawalHistoryItem>,
+    val inviteWin: InviteWinSummary? = null,
+    val dailyAnalytics: List<CreatorDailyMetric> = emptyList()
+)
+
+data class InviteWinSummary(
+    val campaignStatus: String,
+    val referralCount: Int,
+    val rank: Int?
 )
 
 data class DashboardPostMetric(
@@ -35,4 +46,13 @@ data class WithdrawalHistoryItem(
     val payoutMethod: String,
     val status: String,
     val createdAt: String
+)
+
+
+data class CreatorDailyMetric(
+    val day: String,
+    val organicViews: Long,
+    val boostedViews: Long,
+    val newFollowers: Long,
+    val newSubscribers: Long
 )
