@@ -679,9 +679,12 @@ public class NotificationHelper {
             String existingJson = prefs.getString(KEY_STORED_NOTIFS, "[]");
             org.json.JSONArray array = new org.json.JSONArray(existingJson);
             NotificationManagerCompat manager = NotificationManagerCompat.from(context);
+            String activeUid = getCurrentAccountId(context);
             for (int i = 0; i < array.length(); i++) {
                 org.json.JSONObject item = array.optJSONObject(i);
                 if (item == null) continue;
+                String itemUid = item.optString("user_id", "");
+                if (!TextUtils.isEmpty(activeUid) && !activeUid.equals(itemUid)) continue;
                 manager.cancel(item.optInt("system_notification_id", 0));
                 item.put("is_read", true);
             }
