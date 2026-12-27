@@ -889,7 +889,16 @@ object FeedRotationManager {
                 else -> 0.0
             }
         }
-        val topicScores = topics.map { score("topic:${it.trim().removePrefix("#").lowercase()}") }
+        val topicScores = topics.mapNotNull { rawTopic ->
+            val topic = rawTopic.trim().removePrefix("#").lowercase()
+            val currentScore = score("topic:$topic")
+            val legacyScore = if (topic.startsWith("tag:")) score("topic:${topic.removePrefix("tag:")}") else 0.0
+            when {
+                currentScore != 0.0 -> currentScore
+                legacyScore != 0.0 -> legacyScore
+                else -> null
+            }
+        }
         return FeedPreferenceScoring.combine(
             itemScore = score("post:$postId"),
             creatorScore = score("creator:$creatorId"),
