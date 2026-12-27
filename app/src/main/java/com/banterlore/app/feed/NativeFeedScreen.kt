@@ -1214,7 +1214,10 @@ private fun NativeVideoPlayerSurface(
                         }
                     }
                     Player.STATE_ENDED -> {
-                        if (currentWatchedMs >= 1_000L) completedPlayback = true
+                        val actualDuration = exoPlayer.duration
+                        val reachedNaturalEnd = actualDuration > 0L &&
+                            exoPlayer.currentPosition >= (actualDuration - maxOf(1_000L, actualDuration / 20L))
+                        if (currentWatchedMs >= 1_000L && reachedNaturalEnd) completedPlayback = true
                         exoPlayer.seekTo(0L)
                         if (currentIsActive && !currentIsUserPaused) exoPlayer.play()
                     }
