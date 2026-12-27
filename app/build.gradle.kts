@@ -126,7 +126,7 @@ dependencies {
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.messaging)
     implementation(libs.firebase.ai)
-    implementation(libs.firebase.appcheck.recaptcha)
+    implementation(libs.firebase.appcheck.playintegrity)
     implementation(libs.firebase.appcheck.debug)
     // Jetpack Compose
     val composeBom = platform("androidx.compose:compose-bom:2024.10.01")

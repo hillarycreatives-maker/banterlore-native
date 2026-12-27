@@ -119,7 +119,7 @@ object BanterLoreAiEngine {
                             "actionType" to Schema.enumeration(
                                 values = listOf(
                                     "end_livestream",
-                                    "end_all_stale_streams",
+                                    "end_all_live_streams",
                                     "delete_song",
                                     "hold_song",
                                     "approve_song",
@@ -129,13 +129,10 @@ object BanterLoreAiEngine {
                                     "delete_post",
                                     "blur_post",
                                     "restore_post",
-                                    "unrecommend_user",
-                                    "restore_recommended",
+                                    "clear_safety_flag",
                                     "burn_user",
-                                    "dismiss_report",
                                     "grant_verification",
                                     "revoke_verification",
-                                    "scan_recent_uploads",
                                     "navigate_tool"
                                 )
                             ),
@@ -163,7 +160,7 @@ object BanterLoreAiEngine {
                             "actionType" to Schema.enumeration(
                                 values = listOf(
                                     "end_livestream",
-                                    "end_all_stale_streams",
+                                    "end_all_live_streams",
                                     "delete_song",
                                     "hold_song",
                                     "approve_song",
@@ -173,13 +170,10 @@ object BanterLoreAiEngine {
                                     "delete_post",
                                     "blur_post",
                                     "restore_post",
-                                    "unrecommend_user",
-                                    "restore_recommended",
+                                    "clear_safety_flag",
                                     "burn_user",
-                                    "dismiss_report",
                                     "grant_verification",
                                     "revoke_verification",
-                                    "scan_recent_uploads",
                                     "navigate_tool"
                                 )
                             ),
