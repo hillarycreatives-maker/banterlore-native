@@ -49,6 +49,8 @@ fun NativeAdminScreen(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var userSearch by remember { mutableStateOf("") }
     var aiScanResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var confirmMessage by remember { mutableStateOf<String?>(null) }
+    var confirmAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     fun reload() {
         scope.launch {
@@ -60,6 +62,11 @@ fun NativeAdminScreen(
             )
             loading = false
         }
+    }
+
+    fun askForConfirmation(message: String, action: () -> Unit) {
+        confirmMessage = message
+        confirmAction = action
     }
 
     fun runAdminAction(successMessage: String, action: suspend () -> Result<*>) {
@@ -77,6 +84,32 @@ fun NativeAdminScreen(
     }
 
     LaunchedEffect(Unit) { reload() }
+
+    if (confirmMessage != null) {
+        AlertDialog(
+            onDismissRequest = { confirmMessage = null; confirmAction = null },
+            containerColor = BanterSurface,
+            title = { Text("Confirm admin action", color = BanterText, fontWeight = FontWeight.Medium) },
+            text = { Text(confirmMessage.orEmpty(), color = BanterMuted) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val action = confirmAction
+                        confirmMessage = null
+                        confirmAction = null
+                        action?.invoke()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Confirm") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmMessage = null; confirmAction = null }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Cancel", color = BanterMuted)
+                }
+            }
+        )
+    }
 
     Scaffold(
         containerColor = BanterBg,
@@ -328,8 +361,12 @@ fun NativeAdminScreen(
                                             }
                                             TextButton(
                                                 onClick = {
-                                                    scope.launch {
-                                                        runAdminAction(if (u.isBurned) "Account restored" else "Account restricted") { repository.setBurnStatus(u.userId, !u.isBurned, "Admin review") }
+                                                    askForConfirmation(
+                                                        if (u.isBurned) "Restore this account and remove its 90-day suspension?" else "Suspend this account for 90 days and place it in the scheduled deletion review queue?"
+                                                    ) {
+                                                        runAdminAction(if (u.isBurned) "Account restored" else "Account suspended") {
+                                                            repository.setBurnStatus(u.userId, !u.isBurned, "Admin review")
+                                                        }
                                                     }
                                                 },
                                                 modifier = Modifier.heightIn(min = 48.dp)
@@ -411,7 +448,11 @@ fun NativeAdminScreen(
                                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                             Text("Live Streams", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp, modifier = Modifier.weight(1f))
                                             TextButton(
-                                                onClick = { runAdminAction("All active livestreams ended") { repository.endAllStaleStreams() } },
+                                                onClick = {
+                                                    askForConfirmation("This will immediately end every currently active BanterLore livestream. Continue?") {
+                                                        runAdminAction("All active livestreams ended") { repository.endAllStaleStreams() }
+                                                    }
+                                                },
                                                 modifier = Modifier.heightIn(min = 48.dp)
                                             ) { Text("End All Live", color = BanterRed, fontSize = 12.sp) }
                                         }
@@ -458,7 +499,11 @@ fun NativeAdminScreen(
                                                 },
                                                 modifier = Modifier.heightIn(min = 48.dp)
                                             ) { Text(if (song.isActive) "Hold" else "Approve", color = BanterText, fontSize = 12.sp) }
-                                            IconButton(onClick = { runAdminAction("Release deleted") { repository.moderateSong(song.id, "delete") } }) {
+                                            IconButton(onClick = {
+                                                askForConfirmation("Permanently delete the release ‘${song.title}’ and its stored media?") {
+                                                    runAdminAction("Release deleted") { repository.moderateSong(song.id, "delete") }
+                                                }
+                                            }) {
                                                 Icon(Icons.Filled.Delete, contentDescription = "Delete song", tint = BanterRed)
                                             }
                                         }
@@ -480,7 +525,11 @@ fun NativeAdminScreen(
                                                 },
                                                 modifier = Modifier.heightIn(min = 48.dp)
                                             ) { Text(if (post.moderationStatus == "blurred") "Restore" else "Blur", color = BanterRed, fontSize = 12.sp) }
-                                            IconButton(onClick = { runAdminAction("Post deleted") { repository.moderatePost(post.id, "delete") } }) {
+                                            IconButton(onClick = {
+                                                askForConfirmation("Permanently delete this post and its associated media?") {
+                                                    runAdminAction("Post deleted") { repository.moderatePost(post.id, "delete") }
+                                                }
+                                            }) {
                                                 Icon(Icons.Filled.Delete, contentDescription = "Delete post", tint = BanterRed)
                                             }
                                         }
