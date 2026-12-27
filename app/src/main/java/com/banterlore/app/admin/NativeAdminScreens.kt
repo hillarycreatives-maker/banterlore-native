@@ -208,10 +208,7 @@ fun NativeAdminScreen(
                                     }
                                 }
                                 item {
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        AdminStatTile("Suspended Accounts", s.metrics.burnedUsers.toString(), Modifier.weight(1f))
-                                        AdminStatTile(" ", " ", Modifier.weight(1f))
-                                    }
+                                    AdminStatTile("Suspended Accounts", s.metrics.burnedUsers.toString(), Modifier.fillMaxWidth())
                                 }
                                 item {
                                     Button(
