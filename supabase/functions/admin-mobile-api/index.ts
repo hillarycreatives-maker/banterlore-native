@@ -99,6 +99,7 @@ async function snapshot(admin: Client) {
   }
   const burnedIds = new Set((burnedResult.data || []).map((r: any) => String(r.user_id)));
   const profileByAuthId = new Map((profilesResult.data || []).map((p: any) => [String(p.user_id), p]));
+  const profileById = new Map((profilesResult.data || []).map((p: any) => [String(p.id), p]));
   const users = (profilesResult.data || []).map((p: any) => ({
     userId: p.user_id,
     username: p.username || "",
@@ -160,15 +161,18 @@ async function snapshot(admin: Client) {
       createdAt: v.created_at || "",
     };
   });
-  const withdrawals = (payoutsResult.data || []).map((p: any) => ({
-    id: p.id,
-    userId: p.user_id,
-    amountKes: Number(p.amount_kes || 0),
-    payoutMethod: p.payout_method || "mpesa",
-    destination: "",
-    status: p.status || "pending",
-    createdAt: p.created_at || "",
-  }));
+  const withdrawals = (payoutsResult.data || []).map((p: any) => {
+    const profile: any = profileById.get(String(p.user_id)) || profileByAuthId.get(String(p.user_id));
+    return {
+      id: p.id,
+      userId: profile?.user_id || p.user_id,
+      amountKes: Number(p.amount_kes || 0),
+      payoutMethod: p.payout_method || "mpesa",
+      destination: profile?.display_name || profile?.username || "",
+      status: p.status || "pending",
+      createdAt: p.created_at || "",
+    };
+  });
 
   return {
     users, reports, posts, songs, lives, verifications, withdrawals,
