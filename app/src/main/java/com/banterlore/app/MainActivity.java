@@ -4156,6 +4156,17 @@ public class MainActivity extends Activity {
             activity.scheduleSplashDismissalOnAppReady();
             activity.deliverPendingAuthCallback();
             activity.syncOnboardedNameWithWebClient(view);
+            view.evaluateJavascript(
+                    "(function(){try{" +
+                    "if(window.__blNativeExploreTabHook)return;window.__blNativeExploreTabHook=true;" +
+                    "document.addEventListener('click',function(e){try{" +
+                    "var b=e.target&&e.target.closest&&e.target.closest('div[role=\\\"navigation\\\"][data-nav-locked=\\\"true\\\"] button[aria-label=\\\"Explore\\\"]');" +
+                    "if(!b||window.__blNativeExploreOpening)return;window.__blNativeExploreOpening=true;" +
+                    "setTimeout(function(){try{if(window.AndroidBridge&&typeof window.AndroidBridge.openNativeFeed==='function')window.AndroidBridge.openNativeFeed();}catch(_){}window.__blNativeExploreOpening=false;},0);" +
+                    "}catch(_){}},true);" +
+                    "}catch(_){}})();",
+                    null
+            );
             view.postDelayed(activity::deliverCompletedWorkUploads, 600);
             String routeToDeliver = activity.pendingNotificationRoute;
             if (routeToDeliver == null || routeToDeliver.trim().isEmpty()) {
