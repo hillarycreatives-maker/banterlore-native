@@ -208,6 +208,12 @@ fun NativeAdminScreen(
                                     }
                                 }
                                 item {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        AdminStatTile("Suspended Accounts", s.metrics.burnedUsers.toString(), Modifier.weight(1f))
+                                        AdminStatTile(" ", " ", Modifier.weight(1f))
+                                    }
+                                }
+                                item {
                                     Button(
                                         onClick = { activeTab = AdminTab.AI_COADMIN },
                                         colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
@@ -362,7 +368,7 @@ fun NativeAdminScreen(
                                             TextButton(
                                                 onClick = {
                                                     askForConfirmation(
-                                                        if (u.isBurned) "Restore this account and remove its 90-day suspension?" else "Suspend this account for 90 days and place it in the scheduled deletion review queue?"
+                                                        if (u.isBurned) "Restore this account and remove its 90-day suspension?" else "Suspend this account for 90 days. Permanent deletion is not automatic yet and requires a separate review."
                                                     ) {
                                                         runAdminAction(if (u.isBurned) "Account restored" else "Account suspended") {
                                                             repository.setBurnStatus(u.userId, !u.isBurned, "Admin review")
@@ -371,7 +377,7 @@ fun NativeAdminScreen(
                                                 },
                                                 modifier = Modifier.heightIn(min = 48.dp)
                                             ) {
-                                                Text(if (u.isBurned) "Unburn" else "Burn", color = BanterRed, fontSize = 12.sp)
+                                                Text(if (u.isBurned) "Restore" else "Suspend", color = BanterRed, fontSize = 12.sp)
                                             }
                                         }
                                     }
@@ -423,10 +429,18 @@ fun NativeAdminScreen(
                                                     Text("${w.destination.ifBlank { w.userId.take(8) }} • ${w.status.uppercase()}", color = BanterMuted, fontSize = 12.sp)
                                                 }
                                                 if (w.status == "pending") {
-                                                    IconButton(onClick = { runAdminAction("Payout request approved") { repository.updateWithdrawal(w.id, true) } }) {
-                                                        Icon(Icons.Filled.Check, contentDescription = "Approve payout", tint = Color(0xFF16A34A))
+                                                    IconButton(onClick = {
+                                                        askForConfirmation("Mark this payout request approved? This only updates the request status; it does not send money.") {
+                                                            runAdminAction("Payout request marked approved") { repository.updateWithdrawal(w.id, true) }
+                                                        }
+                                                    }) {
+                                                        Icon(Icons.Filled.Check, contentDescription = "Approve payout request", tint = Color(0xFF16A34A))
                                                     }
-                                                    IconButton(onClick = { runAdminAction("Payout request rejected") { repository.updateWithdrawal(w.id, false) } }) {
+                                                    IconButton(onClick = {
+                                                        askForConfirmation("Reject this creator payout request?") {
+                                                            runAdminAction("Payout request rejected") { repository.updateWithdrawal(w.id, false) }
+                                                        }
+                                                    }) {
                                                         Icon(Icons.Filled.Close, contentDescription = "Reject payout", tint = BanterRed)
                                                     }
                                                 }
