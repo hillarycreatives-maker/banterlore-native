@@ -37,6 +37,7 @@ class SupabaseFeedRepository(private val context: Context) {
         @Volatile private var cachedPoolSeed: Long = 0L
         @Volatile private var cachedPoolAtMs: Long = 0L
         @Volatile private var cachedPoolAccountScope: String = ""
+        @Volatile private var cachedPoolPreferenceRevision: Long = -1L
         private const val RANKED_POOL_TTL_MS = 5L * 60_000L
 
         @JvmStatic
@@ -324,6 +325,7 @@ class SupabaseFeedRepository(private val context: Context) {
             val safeLimit = limit.coerceAtLeast(1)
             val safeOffset = offset.coerceAtLeast(0)
             val seed = FeedRotationManager.getSessionSeed()
+            val preferenceRevision = FeedRotationManager.getPreferenceRevision()
             val accountScope = SupabaseClient.currentUserId?.takeIf { it.isNotBlank() } ?: "anonymous"
             val now = System.currentTimeMillis()
 
@@ -332,11 +334,39 @@ class SupabaseFeedRepository(private val context: Context) {
                 cachedRankedPool = emptyList()
                 cachedPoolSeed = 0L
                 cachedPoolAtMs = 0L
+                cachedPoolPreferenceRevision = -1L
                 cachedPoolAccountScope = accountScope
             }
 
             // Reuse the ranked pool for smooth in-session pagination with zero repeat jumps
             if (safeOffset > 0 && cachedPoolSeed == seed && now - cachedPoolAtMs < RANKED_POOL_TTL_MS && safeOffset < cachedRankedPool.size) {
+                if (cachedPoolPreferenceRevision != preferenceRevision) {
+                    val alreadyServed = cachedRankedPool.take(safeOffset)
+                    val remainingPool = cachedRankedPool.drop(safeOffset)
+                    val rerankedRemaining = FeedRotationManager.rankAndSpace(
+                        context = context,
+                        items = remainingPool,
+                        itemType = "post",
+                        getId = { it.id },
+                        getCreatorId = { it.userId },
+                        getCreatedAtIso = { it.createdAt },
+                        getViewsCount = { it.viewsCount.toLong() },
+                        getLikesCount = { it.likesCount.toLong() },
+                        seedOverride = seed,
+                        getAffinityScore = { post ->
+                            (if (post.isFollowing) 2.8 else 0.0) +
+                                (if (post.isSubscribed) 2.4 else 0.0) +
+                                (if (post.isLiked) 1.6 else 0.0) +
+                                (if (post.isReposted) 1.0 else 0.0)
+                        },
+                        getTopicTags = { FeedPreferenceScoring.extractContentTopics(it.caption) },
+                        getCommentsCount = { it.commentsCount.toLong() },
+                        getRepostsCount = { it.repostsCount.toLong() }
+                    )
+                    cachedRankedPool = alreadyServed + rerankedRemaining
+                    cachedPoolPreferenceRevision = preferenceRevision
+                    cachedPoolAtMs = now
+                }
                 val slice = cachedRankedPool.subList(safeOffset, minOf(safeOffset + safeLimit, cachedRankedPool.size)).toList()
                 return@withContext FeedLoadResult(
                     posts = slice,
@@ -403,6 +433,7 @@ class SupabaseFeedRepository(private val context: Context) {
                 cachedRankedPool = ranked
                 cachedPoolSeed = seed
                 cachedPoolAtMs = now
+                cachedPoolPreferenceRevision = preferenceRevision
                 val page = ranked.take(safeLimit)
                 return@withContext FeedLoadResult(
                     posts = page,
