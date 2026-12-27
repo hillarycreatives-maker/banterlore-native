@@ -396,7 +396,7 @@ class SupabaseFeedRepository(private val context: Context) {
                             (if (post.isLiked) 1.6 else 0.0) +
                             (if (post.isReposted) 1.0 else 0.0)
                     },
-                    getTopicTags = { FeedPreferenceScoring.extractTopics(it.caption) },
+                    getTopicTags = { FeedPreferenceScoring.extractContentTopics(it.caption) },
                     getCommentsCount = { it.commentsCount.toLong() },
                     getRepostsCount = { it.repostsCount.toLong() }
                 )
@@ -436,7 +436,7 @@ class SupabaseFeedRepository(private val context: Context) {
                         (if (post.isLiked) 1.6 else 0.0) +
                         (if (post.isReposted) 1.0 else 0.0)
                 },
-                getTopicTags = { FeedPreferenceScoring.extractTopics(it.caption) },
+                getTopicTags = { FeedPreferenceScoring.extractContentTopics(it.caption) },
                 getCommentsCount = { it.commentsCount.toLong() },
                 getRepostsCount = { it.repostsCount.toLong() }
             )
