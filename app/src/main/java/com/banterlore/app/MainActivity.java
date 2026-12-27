@@ -1525,10 +1525,9 @@ public class MainActivity extends Activity {
             startActivity(com.banterlore.app.notifications.NativeNotificationsActivity.createIntent(this, clean));
             return true;
         }
-        // Normal dashboard/profile routes use the already-implemented native surfaces. Explicit
-        // force_web routes remain available as a safe fallback for web-only inspection/debugging.
-        if ((clean.equals("/dashboard") || clean.startsWith("/dashboard?"))
-                && !clean.contains("force_web=1")) {
+        // Creator Dashboard is a native surface for every dashboard route, including legacy
+        // links that append force_web=1. That flag must not bypass the native dashboard.
+        if (clean.equals("/dashboard") || clean.startsWith("/dashboard?")) {
             startActivity(com.banterlore.app.dashboard.NativeDashboardActivity.createIntent(this));
             return true;
         }
