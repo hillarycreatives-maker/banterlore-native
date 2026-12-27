@@ -299,6 +299,14 @@ class SupabaseAdminRepository(context: Context) {
 
     suspend fun endAllStaleStreams(): Result<Unit> = adminAction("end_all_live")
 
+    suspend fun dismissReport(reportId: String): Result<Unit> = clearSafetyFlag(reportId)
+
+    suspend fun resolveAppeal(appealId: String, userId: String, approveUnburn: Boolean): Result<Unit> =
+        Result.failure(IllegalStateException("Burn appeals are not configured in the current database."))
+
+    suspend fun replyAndUpdateTicket(ticketId: String, replyText: String, closeTicket: Boolean): Result<Unit> =
+        Result.failure(IllegalStateException("Support tickets are not configured in the current database."))
+
     suspend fun executeAiAction(action: AiProposedAction): Result<String> {
         val targetId = action.targetId.trim()
         return when (action.actionType) {
