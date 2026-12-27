@@ -445,11 +445,7 @@ fun NativeDashboardScreen(
                                         Text("${w.amountCoins} coins via ${w.payoutMethod.uppercase()}", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 14.sp)
                                         Text(formatRelativeTime(w.createdAt), color = BanterMuted, fontSize = 12.sp)
                                     }
-                                    AssistChip(
-                                        onClick = {},
-                                        label = { Text(w.status.uppercase(), fontSize = 11.sp, fontWeight = FontWeight.Medium) },
-                                        modifier = Modifier.heightIn(min = 48.dp)
-                                    )
+                                    Text(w.status.uppercase(), color = BanterRed, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                                 }
                             }
                         }
@@ -520,14 +516,14 @@ fun NativeDashboardScreen(
                                     }
                                 }
                                 items(b.boostCampaigns, key = { "boost-${it.id}" }) { campaign ->
-                                    Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Surface(onClick = { if (campaign.postId.isNotBlank()) onOpenPost(campaign.postId) }, color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 Column(Modifier.weight(1f)) {
                                                     Text(campaign.postTitle, color = BanterText, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                     Text(listOf(campaign.goal, campaign.niche).filter { it.isNotBlank() }.joinToString(" • ").ifBlank { "Boost campaign" }, color = BanterMuted, fontSize = 11.sp)
                                                 }
-                                                AssistChip(onClick = {}, label = { Text(campaign.status.uppercase(), fontSize = 10.sp) })
+                                                Text(campaign.status.uppercase(), color = BanterRed, fontSize = 10.sp, fontWeight = FontWeight.Medium)
                                             }
                                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                                 Text("Spent: ${formatCompactCount(campaign.spentCoins)} coins", color = BanterMuted, fontSize = 11.sp)
