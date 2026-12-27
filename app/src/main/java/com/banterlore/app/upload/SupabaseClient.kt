@@ -161,6 +161,7 @@ object SupabaseClient {
                 .remove("display_name")
                 .remove("username")
                 .remove("phone_number")
+                    .remove("avatar_url")
                 .putLong(KEY_LAST_NATIVE_ROTATION_MS, 0L)
                 .commit()
         }
@@ -298,6 +299,7 @@ object SupabaseClient {
                 editor.remove("display_name")
                     .remove("username")
                     .remove("phone_number")
+                    .remove("avatar_url")
                     .remove(KEY_WEB_AUTH_BLOB)
                     .remove(KEY_WEB_AUTH_KEY)
                     .putLong(KEY_LAST_NATIVE_ROTATION_MS, 0L)
@@ -375,6 +377,7 @@ object SupabaseClient {
                     editor.remove("display_name")
                         .remove("username")
                         .remove("phone_number")
+                    .remove("avatar_url")
                         .putLong(KEY_LAST_NATIVE_ROTATION_MS, 0L)
                 }
                 if (uid != null) {
@@ -441,10 +444,25 @@ object SupabaseClient {
     fun removeWebAuthBlob(context: Context, key: String, isExplicit: Boolean) {
         if (!isExplicit) return
         synchronized(authLock) {
+            currentUserId = null
+            currentUserToken = null
+            currentRefreshToken = null
+            currentUserName = null
+            currentUserHandle = null
+            lastRefreshSuccessAtMs = 0L
+            profileIdCache.clear()
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
+                .remove("user_id")
+                .remove("access_token")
+                .remove("refresh_token")
+                .remove("display_name")
+                .remove("username")
+                .remove("phone_number")
+                .remove("avatar_url")
                 .remove(KEY_WEB_AUTH_BLOB)
                 .remove(KEY_WEB_AUTH_KEY)
+                .remove(KEY_LAST_NATIVE_ROTATION_MS)
                 .putBoolean(KEY_EXPLICIT_LOGOUT, true)
                 .commit()
         }
@@ -497,6 +515,7 @@ object SupabaseClient {
                 .remove("display_name")
                 .remove("username")
                 .remove("phone_number")
+                    .remove("avatar_url")
                 .remove(KEY_WEB_AUTH_BLOB)
                 .remove(KEY_WEB_AUTH_KEY)
                 .remove(KEY_LAST_NATIVE_ROTATION_MS)

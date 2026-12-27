@@ -85,47 +85,40 @@ class SupabaseFeedRepository(private val context: Context) {
         return SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() } ?: anonKey
     }
 
-    // Current user device identity
-    private val currentUserId: String by lazy {
-        SupabaseClient.init(context)
-        val prefs = context.getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
-        var id = SupabaseClient.currentUserId ?: prefs.getString("user_id", null)
-        if (id.isNullOrEmpty()) {
-            val fallbackPrefs = context.getSharedPreferences("banterlore_native_prefs", Context.MODE_PRIVATE)
-            id = fallbackPrefs.getString("user_id", null)
+    // Resolve identity at point of use. A repository can outlive an account switch;
+    // caching this value (or writing a synthetic UUID into the auth prefs) can attribute
+    // feed actions to the previous account.
+    private val currentUserId: String
+        get() {
+            SupabaseClient.init(context)
+            return SupabaseClient.currentUserId?.takeIf { it.isNotBlank() } ?: ""
         }
-        if (id.isNullOrEmpty()) {
-            id = UUID.randomUUID().toString()
-            context.getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
-                .edit().putString("user_id", id).apply()
-        }
-        id
-    }
 
-    private val currentDisplayName: String by lazy {
-        val prefs = context.getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
-        var name = prefs.getString("display_name", null)
-        if (name.isNullOrBlank() || name.equals("user", ignoreCase = true)) {
-            name = SupabaseClient.currentUserName
+    private val currentDisplayName: String
+        get() {
+            SupabaseClient.init(context)
+            val prefs = context.getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
+            val candidates = listOf(
+                SupabaseClient.currentUserName,
+                prefs.getString("display_name", null),
+                SupabaseClient.currentUserHandle,
+                prefs.getString("username", null)
+            )
+            return candidates.firstOrNull {
+                !it.isNullOrBlank() && !it.equals("user", true) && !it.equals("creator", true)
+            } ?: "Loading..."
         }
-        if (name.isNullOrBlank() || name.equals("user", ignoreCase = true) || name.equals("creator", ignoreCase = true)) {
-            val un = prefs.getString("username", null) ?: SupabaseClient.currentUserHandle
-            name = if (!un.isNullOrBlank() && !un.equals("user", ignoreCase = true) && !un.equals("creator", ignoreCase = true)) un else "Loading..."
-        }
-        name
-    }
 
-    private val currentUsername: String by lazy {
-        val prefs = context.getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
-        var un = prefs.getString("username", null)
-        if (un.isNullOrBlank() || un.equals("user", ignoreCase = true) || un.equals("creator", ignoreCase = true)) {
-            un = SupabaseClient.currentUserHandle
+    private val currentUsername: String
+        get() {
+            SupabaseClient.init(context)
+            val prefs = context.getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
+            val value = SupabaseClient.currentUserHandle?.takeIf { it.isNotBlank() }
+                ?: prefs.getString("username", null)
+            return value?.takeIf {
+                it.isNotBlank() && !it.equals("user", true) && !it.equals("creator", true)
+            } ?: ""
         }
-        if (un.isNullOrBlank() || un.equals("user", ignoreCase = true) || un.equals("creator", ignoreCase = true)) {
-            un = ""
-        }
-        un
-    }
 
     private suspend fun getAllUserIds(token: String): List<String> {
         val ids = mutableListOf<String>()

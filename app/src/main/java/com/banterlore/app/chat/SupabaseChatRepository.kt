@@ -98,21 +98,35 @@ class SupabaseChatRepository(private val context: Context) {
     }
 
     private fun executeWithAuthRetry(buildRequest: (String) -> Request): Pair<Boolean, Pair<Int, String>> {
+        val expectedUserId = getCurrentUserId()?.takeIf { it.isNotBlank() }
+            ?: return false to (401 to "No authenticated account")
         var token = currentAccessToken()
+        if (SupabaseClient.extractJwtSub(token) != expectedUserId) {
+            return false to (401 to "Session identity changed")
+        }
         for (attempt in 0..1) {
             var shouldRetry = false
             var resultPair: Pair<Boolean, Pair<Int, String>>? = null
             client.newCall(buildRequest(token)).execute().use { resp ->
                 val body = resp.body?.string() ?: ""
-                if (resp.isSuccessful) {
+                // Discard even a successful response if the active account changed while it was in flight.
+                if (getCurrentUserId() != expectedUserId ||
+                    SupabaseClient.extractJwtSub(token) != expectedUserId
+                ) {
+                    resultPair = false to (401 to "Account changed during request")
+                } else if (resp.isSuccessful) {
                     resultPair = true to (resp.code to body)
                 } else if (attempt == 0 && (resp.code == 401 || resp.code == 403 || body.contains("JWT", ignoreCase = true))) {
                     val refreshed = SupabaseClient.refreshAccessTokenBlocking(context, force = false)
-                    if (!refreshed.isNullOrBlank() && refreshed != token) {
+                    if (getCurrentUserId() == expectedUserId &&
+                        !refreshed.isNullOrBlank() &&
+                        SupabaseClient.extractJwtSub(refreshed) == expectedUserId &&
+                        refreshed != token
+                    ) {
                         token = refreshed
                         shouldRetry = true
                     } else {
-                        resultPair = false to (resp.code to body)
+                        resultPair = false to (resp.code to "Session changed or expired")
                     }
                 } else {
                     resultPair = false to (resp.code to body)

@@ -5797,6 +5797,9 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void removePersistedAuthItem(String key, boolean isExplicit) {
             SupabaseClient.removeWebAuthBlob(MainActivity.this, key != null ? key : "", isExplicit);
+            if (isExplicit) {
+                NotificationHelper.setCurrentAccountInfo(MainActivity.this, "", "", "");
+            }
         }
 
         @JavascriptInterface
