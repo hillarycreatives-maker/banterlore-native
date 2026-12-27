@@ -1,16 +1,28 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "https://banterlore.app",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-  "Vary": "Origin",
-};
+const ALLOWED_ORIGINS = new Set([
+  "https://banterlore.app",
+  "https://www.banterlore.app",
+  "https://appassets.androidplatform.net",
+  "http://localhost:5173",
+  "http://localhost:8080",
+  "http://localhost:3000",
+]);
 
-const json = (body: Record<string, unknown>, status = 200) =>
+function getCorsHeaders(req: Request): Record<string, string> {
+  const origin = req.headers.get("origin") || "";
+  return {
+    "Access-Control-Allow-Origin": ALLOWED_ORIGINS.has(origin) ? origin : "https://banterlore.app",
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Vary": "Origin",
+  };
+}
+
+const json = (req: Request, body: Record<string, unknown>, status = 200) =>
   new Response(JSON.stringify(body), {
     status,
-    headers: { ...corsHeaders, "Content-Type": "application/json", "Cache-Control": "no-store" },
+    headers: { ...getCorsHeaders(req), "Content-Type": "application/json", "Cache-Control": "no-store" },
   });
 
 type Client = SupabaseClient<any, "public", any>;
@@ -223,56 +235,56 @@ async function snapshot(admin: Client) {
 }
 
 Deno.serve(async (req: Request) => {
-  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
-  if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
+  if (req.method === "OPTIONS") return new Response("ok", { headers: getCorsHeaders(req) });
+  if (req.method !== "POST") return json(req, { error: "Method not allowed" }, 405);
 
   const url = Deno.env.get("SUPABASE_URL") || "";
   const anon = Deno.env.get("SUPABASE_ANON_KEY") || "";
   const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
-  if (!url || !anon || !service) return json({ error: "Server configuration missing" }, 500);
+  if (!url || !anon || !service) return json(req, { error: "Server configuration missing" }, 500);
 
   const authorization = req.headers.get("Authorization") || "";
-  if (!authorization.startsWith("Bearer ")) return json({ error: "Authentication required" }, 401);
+  if (!authorization.startsWith("Bearer ")) return json(req, { error: "Authentication required" }, 401);
 
   const userClient = createClient(url, anon, {
     global: { headers: { Authorization: authorization } },
     auth: { persistSession: false, autoRefreshToken: false },
   });
   const { data: authData, error: authError } = await userClient.auth.getUser();
-  if (authError || !authData?.user) return json({ error: "Invalid session" }, 401);
+  if (authError || !authData?.user) return json(req, { error: "Invalid session" }, 401);
 
   const admin = createClient(url, service, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
   const { data: roleRows, error: roleError } = await admin
     .from("user_roles").select("role").eq("user_id", authData.user.id);
-  if (roleError) return json({ error: "Could not verify administrator role" }, 500);
+  if (roleError) return json(req, { error: "Could not verify administrator role" }, 500);
   const roles = (roleRows || []).map((r: any) => String(r.role));
   if (!roles.some((r: string) => ["admin", "super_admin"].includes(r))) {
-    return json({ error: "Administrator privileges required" }, 403);
+    return json(req, { error: "Administrator privileges required" }, 403);
   }
 
   let payload: Record<string, unknown>;
-  try { payload = await req.json(); } catch { return json({ error: "Invalid JSON body" }, 400); }
+  try { payload = await req.json(); } catch { return json(req, { error: "Invalid JSON body" }, 400); }
   const action = String(payload.action || "snapshot");
 
   try {
     if (action === "snapshot") {
-      return json({ success: true, data: await snapshot(admin) });
+      return json(req, { success: true, data: await snapshot(admin) });
     }
 
     if (action === "burn_user" || action === "unburn_user") {
       const targetId = String(payload.userId || "");
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetId)) {
-        return json({ error: "Invalid user ID" }, 400);
+        return json(req, { error: "Invalid user ID" }, 400);
       }
-      if (targetId === authData.user.id) return json({ error: "You cannot suspend your own administrator account" }, 400);
+      if (targetId === authData.user.id) return json(req, { error: "You cannot suspend your own administrator account" }, 400);
 
       const { data: targetRoles, error: targetRoleError } = await admin.from("user_roles")
         .select("role").eq("user_id", targetId);
       if (targetRoleError) throw targetRoleError;
       if ((targetRoles || []).some((r: any) => ["admin", "super_admin"].includes(String(r.role)))) {
-        return json({ error: "Platform administrator accounts cannot be suspended through this control" }, 403);
+        return json(req, { error: "Platform administrator accounts cannot be suspended through this control" }, 403);
       }
 
       const { data: existing, error: findError } = await admin.from("burned_users")
@@ -298,7 +310,7 @@ Deno.serve(async (req: Request) => {
       } else {
         const reason = String(payload.reason || "Community guidelines action").trim().slice(0, 500);
         const { data: target, error: userError } = await admin.auth.admin.getUserById(targetId);
-        if (userError || !target?.user) return json({ error: "Target account was not found" }, 404);
+        if (userError || !target?.user) return json(req, { error: "Target account was not found" }, 404);
         const { error: banError } = await admin.auth.admin.updateUserById(targetId, { ban_duration: "2160h" });
         if (banError) throw banError;
 
@@ -322,14 +334,14 @@ Deno.serve(async (req: Request) => {
       await writeAudit(admin, authData.user.id, roles, action.toUpperCase(), "user", targetId,
         action === "burn_user" ? "Account suspended for 90 days with scheduled deletion review" : "Account restored by administrator",
         { reason: String(payload.reason || "").slice(0, 300) });
-      return json({ success: true });
+      return json(req, { success: true });
     }
     if (action === "set_verification") {
       const targetId = String(payload.userId || "");
       const grant = payload.grant === true;
       const requestId = String(payload.requestId || "");
       const badgeType = String(payload.badgeType || "verified");
-      if (!["verified", "blue", "red"].includes(badgeType)) return json({ error: "Unsupported badge type" }, 400);
+      if (!["verified", "blue", "red"].includes(badgeType)) return json(req, { error: "Unsupported badge type" }, 400);
       const { data, error } = await userClient.rpc("admin_set_verification_badge", {
         p_target_user_id: targetId, p_grant: grant, p_badge_type: badgeType,
       });
@@ -341,24 +353,24 @@ Deno.serve(async (req: Request) => {
           reviewed_by: authData.user.id,
         }).eq("id", requestId).eq("user_id", targetId).select("id");
         if (requestError) throw requestError;
-        if (!reviewedRequest?.length) return json({ error: "Verification request not found for this user" }, 404);
+        if (!reviewedRequest?.length) return json(req, { error: "Verification request not found for this user" }, 404);
       }
       await writeAudit(admin, authData.user.id, roles, grant ? "GRANT_VERIFICATION" : "REVOKE_VERIFICATION",
         "user", targetId, grant ? "Verification granted" : "Verification revoked");
-      return json({ success: true, result: data });
+      return json(req, { success: true, result: data });
     }
 
     if (action === "set_payout_status") {
       const payoutId = String(payload.payoutId || "");
       const status = String(payload.status || "");
-      if (!["approved", "rejected"].includes(status)) return json({ error: "Unsupported payout status" }, 400);
+      if (!["approved", "rejected"].includes(status)) return json(req, { error: "Unsupported payout status" }, 400);
       const { data, error } = await admin.from("creator_payouts")
         .update({ status }).eq("id", payoutId).select("id");
       if (error) throw error;
-      if (!data?.length) return json({ error: "Payout request not found" }, 404);
+      if (!data?.length) return json(req, { error: "Payout request not found" }, 404);
       await writeAudit(admin, authData.user.id, roles, "UPDATE_CREATOR_PAYOUT",
         "creator_payout", payoutId, "Creator payout status updated", { status });
-      return json({ success: true });
+      return json(req, { success: true });
     }
 
     if (action === "end_live") {
@@ -367,9 +379,9 @@ Deno.serve(async (req: Request) => {
         .update({ is_live: false, ended_at: new Date().toISOString(), room_status: "ended" })
         .eq("id", streamId).eq("is_live", true).select("id");
       if (error) throw error;
-      if (!data?.length) return json({ error: "Live stream was not found or has already ended" }, 404);
+      if (!data?.length) return json(req, { error: "Live stream was not found or has already ended" }, 404);
       await writeAudit(admin, authData.user.id, roles, "END_LIVE_STREAM", "stream", streamId, "Live stream ended");
-      return json({ success: true });
+      return json(req, { success: true });
     }
 
     if (action === "end_all_live") {
@@ -379,7 +391,7 @@ Deno.serve(async (req: Request) => {
       if (error) throw error;
       await writeAudit(admin, authData.user.id, roles, "END_ALL_LIVE_STREAMS", "stream", null,
         "All active livestreams ended", { count: data?.length || 0 });
-      return json({ success: true, endedCount: data?.length || 0 });
+      return json(req, { success: true, endedCount: data?.length || 0 });
     }
 
     if (action === "set_song_status") {
@@ -388,16 +400,16 @@ Deno.serve(async (req: Request) => {
       const { data, error } = await admin.from("posted_songs")
         .update({ is_active: active }).eq("id", songId).select("id");
       if (error) throw error;
-      if (!data?.length) return json({ error: "Release not found" }, 404);
+      if (!data?.length) return json(req, { error: "Release not found" }, 404);
       await writeAudit(admin, authData.user.id, roles, active ? "APPROVE_SONG" : "HOLD_SONG",
         "release", songId, active ? "Release approved" : "Release placed on hold");
-      return json({ success: true });
+      return json(req, { success: true });
     }
 
     if (action === "set_post_status") {
       const postId = String(payload.postId || "");
       const status = String(payload.status || "");
-      if (!["active", "blurred", "held"].includes(status)) return json({ error: "Unsupported post status" }, 400);
+      if (!["active", "blurred", "held"].includes(status)) return json(req, { error: "Unsupported post status" }, 400);
       const updateValues = status === "blurred"
         ? { moderation_status: "blurred", xenon_status: "flagged_blurred", xenon_reason: String(payload.reason || "Sensitive content — viewer discretion advised").slice(0, 500) }
         : status === "held"
@@ -406,10 +418,10 @@ Deno.serve(async (req: Request) => {
       const { data, error } = await admin.from("user_posts")
         .update(updateValues).eq("id", postId).select("id");
       if (error) throw error;
-      if (!data?.length) return json({ error: "Post not found" }, 404);
+      if (!data?.length) return json(req, { error: "Post not found" }, 404);
       await writeAudit(admin, authData.user.id, roles, "SET_POST_MODERATION",
         "post", postId, "Post moderation status updated", { status });
-      return json({ success: true });
+      return json(req, { success: true });
     }
 
     if (action === "clear_safety_flag") {
@@ -418,17 +430,17 @@ Deno.serve(async (req: Request) => {
         .update({ xenon_status: "clean", xenon_reason: null, moderation_status: "active" })
         .eq("id", postId).select("id");
       if (error) throw error;
-      if (!data?.length) return json({ error: "Flagged post not found" }, 404);
+      if (!data?.length) return json(req, { error: "Flagged post not found" }, 404);
       await writeAudit(admin, authData.user.id, roles, "CLEAR_SAFETY_FLAG",
         "post", postId, "Safety flag cleared");
-      return json({ success: true });
+      return json(req, { success: true });
     }
 
 
-    return json({ error: "Unsupported admin action" }, 400);
+    return json(req, { error: "Unsupported admin action" }, 400);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Admin action failed";
     console.error("[admin-mobile-api]", action, message);
-    return json({ error: message }, 500);
+    return json(req, { error: message }, 500);
   }
 });
