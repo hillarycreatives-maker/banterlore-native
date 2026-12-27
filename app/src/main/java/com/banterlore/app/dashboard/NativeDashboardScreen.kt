@@ -463,7 +463,7 @@ fun NativeDashboardScreen(
                         item {
                             Text("Recent Withdrawals", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
                         }
-                        items(b.withdrawals.take(5), key = { it.id }) { w ->
+                        items(b.withdrawals, key = { it.id }) { w ->
                             Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
@@ -473,6 +473,10 @@ fun NativeDashboardScreen(
                                     Text(w.status.uppercase(), color = BanterRed, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                                 }
                             }
+                        }
+                    } else {
+                        item {
+                            Text("No withdrawal requests yet.", color = BanterMuted, fontSize = 12.sp)
                         }
                     }
 
