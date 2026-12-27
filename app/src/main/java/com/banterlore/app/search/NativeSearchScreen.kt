@@ -338,7 +338,7 @@ fun NativeSearchScreen(
     LaunchedEffect(activeVideoPostId, preferenceAccountId) {
         val post = activeSearchVideoPost ?: return@LaunchedEffect
         val rawPostId = post.id.substringBefore("_c")
-        com.banterlore.app.feed.FeedRotationManager.markSeen(context, post.postType, rawPostId)
+        var hasMarkedSeen = false
         var watchedMs = 0L
         var durationMs = 0L
         var completed = false
@@ -352,7 +352,13 @@ fun NativeSearchScreen(
                 val player = videoPool.getPlayerOrNull()
                 if (player != null) {
                     if (player.duration > 0L) durationMs = player.duration
-                    if (player.isPlaying && player.playbackState == Player.STATE_READY) watchedMs += delta
+                    if (player.isPlaying && player.playbackState == Player.STATE_READY) {
+                        watchedMs += delta
+                        if (!hasMarkedSeen && watchedMs >= 1_500L) {
+                            com.banterlore.app.feed.FeedRotationManager.markSeen(context, post.postType, rawPostId)
+                            hasMarkedSeen = true
+                        }
+                    }
                     if (durationMs > 0L && player.isPlaying &&
                         player.currentPosition >= (durationMs - maxOf(1_000L, durationMs / 20L))
                     ) completed = true
