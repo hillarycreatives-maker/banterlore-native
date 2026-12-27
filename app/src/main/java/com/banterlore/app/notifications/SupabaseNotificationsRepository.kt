@@ -77,7 +77,6 @@ class SupabaseNotificationsRepository(private val context: Context) {
         myIds.addAll(api.getMyAllIds())
         myIds.add(baseUid)
 
-        val localRead = getStringSet(readPrefsKey()).toMutableSet()
         val localDismissed = getStringSet(hiddenPrefsKey())
         val repliedMap = getRepliedMap()
         val seenAtMs = prefs.getLong(seenAtPrefsKey(), 0L)
@@ -290,7 +289,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                 }
 
                 row.copy(
-                    isRead = row.isRead || row.id in localRead,
+                    isRead = row.isRead,
                     actorId = mActor,
                     actorName = firstActorName,
                     parsedNames = parsedActors.names.filter { !isSelfName(it) },
@@ -827,21 +826,36 @@ class SupabaseNotificationsRepository(private val context: Context) {
 
     suspend fun markSingleRead(item: NativeNotificationItem) = withContext(Dispatchers.IO) {
         val allIds = (item.rawIds + item.id).distinct()
-        addToStringSet(readPrefsKey(), allIds)
-        allIds.forEach { rid ->
-            if (!rid.startsWith("synth_")) {
-                runCatching { NotificationHelper.markNotificationAsRead(context, rid) }
-            }
-        }
         val dbIds = item.rawIds.filter {
             it.isNotBlank() && !it.startsWith("synth_") && !it.startsWith("push_") && !it.startsWith("contact_") && !it.startsWith("notif_")
         }
-        if (dbIds.isNotEmpty() && api.isAuthenticated()) {
-            val uid = api.currentUserId()
-            val myIds = (api.getMyAllIds() + listOfNotNull(uid)).distinct()
+
+        // Server state is authoritative. Do not mark a database-backed alert locally
+        // as read unless its user_notifications update succeeds.
+        if (dbIds.isNotEmpty()) {
+            if (!api.isAuthenticated()) return@withContext
+            val uid = api.currentUserId() ?: return@withContext
+            val myIds = (api.getMyAllIds() + uid).distinct()
             val filter = NotificationsSyncHelpers.buildReadUpdateFilter(myIds, dbIds)
-            if (filter != null) {
-                api.patch("user_notifications?$filter", JSONObject().put("is_read", true), prefer = "return=minimal")
+                ?: return@withContext
+            val response = api.patch(
+                "user_notifications?$filter",
+                JSONObject().put("is_read", true),
+                prefer = "return=minimal"
+            )
+            if (!response.ok) return@withContext
+        }
+
+        val localOnlyIds = allIds.filter {
+            it.startsWith("synth_") || it.startsWith("push_") ||
+                it.startsWith("contact_") || it.startsWith("notif_")
+        }
+        if (dbIds.isEmpty() || localOnlyIds.isNotEmpty()) {
+            addToStringSet(readPrefsKey(), localOnlyIds)
+        }
+        allIds.forEach { rid ->
+            if (!rid.startsWith("synth_")) {
+                runCatching { NotificationHelper.markNotificationAsRead(context, rid) }
             }
         }
     }

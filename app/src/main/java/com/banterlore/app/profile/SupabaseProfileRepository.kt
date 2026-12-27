@@ -321,44 +321,30 @@ class SupabaseProfileRepository(private val context: Context) {
         return hydratePostCardViews(parsePostCards(NativeSupabaseApi.parseJsonArray(postsRes.body)))
     }
 
-    private suspend fun hydratePostCardViews(cards: List<ProfilePostCard>): List<ProfilePostCard> = coroutineScope {
-        if (cards.isEmpty()) return@coroutineScope cards
-        val pids = cards.map { it.id }.filter { it.isNotBlank() }.distinct()
-        if (pids.isEmpty()) return@coroutineScope cards
-        val inClause = pids.joinToString(",")
-        val pvDef = async {
-            val counts = HashMap<String, Int>()
-            val r = api.get("post_views?select=post_id&post_id=in.($inClause)&limit=1000")
-            if (r.ok) {
-                val arr = NativeSupabaseApi.parseJsonArray(r.body)
-                for (i in 0 until arr.length()) {
-                    val pid = arr.optJSONObject(i)?.optString("post_id", "").orEmpty()
-                    if (pid.isNotBlank()) counts[pid] = (counts[pid] ?: 0) + 1
-                }
-            }
-            counts
+    private suspend fun hydratePostCardViews(cards: List<ProfilePostCard>): List<ProfilePostCard> {
+        if (cards.isEmpty()) return cards
+        val postIds = cards.map { it.id }.filter { it.isNotBlank() }.distinct()
+        if (postIds.isEmpty()) return cards
+
+        // The scoped RPC is the sole source for canonical post totals. Raw post_views
+        // access is intentionally not used by the client, and video watch events are
+        // a separate analytics ledger rather than additional post views.
+        val response = api.rpc(
+            "get_posts_view_counts",
+            JSONObject().put("p_post_ids", JSONArray(postIds))
+        )
+        if (!response.ok) return cards
+
+        val counts = HashMap<String, Long>()
+        val rows = NativeSupabaseApi.parseJsonArray(response.body)
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val id = row.optString("post_id", "").trim()
+            if (id.isNotBlank()) counts[id] = row.optLong("views_count", 0L).coerceAtLeast(0L)
         }
-        val vvDef = async {
-            val counts = HashMap<String, Int>()
-            val r = api.get("video_view_events?select=content_id&content_id=in.($inClause)&limit=1000")
-            if (r.ok) {
-                val arr = NativeSupabaseApi.parseJsonArray(r.body)
-                for (i in 0 until arr.length()) {
-                    val cid = arr.optJSONObject(i)?.optString("content_id", "").orEmpty()
-                    if (cid.isNotBlank()) counts[cid] = (counts[cid] ?: 0) + 1
-                }
-            }
-            counts
-        }
-        val pvCounts = pvDef.await()
-        val vvCounts = vvDef.await()
-        cards.map { c ->
-            val best = com.banterlore.app.feed.SupabaseFeedRepository.resolveBestViewsCount(
-                columnViews = c.viewsCount.toInt(),
-                postViewsRows = pvCounts[c.id] ?: 0,
-                videoViewRows = vvCounts[c.id] ?: 0
-            ).toLong()
-            if (best > c.viewsCount) c.copy(viewsCount = best) else c
+        return cards.map { card ->
+            val count = counts[card.id] ?: return@map card
+            if (count == card.viewsCount) card else card.copy(viewsCount = count)
         }
     }
 

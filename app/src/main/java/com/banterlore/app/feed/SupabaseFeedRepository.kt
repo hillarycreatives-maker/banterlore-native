@@ -201,34 +201,10 @@ class SupabaseFeedRepository(private val context: Context) {
                 }
             }
 
-            // 2. Fallback plain POST into post_views (no risky resolution=ignore-duplicates header)
+            // Never write directly to post_views: the protected recorder RPC is the
+            // only supported path. A failed RPC remains a failed view attempt.
             if (!rpcOk) {
-                var inserted = false
-                val candidateIds: List<String?> = viewerCandidates.ifEmpty { listOf<String?>(null) } + listOf<String?>(null)
-                for (cand in candidateIds.distinct()) {
-                    val fallbackJson = JSONObject().apply {
-                        put("post_id", postId)
-                        put("viewer_id", cand ?: JSONObject.NULL)
-                        put("device_id", deviceId)
-                        put("post_type", normalizedType)
-                    }
-                    val fbReq = Request.Builder()
-                        .url("$supabaseUrl/rest/v1/post_views")
-                        .addHeader("apikey", anonKey)
-                        .addHeader("Authorization", "Bearer $token")
-                        .addHeader("Prefer", "return=minimal")
-                        .post(fallbackJson.toString().toRequestBody(jsonMedia))
-                        .build()
-                    client.newCall(fbReq).execute().use { resp ->
-                        val body = resp.body?.string().orEmpty()
-                        if (resp.isSuccessful || resp.code == 409 || body.contains("23505")) {
-                            inserted = true
-                        } else {
-                            Log.w("SupabaseFeed", "post_views fallback failed (${resp.code}) for $postId viewer=$cand: ${body.take(200)}")
-                        }
-                    }
-                    if (inserted) break
-                }
+                Log.w("SupabaseFeed", "View was not recorded because record_post_view failed for $postId")
             }
 
         } catch (e: Exception) {
@@ -240,26 +216,20 @@ class SupabaseFeedRepository(private val context: Context) {
     suspend fun fetchAccurateViewCount(postId: String, postType: String = "post"): Int = withContext(Dispatchers.IO) {
         if (postId.isBlank()) return@withContext 0
         try {
-            val isSong = normalizeViewPostType(postType) == "song"
-            val table = if (isSong) "posted_songs" else "user_posts"
-            val col = if (isSong) "play_count" else "views_count"
-            coroutineScope {
-                val colDef = async {
-                    val (ok, body) = executeGet("$supabaseUrl/rest/v1/$table?id=eq.$postId&select=$col&limit=1")
-                    if (ok) {
-                        val arr = JSONArray(body.ifBlank { "[]" })
-                        arr.optJSONObject(0)?.optInt(col, 0) ?: 0
-                    } else 0
+            val payload = JSONObject().put("p_post_id", postId)
+            val request = Request.Builder()
+                .url("$supabaseUrl/rest/v1/rpc/get_post_view_count")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer ${authToken()}")
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    Log.w("SupabaseFeed", "get_post_view_count failed (${response.code}) for $postId")
+                    0
+                } else {
+                    response.body?.string()?.trim()?.toLongOrNull()?.coerceAtLeast(0L)?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: 0
                 }
-                val pvDef = async {
-                    val (ok, body) = executeGet("$supabaseUrl/rest/v1/post_views?post_id=eq.$postId&select=id&limit=1000")
-                    if (ok) JSONArray(body.ifBlank { "[]" }).length() else 0
-                }
-                val vvDef = async {
-                    val (ok, body) = executeGet("$supabaseUrl/rest/v1/video_view_events?content_id=eq.$postId&select=id&limit=1000")
-                    if (ok) JSONArray(body.ifBlank { "[]" }).length() else 0
-                }
-                resolveBestViewsCount(colDef.await(), pvDef.await(), vvDef.await())
             }
         } catch (e: Exception) {
             Log.w("SupabaseFeed", "fetchAccurateViewCount warning: ${e.message}")
@@ -675,34 +645,28 @@ class SupabaseFeedRepository(private val context: Context) {
             val map = mutableMapOf<String, Int>()
             if (fetchedPostIds.isEmpty()) return@async map
             try {
-                val (pvOk, pvBody) = executeGet("$supabaseUrl/rest/v1/post_views?post_id=in.($postIdsFilter)&select=post_id&limit=1000")
-                if (pvOk) {
-                    val arr = JSONArray(pvBody.ifBlank { "[]" })
-                    for (r in 0 until arr.length()) {
-                        val pid = arr.getJSONObject(r).optCleanString("post_id", "")
-                        if (pid.isNotEmpty()) map[pid] = (map[pid] ?: 0) + 1
+                val payload = JSONObject().put("p_post_ids", JSONArray(fetchedPostIds.distinct()))
+                val request = Request.Builder()
+                    .url("$supabaseUrl/rest/v1/rpc/get_posts_view_counts")
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $token")
+                    .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    if (response.isSuccessful) {
+                        val rows = JSONArray(response.body?.string().orEmpty())
+                        for (i in 0 until rows.length()) {
+                            val row = rows.optJSONObject(i) ?: continue
+                            val id = row.optString("post_id", "").trim()
+                            if (id.isNotBlank()) map[id] = row.optLong("views_count", 0L)
+                                .coerceAtLeast(0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                        }
+                    } else {
+                        Log.w("SupabaseFeed", "get_posts_view_counts failed (${response.code})")
                     }
                 }
             } catch (e: Exception) {
-                Log.w("SupabaseFeed", "post_views hydration warning: ${e.message}")
-            }
-            map
-        }
-
-        val videoViewCountsDeferred = async {
-            val map = mutableMapOf<String, Int>()
-            if (fetchedPostIds.isEmpty()) return@async map
-            try {
-                val (vvOk, vvBody) = executeGet("$supabaseUrl/rest/v1/video_view_events?content_id=in.($postIdsFilter)&select=content_id&limit=1000")
-                if (vvOk) {
-                    val arr = JSONArray(vvBody.ifBlank { "[]" })
-                    for (r in 0 until arr.length()) {
-                        val cid = arr.getJSONObject(r).optCleanString("content_id", "")
-                        if (cid.isNotEmpty()) map[cid] = (map[cid] ?: 0) + 1
-                    }
-                }
-            } catch (e: Exception) {
-                Log.w("SupabaseFeed", "video_view_events hydration warning: ${e.message}")
+                Log.w("SupabaseFeed", "Canonical view-count hydration warning: ${e.message}")
             }
             map
         }
@@ -711,7 +675,6 @@ class SupabaseFeedRepository(private val context: Context) {
         val repostedIds = repostsDeferred.await() + repostReactionsDeferred.await()
         val repostCountsMap = repostCountsDeferred.await()
         val postViewCountsMap = postViewCountsDeferred.await()
-        val videoViewCountsMap = videoViewCountsDeferred.await()
         val profilesMap = profilesDeferred.await()
         val publicProfilesMap = publicProfilesDeferred.await()
         val verifiedIds = verifiedDeferred.await()
@@ -749,11 +712,7 @@ class SupabaseFeedRepository(private val context: Context) {
             val likes = item.optInt("likes_count", 0)
             val comments = item.optInt("comments_count", 0)
             val shares = maxOf(item.optInt("shares_count", 0), repostCountsMap[id] ?: 0)
-            val views = resolveBestViewsCount(
-                columnViews = item.optInt("views_count", 0),
-                postViewsRows = postViewCountsMap[id] ?: 0,
-                videoViewRows = videoViewCountsMap[id] ?: 0
-            )
+            val views = postViewCountsMap[id] ?: item.optInt("views_count", 0).coerceAtLeast(0)
             val createdAt = item.optCleanString("created_at", "")
 
             val mediaUrlsList = mutableListOf<String>()
