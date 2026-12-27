@@ -56,6 +56,9 @@ fun NativeDashboardScreen(
 
     var subPriceText by remember { mutableStateOf("0") }
     var subFreeAll by remember { mutableStateOf(false) }
+    var selectedTab by remember { mutableStateOf("account") }
+    var contentSubTab by remember { mutableStateOf("content") }
+    var selectedMetric by remember { mutableStateOf("organic") }
 
     fun reload() {
         scope.launch {
@@ -245,6 +248,14 @@ fun NativeDashboardScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     item {
+                        ScrollableTabRow(selectedTabIndex = listOf("account", "content", "analytics", "monetization").indexOf(selectedTab).coerceAtLeast(0), containerColor = BanterBg, contentColor = BanterRed, edgePadding = 0.dp) {
+                            listOf("account" to "Account", "content" to "Content", "analytics" to "Analytics", "monetization" to "Monetization").forEach { (key, label) ->
+                                Tab(selected = selectedTab == key, onClick = { selectedTab = key }, text = { Text(label, maxLines = 1) })
+                            }
+                        }
+                    }
+                    if (selectedTab == "monetization") {
+                    item {
                         Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -285,6 +296,9 @@ fun NativeDashboardScreen(
                         }
                     }
 
+
+                    }
+                    if (selectedTab == "account") {
                     item {
                         Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -340,6 +354,19 @@ fun NativeDashboardScreen(
                         }
                     }
 
+
+                        item {
+                            Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Account information", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                                    Text(b.accountDisplayName.ifBlank { "Banterlore creator" }, color = BanterText, fontSize = 14.sp)
+                                    if (b.accountUsername.isNotBlank()) Text("@${b.accountUsername}", color = BanterMuted, fontSize = 12.sp)
+                                    if (b.accountCreatedAt.isNotBlank()) Text("Member since ${b.accountCreatedAt.take(10)}", color = BanterMuted, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                    if (selectedTab == "analytics") {
                     item {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             KpiCard("Organic Views", formatCompactCount(b.organicViews90d), Modifier.weight(1f))
@@ -382,6 +409,8 @@ fun NativeDashboardScreen(
                         }
                     }
 
+                    }
+                    if (selectedTab == "monetization") {
                     item {
                         Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -419,6 +448,15 @@ fun NativeDashboardScreen(
                         }
                     }
 
+                    }
+                    if (selectedTab == "content") {
+                        item {
+                            ScrollableTabRow(selectedTabIndex = if (contentSubTab == "content") 0 else 1, containerColor = BanterSurface, contentColor = BanterRed, edgePadding = 0.dp) {
+                                Tab(selected = contentSubTab == "content", onClick = { contentSubTab = "content" }, text = { Text("Content") })
+                                Tab(selected = contentSubTab == "boost", onClick = { contentSubTab = "boost" }, text = { Text("Boost") })
+                            }
+                        }
+                        if (contentSubTab == "content") {
                     item {
                         Text("Top Performing Posts", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
                     }
@@ -449,6 +487,57 @@ fun NativeDashboardScreen(
                                     Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = BanterRed, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("${formatCompactCount(post.viewsCount)} views", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                }
+                            }
+                        }
+                    }
+                        } else {
+                            if (b.boostCampaigns.isEmpty()) {
+                                item {
+                                    Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                                        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text("No boost campaigns yet", color = BanterText, fontWeight = FontWeight.Medium)
+                                            Text("Campaigns you launch from your posts will appear here with their actual delivery and performance.", color = BanterMuted, fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            } else {
+                                item {
+                                    val campaigns = b.boostCampaigns
+                                    val spent = campaigns.sumOf { it.spentCoins }
+                                    val gainedViews = campaigns.sumOf { it.viewsGained }
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        KpiCard("Spent", formatCompactCount(spent), Modifier.weight(1f))
+                                        KpiCard("Views gained", formatCompactCount(gainedViews), Modifier.weight(1f))
+                                        KpiCard("Campaigns", campaigns.size.toString(), Modifier.weight(1f))
+                                    }
+                                }
+                                items(b.boostCampaigns, key = { "boost-${it.id}" }) { campaign ->
+                                    Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(campaign.postTitle, color = BanterText, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text(listOf(campaign.goal, campaign.niche).filter { it.isNotBlank() }.joinToString(" • ").ifBlank { "Boost campaign" }, color = BanterMuted, fontSize = 11.sp)
+                                                }
+                                                AssistChip(onClick = {}, label = { Text(campaign.status.uppercase(), fontSize = 10.sp) })
+                                            }
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                Text("Spent: ${formatCompactCount(campaign.spentCoins)} coins", color = BanterMuted, fontSize = 11.sp)
+                                                Text("Budget: ${formatCompactCount(campaign.budgetCoins)} coins", color = BanterMuted, fontSize = 11.sp)
+                                            }
+                                            LinearProgressIndicator(
+                                                progress = { if (campaign.budgetCoins > 0) (campaign.spentCoins.toFloat() / campaign.budgetCoins).coerceIn(0f, 1f) else 0f },
+                                                color = BanterRed, trackColor = BanterSurfaceVariant, modifier = Modifier.fillMaxWidth().height(6.dp)
+                                            )
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                Text("${formatCompactCount(campaign.viewsGained)} views", color = BanterText, fontSize = 12.sp)
+                                                Text("+${formatCompactCount(campaign.followersGained)} followers", color = BanterText, fontSize = 12.sp)
+                                                Text("${formatCompactCount(campaign.engagementGained)} engagement", color = BanterText, fontSize = 12.sp)
+                                            }
+                                            Text("Status dates: ${campaign.createdAt.take(10)}${campaign.completedAt.takeIf { it.isNotBlank() }?.let { " – ${it.take(10)}" } ?: ""}", color = BanterMuted, fontSize = 10.sp)
+                                        }
+                                    }
                                 }
                             }
                         }
