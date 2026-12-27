@@ -4160,7 +4160,7 @@ public class MainActivity extends Activity {
                     "(function(){try{" +
                     "if(window.__blNativeExploreTabHook)return;window.__blNativeExploreTabHook=true;" +
                     "document.addEventListener('click',function(e){try{" +
-                    "var b=e.target&&e.target.closest&&e.target.closest('div[role=\\\"navigation\\\"][data-nav-locked=\\\"true\\\"] button[aria-label=\\\"Explore\\\"]');" +
+                    "var b=e.target&&e.target.closest&&e.target.closest('div[data-nav-locked] button[aria-label=Explore]');" +
                     "if(!b||window.__blNativeExploreOpening)return;window.__blNativeExploreOpening=true;" +
                     "setTimeout(function(){try{if(window.AndroidBridge&&typeof window.AndroidBridge.openNativeFeed==='function')window.AndroidBridge.openNativeFeed();}catch(_){}window.__blNativeExploreOpening=false;},0);" +
                     "}catch(_){}},true);" +
