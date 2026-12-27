@@ -385,7 +385,7 @@ fun NativeDashboardScreen(
                         }
                     }
                     item {
-                        val monthKey = java.time.LocalDate.now().toString().take(7)
+                        val monthKey = java.text.SimpleDateFormat("yyyy-MM", Locale.US).format(java.util.Date())
                         val monthPoints = b.dailyAnalytics.filter { it.day.startsWith(monthKey) }
                         val monthViews = monthPoints.sumOf { it.organicViews + it.boostedViews }
                         val monthFollowers = monthPoints.sumOf { it.newFollowers }
