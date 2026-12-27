@@ -113,7 +113,7 @@ class SupabaseDashboardRepository(context: Context) {
                     }
                 }
                 val extraByDay = mutableMapOf<String, LongArray>()
-                fun addCount(response: com.banterlore.app.network.NativeSupabaseApi.ApiResponse?, slot: Int, amountField: String? = null) {
+                fun addCount(response: com.banterlore.app.network.ApiResponse?, slot: Int, amountField: String? = null) {
                     if (response == null || !response.ok) return
                     val rows = NativeSupabaseApi.parseJsonArray(response.body)
                     val seen = mutableSetOf<String>()
