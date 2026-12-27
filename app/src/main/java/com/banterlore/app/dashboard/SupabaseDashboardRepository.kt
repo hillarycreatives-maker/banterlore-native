@@ -43,7 +43,6 @@ class SupabaseDashboardRepository(context: Context) {
                     }
                     ids.distinct().take(200)
                 }
-                val viewEventsDef = async { api.get("post_views?select=id,created_at,is_boosted&owner_id=eq.$uid&created_at=gte.$analyticsSince&limit=10000") }
                 val followerEventsDef = async { api.get("follows?select=id,created_at&following_id=eq.$uid&created_at=gte.$analyticsSince&limit=10000") }
                 val subscriberEventsDef = async { api.get("subscriptions?select=id,created_at&subscribed_to_id=eq.$uid&created_at=gte.$analyticsSince&limit=10000") }
                 val giftEventsDef = async { api.get("gift_transactions?select=id,receiver_share,created_at&receiver_id=eq.$uid&created_at=gte.$analyticsSince&limit=10000") }
@@ -75,14 +74,16 @@ class SupabaseDashboardRepository(context: Context) {
                 val postsDef = async {
                     api.get(
                         "user_posts?select=id,caption,post_type,views_count,created_at" +
-                            "&user_id=eq.$uid&or=(moderation_status.neq.deleted,moderation_status.is.null)&order=views_count.desc&limit=15"
+                            "&user_id=eq.$uid&or=(moderation_status.neq.deleted,moderation_status.is.null)&order=created_at.desc&limit=100"
                     )
                 }
                 val withdrawDef = async {
                     api.get("withdrawal_requests?select=id,amount_coins,payout_method,status,created_at&user_id=eq.$uid&order=created_at.desc&limit=20")
                 }
 
-                val walletRow = walletDef.await().let { if (it.ok) NativeSupabaseApi.parseJsonArray(it.body).optJSONObject(0) else null }
+                val walletResponse = walletDef.await()
+                if (!walletResponse.ok) throw IllegalStateException(NativeSupabaseApi.extractErrorMessage(walletResponse.body, "Could not load creator wallet"))
+                val walletRow = NativeSupabaseApi.parseJsonArray(walletResponse.body).optJSONObject(0)
                 val profRow = profDef.await().let { if (it.ok) NativeSupabaseApi.parseJsonArray(it.body).optJSONObject(0) else null }
                 val statsObj = statsDef.await().let { r ->
                     if (!r.ok) null
@@ -123,12 +124,14 @@ class SupabaseDashboardRepository(context: Context) {
                         val day = row.optString("created_at").take(10)
                         if (day.length != 10) continue
                         val bucket = extraByDay.getOrPut(day) { LongArray(6) }
+                        if (amountField == "amount" && !row.optString("transaction_type").lowercase().contains("earning")) continue
                         bucket[slot] += if (amountField == null) 1L else row.optLong(amountField, 0L)
                     }
                 }
                 addCount(reactionEventsDef.await(), 0)
                 addCount(commentEventsDef.await(), 1)
                 addCount(giftEventsDef.await(), 2)
+                addCount(giftEventsDef.await(), 3, "receiver_share")
                 addCount(earningEventsDef.await(), 3, "amount")
                 addCount(followerEventsDef.await(), 4)
                 addCount(subscriberEventsDef.await(), 5)
@@ -141,8 +144,8 @@ class SupabaseDashboardRepository(context: Context) {
                         day = day,
                         organicViews = base?.organicViews ?: 0L,
                         boostedViews = base?.boostedViews ?: 0L,
-                        newFollowers = base?.newFollowers ?: extra[4],
-                        newSubscribers = base?.newSubscribers ?: extra[5],
+                        newFollowers = maxOf(base?.newFollowers ?: 0L, extra[4]),
+                        newSubscribers = maxOf(base?.newSubscribers ?: 0L, extra[5]),
                         reactions = extra[0],
                         comments = extra[1],
                         gifts = extra[2],
@@ -289,7 +292,7 @@ class SupabaseDashboardRepository(context: Context) {
 
                 val rate = economyRow?.optDouble("payout_ksh_per_coin", 0.0)?.takeIf { it > 0.0 }
                     ?: economyRow?.optDouble("coin_value_ksh", 0.0)?.takeIf { it > 0.0 }
-                    ?: 1.0
+                    ?: 0.0
 
                 val rpcFollowers = followObj?.optLong("followers_count", 0L) ?: 0L
                 val exactFollowers = if (followObj == null || rpcFollowers == 0L) {
