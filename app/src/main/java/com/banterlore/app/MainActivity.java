@@ -188,9 +188,9 @@ public class MainActivity extends Activity {
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Intent launcherIntent = getIntent();
-        nativeExploreAutoLaunchPending = savedInstanceState == null &&
-                (launcherIntent == null || (launcherIntent.getData() == null &&
-                        (Intent.ACTION_MAIN.equals(launcherIntent.getAction()) || launcherIntent.getAction() == null)));
+        nativeExploreAutoLaunchPending = savedInstanceState == null && launcherIntent != null
+                && Intent.ACTION_MAIN.equals(launcherIntent.getAction())
+                && launcherIntent.getData() == null;
         // Configure Firebase App Check with launch intent before any UI or Firebase calls.
         AppCheckInitKt.configureAppCheck(this, getIntent());
         if (savedInstanceState != null) {
