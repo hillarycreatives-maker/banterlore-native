@@ -15,7 +15,12 @@ private const val DEBUG_TOKEN_EXTRA = "FIREBASE_APPCHECK_DEBUG_TOKEN"
 private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store."
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 
+@Volatile
+private var appCheckInitialized = false
+
+@Synchronized
 fun configureAppCheck(context: Context, intent: Intent?) {
+    if (appCheckInitialized) return
     try {
         if (FirebaseApp.getApps(context).isEmpty()) {
             FirebaseApp.initializeApp(context)
@@ -48,6 +53,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             )
             Log.d(TAG, "PlayIntegrityAppCheckProviderFactory installed.")
         }
+        appCheckInitialized = true
     } catch (e: Exception) {
         Log.e(TAG, "Failed to initialize Firebase App Check", e)
     }
