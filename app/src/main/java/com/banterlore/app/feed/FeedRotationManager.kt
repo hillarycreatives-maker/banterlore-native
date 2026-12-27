@@ -74,11 +74,16 @@ object FeedRotationManager {
         val lastSeenAtMs: Long
     )
 
-    private data class PreferenceEntry(val score: Double, val updatedAtMs: Long)
+    private data class PreferenceEntry(val score: Double, val updatedAtMs: Long, val eventCount: Int = 1)
 
     private val seenMap = ConcurrentHashMap<String, SeenEntry>()
     private val pendingSync = ConcurrentHashMap<String, SeenEntry>()
     private val preferenceScores = ConcurrentHashMap<String, PreferenceEntry>()
+    private val remotePreferenceScores = ConcurrentHashMap<String, PreferenceEntry>()
+    private val preferenceSyncing = AtomicBoolean(false)
+    private val preferenceSyncPending = AtomicBoolean(false)
+    private val lastPreferenceSyncMs = AtomicLong(0L)
+    private const val PREFERENCE_SYNC_MIN_INTERVAL_MS = 5_000L
     private val recentShownOrder = mutableListOf<String>()
     private val recentLock = Any()
     private val initialized = AtomicBoolean(false)
@@ -124,6 +129,7 @@ object FeedRotationManager {
                 seenMap.clear()
                 pendingSync.clear()
                 preferenceScores.clear()
+                remotePreferenceScores.clear()
                 synchronized(recentLock) { recentShownOrder.clear() }
                 activeAccountId = accountId
                 activePrefsName = accountScopedPrefsName(accountId)
@@ -134,6 +140,7 @@ object FeedRotationManager {
                 initialized.set(true)
             }
         }
+        if (activeAccountId != "anonymous") syncPreferenceScoresAsync(appContext, force = true)
     }
 
     @JvmStatic
@@ -260,6 +267,7 @@ object FeedRotationManager {
             }
             persistLocal(appContext)
         }
+        syncPreferenceScoresAsync(appContext)
     }
 
     /** Records watch feedback once when an active video page leaves composition. */
@@ -529,6 +537,7 @@ object FeedRotationManager {
     fun flushSyncAsync(context: Context) {
         val appContext = context.applicationContext
         init(appContext)
+        syncPreferenceScoresAsync(appContext)
         if (pendingSync.isEmpty()) return
         if (!syncing.compareAndSet(false, true)) return
         val accountId = activeAccountId
@@ -654,6 +663,91 @@ object FeedRotationManager {
         }.start()
     }
 
+    /**
+     * Sync per-device snapshots for signed-in accounts. Each device writes only its own row;
+     * other devices are blended at ranking time, avoiding last-writer-wins data loss.
+     */
+    private fun syncPreferenceScoresAsync(context: Context, force: Boolean = false) {
+        val appContext = context.applicationContext
+        if (activeAccountId.isBlank() || activeAccountId == "anonymous") return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastPreferenceSyncMs.get() < PREFERENCE_SYNC_MIN_INTERVAL_MS) return
+        if (!preferenceSyncing.compareAndSet(false, true)) {
+            preferenceSyncPending.set(true)
+            return
+        }
+        lastPreferenceSyncMs.set(now)
+        val accountId = activeAccountId
+        val accountToken = SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() && it != SupabaseClient.ANON_KEY }
+            ?: run { preferenceSyncing.set(false); return }
+        val deviceHash = accountScopedDeviceHash(appContext, accountId)
+
+        Thread {
+            try {
+                val pullUrl = "${SupabaseClient.SUPABASE_URL}/rest/v1/user_feed_preference_scores" +
+                    "?select=preference_key,score,updated_at,event_count" +
+                    "&user_id=eq.$accountId&device_hash=neq.$deviceHash&order=updated_at.desc&limit=$MAX_PREFERENCE_ENTRIES"
+                val pullRequest = Request.Builder().url(pullUrl)
+                    .addHeader("apikey", SupabaseClient.ANON_KEY)
+                    .addHeader("Authorization", "Bearer $accountToken").get().build()
+                val remoteRows = mutableMapOf<String, MutableList<PreferenceEntry>>()
+                httpClient.newCall(pullRequest).execute().use { response ->
+                    if (response.isSuccessful && activeAccountId == accountId) {
+                        val rows = JSONArray(response.body?.string().orEmpty().ifBlank { "[]" })
+                        for (i in 0 until rows.length()) {
+                            val row = rows.optJSONObject(i) ?: continue
+                            val key = row.optString("preference_key").trim()
+                            val score = row.optDouble("score", Double.NaN)
+                            val updatedAt = try { Instant.parse(row.optString("updated_at")).toEpochMilli() } catch (_: Exception) { 0L }
+                            if (key.isBlank() || !score.isFinite() || updatedAt <= 0L) continue
+                            remoteRows.getOrPut(key) { mutableListOf() }.add(PreferenceEntry(
+                                score.coerceIn(FeedPreferenceScoring.MIN_SCORE, FeedPreferenceScoring.MAX_SCORE),
+                                updatedAt, row.optInt("event_count", 1).coerceAtLeast(1)))
+                        }
+                        remotePreferenceScores.clear()
+                        for ((key, entries) in remoteRows) {
+                            val latest = entries.maxOfOrNull { it.updatedAtMs } ?: continue
+                            val decayed = entries.map { FeedPreferenceScoring.decay(it.score, (System.currentTimeMillis() - it.updatedAtMs).coerceAtLeast(0L)) }
+                            remotePreferenceScores[key] = PreferenceEntry(
+                                decayed.average().coerceIn(FeedPreferenceScoring.MIN_SCORE, FeedPreferenceScoring.MAX_SCORE),
+                                latest, entries.sumOf { it.eventCount }.coerceAtLeast(1))
+                        }
+                    } else if (!response.isSuccessful) {
+                        Log.w(TAG, "pull feed preferences HTTP ${response.code}")
+                    }
+                }
+                if (activeAccountId != accountId) return@Thread
+                val rows = JSONArray()
+                for ((key, entry) in preferenceScores.entries.toList().take(MAX_PREFERENCE_ENTRIES)) {
+                    if (key.isBlank() || key.length > 160) continue
+                    rows.put(JSONObject().put("user_id", accountId).put("device_hash", deviceHash)
+                        .put("preference_key", key)
+                        .put("score", FeedPreferenceScoring.decay(entry.score, (System.currentTimeMillis() - entry.updatedAtMs).coerceAtLeast(0L)))
+                        .put("updated_at", Instant.ofEpochMilli(entry.updatedAtMs).toString())
+                        .put("event_count", entry.eventCount))
+                }
+                if (rows.length() > 0) {
+                    val pushRequest = Request.Builder()
+                        .url("${SupabaseClient.SUPABASE_URL}/rest/v1/user_feed_preference_scores?on_conflict=user_id,device_hash,preference_key")
+                        .addHeader("apikey", SupabaseClient.ANON_KEY)
+                        .addHeader("Authorization", "Bearer $accountToken")
+                        .addHeader("Content-Type", "application/json")
+                        .addHeader("Prefer", "resolution=merge-duplicates,return=minimal")
+                        .post(rows.toString().toRequestBody(jsonMediaType)).build()
+                    httpClient.newCall(pushRequest).execute().use { response ->
+                        if (!response.isSuccessful) Log.w(TAG, "push feed preferences HTTP ${response.code}")
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "syncPreferenceScoresAsync warning: ${e.message}")
+            } finally {
+                preferenceSyncing.set(false)
+                if (preferenceSyncPending.getAndSet(false) && activeAccountId == accountId) {
+                    syncPreferenceScoresAsync(appContext, force = true)
+                }
+            }
+        }.start()
+    }
     private fun loadLocal(context: Context) {
         val prefs = context.getSharedPreferences(activePrefsName, Context.MODE_PRIVATE)
         try {
@@ -719,7 +813,7 @@ object FeedRotationManager {
                     val score = values.optDouble(0, 0.0)
                     val updatedAt = values.optLong(1, 0L)
                     if (key.isNotBlank() && updatedAt > 0L && score.isFinite()) {
-                        preferenceScores[key] = PreferenceEntry(score, updatedAt)
+                        preferenceScores[key] = PreferenceEntry(score, updatedAt, values.optInt(2, 1).coerceAtLeast(1))
                     }
                 }
             }
@@ -734,13 +828,25 @@ object FeedRotationManager {
         val decayed = previous?.let {
             FeedPreferenceScoring.decay(it.score, (now - it.updatedAtMs).coerceAtLeast(0L))
         } ?: 0.0
-        preferenceScores[key] = PreferenceEntry(FeedPreferenceScoring.updatedScore(decayed, delta), now)
+        preferenceScores[key] = PreferenceEntry(FeedPreferenceScoring.updatedScore(decayed, delta), now, ((previous?.eventCount ?: 0) + 1).coerceAtMost(1_000_000))
     }
 
     private fun getPreferenceScore(postId: String, creatorId: String, topics: List<String>, now: Long): Double {
         fun score(key: String): Double {
-            val entry = preferenceScores[key] ?: return 0.0
-            return FeedPreferenceScoring.decay(entry.score, (now - entry.updatedAtMs).coerceAtLeast(0L))
+            val local = preferenceScores[key]
+            val remote = remotePreferenceScores[key]
+            val localScore = local?.let { FeedPreferenceScoring.decay(it.score, (now - it.updatedAtMs).coerceAtLeast(0L)) }
+            val remoteScore = remote?.let { FeedPreferenceScoring.decay(it.score, (now - it.updatedAtMs).coerceAtLeast(0L)) }
+            return when {
+                localScore != null && remoteScore != null -> {
+                    val total = (local?.eventCount ?: 1) + (remote?.eventCount ?: 1)
+                    val localWeight = ((local?.eventCount ?: 1).toDouble() / total.toDouble()).coerceIn(0.35, 0.80)
+                    localScore * localWeight + remoteScore * (1.0 - localWeight)
+                }
+                localScore != null -> localScore
+                remoteScore != null -> remoteScore
+                else -> 0.0
+            }
         }
         val topicScores = topics.map { score("topic:${it.trim().removePrefix("#").lowercase()}") }
         return FeedPreferenceScoring.combine(
@@ -788,7 +894,7 @@ object FeedRotationManager {
             }
             val preferenceObj = JSONObject()
             for ((key, entry) in preferenceScores) {
-                preferenceObj.put(key, JSONArray().put(entry.score).put(entry.updatedAtMs))
+                preferenceObj.put(key, JSONArray().put(entry.score).put(entry.updatedAtMs).put(entry.eventCount))
             }
             context.getSharedPreferences(activePrefsName, Context.MODE_PRIVATE)
                 .edit()
