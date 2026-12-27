@@ -720,13 +720,19 @@ object FeedRotationManager {
                                 score.coerceIn(FeedPreferenceScoring.MIN_SCORE, FeedPreferenceScoring.MAX_SCORE),
                                 updatedAt, row.optInt("event_count", 1).coerceAtLeast(1)))
                         }
-                        remotePreferenceScores.clear()
+                        val mergedRemote = mutableMapOf<String, PreferenceEntry>()
                         for ((key, entries) in remoteRows) {
                             val latest = entries.maxOfOrNull { it.updatedAtMs } ?: continue
                             val decayed = entries.map { FeedPreferenceScoring.decay(it.score, (System.currentTimeMillis() - it.updatedAtMs).coerceAtLeast(0L)) }
-                            remotePreferenceScores[key] = PreferenceEntry(
+                            mergedRemote[key] = PreferenceEntry(
                                 decayed.average().coerceIn(FeedPreferenceScoring.MIN_SCORE, FeedPreferenceScoring.MAX_SCORE),
                                 latest, entries.sumOf { it.eventCount }.coerceAtLeast(1))
+                        }
+                        synchronized(accountLock) {
+                            if (activeAccountId == accountId) {
+                                remotePreferenceScores.clear()
+                                remotePreferenceScores.putAll(mergedRemote)
+                            }
                         }
                     } else if (!response.isSuccessful) {
                         Log.w(TAG, "pull feed preferences HTTP ${response.code}")
