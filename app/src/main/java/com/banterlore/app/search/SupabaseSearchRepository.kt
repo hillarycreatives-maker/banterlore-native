@@ -63,6 +63,7 @@ class SupabaseSearchRepository(private val context: Context) {
         @Volatile private var cachedDiscoveryAccountScope: String = ""
         @Volatile private var cachedDiscoveryPoolAccountScope: String = ""
         @Volatile private var cachedDiscoveryPostsAccountScope: String = ""
+        @Volatile private var cachedDiscoveryPreferenceRevision: Long = -1L
 
         @JvmStatic
         fun resolveRecentSearchesPrefsKey(userId: String?): String =
@@ -83,7 +84,7 @@ class SupabaseSearchRepository(private val context: Context) {
     fun getCachedDiscoveryPosts(): List<SearchPostItem> {
         val seed = com.banterlore.app.feed.FeedRotationManager.getSessionSeed()
         return if (cachedDiscoveryPostsAccountScope == currentAccountScope() &&
-            cachedDiscoverySeed == seed && System.currentTimeMillis() - cachedAtMs < CACHE_TTL_MS
+            cachedDiscoverySeed == seed && cachedDiscoveryPreferenceRevision == com.banterlore.app.feed.FeedRotationManager.getPreferenceRevision() && System.currentTimeMillis() - cachedAtMs < CACHE_TTL_MS
         ) {
             cachedDiscoveryPosts
         } else {
@@ -442,14 +443,42 @@ class SupabaseSearchRepository(private val context: Context) {
         }
     }
 
+    private fun rankDiscoveryPool(items: List<SearchPostItem>, seed: Long): List<SearchPostItem> =
+        com.banterlore.app.feed.FeedRotationManager.rankAndSpace(
+            context = context,
+            items = items,
+            itemType = "post",
+            getId = { it.id },
+            getCreatorId = { it.userId },
+            getCreatedAtIso = { it.createdAt },
+            getViewsCount = { it.viewsCount },
+            getLikesCount = { it.likesCount },
+            seedOverride = seed,
+            getAffinityScore = { post ->
+                (if (post.isAuthorFollowing) 2.8 else 0.0) +
+                    (if (post.isLiked) 1.6 else 0.0) +
+                    (if (post.isReposted) 1.0 else 0.0)
+            },
+            getTopicTags = { com.banterlore.app.feed.FeedPreferenceScoring.extractContentTopics(it.caption) },
+            getCommentsCount = { it.commentsCount },
+            getRepostsCount = { maxOf(it.repostsCount, it.sharesCount) }
+        )
+
     suspend fun loadDiscoveryFeedPage(offset: Int, limit: Int = 10): List<SearchPostItem> = withContext(Dispatchers.IO) {
         val safeOffset = offset.coerceAtLeast(0)
         val safeLimit = limit.coerceAtLeast(1)
         val seed = com.banterlore.app.feed.FeedRotationManager.getSessionSeed()
+        val preferenceRevision = com.banterlore.app.feed.FeedRotationManager.getPreferenceRevision()
         val accountScope = currentAccountScope()
 
-        // Smooth in-session pagination directly from the fair-ranked discovery pool
+        // Smooth in-session pagination, but rerank only unseen candidates when feedback changes.
         if (safeOffset > 0 && cachedDiscoveryPoolAccountScope == accountScope && cachedDiscoverySeed == seed && cachedDiscoveryPool.isNotEmpty() && safeOffset < cachedDiscoveryPool.size) {
+            if (cachedDiscoveryPreferenceRevision != preferenceRevision) {
+                val alreadyServed = cachedDiscoveryPool.take(safeOffset)
+                val remainingPool = cachedDiscoveryPool.drop(safeOffset)
+                cachedDiscoveryPool = alreadyServed + rankDiscoveryPool(remainingPool, seed)
+                cachedDiscoveryPreferenceRevision = preferenceRevision
+            }
             val slice = cachedDiscoveryPool.subList(safeOffset, minOf(safeOffset + safeLimit, cachedDiscoveryPool.size)).toList()
             return@withContext hydratePostsFull(slice)
         }
@@ -493,29 +522,12 @@ class SupabaseSearchRepository(private val context: Context) {
                 merged.values.toList()
             }
 
-            val rankedPool = com.banterlore.app.feed.FeedRotationManager.rankAndSpace(
-                context = context,
-                items = pool,
-                itemType = "post",
-                getId = { it.id },
-                getCreatorId = { it.userId },
-                getCreatedAtIso = { it.createdAt },
-                getViewsCount = { it.viewsCount },
-                getLikesCount = { it.likesCount },
-                seedOverride = seed,
-                getAffinityScore = { post ->
-                    (if (post.isAuthorFollowing) 2.8 else 0.0) +
-                        (if (post.isLiked) 1.6 else 0.0) +
-                        (if (post.isReposted) 1.0 else 0.0)
-                },
-                getTopicTags = { com.banterlore.app.feed.FeedPreferenceScoring.extractContentTopics(it.caption) },
-                getCommentsCount = { it.commentsCount },
-                getRepostsCount = { maxOf(it.repostsCount, it.sharesCount) }
-            )
+            val rankedPool = rankDiscoveryPool(pool, seed)
             if (currentAccountScope() == accountScope) {
                 cachedDiscoveryPool = rankedPool
                 cachedDiscoverySeed = seed
                 cachedDiscoveryPoolAccountScope = accountScope
+                cachedDiscoveryPreferenceRevision = preferenceRevision
             }
             rankedPool.take(safeLimit)
         } else {
@@ -572,6 +584,7 @@ class SupabaseSearchRepository(private val context: Context) {
         if (safeOffset == 0 && hydrated.isNotEmpty() && currentAccountScope() == accountScope) {
             cachedDiscoveryPosts = hydrated
             cachedDiscoveryPostsAccountScope = accountScope
+            cachedDiscoveryPreferenceRevision = com.banterlore.app.feed.FeedRotationManager.getPreferenceRevision()
             cachedAtMs = System.currentTimeMillis()
         }
         hydrated
