@@ -234,31 +234,64 @@ Deno.serve(async (req: Request) => {
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetId)) {
         return json({ error: "Invalid user ID" }, 400);
       }
+      if (targetId === authData.user.id) return json({ error: "You cannot suspend your own administrator account" }, 400);
+
+      const { data: targetRoles, error: targetRoleError } = await admin.from("user_roles")
+        .select("role").eq("user_id", targetId);
+      if (targetRoleError) throw targetRoleError;
+      if ((targetRoles || []).some((r: any) => ["admin", "super_admin"].includes(String(r.role)))) {
+        return json({ error: "Platform administrator accounts cannot be suspended through this control" }, 403);
+      }
+
+      const { data: existing, error: findError } = await admin.from("burned_users")
+        .select("id,email,reason,burned_by,scheduled_deletion_at,status")
+        .eq("user_id", targetId).maybeSingle();
+      if (findError) throw findError;
+
       if (action === "unburn_user") {
-        const { error } = await admin.from("burned_users").delete().eq("user_id", targetId);
-        if (error) throw error;
+        const { error: removeError } = await admin.from("burned_users").delete().eq("user_id", targetId);
+        if (removeError) throw removeError;
+        const { error: unbanError } = await admin.auth.admin.updateUserById(targetId, { ban_duration: "none" });
+        if (unbanError) {
+          if (existing) await admin.from("burned_users").insert({
+            user_id: targetId,
+            email: existing.email || "",
+            reason: existing.reason || "Community guidelines action",
+            burned_by: existing.burned_by || authData.user.id,
+            scheduled_deletion_at: existing.scheduled_deletion_at,
+            status: "burned",
+          });
+          throw unbanError;
+        }
       } else {
         const reason = String(payload.reason || "Community guidelines action").trim().slice(0, 500);
         const { data: target, error: userError } = await admin.auth.admin.getUserById(targetId);
-        if (userError || !target?.user?.email) return json({ error: "Could not verify target account email" }, 404);
-        const { data: existing, error: findError } = await admin.from("burned_users")
-          .select("id").eq("user_id", targetId).maybeSingle();
-        if (findError) throw findError;
+        if (userError || !target?.user) return json({ error: "Target account was not found" }, 404);
+        const { error: banError } = await admin.auth.admin.updateUserById(targetId, { ban_duration: "2160h" });
+        if (banError) throw banError;
+
         const values = {
-          user_id: targetId, email: target.user.email, reason,
-          burned_by: authData.user.id, status: "burned",
+          user_id: targetId,
+          email: target.user.email || "",
+          reason,
+          burned_by: authData.user.id,
+          status: "burned",
+          scheduled_deletion_at: new Date(Date.now() + 90 * 86400000).toISOString(),
         };
         const result = existing?.id
           ? await admin.from("burned_users").update(values).eq("id", existing.id)
           : await admin.from("burned_users").insert(values);
-        if (result.error) throw result.error;
+        if (result.error) {
+          await admin.auth.admin.updateUserById(targetId, { ban_duration: "none" });
+          throw result.error;
+        }
       }
+
       await writeAudit(admin, authData.user.id, roles, action.toUpperCase(), "user", targetId,
-        action === "burn_user" ? "Account burned by administrator" : "Account restored by administrator",
+        action === "burn_user" ? "Account suspended for 90 days with scheduled deletion review" : "Account restored by administrator",
         { reason: String(payload.reason || "").slice(0, 300) });
       return json({ success: true });
     }
-
     if (action === "set_verification") {
       const targetId = String(payload.userId || "");
       const grant = payload.grant === true;
