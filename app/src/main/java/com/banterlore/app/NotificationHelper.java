@@ -235,6 +235,24 @@ public class NotificationHelper {
         }
     }
 
+    private static boolean hasStoredServerNotification(Context context, String serverNotificationId, String targetUserId) {
+        if (context == null || TextUtils.isEmpty(serverNotificationId)) return false;
+        try {
+            android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
+            org.json.JSONArray array = new org.json.JSONArray(prefs.getString(KEY_STORED_NOTIFS, "[]"));
+            String target = targetUserId != null ? targetUserId.trim() : getCurrentAccountId(context);
+            for (int i = 0; i < array.length(); i++) {
+                org.json.JSONObject item = array.optJSONObject(i);
+                if (item == null) continue;
+                if (serverNotificationId.trim().equals(item.optString("server_notification_id"))
+                        && (TextUtils.isEmpty(target) || target.equals(item.optString("user_id")))) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
     public static synchronized void saveNotificationRecord(
             Context context, String id, String title, String message, String route,
             String type, String channelId, String imageUrl
@@ -1587,16 +1605,22 @@ public class NotificationHelper {
             }
         } catch (Throwable ignored) {}
 
-        if (Build.VERSION.SDK_INT < 33 ||
-                androidx.core.content.ContextCompat.checkSelfPermission(
-                        context,
-                        android.Manifest.permission.POST_NOTIFICATIONS
-                ) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            NotificationManagerCompat.from(context).notify(notificationId, builder.build());
-        }
+        // The server outbox is the primary delivery deduplicator. This local
+        // receipt guard also prevents a replayed delivery from posting a second
+        // launcher alert after process restarts.
+        boolean duplicateServerDelivery = hasStoredServerNotification(context, serverNotificationId, targetUserId);
+        if (!duplicateServerDelivery) {
+            if (Build.VERSION.SDK_INT < 33 ||
+                    androidx.core.content.ContextCompat.checkSelfPermission(
+                            context,
+                            android.Manifest.permission.POST_NOTIFICATIONS
+                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                NotificationManagerCompat.from(context).notify(notificationId, builder.build());
+            }
 
-        // Store non-DM alerts in Notification Center history so users can revisit anytime
-        saveNotificationRecord(context, storedRecordId, title, message, route, isOfficialBanterLore ? "official" : rawType, channelId, isOfficialBanterLore ? "" : rawImageUrl, serverNotificationId, targetUserId, notificationId);
+            // Store non-DM alerts in Notification Center history so users can revisit anytime
+            saveNotificationRecord(context, storedRecordId, title, message, route, isOfficialBanterLore ? "official" : rawType, channelId, isOfficialBanterLore ? "" : rawImageUrl, serverNotificationId, targetUserId, notificationId);
+        }
     }
 
     private static String determineChannel(String type, String title, String route) {
