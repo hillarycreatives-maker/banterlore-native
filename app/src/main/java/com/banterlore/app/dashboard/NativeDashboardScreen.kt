@@ -620,6 +620,7 @@ private fun DailyAnalyticsChart(points: List<CreatorDailyMetric>, metric: String
     }
     val maxValue = ((if (metric == "views") chartPoints.maxOfOrNull { maxOf(it.organicViews, it.boostedViews).toFloat() } else chartPoints.maxOfOrNull { metricValue(it) }) ?: 0f).coerceAtLeast(1f)
     val chartBorderColor = BanterBorder
+    val chartMutedColor = BanterMuted
     Canvas(Modifier.fillMaxWidth().height(132.dp)) {
         val gap = 3.dp.toPx()
         val barWidth = ((size.width - gap * (chartPoints.size - 1)) / chartPoints.size).coerceAtLeast(2.dp.toPx())
@@ -638,7 +639,7 @@ private fun DailyAnalyticsChart(points: List<CreatorDailyMetric>, metric: String
                     cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
                 )
                 drawRoundRect(
-                    color = BanterMuted,
+                    color = chartMutedColor,
                     topLeft = Offset(left + halfWidth + innerGap, size.height - boostedHeight),
                     size = Size(halfWidth, boostedHeight.coerceAtLeast(2.dp.toPx())),
                     cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
