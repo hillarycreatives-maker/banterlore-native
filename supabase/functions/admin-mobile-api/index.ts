@@ -40,7 +40,7 @@ async function writeAudit(
 
 async function snapshot(admin: Client) {
   const [
-    profilesResult, rolesResult, burnedResult, postsResult, songsResult,
+    profilesResult, rolesResult, burnedResult, postsResult, flaggedPostsResult, songsResult,
     streamsResult, verificationsResult, payoutsResult,
     usersCount, newUsersCount, postsCount, songsCount, livesCount,
     verificationsCount, payoutsCount, burnedCount, flaggedCount,
@@ -53,6 +53,10 @@ async function snapshot(admin: Client) {
     admin.from("user_posts")
       .select("id,user_id,post_type,caption,media_url,thumbnail_url,moderation_status,xenon_status,xenon_reason,views_count,created_at")
       .order("created_at", { ascending: false }).limit(60),
+    admin.from("user_posts")
+      .select("id,post_type,caption,media_url,thumbnail_url,moderation_status,xenon_status,xenon_reason,created_at")
+      .or("xenon_status.eq.flagged,xenon_status.eq.review,xenon_status.eq.held,moderation_status.eq.held,moderation_status.eq.blurred")
+      .order("created_at", { ascending: false }).limit(50),
     admin.from("posted_songs")
       .select("id,user_id,title,artist_name,audio_url,cover_art_url,image_url,is_active,plays_count,created_at")
       .order("created_at", { ascending: false }).limit(50),
@@ -79,7 +83,7 @@ async function snapshot(admin: Client) {
   ]);
 
   const failures = [
-    profilesResult.error, rolesResult.error, burnedResult.error, postsResult.error,
+    profilesResult.error, rolesResult.error, burnedResult.error, postsResult.error, flaggedPostsResult.error,
     songsResult.error, streamsResult.error, verificationsResult.error, payoutsResult.error,
   ].filter(Boolean);
   if (failures.length) {
@@ -105,14 +109,7 @@ async function snapshot(admin: Client) {
     roles: rolesByUser.get(String(p.user_id)) || [],
   }));
 
-  const reports = (postsResult.data || [])
-    .filter((p: any) => {
-      const xenon = String(p.xenon_status || "clean").toLowerCase();
-      const moderation = String(p.moderation_status || "").toLowerCase();
-      return !["clean", "clear", "approved", "allow"].includes(xenon) ||
-        ["held", "blurred", "pending_review"].includes(moderation);
-    })
-    .slice(0, 50)
+  const reports = (flaggedPostsResult.data || [])
     .map((p: any) => ({
       id: p.id,
       contentType: "post",
