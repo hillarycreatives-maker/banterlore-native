@@ -614,7 +614,7 @@ private fun DailyAnalyticsChart(points: List<CreatorDailyMetric>, metric: String
         "earnings" -> point.earningsCoins.toFloat()
         else -> point.organicViews.toFloat()
     }
-    val maxValue = (if (metric == "views") chartPoints.maxOfOrNull { maxOf(it.organicViews, it.boostedViews).toFloat() } else chartPoints.maxOfOrNull { metricValue(it) } ?: 0f).coerceAtLeast(1f)
+    val maxValue = ((if (metric == "views") chartPoints.maxOfOrNull { maxOf(it.organicViews, it.boostedViews).toFloat() } else chartPoints.maxOfOrNull { metricValue(it) }) ?: 0f).coerceAtLeast(1f)
     val chartBorderColor = BanterBorder
     Canvas(Modifier.fillMaxWidth().height(132.dp)) {
         val gap = 3.dp.toPx()
