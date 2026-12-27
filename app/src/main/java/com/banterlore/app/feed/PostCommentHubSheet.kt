@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.banterlore.app.upload.SupabaseClient
+import com.banterlore.app.utils.VerifiedCheckIcon
 import com.banterlore.app.utils.openWebRouteFallback
 import kotlinx.coroutines.launch
 
@@ -868,7 +869,7 @@ private fun CommentItemRow(
                 )
                 if (comment.isVerified) {
                     Spacer(modifier = Modifier.width(4.dp))
-                    VerifiedBlueBadge(size = 13.dp)
+                    VerifiedCheckIcon(size = 13.dp)
                 }
             }
             Column(
