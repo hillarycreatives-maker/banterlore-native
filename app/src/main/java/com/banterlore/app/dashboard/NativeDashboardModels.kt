@@ -23,7 +23,11 @@ data class DashboardBundle(
     val topPosts: List<DashboardPostMetric>,
     val withdrawals: List<WithdrawalHistoryItem>,
     val inviteWin: InviteWinSummary? = null,
-    val dailyAnalytics: List<CreatorDailyMetric> = emptyList()
+    val dailyAnalytics: List<CreatorDailyMetric> = emptyList(),
+    val accountDisplayName: String = "",
+    val accountUsername: String = "",
+    val accountCreatedAt: String = "",
+    val boostCampaigns: List<DashboardBoostCampaign> = emptyList()
 )
 
 data class InviteWinSummary(
@@ -48,11 +52,30 @@ data class WithdrawalHistoryItem(
     val createdAt: String
 )
 
-
 data class CreatorDailyMetric(
     val day: String,
     val organicViews: Long,
     val boostedViews: Long,
     val newFollowers: Long,
-    val newSubscribers: Long
+    val newSubscribers: Long,
+    val reactions: Long = 0L,
+    val comments: Long = 0L,
+    val gifts: Long = 0L,
+    val earningsCoins: Double = 0.0
+)
+
+data class DashboardBoostCampaign(
+    val id: String,
+    val postId: String,
+    val postTitle: String,
+    val status: String,
+    val goal: String,
+    val niche: String,
+    val budgetCoins: Long,
+    val spentCoins: Long,
+    val viewsGained: Long,
+    val followersGained: Long,
+    val engagementGained: Long,
+    val createdAt: String,
+    val completedAt: String
 )
