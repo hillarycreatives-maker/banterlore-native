@@ -296,8 +296,6 @@ fun NativeDashboardScreen(
                         }
                     }
 
-
-                    }
                         item {
                             Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
