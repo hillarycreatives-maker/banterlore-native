@@ -508,7 +508,7 @@ class SupabaseSearchRepository(private val context: Context) {
                         (if (post.isLiked) 1.6 else 0.0) +
                         (if (post.isReposted) 1.0 else 0.0)
                 },
-                getTopicTags = { com.banterlore.app.feed.FeedPreferenceScoring.extractTopics(it.caption) },
+                getTopicTags = { com.banterlore.app.feed.FeedPreferenceScoring.extractContentTopics(it.caption) },
                 getCommentsCount = { it.commentsCount },
                 getRepostsCount = { maxOf(it.repostsCount, it.sharesCount) }
             )
@@ -563,7 +563,7 @@ class SupabaseSearchRepository(private val context: Context) {
                         (if (post.isLiked) 1.6 else 0.0) +
                         (if (post.isReposted) 1.0 else 0.0)
                 },
-                getTopicTags = { com.banterlore.app.feed.FeedPreferenceScoring.extractTopics(it.caption) },
+                getTopicTags = { com.banterlore.app.feed.FeedPreferenceScoring.extractContentTopics(it.caption) },
                 getCommentsCount = { it.commentsCount },
                 getRepostsCount = { maxOf(it.repostsCount, it.sharesCount) }
             ).take(safeLimit)
