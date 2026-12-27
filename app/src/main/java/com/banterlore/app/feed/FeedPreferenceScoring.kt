@@ -3,7 +3,7 @@ package com.banterlore.app.feed
 import java.security.MessageDigest
 import kotlin.math.pow
 
-/** Local-only signals used to personalize post discovery without adding a backend schema. */
+/** Account-scoped engagement signals used to personalize and measure post discovery. */
 enum class FeedPreferenceSignal {
     WATCHED,
     COMPLETED,
@@ -113,7 +113,7 @@ object FeedPreferenceScoring {
     fun updatedScore(currentScore: Double, delta: Double): Double =
         (currentScore + delta).coerceIn(MIN_SCORE, MAX_SCORE)
 
-    /** Combines item, creator, and hashtag affinities while limiting any one signal's influence. */
+    /** Combines item, creator, and content-topic affinities while limiting any one signal's influence. */
     fun combine(itemScore: Double, creatorScore: Double, topicScores: List<Double>): Double {
         val topicScore = if (topicScores.isEmpty()) 0.0 else topicScores.average()
         return (itemScore.coerceIn(MIN_SCORE, MAX_SCORE) * 0.55 +
