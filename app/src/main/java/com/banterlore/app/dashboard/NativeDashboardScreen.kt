@@ -378,6 +378,11 @@ fun NativeDashboardScreen(
                         }
                     }
                     if (selectedTab == "analytics") {
+                    if (b.analyticsError != null) {
+                        item {
+                            Text("Some historical analytics could not be loaded: ${b.analyticsError}", color = BanterMuted, fontSize = 12.sp)
+                        }
+                    }
                     item {
                         val monthKey = java.time.LocalDate.now().toString().take(7)
                         val monthPoints = b.dailyAnalytics.filter { it.day.startsWith(monthKey) }
@@ -472,7 +477,7 @@ fun NativeDashboardScreen(
                         }
                         if (contentSubTab == "content") {
                     item {
-                        Text("Top Performing Posts", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                        Text("Your published content", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
                     }
                     if (b.topPosts.isEmpty()) {
                         item {
@@ -506,7 +511,11 @@ fun NativeDashboardScreen(
                         }
                     }
                         } else {
-                            if (b.boostCampaigns.isEmpty()) {
+                            if (b.boostsError != null) {
+                                item {
+                                    Text("Boost campaigns could not be loaded: ${b.boostsError}", color = BanterMuted, fontSize = 12.sp)
+                                }
+                            } else if (b.boostCampaigns.isEmpty()) {
                                 item {
                                     Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                                         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
