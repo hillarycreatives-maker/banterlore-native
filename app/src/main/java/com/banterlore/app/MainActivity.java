@@ -170,6 +170,7 @@ public class MainActivity extends Activity {
     private long lastRendererCrashElapsedMs = 0L;
     private int recentRendererCrashCount = 0;
     private String lastActiveWebUrl = "https://appassets.androidplatform.net/";
+    private boolean nativeExploreAutoLaunchPending = false;
     private static final int FILE_PICKER_REQUEST = 4101;
     private static final int NOTIFICATION_PERMISSION_REQUEST = 4102;
     private static final int MEDIA_PERMISSION_REQUEST = 4103;
@@ -186,6 +187,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Intent launcherIntent = getIntent();
+        nativeExploreAutoLaunchPending = savedInstanceState == null &&
+                (launcherIntent == null || (launcherIntent.getData() == null &&
+                        (Intent.ACTION_MAIN.equals(launcherIntent.getAction()) || launcherIntent.getAction() == null)));
         // Configure Firebase App Check with launch intent before any UI or Firebase calls.
         AppCheckInitKt.configureAppCheck(this, getIntent());
         if (savedInstanceState != null) {
@@ -4169,6 +4174,26 @@ public class MainActivity extends Activity {
                         activity.executeRouteNavigation(finalRoute);
                     }
                 }, 1400);
+            }
+            if (activity.nativeExploreAutoLaunchPending) {
+                activity.nativeExploreAutoLaunchPending = false;
+                boolean hasExternalRoute = routeToDeliver != null && !routeToDeliver.trim().isEmpty();
+                boolean isDefaultExploreEntry = url != null && (
+                        "https://appassets.androidplatform.net/".equals(url)
+                                || "https://appassets.androidplatform.net/explore".equals(url)
+                                || "https://appassets.androidplatform.net/explore/".equals(url));
+                if (!hasExternalRoute && isDefaultExploreEntry) {
+                    view.post(() -> {
+                        if (activity.isFinishing() || activity.isDestroyed()) return;
+                        if (activity.pendingNotificationRoute != null && !activity.pendingNotificationRoute.trim().isEmpty()) return;
+                        String deferredRoute = InstallReferrerHelper.peekPendingRoute(activity);
+                        if (deferredRoute != null && !deferredRoute.trim().isEmpty()) return;
+                        com.banterlore.app.player.NativeAudioManager.pause();
+                        Intent exploreIntent = new Intent(activity, com.banterlore.app.feed.NativeFeedActivity.class);
+                        exploreIntent.putExtra("native_explore_default_entry", true);
+                        activity.startActivity(exploreIntent);
+                    });
+                }
             }
             // Do not mutate modal display styles directly from native; React state & Radix DismissableLayer
             // handle Escape/back and backdrop clicks cleanly without leaving body pointer-events locked.
