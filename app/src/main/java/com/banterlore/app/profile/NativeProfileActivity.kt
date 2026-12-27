@@ -8,12 +8,16 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.banterlore.app.admin.NativeAdminActivity
 import com.banterlore.app.chat.NativeChatActivity
 import com.banterlore.app.dashboard.NativeDashboardActivity
 import com.banterlore.app.feed.NativeFeedActivity
 import com.banterlore.app.utils.BanterLoreTheme
 import com.banterlore.app.utils.FontScaleHelper
+import com.banterlore.app.upload.SupabaseClient
 import com.banterlore.app.utils.openWebRouteFallback
 import kotlinx.coroutines.launch
 
@@ -34,6 +38,8 @@ class NativeProfileActivity : ComponentActivity() {
         setContent {
             BanterLoreTheme {
                 val scope = rememberCoroutineScope()
+                val lifecycleOwner = LocalLifecycleOwner.current
+                var observedAccountId by remember { mutableStateOf(SupabaseClient.currentUserId.orEmpty()) }
                 var bundle by remember { mutableStateOf<ProfileBundle?>(null) }
                 var loading by remember { mutableStateOf(true) }
                 var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -48,14 +54,39 @@ class NativeProfileActivity : ComponentActivity() {
                         loading = true
                         errorMessage = null
                         repository.loadProfile(targetUserId).fold(
-                            onSuccess = { bundle = it },
+                            onSuccess = { loaded ->
+                                if (SupabaseClient.currentUserId.orEmpty() == observedAccountId) {
+                                    bundle = loaded
+                                } else {
+                                    bundle = null
+                                }
+                            },
                             onFailure = { errorMessage = it.message ?: "Unable to load profile" }
                         )
                         loading = false
                     }
                 }
 
-                LaunchedEffect(targetUserId) { reload() }
+                // A profile screen can remain on the Android back stack while another account
+                // signs in. Clear the old bundle immediately and reload under the new identity.
+                DisposableEffect(lifecycleOwner) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) {
+                            SupabaseClient.init(this@NativeProfileActivity)
+                            val activeId = SupabaseClient.currentUserId.orEmpty()
+                            if (activeId != observedAccountId) {
+                                observedAccountId = activeId
+                                bundle = null
+                                errorMessage = null
+                                loading = true
+                            }
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
+
+                LaunchedEffect(targetUserId, observedAccountId) { reload() }
 
                 BackHandler(enabled = inSettings && startMode.isEmpty()) {
                     inSettings = false

@@ -144,12 +144,21 @@ class SupabaseProfileRepository(private val context: Context) {
                     specializations = jsonArrayStrings(row.optJSONArray("specializations")),
                     isLive = liveDef.await()
                 )
+                val loadedSongs = songsDef.await()
+                val loadedFavorites = favsDef.await()
+                // Do not return a private-profile bundle fetched under a previous account
+                // if the user switched sessions while the parallel profile requests were running.
+                if (api.currentUserId() != myUid) {
+                    return@coroutineScope Result.failure(
+                        IllegalStateException("Account changed while loading profile. Please refresh.")
+                    )
+                }
                 Result.success(
                     ProfileBundle(
                         profile = summary,
                         posts = loadedPosts,
-                        songs = songsDef.await(),
-                        favorites = favsDef.await()
+                        songs = loadedSongs,
+                        favorites = loadedFavorites
                     )
                 )
             }
