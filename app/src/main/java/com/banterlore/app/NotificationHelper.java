@@ -261,6 +261,23 @@ public class NotificationHelper {
             String serverNotificationId,
             String targetUserId
     ) {
+        saveNotificationRecord(context, id, title, message, route, type, channelId,
+                imageUrl, serverNotificationId, targetUserId, 0);
+    }
+
+    public static synchronized void saveNotificationRecord(
+            Context context,
+            String id,
+            String title,
+            String message,
+            String route,
+            String type,
+            String channelId,
+            String imageUrl,
+            String serverNotificationId,
+            String targetUserId,
+            int systemNotificationId
+    ) {
         String normalizedType = type != null ? type.trim().toLowerCase(java.util.Locale.ROOT) : "";
         String normalizedRoute = route != null ? route.trim().toLowerCase(java.util.Locale.ROOT) : "";
         // Message alerts use the messaging push channel and must not enter social Notification Center history.
@@ -283,6 +300,7 @@ public class NotificationHelper {
             item.put("id", finalId);
             item.put("user_id", recordUid != null ? recordUid : "");
             if (!TextUtils.isEmpty(serverNotificationId)) item.put("server_notification_id", serverNotificationId.trim());
+            if (systemNotificationId != 0) item.put("system_notification_id", systemNotificationId);
             item.put("title", cleanTitle);
             item.put("message", message != null ? message : "");
             item.put("action_url", route != null ? route : "/notifications");
@@ -300,7 +318,11 @@ public class NotificationHelper {
             int maxItems = 60;
             for (int i = 0; i < array.length() && updated.length() < maxItems; i++) {
                 org.json.JSONObject existing = array.getJSONObject(i);
-                if (!existing.optString("id").equals(finalId)) {
+                boolean sameRecord = existing.optString("id").equals(finalId);
+                boolean sameServerDelivery = !TextUtils.isEmpty(serverNotificationId)
+                        && serverNotificationId.trim().equals(existing.optString("server_notification_id"))
+                        && (recordUid == null || recordUid.equals(existing.optString("user_id")));
+                if (!sameRecord && !sameServerDelivery) {
                     updated.put(existing);
                 }
             }
@@ -500,17 +522,21 @@ public class NotificationHelper {
     }
 
     public static void markNotificationAsRead(Context context, String notifId) {
+        if (context == null || TextUtils.isEmpty(notifId)) return;
         try {
             android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
             String existingJson = prefs.getString(KEY_STORED_NOTIFS, "[]");
             org.json.JSONArray array = new org.json.JSONArray(existingJson);
+            int systemId = 0;
             for (int i = 0; i < array.length(); i++) {
-                org.json.JSONObject item = array.getJSONObject(i);
-                if (item.optString("id").equals(notifId)) {
+                org.json.JSONObject item = array.optJSONObject(i);
+                if (item != null && item.optString("id").equals(notifId)) {
                     item.put("is_read", true);
+                    systemId = item.optInt("system_notification_id", 0);
                 }
             }
             prefs.edit().putString(KEY_STORED_NOTIFS, array.toString()).apply();
+            if (systemId != 0) NotificationManagerCompat.from(context).cancel(systemId);
         } catch (Exception ignored) {}
     }
 
@@ -629,12 +655,17 @@ public class NotificationHelper {
     }
 
     public static void markAllNotificationsAsRead(Context context) {
+        if (context == null) return;
         try {
             android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
             String existingJson = prefs.getString(KEY_STORED_NOTIFS, "[]");
             org.json.JSONArray array = new org.json.JSONArray(existingJson);
+            NotificationManagerCompat manager = NotificationManagerCompat.from(context);
             for (int i = 0; i < array.length(); i++) {
-                array.getJSONObject(i).put("is_read", true);
+                org.json.JSONObject item = array.optJSONObject(i);
+                if (item == null) continue;
+                manager.cancel(item.optInt("system_notification_id", 0));
+                item.put("is_read", true);
             }
             prefs.edit().putString(KEY_STORED_NOTIFS, array.toString()).apply();
         } catch (Exception ignored) {}
@@ -1565,7 +1596,7 @@ public class NotificationHelper {
         }
 
         // Store non-DM alerts in Notification Center history so users can revisit anytime
-        saveNotificationRecord(context, storedRecordId, title, message, route, isOfficialBanterLore ? "official" : rawType, channelId, isOfficialBanterLore ? "" : rawImageUrl, serverNotificationId, targetUserId);
+        saveNotificationRecord(context, storedRecordId, title, message, route, isOfficialBanterLore ? "official" : rawType, channelId, isOfficialBanterLore ? "" : rawImageUrl, serverNotificationId, targetUserId, notificationId);
     }
 
     private static String determineChannel(String type, String title, String route) {
