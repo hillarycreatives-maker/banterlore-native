@@ -20,6 +20,8 @@ class SupabaseDashboardRepository(context: Context) {
             return@withContext Result.failure(IllegalStateException("Please sign in to open your Creator Dashboard."))
         }
 
+        val analyticsSince = java.time.OffsetDateTime.now().minusDays(365).toString()
+
         try {
             coroutineScope {
                 val walletDef = async { api.get("wallets?select=balance&user_id=eq.$uid&limit=1") }
@@ -27,6 +29,39 @@ class SupabaseDashboardRepository(context: Context) {
                 val statsDef = async { api.rpc("get_creator_90day_stats", JSONObject().put("_user_id", uid)) }
                 val monetizationDef = async { api.rpc("get_creator_monetizable_view_count", JSONObject()) }
                 val dailyAnalyticsDef = async { api.rpc("get_creator_daily_analytics", JSONObject().put("p_days", 365)) }
+                val allContentIdsDef = async {
+                    val posts = api.get("user_posts?select=id&user_id=eq.$uid&limit=500")
+                    val songs = api.get("posted_songs?select=id&user_id=eq.$uid&limit=500")
+                    val ids = mutableListOf<String>()
+                    if (posts.ok) {
+                        val rows = NativeSupabaseApi.parseJsonArray(posts.body)
+                        for (i in 0 until rows.length()) rows.optJSONObject(i)?.optString("id")?.takeIf { it.isNotBlank() }?.let(ids::add)
+                    }
+                    if (songs.ok) {
+                        val rows = NativeSupabaseApi.parseJsonArray(songs.body)
+                        for (i in 0 until rows.length()) rows.optJSONObject(i)?.optString("id")?.takeIf { it.isNotBlank() }?.let(ids::add)
+                    }
+                    ids.distinct().take(200)
+                }
+                val viewEventsDef = async { api.get("post_views?select=id,created_at,is_boosted&owner_id=eq.$uid&created_at=gte.$analyticsSince&limit=10000") }
+                val followerEventsDef = async { api.get("follows?select=id,created_at&following_id=eq.$uid&created_at=gte.$analyticsSince&limit=10000") }
+                val subscriberEventsDef = async { api.get("subscriptions?select=id,created_at&subscribed_to_id=eq.$uid&created_at=gte.$analyticsSince&limit=10000") }
+                val giftEventsDef = async { api.get("gift_transactions?select=id,receiver_share,created_at&receiver_id=eq.$uid&created_at=gte.$analyticsSince&limit=10000") }
+                val earningEventsDef = async { api.get("coin_transactions?select=id,amount,transaction_type,created_at&user_id=eq.$uid&created_at=gte.$analyticsSince&limit=10000") }
+                val reactionEventsDef = async {
+                    val ids = allContentIdsDef.await()
+                    if (ids.isEmpty()) null else {
+                        val filter = ids.joinToString(",")
+                        api.get("reactions?select=id,created_at,content_id,post_id&or=(content_id.in.($filter),post_id.in.($filter))&created_at=gte.$analyticsSince&limit=10000")
+                    }
+                }
+                val commentEventsDef = async {
+                    val ids = allContentIdsDef.await()
+                    if (ids.isEmpty()) null else {
+                        val filter = ids.joinToString(",")
+                        api.get("comments?select=id,created_at,media_id,post_id&or=(media_id.in.($filter),post_id.in.($filter))&created_at=gte.$analyticsSince&limit=10000")
+                    }
+                }
                 val criteriaDef = async { api.get("monetization_criteria?select=*&limit=1") }
                 val economyDef = async { api.get("platform_economy_settings?select=*&limit=1") }
                 val followDef = async { api.rpc("get_follow_counts", JSONObject().put("p_user_id", uid)) }
@@ -76,6 +111,48 @@ class SupabaseDashboardRepository(context: Context) {
                         }
                     }
                 }
+                val extraByDay = mutableMapOf<String, LongArray>()
+                fun addCount(response: com.banterlore.app.network.NativeSupabaseApi.ApiResponse?, slot: Int, amountField: String? = null) {
+                    if (response == null || !response.ok) return
+                    val rows = NativeSupabaseApi.parseJsonArray(response.body)
+                    val seen = mutableSetOf<String>()
+                    for (i in 0 until rows.length()) {
+                        val row = rows.optJSONObject(i) ?: continue
+                        val id = row.optString("id", "$slot-$i")
+                        if (!seen.add(id)) continue
+                        val day = row.optString("created_at").take(10)
+                        if (day.length != 10) continue
+                        val bucket = extraByDay.getOrPut(day) { LongArray(4) }
+                        bucket[slot] += if (amountField == null) 1L else row.optLong(amountField, 0L)
+                    }
+                }
+                addCount(viewEventsDef.await(), 0)
+                addCount(followerEventsDef.await(), 1)
+                addCount(subscriberEventsDef.await(), 2)
+                addCount(reactionEventsDef.await(), 0)
+                addCount(commentEventsDef.await(), 1)
+                addCount(giftEventsDef.await(), 2)
+                addCount(earningEventsDef.await(), 3, "amount")
+                val dailyBase = dailyAnalytics.associateBy { it.day }
+                val allDays = (dailyBase.keys + extraByDay.keys).sorted()
+                val mergedDaily = allDays.map { day ->
+                    val base = dailyBase[day]
+                    val extra = extraByDay[day] ?: LongArray(4)
+                    CreatorDailyMetric(
+                        day = day,
+                        organicViews = base?.organicViews ?: 0L,
+                        boostedViews = base?.boostedViews ?: 0L,
+                        newFollowers = base?.newFollowers ?: extra[1],
+                        newSubscribers = base?.newSubscribers ?: extra[2],
+                        reactions = extra[0],
+                        comments = extra[1],
+                        gifts = extra[2],
+                        earningsCoins = extra[3].toDouble()
+                    )
+                }
+                dailyAnalytics.clear()
+                dailyAnalytics.addAll(mergedDaily)
+
                 val monetizationObj = monetizationDef.await().let { r ->
                     if (!r.ok) null else when {
                         r.body.trim().startsWith("[") -> NativeSupabaseApi.parseJsonArray(r.body).optJSONObject(0)
