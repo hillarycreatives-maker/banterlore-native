@@ -395,7 +395,10 @@ class SupabaseFeedRepository(private val context: Context) {
                             (if (post.isSubscribed) 2.4 else 0.0) +
                             (if (post.isLiked) 1.6 else 0.0) +
                             (if (post.isReposted) 1.0 else 0.0)
-                    }
+                    },
+                    getTopicTags = { FeedPreferenceScoring.extractTopics(it.caption) },
+                    getCommentsCount = { it.commentsCount.toLong() },
+                    getRepostsCount = { it.repostsCount.toLong() }
                 )
                 cachedRankedPool = ranked
                 cachedPoolSeed = seed
@@ -432,7 +435,10 @@ class SupabaseFeedRepository(private val context: Context) {
                         (if (post.isSubscribed) 2.4 else 0.0) +
                         (if (post.isLiked) 1.6 else 0.0) +
                         (if (post.isReposted) 1.0 else 0.0)
-                }
+                },
+                getTopicTags = { FeedPreferenceScoring.extractTopics(it.caption) },
+                getCommentsCount = { it.commentsCount.toLong() },
+                getRepostsCount = { it.repostsCount.toLong() }
             )
             FeedLoadResult(posts = ranked, hasMore = jsonArray.length() >= safeLimit, errorMessage = null)
         } catch (e: Exception) {
