@@ -437,6 +437,7 @@ fun NativeSearchScreen(
         }
         val rawPostId = post.id.substringBefore("_c")
         val targetLiked = !post.isLiked
+        val preferenceAccountId = com.banterlore.app.upload.SupabaseClient.currentUserId?.takeIf { it.isNotBlank() } ?: "anonymous"
         val optDelta = if (targetLiked) 1L else -1L
         // Optimistic immediate UI feedback
         fun applyLikeState(liked: Boolean, delta: Long) {
@@ -456,6 +457,14 @@ fun NativeSearchScreen(
         scope.launch {
             repository.toggleLike(rawPostId, post.postType, post.isLiked).fold(
                 onSuccess = { nowLiked ->
+                    com.banterlore.app.feed.FeedRotationManager.recordPreferenceSignal(
+                        context = context,
+                        postId = rawPostId,
+                        creatorId = post.userId,
+                        caption = post.caption,
+                        signal = if (nowLiked) com.banterlore.app.feed.FeedPreferenceSignal.LIKED else com.banterlore.app.feed.FeedPreferenceSignal.UNLIKED,
+                        expectedAccountId = preferenceAccountId
+                    )
                     if (nowLiked != targetLiked) {
                         applyLikeState(nowLiked, if (nowLiked) 1L else -1L)
                     }
