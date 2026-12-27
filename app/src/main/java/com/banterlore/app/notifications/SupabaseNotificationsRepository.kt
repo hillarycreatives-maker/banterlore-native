@@ -77,6 +77,9 @@ class SupabaseNotificationsRepository(private val context: Context) {
         myIds.addAll(api.getMyAllIds())
         myIds.add(baseUid)
 
+        // Local read receipts apply only to synthetic/local-only rows. Database
+        // notifications always take their read state from user_notifications.
+        val localRead = getStringSet(readPrefsKey())
         val localDismissed = getStringSet(hiddenPrefsKey())
         val repliedMap = getRepliedMap()
         val seenAtMs = prefs.getLong(seenAtPrefsKey(), 0L)
@@ -861,19 +864,36 @@ class SupabaseNotificationsRepository(private val context: Context) {
     }
 
     suspend fun markAllRead(allItems: List<NativeNotificationItem>): Result<Unit> = withContext(Dispatchers.IO) {
-        val ids = allItems.flatMap { it.rawIds + it.id }.distinct()
-        addToStringSet(readPrefsKey(), ids)
-        prefs.edit().putLong(seenAtPrefsKey(), System.currentTimeMillis() + 5_000L).apply()
-        runCatching { NotificationHelper.markAllNotificationsAsRead(context) }
+        if (!api.isAuthenticated()) {
+            return@withContext Result.failure(IllegalStateException("Sign in to update notification read state."))
+        }
+        val uid = api.currentUserId()
+            ?: return@withContext Result.failure(IllegalStateException("Your session is no longer available."))
+        val myIds = (api.getMyAllIds() + uid).distinct()
+        if (myIds.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("Could not resolve the notification recipient."))
+        }
 
-        val myIds = (api.getMyAllIds() + listOfNotNull(api.currentUserId())).distinct()
-        if (myIds.isEmpty() || !api.isAuthenticated()) return@withContext Result.success(Unit)
+        // Persist server-backed read state first. Do not let local preferences or
+        // Android notification state get ahead of a failed database update.
         val res = api.patch(
             "user_notifications?user_id=in.(${myIds.joinToString(",")})&is_read=eq.false",
             JSONObject().put("is_read", true),
             prefer = "return=minimal"
         )
-        if (res.ok) Result.success(Unit) else Result.failure(IllegalStateException("Could not mark all notifications read."))
+        if (!res.ok) {
+            return@withContext Result.failure(IllegalStateException("Could not mark all notifications read."))
+        }
+
+        val ids = allItems.flatMap { it.rawIds + it.id }.distinct()
+        val localOnlyIds = ids.filter {
+            it.startsWith("synth_") || it.startsWith("push_") ||
+                it.startsWith("contact_") || it.startsWith("notif_")
+        }
+        addToStringSet(readPrefsKey(), localOnlyIds)
+        prefs.edit().putLong(seenAtPrefsKey(), System.currentTimeMillis() + 5_000L).apply()
+        runCatching { NotificationHelper.markAllNotificationsAsRead(context) }
+        Result.success(Unit)
     }
 
     suspend fun hideNotification(item: NativeNotificationItem) = withContext(Dispatchers.IO) {

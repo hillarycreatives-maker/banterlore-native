@@ -216,19 +216,21 @@ class SupabaseFeedRepository(private val context: Context) {
     suspend fun fetchAccurateViewCount(postId: String, postType: String = "post"): Int = withContext(Dispatchers.IO) {
         if (postId.isBlank()) return@withContext 0
         try {
-            val payload = JSONObject().put("p_post_id", postId)
+            val payload = JSONObject().put("p_post_ids", JSONArray().put(postId))
             val request = Request.Builder()
-                .url("$supabaseUrl/rest/v1/rpc/get_post_view_count")
+                .url("$supabaseUrl/rest/v1/rpc/get_posts_view_counts")
                 .addHeader("apikey", anonKey)
                 .addHeader("Authorization", "Bearer ${authToken()}")
                 .post(payload.toString().toRequestBody("application/json".toMediaType()))
                 .build()
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    Log.w("SupabaseFeed", "get_post_view_count failed (${response.code}) for $postId")
+                    Log.w("SupabaseFeed", "get_posts_view_counts failed (${response.code}) for $postId")
                     0
                 } else {
-                    response.body?.string()?.trim()?.toLongOrNull()?.coerceAtLeast(0L)?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: 0
+                    val rows = JSONArray(response.body?.string().orEmpty())
+                    rows.optJSONObject(0)?.optLong("views_count", 0L)
+                        ?.coerceAtLeast(0L)?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: 0
                 }
             }
         } catch (e: Exception) {
