@@ -1491,7 +1491,8 @@ public class MainActivity extends Activity {
     private boolean tryLaunchNativeDmFromRoute(String route, @Nullable Intent sourceIntent) {
         if (route == null) return false;
         String clean = route.trim();
-        if (clean.contains("force_web=1")) return false;
+        if (clean.contains("force_web=1")
+                && !(clean.equals("/dashboard?force_web=1") || clean.startsWith("/dashboard?"))) return false;
 
         if (clean.startsWith("/search")) {
             String q = "";
