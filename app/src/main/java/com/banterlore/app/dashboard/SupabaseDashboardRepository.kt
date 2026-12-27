@@ -207,6 +207,7 @@ class SupabaseDashboardRepository(context: Context) {
                 }
 
                 val topPosts = mutableListOf<DashboardPostMetric>()
+                var contentError: String? = null
                 postsDef.await().let { r ->
                     if (r.ok) {
                         val a = NativeSupabaseApi.parseJsonArray(r.body)
@@ -222,6 +223,8 @@ class SupabaseDashboardRepository(context: Context) {
                                 )
                             )
                         }
+                    } else {
+                        contentError = NativeSupabaseApi.extractErrorMessage(r.body, "Your content could not be loaded")
                     }
                 }
 
@@ -278,6 +281,7 @@ class SupabaseDashboardRepository(context: Context) {
                 }
 
                 val withdrawals = mutableListOf<WithdrawalHistoryItem>()
+                var withdrawalsError: String? = null
                 withdrawDef.await().let { r ->
                     if (r.ok) {
                         val a = NativeSupabaseApi.parseJsonArray(r.body)
@@ -293,6 +297,8 @@ class SupabaseDashboardRepository(context: Context) {
                                 )
                             )
                         }
+                    } else {
+                        withdrawalsError = NativeSupabaseApi.extractErrorMessage(r.body, "Withdrawal history could not be loaded")
                     }
                 }
 
@@ -348,7 +354,9 @@ class SupabaseDashboardRepository(context: Context) {
                         accountCreatedAt = profRow?.optString("created_at", "") ?: "",
                         boostCampaigns = boostCampaigns,
                         analyticsError = analyticsError,
-                        boostsError = boostsError
+                        boostsError = boostsError,
+                        contentError = contentError,
+                        withdrawalsError = withdrawalsError
                     )
                 )
             }
