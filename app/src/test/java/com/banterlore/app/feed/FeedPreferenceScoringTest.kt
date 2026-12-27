@@ -96,6 +96,8 @@ class FeedPreferenceScoringTest {
         val repeat = FeedPreferenceScoring.playbackSignals(5_000L, 10_000L, false, 2)
         assertFalse(first.any { it.signal == FeedPreferenceSignal.REWATCHED })
         assertTrue(repeat.any { it.signal == FeedPreferenceSignal.REWATCHED })
+        val briefRepeat = FeedPreferenceScoring.playbackSignals(1_000L, 10_000L, false, 3)
+        assertFalse(briefRepeat.any { it.signal == FeedPreferenceSignal.REWATCHED })
         assertTrue(FeedPreferenceScoring.playbackSignals(200L, 1_000L, false, 4).isEmpty())
         assertTrue(FeedPreferenceScoring.playbackSignals(300L, 10_000L, false, 1)
             .any { it.signal == FeedPreferenceSignal.SKIPPED })
