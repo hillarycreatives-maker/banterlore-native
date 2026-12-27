@@ -450,7 +450,11 @@ fun NativeDashboardScreen(
                         }
                     }
 
-                    if (b.withdrawals.isNotEmpty()) {
+                    if (b.withdrawalsError != null) {
+                        item {
+                            Text("Withdrawal history could not be loaded: ${b.withdrawalsError}", color = BanterMuted, fontSize = 12.sp)
+                        }
+                    } else if (b.withdrawals.isNotEmpty()) {
                         item {
                             Text("Recent Withdrawals", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
                         }
@@ -479,9 +483,13 @@ fun NativeDashboardScreen(
                     item {
                         Text("Your published content", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
                     }
-                    if (b.topPosts.isEmpty()) {
+                    if (b.contentError != null) {
                         item {
-                            Text("Upload videos or posts to track views and earnings here.", color = BanterMuted, fontSize = 13.sp)
+                            Text("Your content could not be loaded: ${b.contentError}", color = BanterMuted, fontSize = 12.sp)
+                        }
+                    } else if (b.topPosts.isEmpty()) {
+                        item {
+                            Text("You have no published content to show yet.", color = BanterMuted, fontSize = 13.sp)
                         }
                     } else {
                         items(b.topPosts, key = { it.id }) { post ->
