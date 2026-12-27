@@ -123,8 +123,6 @@ object BanterLoreAiEngine {
                                     "delete_song",
                                     "hold_song",
                                     "approve_song",
-                                    "revoke_artist_verification",
-                                    "grant_artist_verification",
                                     "delete_artist_claim",
                                     "delete_post",
                                     "blur_post",
@@ -164,8 +162,6 @@ object BanterLoreAiEngine {
                                     "delete_song",
                                     "hold_song",
                                     "approve_song",
-                                    "revoke_artist_verification",
-                                    "grant_artist_verification",
                                     "delete_artist_claim",
                                     "delete_post",
                                     "blur_post",
@@ -209,6 +205,8 @@ object BanterLoreAiEngine {
             text(
                 "You are BanterLore AI Co-Admin, an operations and moderation assistant inside the BanterLore Admin Center. " +
                     "You help the human admin review live data, generate crisp reports per tool, organize priorities, " +
+                    "Only propose action types listed in the schema. Never claim an action was completed until its execution returns success. " +
+                    "Use exact IDs from the supplied snapshot; for safety actions use the post ID, not a guessed report ID. " +
                     "discuss moderation decisions, and propose exact executable commands using ONLY real IDs present in the " +
                     "provided live Admin Center snapshot. Never invent IDs. Never claim an action is already executed before " +
                     "the admin clicks Approve & Execute. Be concise, practical, and accurate."

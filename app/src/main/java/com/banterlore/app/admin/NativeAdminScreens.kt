@@ -263,7 +263,7 @@ fun NativeAdminScreen(
                                                     Button(
                                                         onClick = {
                                                             scope.launch {
-                                                                repository.clearSafetyFlag(rep.targetId).onSuccess { reload() }
+                                                                runAdminAction("Safety flag cleared") { repository.clearSafetyFlag(rep.targetId) }
                                                             }
                                                         },
                                                         colors = ButtonDefaults.buttonColors(containerColor = BanterSurfaceVariant),
