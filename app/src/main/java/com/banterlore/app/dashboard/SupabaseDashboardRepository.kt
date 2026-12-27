@@ -122,28 +122,27 @@ class SupabaseDashboardRepository(context: Context) {
                         if (!seen.add(id)) continue
                         val day = row.optString("created_at").take(10)
                         if (day.length != 10) continue
-                        val bucket = extraByDay.getOrPut(day) { LongArray(4) }
+                        val bucket = extraByDay.getOrPut(day) { LongArray(6) }
                         bucket[slot] += if (amountField == null) 1L else row.optLong(amountField, 0L)
                     }
                 }
-                addCount(viewEventsDef.await(), 0)
-                addCount(followerEventsDef.await(), 1)
-                addCount(subscriberEventsDef.await(), 2)
                 addCount(reactionEventsDef.await(), 0)
                 addCount(commentEventsDef.await(), 1)
                 addCount(giftEventsDef.await(), 2)
                 addCount(earningEventsDef.await(), 3, "amount")
+                addCount(followerEventsDef.await(), 4)
+                addCount(subscriberEventsDef.await(), 5)
                 val dailyBase = dailyAnalytics.associateBy { it.day }
                 val allDays = (dailyBase.keys + extraByDay.keys).sorted()
                 val mergedDaily = allDays.map { day ->
                     val base = dailyBase[day]
-                    val extra = extraByDay[day] ?: LongArray(4)
+                    val extra = extraByDay[day] ?: LongArray(6)
                     CreatorDailyMetric(
                         day = day,
                         organicViews = base?.organicViews ?: 0L,
                         boostedViews = base?.boostedViews ?: 0L,
-                        newFollowers = base?.newFollowers ?: extra[1],
-                        newSubscribers = base?.newSubscribers ?: extra[2],
+                        newFollowers = base?.newFollowers ?: extra[4],
+                        newSubscribers = base?.newSubscribers ?: extra[5],
                         reactions = extra[0],
                         comments = extra[1],
                         gifts = extra[2],
