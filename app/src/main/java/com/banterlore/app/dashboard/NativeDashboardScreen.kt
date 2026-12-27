@@ -367,28 +367,36 @@ fun NativeDashboardScreen(
                         }
                     }
                     if (selectedTab == "analytics") {
+                    if (selectedTab == "analytics") {
                     item {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            KpiCard("Organic Views", formatCompactCount(b.organicViews90d), Modifier.weight(1f))
-                            KpiCard("Monetizable Views", b.monetizableViews?.let { formatCompactCount(it) } ?: "Locked", Modifier.weight(1f))
-                            KpiCard("New Subscribers", formatCompactCount(b.subscribers30d), Modifier.weight(1f))
+                        val monthKey = java.time.LocalDate.now().toString().take(7)
+                        val monthPoints = b.dailyAnalytics.filter { it.day.startsWith(monthKey) }
+                        val monthViews = monthPoints.sumOf { it.organicViews + it.boostedViews }
+                        val monthFollowers = monthPoints.sumOf { it.newFollowers }
+                        val monthReactions = monthPoints.sumOf { it.reactions }
+                        val monthComments = monthPoints.sumOf { it.comments }
+                        val monthGifts = monthPoints.sumOf { it.gifts }
+                        val monthEarnings = monthPoints.sumOf { it.earningsCoins }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("This month", color = BanterMuted, fontSize = 12.sp)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                KpiCard("Views", formatCompactCount(monthViews), Modifier.weight(1f), onClick = { selectedMetric = "views" })
+                                KpiCard("Followers", formatCompactCount(monthFollowers), Modifier.weight(1f), onClick = { selectedMetric = "followers" })
+                                KpiCard("Reactions", formatCompactCount(monthReactions), Modifier.weight(1f), onClick = { selectedMetric = "reactions" })
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                KpiCard("Comments", formatCompactCount(monthComments), Modifier.weight(1f), onClick = { selectedMetric = "comments" })
+                                KpiCard("Gifts", formatCompactCount(monthGifts), Modifier.weight(1f), onClick = { selectedMetric = "gifts" })
+                                KpiCard("Earnings", String.format(Locale.US, "%.1f", monthEarnings), Modifier.weight(1f), onClick = { selectedMetric = "earnings" })
+                            }
                         }
                     }
-
-                    item {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            KpiCard("Gift Coins", formatCompactCount(b.giftEarningsCoins), Modifier.weight(1f))
-                            KpiCard("Song Unlocks", formatCompactCount(b.songEarningsCoins), Modifier.weight(1f))
-                            KpiCard("Followers", formatCompactCount(b.followersCount), Modifier.weight(1f))
-                        }
-                    }
-
                     item {
                         Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("Creator Analytics", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
-                                Text("Daily organic views • last 14 days", color = BanterMuted, fontSize = 12.sp)
-                                DailyAnalyticsChart(b.dailyAnalytics.takeLast(14))
+                                Text("Historical daily activity • up to one year. Tap a statistic above to change the chart.", color = BanterMuted, fontSize = 12.sp)
+                                DailyAnalyticsChart(b.dailyAnalytics.takeLast(365), selectedMetric)
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     val netFollowers = b.dailyAnalytics.sumOf { it.newFollowers }
                                     val netSubscribers = b.dailyAnalytics.sumOf { it.newSubscribers }
@@ -549,19 +557,43 @@ fun NativeDashboardScreen(
 }
 
 @Composable
-private fun DailyAnalyticsChart(points: List<CreatorDailyMetric>) {
-    val maxValue = (points.maxOfOrNull { it.organicViews } ?: 0L).coerceAtLeast(1L).toFloat()
+private fun DailyAnalyticsChart(points: List<CreatorDailyMetric>, metric: String = "organic") {
     if (points.isEmpty()) {
         Text("Analytics will appear as your views and audience activity are recorded.", color = BanterMuted, fontSize = 12.sp)
         return
     }
+    val chartPoints = if (points.size > 60) points.chunked(12).map { group ->
+        CreatorDailyMetric(
+            day = group.last().day,
+            organicViews = group.sumOf { it.organicViews },
+            boostedViews = group.sumOf { it.boostedViews },
+            newFollowers = group.sumOf { it.newFollowers },
+            newSubscribers = group.sumOf { it.newSubscribers },
+            reactions = group.sumOf { it.reactions },
+            comments = group.sumOf { it.comments },
+            gifts = group.sumOf { it.gifts },
+            earningsCoins = group.sumOf { it.earningsCoins }
+        )
+    } else points
+    fun metricValue(point: CreatorDailyMetric): Float = when (metric) {
+        "views" -> (point.organicViews + point.boostedViews).toFloat()
+        "boosted" -> point.boostedViews.toFloat()
+        "followers" -> point.newFollowers.toFloat()
+        "subscribers" -> point.newSubscribers.toFloat()
+        "reactions" -> point.reactions.toFloat()
+        "comments" -> point.comments.toFloat()
+        "gifts" -> point.gifts.toFloat()
+        "earnings" -> point.earningsCoins.toFloat()
+        else -> point.organicViews.toFloat()
+    }
+    val maxValue = (chartPoints.maxOfOrNull { metricValue(it) } ?: 0f).coerceAtLeast(1f)
     val chartBorderColor = BanterBorder
-    Canvas(Modifier.fillMaxWidth().height(112.dp)) {
-        val gap = 5.dp.toPx()
-        val barWidth = ((size.width - gap * (points.size - 1)) / points.size).coerceAtLeast(2.dp.toPx())
+    Canvas(Modifier.fillMaxWidth().height(132.dp)) {
+        val gap = 3.dp.toPx()
+        val barWidth = ((size.width - gap * (chartPoints.size - 1)) / chartPoints.size).coerceAtLeast(2.dp.toPx())
         drawLine(chartBorderColor, Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), strokeWidth = 1.dp.toPx())
-        points.forEachIndexed { index, point ->
-            val barHeight = (point.organicViews.toFloat() / maxValue) * (size.height - 8.dp.toPx())
+        chartPoints.forEachIndexed { index, point ->
+            val barHeight = (metricValue(point) / maxValue) * (size.height - 8.dp.toPx())
             val left = index * (barWidth + gap)
             drawRoundRect(
                 color = BanterRed,
@@ -572,14 +604,14 @@ private fun DailyAnalyticsChart(points: List<CreatorDailyMetric>) {
         }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(points.first().day.takeLast(5), color = BanterMuted, fontSize = 10.sp)
-        Text(points.last().day.takeLast(5), color = BanterMuted, fontSize = 10.sp)
+        Text(points.first().day, color = BanterMuted, fontSize = 10.sp)
+        Text(points.last().day, color = BanterMuted, fontSize = 10.sp)
     }
 }
 
 @Composable
-private fun KpiCard(title: String, value: String, modifier: Modifier = Modifier) {
-    Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = modifier) {
+private fun KpiCard(title: String, value: String, modifier: Modifier = Modifier, onClick: () -> Unit = {}) {
+    Surface(onClick = onClick, color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = modifier) {
         Column(Modifier.padding(12.dp)) {
             Text(title, color = BanterMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(4.dp))
