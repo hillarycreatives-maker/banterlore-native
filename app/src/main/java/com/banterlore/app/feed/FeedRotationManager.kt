@@ -722,12 +722,13 @@ object FeedRotationManager {
                                 updatedAt, row.optInt("event_count", 1).coerceAtLeast(1)))
                         }
                         val mergedRemote = mutableMapOf<String, PreferenceEntry>()
+                        val mergeNow = System.currentTimeMillis()
                         for ((key, entries) in remoteRows) {
-                            val latest = entries.maxOfOrNull { it.updatedAtMs } ?: continue
-                            val decayed = entries.map { FeedPreferenceScoring.decay(it.score, (System.currentTimeMillis() - it.updatedAtMs).coerceAtLeast(0L)) }
+                            if (entries.isEmpty()) continue
+                            val decayed = entries.map { FeedPreferenceScoring.decay(it.score, (mergeNow - it.updatedAtMs).coerceAtLeast(0L)) }
                             mergedRemote[key] = PreferenceEntry(
                                 decayed.average().coerceIn(FeedPreferenceScoring.MIN_SCORE, FeedPreferenceScoring.MAX_SCORE),
-                                latest, entries.sumOf { it.eventCount }.coerceAtLeast(1))
+                                mergeNow, entries.sumOf { it.eventCount }.coerceAtLeast(1))
                         }
                         synchronized(accountLock) {
                             if (activeAccountId == accountId) {
@@ -745,7 +746,7 @@ object FeedRotationManager {
                     if (key.isBlank() || key.length > 160) continue
                     rows.put(JSONObject().put("user_id", accountId).put("device_hash", deviceHash)
                         .put("preference_key", key)
-                        .put("score", FeedPreferenceScoring.decay(entry.score, (System.currentTimeMillis() - entry.updatedAtMs).coerceAtLeast(0L)))
+                        .put("score", entry.score)
                         .put("updated_at", Instant.ofEpochMilli(entry.updatedAtMs).toString())
                         .put("event_count", entry.eventCount))
                 }
