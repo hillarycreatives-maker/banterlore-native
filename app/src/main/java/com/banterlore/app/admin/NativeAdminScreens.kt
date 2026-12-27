@@ -290,27 +290,7 @@ fun NativeAdminScreen(
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
-) {
-                                    item { Text("Pending Burn Appeals", color = BanterRed, fontWeight = FontWeight.Medium, fontSize = 14.sp) }
-                                    items(s.appeals.filter { it.status == "pending" }, key = { "app_${it.id}" }) { app ->
-                                        Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-                                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                Text(app.reason.ifBlank { "Appeal from ${app.userId.take(8)}" }, color = BanterText, fontSize = 13.sp)
-                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                    Button(
-                                                        onClick = { scope.launch { repository.resolveAppeal(app.id, app.userId, true).onSuccess { reload() } } },
-                                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A)),
-                                                        modifier = Modifier.height(48.dp)
-                                                    ) { Text("Unburn", fontSize = 12.sp) }
-                                                    OutlinedButton(
-                                                        onClick = { scope.launch { repository.resolveAppeal(app.id, app.userId, false).onSuccess { reload() } } },
-                                                        modifier = Modifier.height(48.dp)
-                                                    ) { Text("Reject", color = BanterMuted, fontSize = 12.sp) }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+
                                 items(filtered, key = { it.userId }) { u ->
                                     Surface(
                                         onClick = { onOpenUser(u.userId) },
