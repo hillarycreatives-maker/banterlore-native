@@ -318,8 +318,6 @@ class SupabaseAdminRepository(context: Context) {
             "grant_verification", "revoke_verification" ->
                 setVerificationBadge(targetId, action.actionType == "grant_verification")
                     .map { if (action.actionType == "grant_verification") "Granted verification" else "Revoked verification" }
-            "delete_artist_claim" -> adminAction("reset_artist_claim", JSONObject().put("userId", targetId))
-                .map { "Reset artist claim for ${action.targetLabel}" }
             else -> Result.failure(IllegalArgumentException("This AI action is not available in the mobile Admin Center."))
         }
     }
