@@ -58,7 +58,8 @@ fun NativeDashboardScreen(
     var subFreeAll by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableStateOf("account") }
     var contentSubTab by remember { mutableStateOf("content") }
-    var selectedMetric by remember { mutableStateOf("organic") }
+    var selectedMetric by remember { mutableStateOf("views") }
+    var analyticsRange by remember { mutableStateOf("30D") }
 
     fun reload() {
         scope.launch {
@@ -410,8 +411,12 @@ fun NativeDashboardScreen(
                         Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("Creator Analytics", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
-                                Text("Historical daily activity • up to one year. Tap a statistic above to change the chart.", color = BanterMuted, fontSize = 12.sp)
-                                DailyAnalyticsChart(b.dailyAnalytics.takeLast(365), selectedMetric)
+                                Text("Tap a statistic to explore its trend. Switch between daily and one-year history.", color = BanterMuted, fontSize = 12.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(selected = analyticsRange == "30D", onClick = { analyticsRange = "30D" }, label = { Text("30 Days") })
+                                    FilterChip(selected = analyticsRange == "1Y", onClick = { analyticsRange = "1Y" }, label = { Text("1 Year") })
+                                }
+                                DailyAnalyticsChart(if (analyticsRange == "1Y") b.dailyAnalytics.takeLast(365) else b.dailyAnalytics.takeLast(30), selectedMetric)
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     val netFollowers = b.dailyAnalytics.sumOf { it.newFollowers }
                                     val netSubscribers = b.dailyAnalytics.sumOf { it.newSubscribers }
@@ -609,21 +614,40 @@ private fun DailyAnalyticsChart(points: List<CreatorDailyMetric>, metric: String
         "earnings" -> point.earningsCoins.toFloat()
         else -> point.organicViews.toFloat()
     }
-    val maxValue = (chartPoints.maxOfOrNull { metricValue(it) } ?: 0f).coerceAtLeast(1f)
+    val maxValue = (if (metric == "views") chartPoints.maxOfOrNull { maxOf(it.organicViews, it.boostedViews).toFloat() } else chartPoints.maxOfOrNull { metricValue(it) } ?: 0f).coerceAtLeast(1f)
     val chartBorderColor = BanterBorder
     Canvas(Modifier.fillMaxWidth().height(132.dp)) {
         val gap = 3.dp.toPx()
         val barWidth = ((size.width - gap * (chartPoints.size - 1)) / chartPoints.size).coerceAtLeast(2.dp.toPx())
         drawLine(chartBorderColor, Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), strokeWidth = 1.dp.toPx())
         chartPoints.forEachIndexed { index, point ->
-            val barHeight = (metricValue(point) / maxValue) * (size.height - 8.dp.toPx())
             val left = index * (barWidth + gap)
-            drawRoundRect(
-                color = BanterRed,
-                topLeft = Offset(left, size.height - barHeight),
-                size = Size(barWidth, barHeight.coerceAtLeast(2.dp.toPx())),
-                cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
-            )
+            if (metric == "views") {
+                val innerGap = 1.dp.toPx()
+                val halfWidth = ((barWidth - innerGap) / 2f).coerceAtLeast(1.dp.toPx())
+                val organicHeight = (point.organicViews.toFloat() / maxValue) * (size.height - 8.dp.toPx())
+                val boostedHeight = (point.boostedViews.toFloat() / maxValue) * (size.height - 8.dp.toPx())
+                drawRoundRect(
+                    color = BanterRed,
+                    topLeft = Offset(left, size.height - organicHeight),
+                    size = Size(halfWidth, organicHeight.coerceAtLeast(2.dp.toPx())),
+                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                )
+                drawRoundRect(
+                    color = BanterMuted,
+                    topLeft = Offset(left + halfWidth + innerGap, size.height - boostedHeight),
+                    size = Size(halfWidth, boostedHeight.coerceAtLeast(2.dp.toPx())),
+                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                )
+            } else {
+                val barHeight = (metricValue(point) / maxValue) * (size.height - 8.dp.toPx())
+                drawRoundRect(
+                    color = BanterRed,
+                    topLeft = Offset(left, size.height - barHeight),
+                    size = Size(barWidth, barHeight.coerceAtLeast(2.dp.toPx())),
+                    cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+                )
+            }
         }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
