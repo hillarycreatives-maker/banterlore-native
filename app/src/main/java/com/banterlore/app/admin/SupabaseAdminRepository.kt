@@ -192,7 +192,17 @@ class SupabaseAdminRepository(context: Context) {
             pendingVerifications = metricJson.optLong("pendingVerifications"),
             pendingPayouts = metricJson.optLong("pendingPayouts"),
             burnedUsers = metricJson.optLong("burnedUsers"),
-            flaggedPosts = metricJson.optLong("flaggedPosts")
+            flaggedPosts = metricJson.optLong("flaggedPosts"),
+            activeInviteCampaigns = metricJson.optLong("activeInviteCampaigns"),
+            inviteAttributions = metricJson.optLong("inviteAttributions"),
+            creditedInvites = metricJson.optLong("creditedInvites"),
+            pendingInviteWinners = metricJson.optLong("pendingInviteWinners"),
+            paidPermanentBadges = metricJson.optLong("paidPermanentBadges"),
+            activeBadgeSubscriptions = metricJson.optLong("activeBadgeSubscriptions"),
+            pendingBadgeIdentityReviews = metricJson.optLong("pendingBadgeIdentityReviews"),
+            permanentBadgeRevenueKes = metricJson.optDouble("permanentBadgeRevenueKes"),
+            subscriptionBadgeRevenueKes = metricJson.optDouble("subscriptionBadgeRevenueKes"),
+            invitePrizesPaidKes = metricJson.optDouble("invitePrizesPaidKes")
         )
 
         return AdminSnapshot(
@@ -257,6 +267,16 @@ class SupabaseAdminRepository(context: Context) {
             }
         })
         json.put("burned_accounts", snapshot.metrics.burnedUsers)
+        json.put("invite_campaigns_active", snapshot.metrics.activeInviteCampaigns)
+        json.put("invite_attributions", snapshot.metrics.inviteAttributions)
+        json.put("credited_invites", snapshot.metrics.creditedInvites)
+        json.put("pending_invite_winners", snapshot.metrics.pendingInviteWinners)
+        json.put("invite_prizes_paid_kes", snapshot.metrics.invitePrizesPaidKes)
+        json.put("permanent_badges_sold", snapshot.metrics.paidPermanentBadges)
+        json.put("active_badge_subscriptions", snapshot.metrics.activeBadgeSubscriptions)
+        json.put("pending_badge_identity_reviews", snapshot.metrics.pendingBadgeIdentityReviews)
+        json.put("permanent_badge_revenue_kes", snapshot.metrics.permanentBadgeRevenueKes)
+        json.put("subscription_badge_revenue_kes", snapshot.metrics.subscriptionBadgeRevenueKes)
         return json.toString()
     }
 

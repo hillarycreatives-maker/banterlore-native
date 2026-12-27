@@ -210,6 +210,38 @@ fun NativeAdminScreen(
                                 item {
                                     AdminStatTile("Suspended Accounts", s.metrics.burnedUsers.toString(), Modifier.fillMaxWidth())
                                 }
+                                item { Text("Invite & Win", color = BanterText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
+                                item {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        AdminStatTile("Active Campaigns", s.metrics.activeInviteCampaigns.toString(), Modifier.weight(1f))
+                                        AdminStatTile("Invite Attributions", s.metrics.inviteAttributions.toString(), Modifier.weight(1f))
+                                    }
+                                }
+                                item {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        AdminStatTile("Credited Invites", s.metrics.creditedInvites.toString(), Modifier.weight(1f))
+                                        AdminStatTile("Pending Winners", s.metrics.pendingInviteWinners.toString(), Modifier.weight(1f))
+                                    }
+                                }
+                                item {
+                                    AdminStatTile("Invite Prizes Paid", "KSh ${s.metrics.invitePrizesPaidKes.toLong()}", Modifier.fillMaxWidth())
+                                }
+                                item { Text("Verification Badges", color = BanterText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
+                                item {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        AdminStatTile("Permanent Badges Sold", s.metrics.paidPermanentBadges.toString(), Modifier.weight(1f))
+                                        AdminStatTile("Monthly Subscriptions", s.metrics.activeBadgeSubscriptions.toString(), Modifier.weight(1f))
+                                    }
+                                }
+                                item {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        AdminStatTile("Pending ID Reviews", s.metrics.pendingBadgeIdentityReviews.toString(), Modifier.weight(1f))
+                                        AdminStatTile("Permanent Revenue", "KSh ${s.metrics.permanentBadgeRevenueKes.toLong()}", Modifier.weight(1f))
+                                    }
+                                }
+                                item {
+                                    AdminStatTile("Subscription Revenue", "KSh ${s.metrics.subscriptionBadgeRevenueKes.toLong()}", Modifier.fillMaxWidth())
+                                }
                                 item {
                                     Button(
                                         onClick = { activeTab = AdminTab.AI_COADMIN },
