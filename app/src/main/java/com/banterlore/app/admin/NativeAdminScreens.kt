@@ -91,7 +91,7 @@ fun NativeAdminScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 snapshot = null
-                errorMessage = null
+                errorMsg = null
                 loading = true
                 reload()
             }
