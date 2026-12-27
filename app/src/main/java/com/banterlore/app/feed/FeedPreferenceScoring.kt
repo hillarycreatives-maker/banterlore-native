@@ -100,7 +100,7 @@ object FeedPreferenceScoring {
             add(ClassifiedPlaybackSignal(FeedPreferenceSignal.WATCHED, ratio))
             if (watchedMs < 2_000L && ratio < 0.20) add(ClassifiedPlaybackSignal(FeedPreferenceSignal.SKIPPED))
             if (completed && ratio >= 0.85) add(ClassifiedPlaybackSignal(FeedPreferenceSignal.COMPLETED))
-            if (priorSeenCount > 1) add(ClassifiedPlaybackSignal(FeedPreferenceSignal.REWATCHED))
+            if (priorSeenCount > 1 && watchedMs >= 2_000L) add(ClassifiedPlaybackSignal(FeedPreferenceSignal.REWATCHED))
         }
     }
 
