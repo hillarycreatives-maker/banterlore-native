@@ -445,8 +445,7 @@ public class MainActivity extends Activity {
                     "web/index.html",
                     "web/assets/index-BlZXKlh4.js",
                     "web/assets/index-C3n_mMuA.css",
-                    "web/assets/UploadDashboard-CxqQSQMa.js",
-                    "web/assets/native-upload-video-renderer.js"
+                    "web/assets/UploadDashboard-CxqQSQMa.js"
             };
             byte[] buf = new byte[8192];
             for (String asset : fingerprintedAssets) {
