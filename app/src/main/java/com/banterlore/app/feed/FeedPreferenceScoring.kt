@@ -44,7 +44,7 @@ object FeedPreferenceScoring {
         .take(12)
         .toList()
 
-    private val tokenRegex = Regex("[\\\\p{L}][\\\\p{L}\\\\p{N}_'-]{2,}")
+    private val tokenRegex = Regex("[\\p{L}][\\p{L}\\p{N}_'-]{2,}")
     private val contentStopWords = setOf(
         "the", "and", "for", "with", "that", "this", "from", "you", "your", "are", "was", "were",
         "have", "has", "had", "but", "not", "all", "any", "our", "out", "about", "into", "just",
@@ -58,7 +58,7 @@ object FeedPreferenceScoring {
     fun extractContentTopics(caption: String): List<String> {
         if (caption.isBlank()) return emptyList()
         val words = tokenRegex.findAll(caption.lowercase())
-            .map { it.value.trim('_', '-', '\\'') }
+            .map { it.value.trim('_', '-', '\'') }
             .filter { it.length >= 3 && it !in contentStopWords && !it.all(Char::isDigit) }
             .distinct()
             .take(14)
