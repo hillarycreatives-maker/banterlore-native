@@ -44,8 +44,8 @@ async function snapshot(admin: Client) {
     streamsResult, verificationsResult, payoutsResult,
     usersCount, newUsersCount, postsCount, songsCount, livesCount,
     verificationsCount, payoutsCount, burnedCount, flaggedCount,
-    inviteCampaignsCount, inviteAttributionsCount, creditedInvitesCount, pendingInviteWinnersCount,
-    paidPermanentBadgeOrdersCount, activeBadgeSubscriptionsCount, pendingBadgeIdentityReviewsCount,
+    inviteCampaignsCount, draftInviteCampaignsCount, inviteAttributionsCount, creditedInvitesCount, pendingInviteWinnersCount,
+    paidPermanentBadgeOrdersCount, pendingBadgeOrdersCount, activeBadgeSubscriptionsCount, pendingBadgeIdentityReviewsCount,
     permanentBadgeRevenueResult, subscriptionBadgeRevenueResult, invitePrizesPaidResult,
   ] = await Promise.all([
     admin.from("profiles")
@@ -85,12 +85,14 @@ async function snapshot(admin: Client) {
       .or("xenon_status.eq.flagged,xenon_status.eq.review,xenon_status.eq.held,moderation_status.eq.held,moderation_status.eq.blurred"),
     admin.from("invite_win_campaigns").select("id", { count: "exact", head: true })
       .in("status", ["active", "published", "running"]),
+    admin.from("invite_win_campaigns").select("id", { count: "exact", head: true }).eq("status", "draft"),
     admin.from("invite_win_attributions").select("id", { count: "exact", head: true }),
     admin.from("invite_win_attributions").select("id", { count: "exact", head: true }).eq("status", "credited"),
     admin.from("invite_win_winners").select("id", { count: "exact", head: true })
       .in("payout_status", ["pending", "approved", "processing"]),
     admin.from("badge_purchase_orders").select("id", { count: "exact", head: true })
       .eq("status", "paid").eq("plan", "permanent"),
+    admin.from("badge_purchase_orders").select("id", { count: "exact", head: true }).eq("status", "pending"),
     admin.from("badge_subscriptions").select("id", { count: "exact", head: true }).eq("status", "active"),
     admin.from("badge_identity_applications").select("id", { count: "exact", head: true }).eq("status", "pending"),
     admin.from("badge_purchase_orders").select("amount_kes").eq("status", "paid").eq("plan", "permanent").limit(5000),
@@ -205,10 +207,12 @@ async function snapshot(admin: Client) {
       burnedUsers: burnedCount.count || 0,
       flaggedPosts: flaggedCount.count || 0,
       activeInviteCampaigns: inviteCampaignsCount.count || 0,
+      draftInviteCampaigns: draftInviteCampaignsCount.count || 0,
       inviteAttributions: inviteAttributionsCount.count || 0,
       creditedInvites: creditedInvitesCount.count || 0,
       pendingInviteWinners: pendingInviteWinnersCount.count || 0,
       paidPermanentBadges: paidPermanentBadgeOrdersCount.count || 0,
+      pendingBadgeOrders: pendingBadgeOrdersCount.count || 0,
       activeBadgeSubscriptions: activeBadgeSubscriptionsCount.count || 0,
       pendingBadgeIdentityReviews: pendingBadgeIdentityReviewsCount.count || 0,
       permanentBadgeRevenueKes: (permanentBadgeRevenueResult.data || []).reduce((sum: number, row: any) => sum + Number(row.amount_kes || 0), 0),
