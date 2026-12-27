@@ -514,7 +514,7 @@ fun NativeAdminScreen(
                                             TextButton(
                                                 onClick = {
                                                     askForConfirmation("This will immediately end every currently active BanterLore livestream. Continue?") {
-                                                        runAdminAction("All active livestreams ended") { repository.endAllStaleStreams() }
+                                                        runAdminAction("All active livestreams ended") { repository.endAllLiveStreams() }
                                                     }
                                                 },
                                                 modifier = Modifier.heightIn(min = 48.dp)

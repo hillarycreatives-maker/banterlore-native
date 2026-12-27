@@ -322,13 +322,13 @@ class SupabaseAdminRepository(context: Context) {
     suspend fun endLiveStream(streamId: String): Result<Unit> =
         adminAction("end_live", JSONObject().put("streamId", streamId))
 
-    suspend fun endAllStaleStreams(): Result<Unit> = adminAction("end_all_live")
+    suspend fun endAllLiveStreams(): Result<Unit> = adminAction("end_all_live")
 
     suspend fun executeAiAction(action: AiProposedAction): Result<String> {
         val targetId = action.targetId.trim()
         return when (action.actionType) {
             "end_livestream" -> endLiveStream(targetId).map { "Ended live stream ${action.targetLabel}" }
-            "end_all_live_streams" -> endAllStaleStreams().map { "Ended all active livestreams" }
+            "end_all_live_streams" -> endAllLiveStreams().map { "Ended all active livestreams" }
             "delete_song" -> moderateSong(targetId, "delete").map { "Deleted release ${action.targetLabel}" }
             "hold_song" -> moderateSong(targetId, "hold").map { "Placed release ${action.targetLabel} on hold" }
             "approve_song" -> moderateSong(targetId, "approve").map { "Approved release ${action.targetLabel}" }
