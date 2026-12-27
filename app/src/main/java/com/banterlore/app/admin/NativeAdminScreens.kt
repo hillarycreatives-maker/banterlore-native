@@ -186,26 +186,7 @@ fun NativeAdminScreen(
                                         Text("Open Gemini AI Co-Admin", fontWeight = FontWeight.Medium)
                                     }
                                 }
-                                if (s.tickets.isNotEmpty()) {
-                                    item { Text("Support Tickets", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp) }
-                                    items(s.tickets.take(10), key = { it.id }) { ticket ->
-                                        Surface(
-                                            onClick = { replyTicket = ticket },
-                                            color = BanterSurface,
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                Icon(Icons.Filled.SupportAgent, contentDescription = null, tint = BanterRed)
-                                                Spacer(Modifier.width(10.dp))
-                                                Column(Modifier.weight(1f)) {
-                                                    Text(ticket.subject, color = BanterText, fontWeight = FontWeight.Medium, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                    Text("${ticket.status.uppercase()} • ${formatRelativeTime(ticket.createdAt)}", color = BanterMuted, fontSize = 12.sp)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+
                             }
                         }
 
@@ -309,7 +290,7 @@ fun NativeAdminScreen(
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
-                                if (s.appeals.any { it.status == "pending" }) {
+) {
                                     item { Text("Pending Burn Appeals", color = BanterRed, fontWeight = FontWeight.Medium, fontSize = 14.sp) }
                                     items(s.appeals.filter { it.status == "pending" }, key = { "app_${it.id}" }) { app ->
                                         Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
