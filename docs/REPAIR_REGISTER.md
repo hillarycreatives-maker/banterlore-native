@@ -37,3 +37,13 @@ This register tracks implementation, evidence, and remaining blockers across the
 - Do not merge or deploy from this task.
 - Do not apply production migrations or perform real account/content deletion.
 - Keep PR #7 draft until its feature head is synchronized with the final-integration base containing the canonical pin migration.
+
+
+## Verification update (2026-12-27)
+
+- Inspected the latest workflow run [51872918933](https://github.com/hillarycreatives-maker/banterlore-native/actions/runs/51872918933) for head `9a00f038187c347b4b1ac50495ecaa4c1e06b028`. JVM regression tests and `:app:assembleDebug` both completed successfully. The only failed step was `Upload test APK`, whose runner log explicitly reports: `Failed to CreateArtifact: Artifact storage quota has been hit. Unable to upload any new artifacts. Usage is recalculated every 6-12 hours.`
+- GitHub currently lists 47 unexpired `banterlore-native-debug-apk` artifacts totaling 9,734,291,546 bytes (about 9.1 GiB), with creation dates from 2026-12-22 through 2026-12-24 and expiry dates from 2026-12-29 through 2027-01-07. Existing artifacts were not deleted because they may be needed for user testing.
+- Added a focused CI safeguard on `fix/ci-artifact-quota-20261227`: PR and push runs continue to execute JVM tests and build the debug APK, but artifact upload is reserved for an explicit `workflow_dispatch` run and the requested artifact retention is one day. This prevents routine repair commits from continuously consuming storage. A manual upload can still remain blocked until GitHub recalculates quota or older artifacts expire; no existing artifacts were removed.
+- Read-only Supabase checks on 2026-12-27 returned warning counts: 49 anon-executable SECURITY DEFINER functions, 104 authenticated-executable SECURITY DEFINER functions, 3 mutable function search paths, 1 leaked-password-protection warning; performance checks: 39 RLS init-plan warnings, 12 duplicate-index warnings, and 55 multiple-permissive-policy warnings. These are existing advisory findings, not newly confirmed application defects. No production database changes or deployments were made.
+- Re-fetched the active `delete-post` Edge Function: it remains version 11 with JWT verification enabled. Current source comparison still shows repository-only references to `video_view_events`, `shop_campaigns`, and `content_reports`; this is unresolved source drift and remains intentionally undeployed. Both sources include `video_url` reads.
+- Safety: no production writes, migrations, function deployments, destructive tests, releases, or merges. Main and backup branches were not modified.
