@@ -20,7 +20,9 @@ class SupabaseDashboardRepository(context: Context) {
             return@withContext Result.failure(IllegalStateException("Please sign in to open your Creator Dashboard."))
         }
 
-        val analyticsSince = java.time.OffsetDateTime.now().minusDays(365).toString()
+        val analyticsSince = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }.format(java.util.Date(System.currentTimeMillis() - 365L * 24L * 60L * 60L * 1000L))
 
         try {
             coroutineScope {
@@ -233,7 +235,7 @@ class SupabaseDashboardRepository(context: Context) {
                 boostsDef.await().let { r ->
                     if (r.ok) {
                         val a = NativeSupabaseApi.parseJsonArray(r.body)
-                        val postIds = (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("post_id")?.takeIf(String::isNotBlank) }.distinct()
+                        val postIds = (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("post_id")?.takeIf { it.isNotBlank() } }.distinct()
                         val titles = mutableMapOf<String, String>()
                         if (postIds.isNotEmpty()) {
                             val idFilter = postIds.joinToString(",")
