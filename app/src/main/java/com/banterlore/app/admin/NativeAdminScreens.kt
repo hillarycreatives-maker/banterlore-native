@@ -289,9 +289,9 @@ fun NativeAdminScreen(
                                                     if (rep.contentType == "post" && rep.targetId.isNotBlank()) {
                                                         Button(
                                                             onClick = {
-                                                                scope.launch {
-                                                                    runAdminAction("Flagged post deleted") { repository.moderatePost(rep.targetId, "delete") }
-                                                                }
+                                                                askForConfirmation("Permanently delete this flagged post and its associated media?") {
+                                                                runAdminAction("Flagged post deleted") { repository.moderatePost(rep.targetId, "delete") }
+                                                            }
                                                             },
                                                             colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
                                                             modifier = Modifier.height(48.dp)
