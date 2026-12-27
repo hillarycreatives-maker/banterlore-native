@@ -1106,7 +1106,8 @@ private fun NativeVideoPlayerSurface(
                 watchedMs = feedbackWatchedMs,
                 durationMs = feedbackDurationMs,
                 completed = feedbackCompleted,
-                expectedAccountId = accountScope
+                expectedAccountId = accountScope,
+                itemType = post.postType
             )
         }
     }
