@@ -633,7 +633,7 @@ fun NativeGroupThreadScreen(
                         ) {
                             items(SupabaseChatRepository.dedupeMessagesById(messages), key = { it.id }) { msg ->
                                 RichChatBubble(
-                                    message = msg,
+                                    message = msg.copy(isMine = msg.senderId == repository.getCurrentUserId()),
                                     showSenderName = true,
                                     onLongPress = {},
                                     onImageClick = {},
