@@ -131,7 +131,6 @@ object BanterLoreAiEngine {
                                     "burn_user",
                                     "grant_verification",
                                     "revoke_verification",
-                                    "navigate_tool"
                                 )
                             ),
                             "targetId" to Schema.string(description = "Exact ID of the item/user/tool from the context JSON"),
@@ -170,7 +169,6 @@ object BanterLoreAiEngine {
                                     "burn_user",
                                     "grant_verification",
                                     "revoke_verification",
-                                    "navigate_tool"
                                 )
                             ),
                             "targetId" to Schema.string(description = "Exact ID from the live Admin Center snapshot"),
