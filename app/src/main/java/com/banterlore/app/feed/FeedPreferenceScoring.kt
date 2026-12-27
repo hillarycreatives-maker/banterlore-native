@@ -11,6 +11,7 @@ enum class FeedPreferenceSignal {
     REWATCHED,
     COMMENTED,
     LIKED,
+    UNLIKED,
     FAVORITED,
     NOT_INTERESTED
 }
@@ -36,12 +37,39 @@ object FeedPreferenceScoring {
 
     private val hashtagRegex = Regex("(?<![\\p{L}\\p{N}_])#([\\p{L}\\p{N}_]{2,32})")
 
-    /** Extract only explicit caption hashtags; raw caption/comment text is never retained. */
+    /** Extract explicit hashtags only; retained separately for compatibility and attribution. */
     fun extractTopics(caption: String): List<String> = hashtagRegex.findAll(caption)
         .map { it.groupValues[1].lowercase() }
         .distinct()
         .take(12)
         .toList()
+
+    private val tokenRegex = Regex("[\\\\p{L}][\\\\p{L}\\\\p{N}_'-]{2,}")
+    private val contentStopWords = setOf(
+        "the", "and", "for", "with", "that", "this", "from", "you", "your", "are", "was", "were",
+        "have", "has", "had", "but", "not", "all", "any", "our", "out", "about", "into", "just",
+        "its", "they", "them", "their", "then", "than", "when", "what", "who", "how", "why",
+        "can", "could", "would", "should", "will", "now", "too", "very", "get", "got", "one",
+        "two", "new", "more", "some", "been", "being", "also", "here", "there", "where", "which",
+        "kwa", "na", "ni", "ya", "za", "wa", "thee", "sana", "hii", "hiyo", "hapo", "sisi", "watu"
+    )
+
+    /** Lightweight multilingual caption topics; raw captions and comments are never retained. */
+    fun extractContentTopics(caption: String): List<String> {
+        if (caption.isBlank()) return emptyList()
+        val words = tokenRegex.findAll(caption.lowercase())
+            .map { it.value.trim('_', '-', '\\'') }
+            .filter { it.length >= 3 && it !in contentStopWords && !it.all(Char::isDigit) }
+            .distinct()
+            .take(14)
+            .toList()
+        val phrases = words.windowed(2).map { it.joinToString("_") }.take(8).toList()
+        return buildList {
+            extractTopics(caption).forEach { add("tag:$it") }
+            words.forEach { add("word:$it") }
+            phrases.forEach { add("phrase:$it") }
+        }.distinct().take(32)
+    }
 
     fun eventDelta(signal: FeedPreferenceSignal, watchRatio: Double = 0.0): Double = when (signal) {
         FeedPreferenceSignal.WATCHED -> if (watchRatio <= 0.0) 0.0 else 0.12 + 0.58 * watchRatio.coerceIn(0.0, 1.0)
@@ -50,6 +78,7 @@ object FeedPreferenceScoring {
         FeedPreferenceSignal.REWATCHED -> 0.35
         FeedPreferenceSignal.COMMENTED -> 0.70
         FeedPreferenceSignal.LIKED -> 0.55
+        FeedPreferenceSignal.UNLIKED -> -0.35
         FeedPreferenceSignal.FAVORITED -> 1.00
         FeedPreferenceSignal.NOT_INTERESTED -> -2.50
     }
@@ -70,7 +99,7 @@ object FeedPreferenceScoring {
         return buildList {
             add(ClassifiedPlaybackSignal(FeedPreferenceSignal.WATCHED, ratio))
             if (watchedMs < 2_000L && ratio < 0.20) add(ClassifiedPlaybackSignal(FeedPreferenceSignal.SKIPPED))
-            if (completed) add(ClassifiedPlaybackSignal(FeedPreferenceSignal.COMPLETED))
+            if (completed && ratio >= 0.85) add(ClassifiedPlaybackSignal(FeedPreferenceSignal.COMPLETED))
             if (priorSeenCount > 1) add(ClassifiedPlaybackSignal(FeedPreferenceSignal.REWATCHED))
         }
     }
