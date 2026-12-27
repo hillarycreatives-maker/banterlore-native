@@ -533,6 +533,19 @@ object FeedRotationManager {
         val finalList = if (normType == "post") {
             enforceFreshFirstItem(out, getLastFirstPostId(context), getId)
         } else out
+        synchronized(accountLock) {
+            recordMetricCount("metric:rank:candidates", uniqueList.size, now)
+            recordMetricCount("metric:rank:fresh", unseenFresh.size, now)
+            recordMetricCount("metric:rank:low_view", unseenFair.size, now)
+            recordMetricCount("metric:rank:trending", unseenTrending.size, now)
+            recordMetricCount("metric:rank:recycled", recycledPool.size, now)
+            recordMetricCount("metric:rank:cooldown", cooldownPool.size, now)
+            recordMetricCount("metric:rank:output", finalList.size, now)
+            val topCreatorCount = finalList.take(3).mapNotNull { getCreatorId(it)?.trim()?.takeIf(String::isNotBlank) }.distinct().size
+            recordMetricCount("metric:rank:top3_creator_diversity", topCreatorCount, now)
+            persistLocal(context.applicationContext)
+        }
+        syncPreferenceScoresAsync(context.applicationContext)
         return finalList
     }
 
@@ -823,6 +836,19 @@ object FeedRotationManager {
         } catch (e: Exception) {
             Log.w(TAG, "loadLocal error: ${e.message}")
         }
+    }
+
+    private fun recordMetricCount(key: String, count: Int, now: Long) {
+        if (key.isBlank() || count <= 0) return
+        val previous = preferenceScores[key]
+        val decayed = previous?.let {
+            FeedPreferenceScoring.decay(it.score, (now - it.updatedAtMs).coerceAtLeast(0L))
+        } ?: 0.0
+        preferenceScores[key] = PreferenceEntry(
+            score = decayed,
+            updatedAtMs = now,
+            eventCount = ((previous?.eventCount ?: 0) + count).coerceAtMost(1_000_000)
+        )
     }
 
     private fun updatePreferenceScore(key: String, delta: Double, now: Long) {
