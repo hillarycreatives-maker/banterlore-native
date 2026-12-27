@@ -95,6 +95,7 @@ class SupabaseDashboardRepository(context: Context) {
                 }
                 val criteriaRow = criteriaDef.await().let { if (it.ok) NativeSupabaseApi.parseJsonArray(it.body).optJSONObject(0) else null }
                 val dailyAnalytics = mutableListOf<CreatorDailyMetric>()
+                var analyticsError: String? = null
                 dailyAnalyticsDef.await().let { response ->
                     if (response.ok) {
                         val rows = NativeSupabaseApi.parseJsonArray(response.body)
@@ -110,6 +111,8 @@ class SupabaseDashboardRepository(context: Context) {
                                 )
                             )
                         }
+                    } else {
+                        analyticsError = NativeSupabaseApi.extractErrorMessage(response.body, "Analytics are temporarily unavailable")
                     }
                 }
                 val extraByDay = mutableMapOf<String, LongArray>()
@@ -223,6 +226,7 @@ class SupabaseDashboardRepository(context: Context) {
                 }
 
                 val boostCampaigns = mutableListOf<DashboardBoostCampaign>()
+                var boostsError: String? = null
                 boostsDef.await().let { r ->
                     if (r.ok) {
                         val a = NativeSupabaseApi.parseJsonArray(r.body)
@@ -268,6 +272,8 @@ class SupabaseDashboardRepository(context: Context) {
                                 )
                             )
                         }
+                    } else {
+                        boostsError = NativeSupabaseApi.extractErrorMessage(r.body, "Boost campaigns are temporarily unavailable")
                     }
                 }
 
@@ -340,7 +346,9 @@ class SupabaseDashboardRepository(context: Context) {
                         accountDisplayName = profRow?.optString("display_name", "") ?: "",
                         accountUsername = profRow?.optString("username", "") ?: "",
                         accountCreatedAt = profRow?.optString("created_at", "") ?: "",
-                        boostCampaigns = boostCampaigns
+                        boostCampaigns = boostCampaigns,
+                        analyticsError = analyticsError,
+                        boostsError = boostsError
                     )
                 )
             }
