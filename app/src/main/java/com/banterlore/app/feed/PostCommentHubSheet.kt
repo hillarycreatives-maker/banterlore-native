@@ -859,18 +859,24 @@ private fun CommentItemRow(
                 comment.displayName
             } else "@${comment.username}"
 
-            Column(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFFF0F2F5))
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = authorLabel,
                     color = Color(0xFF050505),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold
                 )
+                if (comment.isVerified) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    VerifiedBlueBadge(size = 13.dp)
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFFF0F2F5))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
                 Spacer(modifier = Modifier.height(1.dp))
                 Text(
                     text = comment.text,

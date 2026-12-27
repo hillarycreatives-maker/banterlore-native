@@ -961,13 +961,21 @@ fun RichChatBubble(
         modifier = Modifier.fillMaxWidth()
     ) {
         if (showSenderName && !isMine && message.senderName.isNotBlank()) {
-            Text(
-                text = message.senderName,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                color = ChatPalette.Emerald,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(start = 6.dp, bottom = 2.dp)
-            )
+            ) {
+                Text(
+                    text = message.senderName,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = ChatPalette.Emerald
+                )
+                if (message.isVerified) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    VerifiedBlueBadge(size = 12.dp)
+                }
+            }
         }
         val bubbleShape = RoundedCornerShape(
             topStart = 16.dp,

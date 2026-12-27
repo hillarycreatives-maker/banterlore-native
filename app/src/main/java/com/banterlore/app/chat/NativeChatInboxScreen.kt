@@ -802,15 +802,25 @@ private fun StoriesOnlyStatusRow(
                     }
                 }
                 Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = ring.displayName,
-                    fontSize = 11.sp,
-                    fontWeight = if (ring.isMine) FontWeight.Medium else FontWeight.Normal,
-                    color = ChatPalette.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = ring.displayName,
+                        fontSize = 11.sp,
+                        fontWeight = if (ring.isMine) FontWeight.Medium else FontWeight.Normal,
+                        color = ChatPalette.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                    if (ring.isVerified) {
+                        Spacer(modifier = Modifier.width(3.dp))
+                        VerifiedBlueBadge(size = 11.dp)
+                    }
+                }
             }
         }
     }

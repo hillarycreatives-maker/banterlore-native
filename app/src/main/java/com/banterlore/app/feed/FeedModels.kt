@@ -82,6 +82,7 @@ data class PostComment(
     val username: String,
     val displayName: String,
     val userAvatar: String? = null,
+    val isVerified: Boolean = false,
     val text: String,
     val timeAgo: String = "just now",
     val likesCount: Int = 0,

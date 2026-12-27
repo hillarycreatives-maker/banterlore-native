@@ -513,6 +513,7 @@ class SupabaseChatRepository(private val context: Context) {
 
         val authorIds = grouped.keys.toList()
         val profiles = if (authorIds.isNotEmpty()) fetchProfilesMap(authorIds) else emptyMap()
+        val verifiedAuthors = fetchVerifiedSet(authorIds)
         val out = mutableListOf<StoryRingGroup>()
 
         // My Status is always first
@@ -542,6 +543,7 @@ class SupabaseChatRepository(private val context: Context) {
                         avatarUrl = p?.avatarUrl,
                         isMine = false,
                         hasUnread = list.any { it.id !in viewedIds },
+                        isVerified = aid in verifiedAuthors,
                         stories = list
                     )
                 )
@@ -1026,6 +1028,7 @@ class SupabaseChatRepository(private val context: Context) {
         val arr = JSONArray(body.ifBlank { "[]" })
         val senderIds = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let { o -> cleanStr(o, "sender_id") }?.takeIf { s -> s.isNotBlank() } }.distinct()
         val profs = if (senderIds.isNotEmpty()) fetchProfilesMap(senderIds) else emptyMap()
+        val verifiedSenders = fetchVerifiedSet(senderIds)
         val pinnedId = localStore.getPinnedMessageId("grp_$groupId")
         val starredIds = localStore.getStarredMessageIds()
         val out = mutableListOf<ChatMessage>()
@@ -1044,6 +1047,7 @@ class SupabaseChatRepository(private val context: Context) {
                     senderId = senderId,
                     senderName = p?.displayName?.ifBlank { p.username } ?: "Member",
                     senderAvatarUrl = p?.avatarUrl,
+                    isVerified = senderId in verifiedSenders,
                     receiverId = groupId,
                     text = text,
                     createdAt = cleanStr(o, "created_at"),
@@ -1592,6 +1596,9 @@ class SupabaseChatRepository(private val context: Context) {
 
     private suspend fun parseMessages(body: String, myIdSet: Set<String>, threadId: String): List<ChatMessage> {
         val arr = JSONArray(body.ifBlank { "[]" })
+        val senderIds = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let { row -> cleanStr(row, "sender_id") }?.takeIf { id -> id.isNotBlank() } }.distinct()
+        val senderProfiles = if (senderIds.isNotEmpty()) fetchProfilesMap(senderIds) else emptyMap()
+        val verifiedSenders = fetchVerifiedSet(senderIds)
         val pinnedId = localStore.getPinnedMessageId("dm_$threadId")
         val starredIds = localStore.getStarredMessageIds()
         val result = ArrayList<ChatMessage>(arr.length())
@@ -1607,6 +1614,9 @@ class SupabaseChatRepository(private val context: Context) {
                 ChatMessage(
                     id = id,
                     senderId = senderId,
+                    senderName = senderProfiles[senderId]?.displayName?.ifBlank { senderProfiles[senderId]?.username.orEmpty() }.orEmpty(),
+                    senderAvatarUrl = senderProfiles[senderId]?.avatarUrl,
+                    isVerified = senderId in verifiedSenders,
                     receiverId = cleanStr(o, "receiver_id"),
                     text = text,
                     createdAt = cleanStr(o, "created_at"),

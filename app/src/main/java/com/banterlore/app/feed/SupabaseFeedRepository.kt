@@ -819,7 +819,16 @@ class SupabaseFeedRepository(private val context: Context) {
             }
 
             val profileMap = mutableMapOf<String, Triple<String, String, String?>>()
+            val verifiedCommentUsers = mutableSetOf<String>()
             if (userIds.isNotEmpty()) {
+                val verifiedFilter = userIds.joinToString(",")
+                val (vOk, vBody) = executeGet("$supabaseUrl/rest/v1/verification_badges?user_id=in.($verifiedFilter)&select=user_id")
+                if (vOk) {
+                    val verifiedRows = JSONArray(vBody.ifBlank { "[]" })
+                    for (v in 0 until verifiedRows.length()) {
+                        verifiedRows.optJSONObject(v)?.optString("user_id")?.takeIf { it.isNotBlank() }?.let(verifiedCommentUsers::add)
+                    }
+                }
                 val filter = userIds.joinToString(",")
                 val (pOk, pBody) = executeGet("$supabaseUrl/rest/v1/profiles?or=(user_id.in.($filter),id.in.($filter))&select=id,user_id,username,display_name,avatar_url")
                 if (pOk) {
@@ -858,6 +867,7 @@ class SupabaseFeedRepository(private val context: Context) {
                         username = uName,
                         displayName = dName,
                         userAvatar = prof?.third,
+                        isVerified = userId in verifiedCommentUsers,
                         text = text,
                         timeAgo = formatTimeAgo(createdAt),
                         likesCount = 0,
