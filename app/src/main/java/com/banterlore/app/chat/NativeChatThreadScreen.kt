@@ -305,7 +305,6 @@ fun NativeChatThreadScreen(
                 .fillMaxSize()
                 .background(Color.White)
                 .padding(innerPadding)
-                .imePadding()
         ) {
             // Top bar
             Row(
