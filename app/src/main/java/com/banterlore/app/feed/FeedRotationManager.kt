@@ -454,10 +454,14 @@ object FeedRotationManager {
             }
             val lowViewBoost = if (views <= 10L) 1.6 else if (views <= 30L) 0.9 else 0.0
             val affinityBoost = getAffinityScore(item).coerceIn(0.0, 5.0)
+            val creatorHasHistory = creator.isNotBlank() &&
+                (preferenceScores.containsKey("creator:$creator") || remotePreferenceScores.containsKey("creator:$creator"))
+            val creatorDiscoveryBoost = if (creator.isNotBlank() && !creatorHasHistory) 0.35 else 0.0
             val behaviorBoost = if (normType == "post") {
                 getPreferenceScore(id, creator, getTopicTags(item), now)
             } else 0.0
-            val fairScore = freshnessBoost + lowViewBoost + engagement * 0.45 + affinityBoost + behaviorBoost + randTie * 3.2
+            val fairScore = freshnessBoost + lowViewBoost + engagement * 0.45 + affinityBoost +
+                behaviorBoost + creatorDiscoveryBoost + randTie * 3.2
 
             val s = Scored(item, id, creator, ageMs, views, likes, lastSeenMs, seenCount, randTie, fairScore)
             val entryKey = mapKey(normType, id)
