@@ -2,6 +2,9 @@ name: Android recovery branch test APK
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - recovery/play-store-1067-2026-12-22
 
 permissions:
   contents: write
