@@ -283,11 +283,12 @@ object FeedRotationManager {
         watchedMs: Long,
         durationMs: Long,
         completed: Boolean,
-        expectedAccountId: String? = null
+        expectedAccountId: String? = null,
+        itemType: String = "post"
     ) {
         init(context.applicationContext)
         if (expectedAccountId != null && activeAccountId != expectedAccountId) return
-        val seenCount = getSeenEntry(context, "post", postId)?.seenCount ?: 0
+        val seenCount = getSeenEntry(context, itemType, postId)?.seenCount ?: 0
         FeedPreferenceScoring.playbackSignals(watchedMs, durationMs, completed, seenCount)
             .forEach { classified ->
                 recordPreferenceSignal(
