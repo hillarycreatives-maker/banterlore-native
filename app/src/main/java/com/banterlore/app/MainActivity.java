@@ -1368,6 +1368,7 @@ public class MainActivity extends Activity {
         if (intent == null) return;
         String route = resolveDeepLinkRoute(intent);
         if (route == null || route.trim().isEmpty()) return;
+        nativeExploreAutoLaunchPending = false;
 
         pendingNotificationTargetUserId = intent.getStringExtra("target_user_id");
         String openedPushRecordId = intent.getStringExtra("native_push_record_id");
@@ -4189,7 +4190,7 @@ public class MainActivity extends Activity {
                                 || "https://appassets.androidplatform.net/explore".equals(url)
                                 || "https://appassets.androidplatform.net/explore/".equals(url));
                 if (!hasExternalRoute && isDefaultExploreEntry) {
-                    view.post(() -> {
+                    view.postDelayed(() -> {
                         if (activity.isFinishing() || activity.isDestroyed()) return;
                         if (activity.pendingNotificationRoute != null && !activity.pendingNotificationRoute.trim().isEmpty()) return;
                         String deferredRoute = InstallReferrerHelper.peekPendingRoute(activity);
@@ -4198,7 +4199,7 @@ public class MainActivity extends Activity {
                         Intent exploreIntent = new Intent(activity, com.banterlore.app.feed.NativeFeedActivity.class);
                         exploreIntent.putExtra("native_explore_default_entry", true);
                         activity.startActivity(exploreIntent);
-                    });
+                    }, 350L);
                 }
             }
             // Do not mutate modal display styles directly from native; React state & Radix DismissableLayer
