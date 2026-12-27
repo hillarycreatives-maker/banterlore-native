@@ -284,6 +284,7 @@ class SupabaseAdminRepository(context: Context) {
 
     suspend fun moderatePost(postId: String, action: String): Result<Unit> {
         if (action == "delete") return deleteContent(postId, "post")
+        if (action == "restore") return clearSafetyFlag(postId)
         val status = if (action == "blur") "blurred" else "active"
         return adminAction("set_post_status", JSONObject().put("postId", postId).put("status", status))
     }
@@ -311,9 +312,15 @@ class SupabaseAdminRepository(context: Context) {
         adminAction(if (burn) "burn_user" else "unburn_user",
             JSONObject().put("userId", userId).put("reason", reason))
 
-    suspend fun setVerificationBadge(userId: String, grant: Boolean, requestId: String? = null): Result<Unit> =
+    suspend fun setVerificationBadge(
+        userId: String,
+        grant: Boolean,
+        requestId: String? = null,
+        badgeType: String = "verified"
+    ): Result<Unit> =
         adminAction("set_verification", JSONObject()
-            .put("userId", userId).put("grant", grant).put("requestId", requestId.orEmpty()))
+            .put("userId", userId).put("grant", grant)
+            .put("requestId", requestId.orEmpty()).put("badgeType", badgeType))
 
     suspend fun updateWithdrawal(id: String, approve: Boolean): Result<Unit> =
         adminAction("set_payout_status", JSONObject()
