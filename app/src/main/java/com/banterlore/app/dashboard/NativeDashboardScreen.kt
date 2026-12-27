@@ -367,7 +367,6 @@ fun NativeDashboardScreen(
                         }
                     }
                     if (selectedTab == "analytics") {
-                    if (selectedTab == "analytics") {
                     item {
                         val monthKey = java.time.LocalDate.now().toString().take(7)
                         val monthPoints = b.dailyAnalytics.filter { it.day.startsWith(monthKey) }
