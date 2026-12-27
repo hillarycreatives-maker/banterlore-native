@@ -170,7 +170,6 @@ public class MainActivity extends Activity {
     private long lastRendererCrashElapsedMs = 0L;
     private int recentRendererCrashCount = 0;
     private String lastActiveWebUrl = "https://appassets.androidplatform.net/";
-    private boolean nativeExploreAutoLaunchPending = false;
     private static final int FILE_PICKER_REQUEST = 4101;
     private static final int NOTIFICATION_PERMISSION_REQUEST = 4102;
     private static final int MEDIA_PERMISSION_REQUEST = 4103;
@@ -187,10 +186,6 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        Intent launcherIntent = getIntent();
-        nativeExploreAutoLaunchPending = savedInstanceState == null && launcherIntent != null
-                && Intent.ACTION_MAIN.equals(launcherIntent.getAction())
-                && launcherIntent.getData() == null;
         // Configure Firebase App Check with launch intent before any UI or Firebase calls.
         AppCheckInitKt.configureAppCheck(this, getIntent());
         if (savedInstanceState != null) {
@@ -450,7 +445,8 @@ public class MainActivity extends Activity {
                     "web/index.html",
                     "web/assets/index-BlZXKlh4.js",
                     "web/assets/index-C3n_mMuA.css",
-                    "web/assets/UploadDashboard-CxqQSQMa.js"
+                    "web/assets/UploadDashboard-CxqQSQMa.js",
+                    "web/assets/native-upload-video-renderer.js"
             };
             byte[] buf = new byte[8192];
             for (String asset : fingerprintedAssets) {
@@ -1368,7 +1364,6 @@ public class MainActivity extends Activity {
         if (intent == null) return;
         String route = resolveDeepLinkRoute(intent);
         if (route == null || route.trim().isEmpty()) return;
-        nativeExploreAutoLaunchPending = false;
 
         pendingNotificationTargetUserId = intent.getStringExtra("target_user_id");
         String openedPushRecordId = intent.getStringExtra("native_push_record_id");
@@ -1497,15 +1492,8 @@ public class MainActivity extends Activity {
     private boolean tryLaunchNativeDmFromRoute(String route, @Nullable Intent sourceIntent) {
         if (route == null) return false;
         String clean = route.trim();
-        if (clean.contains("force_web=1")
-                && !(clean.equals("/dashboard?force_web=1") || clean.startsWith("/dashboard?"))) return false;
+        if (clean.contains("force_web=1")) return false;
 
-        if (clean.equals("/explore") || clean.startsWith("/explore?")
-                || clean.equals("/feed") || clean.startsWith("/feed?")) {
-            com.banterlore.app.player.NativeAudioManager.pause();
-            startActivity(new Intent(this, com.banterlore.app.feed.NativeFeedActivity.class));
-            return true;
-        }
         if (clean.startsWith("/search")) {
             String q = "";
             try {
@@ -1538,9 +1526,10 @@ public class MainActivity extends Activity {
             startActivity(com.banterlore.app.notifications.NativeNotificationsActivity.createIntent(this, clean));
             return true;
         }
-        // Creator Dashboard is a native surface for every dashboard route, including legacy
-        // links that append force_web=1. That flag must not bypass the native dashboard.
-        if (clean.equals("/dashboard") || clean.startsWith("/dashboard?")) {
+        // Normal dashboard/profile routes use the already-implemented native surfaces. Explicit
+        // force_web routes remain available as a safe fallback for web-only inspection/debugging.
+        if ((clean.equals("/dashboard") || clean.startsWith("/dashboard?"))
+                && !clean.contains("force_web=1")) {
             startActivity(com.banterlore.app.dashboard.NativeDashboardActivity.createIntent(this));
             return true;
         }
@@ -3475,37 +3464,26 @@ public class MainActivity extends Activity {
             boolean idleExpired = returnedAfterStop
                     && (System.currentTimeMillis() - lastBackgroundedAtMs) >= BACKGROUND_IDLE_REFRESH_MS;
             lastBackgroundedAtMs = 0L;
+            // Returning from Android Home / Recents is not itself a feed reload request.
+            // Resume media and app state immediately, but rotate the feed only after a
+            // genuinely long background interval and only while a feed tab is visible.
+            notifyWebViewAppForegrounded();
             if (idleExpired) {
                 try {
                     com.banterlore.app.feed.FeedRotationManager.rotateSessionSeed();
                 } catch (Exception ignored) {}
                 webView.evaluateJavascript(
                         "(function(){try{" +
+                                "var path=window.location.pathname||'';" +
+                                "if(path!=='/'&&path!=='')return;" +
                                 "sessionStorage.removeItem('banterlore_feed_post_id');" +
                                 "sessionStorage.removeItem('banterlore_feed_index');" +
                                 "if(window.__BL_UNIFIED_ROTATION&&typeof window.__BL_UNIFIED_ROTATION.rotateSeed==='function'){window.__BL_UNIFIED_ROTATION.rotateSeed();}" +
-                                "window.dispatchEvent(new CustomEvent('banterlore:reload-active-feed'));" +
-                                "if(window.location.pathname==='/'||window.location.pathname===''){window.location.reload();}" +
+                                "var tab=window.__banterLoreActiveFeedTab||'home';" +
+                                "window.dispatchEvent(new CustomEvent('banterlore:reload-active-feed',{detail:{tab:tab}}));" +
                                 "}catch(e){}})()",
                         null
                 );
-            } else {
-                notifyWebViewAppForegrounded();
-                if (returnedAfterStop) {
-                    // Refresh whichever WebView feed tab was active, not just Explore.
-                    // Feed-specific listeners handle Explore, Music, Live and Shop.
-                    try {
-                        com.banterlore.app.feed.FeedRotationManager.rotateSessionSeed();
-                    } catch (Exception ignored) {}
-                    webView.evaluateJavascript(
-                            "(function(){try{" +
-                                    "if(window.__BL_UNIFIED_ROTATION&&typeof window.__BL_UNIFIED_ROTATION.rotateSeed==='function'){window.__BL_UNIFIED_ROTATION.rotateSeed();}" +
-                                    "var tab=window.__banterLoreActiveFeedTab||'home';" +
-                                    "window.dispatchEvent(new CustomEvent('banterlore:reload-active-feed',{detail:{tab:tab}}));" +
-                                    "}catch(e){}})()",
-                            null
-                    );
-                }
             }
             webView.getSettings().setTextZoom(FontScaleHelper.WEBVIEW_TEXT_ZOOM_PERCENT);
             boolean liveStageVisible = agoraVideoStage != null && agoraVideoStage.getVisibility() == View.VISIBLE;
