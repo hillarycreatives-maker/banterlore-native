@@ -105,7 +105,7 @@ fun PostCommentHubSheet(
     val focusManager = LocalFocusManager.current
 
     // Partial lower-half start so the post/video remains visible above the sheet (Facebook style)
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var comments by remember { mutableStateOf<List<PostComment>>(emptyList()) }
     var recentPosts by remember { mutableStateOf<List<CreatorRecentPost>>(emptyList()) }
@@ -247,7 +247,7 @@ fun PostCommentHubSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 380.dp, max = 640.dp)
+                .fillMaxHeight(0.9f)
                 .navigationBarsPadding()
                 .imePadding()
                 .background(Color.White)
