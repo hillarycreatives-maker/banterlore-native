@@ -27,10 +27,21 @@ class FeedPreferenceScoringTest {
     }
 
     @Test
+    fun contentTopicsIncludeMeaningfulCaptionWordsAndPhrasesWithoutRetainingRawText() {
+        val topics = FeedPreferenceScoring.extractContentTopics("New street food in Nairobi #Kenya and amazing local music")
+        assertTrue(topics.contains("tag:kenya"))
+        assertTrue(topics.contains("word:street"))
+        assertTrue(topics.contains("word:music"))
+        assertTrue(topics.contains("phrase:street_food"))
+        assertFalse(topics.contains("word:and"))
+    }
+
+    @Test
     fun signalWeightsRewardExplicitPositiveActionsAndPenalizeNotInterested() {
         assertTrue(FeedPreferenceScoring.eventDelta(FeedPreferenceSignal.FAVORITED) >
             FeedPreferenceScoring.eventDelta(FeedPreferenceSignal.COMMENTED))
         assertTrue(FeedPreferenceScoring.eventDelta(FeedPreferenceSignal.LIKED) > 0.0)
+        assertTrue(FeedPreferenceScoring.eventDelta(FeedPreferenceSignal.UNLIKED) < 0.0)
         assertTrue(FeedPreferenceScoring.eventDelta(FeedPreferenceSignal.FAVORITED) >
             FeedPreferenceScoring.eventDelta(FeedPreferenceSignal.LIKED))
         assertTrue(FeedPreferenceScoring.eventDelta(FeedPreferenceSignal.NOT_INTERESTED) <
