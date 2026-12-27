@@ -92,7 +92,7 @@ async function snapshot(admin: Client) {
       .in("payout_status", ["pending", "approved", "processing"]),
     admin.from("badge_purchase_orders").select("id", { count: "exact", head: true })
       .eq("status", "paid").eq("plan", "permanent"),
-    admin.from("badge_purchase_orders").select("id", { count: "exact", head: true }).eq("status", "pending"),
+    admin.from("badge_purchase_orders").select("id", { count: "exact", head: true }).in("status", ["pending", "initialized"]),
     admin.from("badge_subscriptions").select("id", { count: "exact", head: true }).eq("status", "active"),
     admin.from("badge_identity_applications").select("id", { count: "exact", head: true }).eq("status", "pending"),
     admin.from("badge_purchase_orders").select("amount_kes").eq("status", "paid").eq("plan", "permanent").limit(5000),
