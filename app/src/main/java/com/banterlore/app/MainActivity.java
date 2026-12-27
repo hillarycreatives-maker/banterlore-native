@@ -1499,6 +1499,12 @@ public class MainActivity extends Activity {
         if (clean.contains("force_web=1")
                 && !(clean.equals("/dashboard?force_web=1") || clean.startsWith("/dashboard?"))) return false;
 
+        if (clean.equals("/explore") || clean.startsWith("/explore?")
+                || clean.equals("/feed") || clean.startsWith("/feed?")) {
+            com.banterlore.app.player.NativeAudioManager.pause();
+            startActivity(new Intent(this, com.banterlore.app.feed.NativeFeedActivity.class));
+            return true;
+        }
         if (clean.startsWith("/search")) {
             String q = "";
             try {
