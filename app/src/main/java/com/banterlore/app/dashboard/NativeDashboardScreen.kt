@@ -661,8 +661,8 @@ private fun DailyAnalyticsChart(points: List<CreatorDailyMetric>, metric: String
 }
 
 @Composable
-private fun KpiCard(title: String, value: String, modifier: Modifier = Modifier, onClick: () -> Unit = {}) {
-    Surface(onClick = onClick, color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = modifier) {
+private fun KpiCard(title: String, value: String, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
+    Surface(onClick = onClick ?: {}, enabled = onClick != null, color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = modifier) {
         Column(Modifier.padding(12.dp)) {
             Text(title, color = BanterMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(4.dp))
