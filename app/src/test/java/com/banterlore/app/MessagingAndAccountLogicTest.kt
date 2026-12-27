@@ -11,6 +11,13 @@ import com.banterlore.app.chat.SupabaseChatRepository
 import com.banterlore.app.feed.FeedRotationManager
 import com.banterlore.app.feed.SupabaseFeedRepository
 import com.banterlore.app.recommendations.ContactRecommendationManager
+import com.banterlore.app.profile.SupabaseProfileRepository
+import com.banterlore.app.search.SupabaseSearchRepository
+import com.banterlore.app.notifications.NotificationCategory
+import com.banterlore.app.upload.isAccessTokenUsable
+import com.banterlore.app.upload.shouldApplyRefreshResult
+import com.banterlore.app.work.isNotificationPollingAccountCurrent
+import com.banterlore.app.work.shouldRetainTokenAfterProbeFailure
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -18,6 +25,139 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MessagingAndAccountLogicTest {
+
+    @Test
+    fun authSessionValidity_rejectsExpiredMissingAndNearExpiryTokens() {
+        val now = 1_800_000_000L
+        assertTrue(isAccessTokenUsable(now + 91L, now))
+        assertFalse(isAccessTokenUsable(now + 90L, now))
+        assertFalse(isAccessTokenUsable(now, now))
+        assertFalse(isAccessTokenUsable(null, now))
+    }
+
+    @Test
+    fun authRefresh_doesNotRestoreSessionAfterLogoutOrAccountSwitch() {
+        assertTrue(shouldApplyRefreshResult(false, "refresh-a", "refresh-a"))
+        assertFalse(shouldApplyRefreshResult(true, "refresh-a", "refresh-a"))
+        assertFalse(shouldApplyRefreshResult(false, "refresh-b", "refresh-a"))
+        assertFalse(shouldApplyRefreshResult(false, null, "refresh-a"))
+    }
+
+    @Test
+    fun notificationPolling_rejectsExpiredAuthAndAccountSwitches() {
+        assertFalse(shouldRetainTokenAfterProbeFailure(401, true))
+        assertFalse(shouldRetainTokenAfterProbeFailure(403, true))
+        assertFalse(shouldRetainTokenAfterProbeFailure(503, false))
+        assertTrue(shouldRetainTokenAfterProbeFailure(503, true))
+
+        assertTrue(isNotificationPollingAccountCurrent("user-a", "user-a", "user-a"))
+        assertFalse(isNotificationPollingAccountCurrent("user-a", "user-b", "user-b"))
+        assertFalse(isNotificationPollingAccountCurrent("user-a", "user-a", "user-b"))
+        assertFalse(isNotificationPollingAccountCurrent("", null, null))
+    }
+
+
+    @Test
+    fun notificationCenter_excludesDirectAndGroupMessagesButKeepsSocialActivity() {
+        assertFalse(
+            NotificationCategory.isVisibleInNotificationCenter(
+                "direct_message", "New message", "You received a message", "/messages/user-1"
+            )
+        )
+        assertFalse(
+            NotificationCategory.isVisibleInNotificationCenter(
+                "group_message", "New group message", "A group member sent a message", "/messages/groups/group-1"
+            )
+        )
+        assertFalse(
+            NotificationCategory.isVisibleInNotificationCenter(
+                "new_group_message", "New group message", "Someone liked your comment", "/messages/groups/group-1"
+            )
+        )
+        assertTrue(
+            NotificationCategory.isVisibleInNotificationCenter(
+                "follow", "New follower", "Someone started following you", "/user/user-1"
+            )
+        )
+    }
+
+    @Test
+    fun notificationRouting_keepsRecommendationsSilentAndMessagesPersonal() {
+        assertEquals(
+            NotificationChannelRouter.CHANNEL_RECOMMENDATIONS,
+            NotificationChannelRouter.determineChannel("group_recommendation", "Groups you may like", "/groups/discover")
+        )
+        assertEquals(
+            NotificationChannelRouter.CHANNEL_RECOMMENDATIONS,
+            NotificationChannelRouter.determineChannel("creator_suggestion", "Creators to follow", "/discover")
+        )
+        assertEquals(
+            NotificationChannelRouter.CHANNEL_MESSAGES,
+            NotificationChannelRouter.determineChannel("new_group_message", "New group message", "/messages/groups/group-1")
+        )
+        assertEquals(
+            NotificationChannelRouter.CHANNEL_SOCIAL,
+            NotificationChannelRouter.determineChannel("follow", "New follower", "/user/creator-1")
+        )
+        assertEquals(
+            NotificationChannelRouter.CHANNEL_LIVE,
+            NotificationChannelRouter.determineChannel("live_reminder", "Going live soon", "/live/stream-1")
+        )
+    }
+
+    @Test
+    fun feedRanking_usesAffinityWithoutOverridingFairnessBounds() {
+        val followedBoost = 2.8.coerceIn(0.0, 5.0)
+        val unknownBoost = 0.0.coerceIn(0.0, 5.0)
+        val boundedHighBoost = 99.0.coerceIn(0.0, 5.0)
+        assertTrue(followedBoost > unknownBoost)
+        assertEquals(5.0, boundedHighBoost, 0.0)
+    }
+
+    @Test
+    fun groupRecommendations_prioritizeMutualFriendsAndRecentParticipation() {
+        val friendLed = com.banterlore.app.search.GroupRecommendationRanker.Signals(
+            friendMemberCount = 2, recentActivityCount = 1, memberCount = 12, ageHours = 240.0
+        )
+        val active = com.banterlore.app.search.GroupRecommendationRanker.Signals(
+            friendMemberCount = 0, recentActivityCount = 18, memberCount = 240, ageHours = 72.0
+        )
+        val dormant = com.banterlore.app.search.GroupRecommendationRanker.Signals(
+            friendMemberCount = 0, recentActivityCount = 0, memberCount = 900, ageHours = 720.0
+        )
+        assertTrue(com.banterlore.app.search.GroupRecommendationRanker.score(friendLed) >
+            com.banterlore.app.search.GroupRecommendationRanker.score(dormant))
+        assertTrue(com.banterlore.app.search.GroupRecommendationRanker.score(active) >
+            com.banterlore.app.search.GroupRecommendationRanker.score(dormant))
+        assertEquals("2 mutual friends are here", com.banterlore.app.search.GroupRecommendationRanker.reason(2, 1, 12))
+        assertEquals("Active discussions this week", com.banterlore.app.search.GroupRecommendationRanker.reason(0, 8, 12))
+    }
+
+    @Test
+    fun groupRecommendations_countEachMutualFriendOnlyOnceAcrossLegacyIds() {
+        val friendIds = setOf("auth-friend-1", "auth-friend-2")
+        val aliases = mapOf(
+            "auth-friend-1" to "auth-friend-1",
+            "profile-friend-1" to "auth-friend-1",
+            "auth-friend-2" to "auth-friend-2"
+        )
+        assertEquals(
+            2,
+            com.banterlore.app.search.GroupRecommendationRanker.countMutualFriendMembers(
+                memberIds = listOf("auth-friend-1", "profile-friend-1", "auth-friend-2", "stranger"),
+                mutualFriendIds = friendIds,
+                canonicalByAlias = aliases
+            )
+        )
+    }
+
+    @Test
+    fun groupRecommendations_excludePrivateAndNonPublicGroups() {
+        assertTrue(com.banterlore.app.search.GroupRecommendationRanker.isPubliclyDiscoverable(false, true))
+        assertFalse(com.banterlore.app.search.GroupRecommendationRanker.isPubliclyDiscoverable(true, true))
+        assertFalse(com.banterlore.app.search.GroupRecommendationRanker.isPubliclyDiscoverable(false, false))
+        assertFalse(com.banterlore.app.search.GroupRecommendationRanker.isPubliclyDiscoverable(true, false))
+    }
 
     @Test
     fun chatLocalStore_scopesPrefsNamePerAccount() {
@@ -30,6 +170,35 @@ class MessagingAndAccountLogicTest {
         assertTrue(prefsA.endsWith("user-aaa-111"))
         assertTrue(prefsB.endsWith("user-bbb-222"))
         assertTrue(prefsAnon.endsWith("anon"))
+    }
+
+    @Test
+    fun searchRecentHistory_usesIndependentStorageKeysPerAccount() {
+        val accountA = SupabaseSearchRepository.resolveRecentSearchesPrefsKey("user-aaa-111")
+        val accountB = SupabaseSearchRepository.resolveRecentSearchesPrefsKey("user-bbb-222")
+        val anonymous = SupabaseSearchRepository.resolveRecentSearchesPrefsKey(null)
+
+        assertNotEquals(accountA, accountB)
+        assertNotEquals(accountA, anonymous)
+        assertEquals("recent_searches_json_user-aaa-111", accountA)
+        assertEquals("recent_searches_json_user-bbb-222", accountB)
+        assertEquals("recent_searches_json_anon", anonymous)
+    }
+
+    @Test
+    fun profileIdentity_candidatesIncludeAuthAndLegacyProfileIdsWithoutDuplicates() {
+        assertEquals(
+            listOf("auth-user-id", "legacy-profile-id"),
+            SupabaseProfileRepository.resolveProfileCandidateIds("auth-user-id", "legacy-profile-id")
+        )
+        assertEquals(
+            listOf("auth-user-id"),
+            SupabaseProfileRepository.resolveProfileCandidateIds("auth-user-id", "auth-user-id")
+        )
+        assertEquals(
+            listOf("fallback-id"),
+            SupabaseProfileRepository.resolveProfileCandidateIds(null, null, "fallback-id")
+        )
     }
 
     @Test

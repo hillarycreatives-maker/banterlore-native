@@ -14,10 +14,12 @@ import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.io.File
@@ -80,7 +82,7 @@ object BanterLoreMediaCache {
         if (clean.isEmpty() || !clean.startsWith("http")) return
         cancelPreCache(clean)
         val cache = simpleCacheInstance ?: return
-        if (!clean.contains(".m3u8", ignoreCase = true) && !BanterLoreWebMediaProxy.hasRamVideoHead(clean)) {
+        if (!clean.contains(".m3u8", ignoreCase = true) && !clean.contains(".mpd", ignoreCase = true) && !BanterLoreWebMediaProxy.hasRamVideoHead(clean)) {
             scope.launch {
                 try {
                     BanterLoreWebMediaProxy.warmRamVideoHeadFromCache(cache, clean)
@@ -144,51 +146,50 @@ object BanterLoreMediaCache {
         urls: List<String>,
         bytesToPrecache: Long = DEFAULT_PRECACHE_BYTES
     ) {
-        if (urls.isEmpty()) return
         val appContext = context.applicationContext
         val orderedWanted = LinkedHashSet<String>()
         for (raw in urls) {
             val u = raw.trim()
-            if (u.startsWith("http")) orderedWanted.add(u)
+            if (u.startsWith("http") && !u.contains(".mpd", ignoreCase = true)) orderedWanted.add(u)
+        }
+
+        // Keep background downloads strictly inside the current look-ahead window.
+        // An empty window is meaningful: it must cancel work left over from the prior page.
+        activePreCacheJobs.forEach { (url, job) ->
+            if (!orderedWanted.contains(url) && activePreCacheJobs.remove(url, job)) {
+                activeCacheWriters.remove(url)?.let { writer ->
+                    try { writer.cancel() } catch (_: Exception) {}
+                }
+                try { job.cancel() } catch (_: Exception) {}
+            }
         }
         if (orderedWanted.isEmpty()) return
 
-        val iter = activePreCacheJobs.entries.iterator()
-        while (iter.hasNext()) {
-            val entry = iter.next()
-            if (!orderedWanted.contains(entry.key)) {
-                activeCacheWriters.remove(entry.key)?.let { writer ->
-                    try { writer.cancel() } catch (_: Exception) {}
-                }
-                try { entry.value.cancel() } catch (_: Exception) {}
-                iter.remove()
-            }
-        }
-
         for (url in orderedWanted) {
             if (bypassedUrls.contains(url)) continue
-            if (preCachedUrls.contains(url)) {
-                // Ensure L1 RAM video-head cache is warm even for previously disk-cached clips
-                if (!url.contains(".m3u8", ignoreCase = true) && !BanterLoreWebMediaProxy.hasRamVideoHead(url)) {
-                    scope.launch {
-                        try {
-                            val cache = getSimpleCache(appContext)
-                            BanterLoreWebMediaProxy.warmRamVideoHeadFromCache(cache, url)
-                        } catch (_: Exception) {}
-                    }
-                }
-                continue
-            }
             if (activePreCacheJobs.containsKey(url)) continue
 
-            val job = scope.launch {
+            val job = scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     preCacheSemaphore.withPermit {
                         val cache = getSimpleCache(appContext)
                         if (url.contains(".m3u8", ignoreCase = true)) {
+                            // Re-check the first media segment each time: the LRU cache may have
+                            // evicted it even though this playlist was previously marked pre-cached.
                             preCacheHlsHeadSegments(cache, url)
                             preCachedUrls.add(url)
                             return@withPermit
+                        }
+
+                        // The LRU cache may have evicted an item since it was marked pre-cached.
+                        // Verify the on-disk head before skipping a new prefetch.
+                        if (preCachedUrls.contains(url)) {
+                            val verifyHeadBytes = bytesToPrecache.coerceAtMost(256 * 1024L)
+                            if (verifyHeadBytes > 0L && cache.isCached(url, 0, verifyHeadBytes)) {
+                                BanterLoreWebMediaProxy.warmRamVideoHeadFromCache(cache, url)
+                                return@withPermit
+                            }
+                            preCachedUrls.remove(url)
                         }
 
                         // Skip network download only if full target head window is already cached on disk
@@ -215,10 +216,17 @@ object BanterLoreMediaCache {
                 } catch (e: Exception) {
                     Log.d(TAG, "Pre-cache finished with notice for $url: ${e.message}")
                 } finally {
-                    activePreCacheJobs.remove(url)
+                    currentCoroutineContext()[Job]?.let { completedJob ->
+                        activePreCacheJobs.remove(url, completedJob)
+                    }
                 }
             }
-            activePreCacheJobs[url] = job
+            val existingJob = activePreCacheJobs.putIfAbsent(url, job)
+            if (existingJob == null) {
+                job.start()
+            } else {
+                job.cancel()
+            }
         }
     }
 
@@ -308,7 +316,7 @@ object BanterLoreMediaCache {
 
         for (rawUrl in urls) {
             val url = rawUrl.trim()
-            if (url.isEmpty() || !url.startsWith("http")) continue
+            if (url.isEmpty() || !url.startsWith("http") || url.contains(".mpd", ignoreCase = true)) continue
             if (preCachedUrls.contains(url)) continue
             try {
                 if (cache.isCached(url, 0, bytesToPrecache.coerceAtMost(512 * 1024L))) {
@@ -352,12 +360,22 @@ object BanterLoreMediaCache {
     fun clearCache(context: Context) {
         scope.launch {
             try {
+                // Stop writers before releasing SimpleCache so no background job can write into
+                // a cache instance that is being torn down.
+                activeCacheWriters.values.forEach { writer ->
+                    try { writer.cancel() } catch (_: Exception) {}
+                }
+                activePreCacheJobs.values.forEach { job ->
+                    try { job.cancel() } catch (_: Exception) {}
+                }
+                activeCacheWriters.clear()
+                activePreCacheJobs.clear()
+                BanterLoreWebMediaProxy.clearRamVideoHeads()
                 simpleCacheInstance?.release()
                 simpleCacheInstance = null
                 val cacheDir = File(context.cacheDir, "banterlore_media_cache")
                 cacheDir.deleteRecursively()
                 preCachedUrls.clear()
-                activePreCacheJobs.clear()
                 Log.i(TAG, "BanterLore media cache cleared")
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to clear media cache", e)

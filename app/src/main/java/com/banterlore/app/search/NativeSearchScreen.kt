@@ -212,6 +212,8 @@ fun NativeSearchScreen(
                     com.banterlore.app.feed.FeedRotationManager.flushSyncAsync(context)
                 }
                 Lifecycle.Event.ON_RESUME -> {
+                    // Returning from a profile/post is not a new Search session.
+                    // Keep the current discovery list and its exact LazyListState position.
                     transitioningPostId = null
                     // Ensure stuck autocomplete dropdown never lingers on return from a post
                     if (hasSubmittedQuery) {
@@ -254,6 +256,9 @@ fun NativeSearchScreen(
         }
         loadingDiscovery = false
     }
+
+    // Search refreshes only when a genuinely new Search screen session is created.
+    // Child Activities (profiles/posts/messages) must never rotate or replace this feed.
 
     // Initial query support if launched with EXTRA_QUERY
     LaunchedEffect(initialQuery) {

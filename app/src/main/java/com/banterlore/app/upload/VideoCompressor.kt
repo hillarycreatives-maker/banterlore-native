@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -39,8 +40,9 @@ import kotlin.coroutines.resume
  * by ~75%–92% into crisp, universally playable 720p H.264 SDR MP4s (~2.5 Mbps, 1-second
  * keyframes, AAC audio) so uploads are dramatically faster and feed playback starts instantly.
  *
- * Always fails safe: if any device hardware encoder rejects a clip or times out, the original
- * file is returned untouched so uploads never break.
+ * Compatible H.264 SDR MP4 inputs can pass through untouched. If a source needs conversion
+ * or the creator selected a trim range, a failed hardware export is surfaced instead of uploading
+ * an incompatible or incorrectly edited original.
  */
 @OptIn(UnstableApi::class)
 object VideoCompressor {
@@ -54,6 +56,7 @@ object VideoCompressor {
     private const val TARGET_BITRATE_SD = 1_400_000      // 1.4 Mbps for <= 540p clips
     private const val PASS_THROUGH_MAX_BITRATE = 3_000_000L // Pass through crisp short 720p camera clips cleanly
     private const val PASS_THROUGH_TINY_BYTES = 1_500_000L // <= 1.5 MB already H.264 SDR MP4
+    private const val MAX_UPLOAD_BYTES = 150L * 1024L * 1024L
     private const val I_FRAME_INTERVAL_SEC = 1.0f
 
     data class CompressionResult(
@@ -81,6 +84,8 @@ object VideoCompressor {
         context: Context,
         inputFile: File,
         uploadId: String,
+        trimStartMs: Long = 0L,
+        trimEndMs: Long = 0L,
         onProgress: (Int) -> Unit = {}
     ): CompressionResult = withContext(Dispatchers.IO) {
         val originalBytes = if (inputFile.exists()) inputFile.length() else 0L
@@ -100,7 +105,23 @@ object VideoCompressor {
 
         val probe = inspectVideo(inputFile)
         val isAlreadyH264 = probe.videoMime.equals(MimeTypes.VIDEO_H264, ignoreCase = true)
-        val mustTranscodeForCompat = !probe.isMp4Container || !isAlreadyH264 || probe.isHdr
+        if (trimEndMs > 0L && trimEndMs <= trimStartMs) {
+            throw IllegalArgumentException("Video trim end must be after trim start.")
+        }
+        val effectiveTrimStartMs = trimStartMs.coerceAtLeast(0L)
+        val effectiveTrimEndMs = if (trimEndMs > 0L && probe.durationMs > 0L) {
+            minOf(trimEndMs, probe.durationMs)
+        } else trimEndMs.coerceAtLeast(0L)
+        if (effectiveTrimEndMs > 0L && effectiveTrimEndMs <= effectiveTrimStartMs) {
+            throw IllegalArgumentException("Video trim range is outside the selected clip.")
+        }
+        val hasTrim = effectiveTrimStartMs > 0L ||
+            (effectiveTrimEndMs > 0L && (probe.durationMs <= 0L || effectiveTrimEndMs < probe.durationMs - 250L))
+        // Even a compatible H.264 file must be re-encoded when it exceeds the server's
+        // 150 MB creator-video limit; otherwise the pass-through path rejects a file that
+        // could have been reduced to an uploadable size.
+        val mustTranscodeForCompat = !probe.isMp4Container || !isAlreadyH264 || probe.isHdr || hasTrim ||
+            originalBytes > MAX_UPLOAD_BYTES
 
         // Balanced adaptive bitrate: crisp 2.2 Mbps for short clips, stepping down cleanly for long videos
         val targetBitrate = when {
@@ -117,6 +138,7 @@ object VideoCompressor {
 
         // Skip re-encoding if clip is already compact, H.264 SDR MP4, and <= 720p
         val alreadyOptimal = !mustTranscodeForCompat &&
+            originalBytes <= MAX_UPLOAD_BYTES &&
             probe.shortSide in 1..TARGET_MAX_SHORT_SIDE &&
             (probe.effectiveBitrate in 1..passThroughMaxBitrate || originalBytes <= PASS_THROUGH_TINY_BYTES)
 
@@ -175,6 +197,8 @@ object VideoCompressor {
                 targetHeight = targetHeight,
                 targetBitrate = targetBitrate,
                 toneMapHdrToSdr = probe.isHdr,
+                trimStartMs = effectiveTrimStartMs,
+                trimEndMs = if (hasTrim) effectiveTrimEndMs else 0L,
                 onProgress = onProgress
             )
         } ?: false
@@ -212,6 +236,10 @@ object VideoCompressor {
             try { if (outFile.exists()) outFile.delete() } catch (_: Exception) {}
         }
 
+        if (mustTranscodeForCompat) {
+            throw IllegalStateException("This video must be converted to H.264/AAC MP4 before it can be uploaded. Please retry the video preparation.")
+        }
+
         onProgress(100)
         CompressionResult(
             file = inputFile,
@@ -231,6 +259,8 @@ object VideoCompressor {
         targetHeight: Int,
         targetBitrate: Int,
         toneMapHdrToSdr: Boolean,
+        trimStartMs: Long,
+        trimEndMs: Long,
         onProgress: (Int) -> Unit
     ): Boolean = suspendCancellableCoroutine { cont ->
         val thread = HandlerThread("BanterLoreVideoCompressor").apply { start() }
@@ -276,7 +306,18 @@ object VideoCompressor {
                     emptyList()
                 }
 
-                val mediaItem = MediaItem.fromUri(Uri.fromFile(inputFile))
+                val mediaItemBuilder = MediaItem.Builder().setUri(Uri.fromFile(inputFile))
+                if (trimStartMs > 0L || trimEndMs > 0L) {
+                    val clipStart = trimStartMs.coerceAtLeast(0L)
+                    val clipEnd = if (trimEndMs > clipStart) trimEndMs else C.TIME_UNSET
+                    mediaItemBuilder.setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(clipStart)
+                            .apply { if (clipEnd != C.TIME_UNSET) setEndPositionMs(clipEnd) }
+                            .build()
+                    )
+                }
+                val mediaItem = mediaItemBuilder.build()
                 val editedMediaItem = EditedMediaItem.Builder(mediaItem)
                     .setEffects(Effects(emptyList(), videoEffects))
                     .build()

@@ -16,6 +16,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import com.banterlore.app.upload.SupabaseClient
 
 /**
  * Central WorkManager coordinator for BanterLore.
@@ -27,7 +28,57 @@ object WorkUploadScheduler {
     private const val PERIODIC_CLEANUP_WORK = "banterlore_cache_cleanup_work"
     private const val PRECACHE_WORK = "banterlore_media_precache_work"
     private const val KEY_ACTIVE_POST_UPLOADS = "active_post_uploads_json"
+    private const val KEY_USER_CANCELLED_POST_UPLOADS = "user_cancelled_post_uploads_json"
     private const val ACTIVE_UPLOAD_TTL_MS = 30 * 60 * 1000L
+    private const val USER_CANCEL_TTL_MS = 30 * 60 * 1000L
+
+    @JvmStatic
+    fun markPostUploadCancelled(context: Context, uploadId: String) {
+        val safeId = uploadId.trim().take(160)
+        if (safeId.isBlank()) return
+        try {
+            val prefs = context.applicationContext.getSharedPreferences(UploadWorker.PREFS_UPLOAD_EVENTS, Context.MODE_PRIVATE)
+            val obj = org.json.JSONObject(prefs.getString(KEY_USER_CANCELLED_POST_UPLOADS, "{}") ?: "{}")
+            val now = System.currentTimeMillis()
+            val keys = obj.keys()
+            val expired = ArrayList<String>()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val age = now - obj.optLong(key, 0L)
+                if (age !in 0..USER_CANCEL_TTL_MS) expired.add(key)
+            }
+            expired.forEach { obj.remove(it) }
+            obj.put(safeId, now)
+            prefs.edit().putString(KEY_USER_CANCELLED_POST_UPLOADS, obj.toString()).apply()
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not mark explicit upload cancellation: ${e.message}")
+        }
+    }
+
+    @JvmStatic
+    fun wasPostUploadCancelledByUser(context: Context, uploadId: String): Boolean {
+        return try {
+            val prefs = context.applicationContext.getSharedPreferences(UploadWorker.PREFS_UPLOAD_EVENTS, Context.MODE_PRIVATE)
+            val obj = org.json.JSONObject(prefs.getString(KEY_USER_CANCELLED_POST_UPLOADS, "{}") ?: "{}")
+            val timestamp = obj.optLong(uploadId, 0L)
+            val age = System.currentTimeMillis() - timestamp
+            timestamp > 0L && age in 0..USER_CANCEL_TTL_MS
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @JvmStatic
+    fun clearPostUploadCancelled(context: Context, uploadId: String) {
+        try {
+            val prefs = context.applicationContext.getSharedPreferences(UploadWorker.PREFS_UPLOAD_EVENTS, Context.MODE_PRIVATE)
+            val obj = org.json.JSONObject(prefs.getString(KEY_USER_CANCELLED_POST_UPLOADS, "{}") ?: "{}")
+            obj.remove(uploadId)
+            prefs.edit().putString(KEY_USER_CANCELLED_POST_UPLOADS, obj.toString()).apply()
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not clear upload cancellation marker: ${e.message}")
+        }
+    }
 
     @JvmStatic
     fun markPostUploadActive(context: Context, uploadId: String) {
@@ -61,13 +112,42 @@ object WorkUploadScheduler {
     }
 
     @JvmStatic
+    fun hasActivePostUpload(context: Context, uploadId: String): Boolean {
+        val safeId = uploadId.trim()
+        if (safeId.isBlank() || safeId.length > 160 || !safeId.matches(Regex("[a-zA-Z0-9_-]+"))) return false
+        return try {
+            val wm = WorkManager.getInstance(context.applicationContext)
+            val uniqueNames = listOf("upload_$safeId", safeId).distinct()
+            val workInfos = uniqueNames.flatMap { name ->
+                wm.getWorkInfosForUniqueWork(name).get()
+            }
+            if (workInfos.any {
+                    it.state == androidx.work.WorkInfo.State.RUNNING ||
+                        it.state == androidx.work.WorkInfo.State.ENQUEUED ||
+                        it.state == androidx.work.WorkInfo.State.BLOCKED
+                }) return true
+            val prefs = context.applicationContext.getSharedPreferences(UploadWorker.PREFS_UPLOAD_EVENTS, Context.MODE_PRIVATE)
+            val active = org.json.JSONObject(prefs.getString(KEY_ACTIVE_POST_UPLOADS, "{}") ?: "{}")
+            val timestamp = active.optLong(safeId, 0L)
+            val age = System.currentTimeMillis() - timestamp
+            timestamp > 0L && age in 0..ACTIVE_UPLOAD_TTL_MS
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot verify upload $safeId state; treating it as active: ${e.message}")
+            true
+        }
+    }
+
+    @JvmStatic
     fun hasActivePostUpload(context: Context): Boolean {
         try {
             val appCtx = context.applicationContext
             val workInfos = try {
                 WorkManager.getInstance(appCtx).getWorkInfosByTag("banterlore_post_upload").get()
-            } catch (_: Exception) {
-                emptyList()
+            } catch (e: Exception) {
+                // Do not allow a second post when the scheduler cannot establish whether
+                // an earlier durable upload is still queued or running.
+                Log.w(TAG, "Cannot verify active post uploads; keeping upload lock: ${e.message}")
+                return true
             }
             val wmActive = workInfos.any {
                 it.state == androidx.work.WorkInfo.State.RUNNING ||
@@ -105,9 +185,45 @@ object WorkUploadScheduler {
                 return true
             }
         } catch (e: Exception) {
-            Log.w(TAG, "hasActivePostUpload check note: ${e.message}")
+            Log.w(TAG, "hasActivePostUpload check failed; keeping upload lock: ${e.message}")
+            return true
         }
         return false
+    }
+
+    /**
+     * Conservative cleanup gate: if WorkManager cannot be queried, preserve staged
+     * media. These files are the durable source for uploads waiting on connectivity.
+     */
+    @JvmStatic
+    fun canCleanupStagedUploads(context: Context): Boolean {
+        val appCtx = context.applicationContext
+        val workInfos = try {
+            WorkManager.getInstance(appCtx).getWorkInfosByTag("banterlore_upload").get()
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot verify post upload state; preserving staged files: ${e.message}")
+            return false
+        }
+        if (workInfos.any {
+                it.state == androidx.work.WorkInfo.State.RUNNING ||
+                    it.state == androidx.work.WorkInfo.State.ENQUEUED ||
+                    it.state == androidx.work.WorkInfo.State.BLOCKED
+            }) return false
+
+        return try {
+            val prefs = appCtx.getSharedPreferences(UploadWorker.PREFS_UPLOAD_EVENTS, Context.MODE_PRIVATE)
+            val obj = org.json.JSONObject(prefs.getString(KEY_ACTIVE_POST_UPLOADS, "{}") ?: "{}")
+            val now = System.currentTimeMillis()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val timestamp = obj.optLong(keys.next(), 0L)
+                if (now - timestamp in 0..ACTIVE_UPLOAD_TTL_MS) return false
+            }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot verify active upload markers; preserving staged files: ${e.message}")
+            false
+        }
     }
 
     fun getStagedUploadDir(context: Context): File {
@@ -161,7 +277,11 @@ object WorkUploadScheduler {
         mediaType: String,
         caption: String,
         tagsJson: String,
-        soundId: String?
+        soundId: String?,
+        trimStartMs: Long,
+        trimEndMs: Long,
+        clipStart: Double,
+        clipEnd: Double
     ): String {
         return try {
             if (hasActivePostUpload(context)) {
@@ -171,23 +291,28 @@ object WorkUploadScheduler {
             val trimmedKey = mediaFileKey.trim()
             if (trimmedKey.startsWith("[")) {
                 val keyArr = org.json.JSONArray(trimmedKey)
+                if (keyArr.length() !in 1..20) return "err:post must contain 1 to 20 staged media files"
                 for (i in 0 until keyArr.length()) {
-                    val k = keyArr.optString(i, "")
-                    if (k.isNotBlank()) {
-                        val f = getStagedUploadFile(context, k)
-                        if (f.exists() && f.length() > 0L) {
-                            mediaPaths.add(f.absolutePath)
-                        }
+                    val k = keyArr.optString(i, "").trim()
+                    if (k.isBlank()) return "err:staged media key is empty"
+                    val staged = getStagedUploadFile(context, k)
+                    if (!staged.isFile || staged.length() <= 0L) {
+                        return "err:staged media file missing: $k"
                     }
+                    mediaPaths.add(staged.canonicalPath)
                 }
             } else {
-                val mediaFile = getStagedUploadFile(context, mediaFileKey)
-                if (mediaFile.exists() && mediaFile.length() > 0L) {
-                    mediaPaths.add(mediaFile.absolutePath)
+                val mediaFile = getStagedUploadFile(context, trimmedKey)
+                if (!mediaFile.isFile || mediaFile.length() <= 0L) {
+                    return "err:staged media file missing"
                 }
+                mediaPaths.add(mediaFile.canonicalPath)
             }
-            if (mediaPaths.isEmpty()) {
-                return "err:staged media file missing"
+            if (mediaPaths.isEmpty() || mediaPaths.size > 20) {
+                return "err:post must contain 1 to 20 staged media files"
+            }
+            if (mediaType.equals("video", ignoreCase = true) && mediaPaths.size != 1) {
+                return "err:video posts require exactly one staged video"
             }
             val thumbPath = if (!thumbFileKey.isNullOrBlank()) {
                 val tf = getStagedUploadFile(context, thumbFileKey)
@@ -208,6 +333,10 @@ object WorkUploadScheduler {
                 .putString(UploadWorker.KEY_CAPTION, caption)
                 .putString(UploadWorker.KEY_TAGS_JSON, tagsJson)
                 .putString(UploadWorker.KEY_SOUND_ID, soundId ?: "")
+                .putLong(UploadWorker.KEY_TRIM_START_MS, trimStartMs.coerceAtLeast(0L))
+                .putLong(UploadWorker.KEY_TRIM_END_MS, trimEndMs.coerceAtLeast(0L))
+                .putDouble(UploadWorker.KEY_CLIP_START_SECONDS, clipStart.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0)
+                .putDouble(UploadWorker.KEY_CLIP_END_SECONDS, clipEnd.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 30.0)
                 .build()
 
             markPostUploadActive(context, uploadId)
@@ -229,10 +358,15 @@ object WorkUploadScheduler {
         tags: String
     ) {
         if (hasActivePostUpload(context)) return
+        SupabaseClient.init(context)
+        val uploadUserId = SupabaseClient.currentUserId ?: ""
+        val uploadToken = SupabaseClient.currentUserToken ?: ""
         val uploadId = "feed_${UUID.randomUUID()}"
         val data = Data.Builder()
             .putString(UploadWorker.KEY_KIND, UploadWorker.KIND_FEED_POST)
             .putString(UploadWorker.KEY_UPLOAD_ID, uploadId)
+            .putString(UploadWorker.KEY_USER_ID, uploadUserId)
+            .putString(UploadWorker.KEY_ACCESS_TOKEN, uploadToken)
             .putString(UploadWorker.KEY_MEDIA_PATH, mediaPath)
             .putString(UploadWorker.KEY_MEDIA_TYPE, contentType)
             .putString(UploadWorker.KEY_CAPTION, caption)
@@ -252,10 +386,15 @@ object WorkUploadScheduler {
         coverPath: String,
         genre: String
     ) {
+        SupabaseClient.init(context)
+        val uploadUserId = SupabaseClient.currentUserId ?: ""
+        val uploadToken = SupabaseClient.currentUserToken ?: ""
         val uploadId = "song_${UUID.randomUUID()}"
         val data = Data.Builder()
             .putString(UploadWorker.KEY_KIND, UploadWorker.KIND_SONG)
             .putString(UploadWorker.KEY_UPLOAD_ID, uploadId)
+            .putString(UploadWorker.KEY_USER_ID, uploadUserId)
+            .putString(UploadWorker.KEY_ACCESS_TOKEN, uploadToken)
             .putString(UploadWorker.KEY_AUDIO_PATH, audioPath)
             .putString(UploadWorker.KEY_TITLE, title)
             .putString(UploadWorker.KEY_ARTIST, artist)
@@ -276,10 +415,15 @@ object WorkUploadScheduler {
         coverPath: String,
         genre: String
     ) {
+        SupabaseClient.init(context)
+        val uploadUserId = SupabaseClient.currentUserId ?: ""
+        val uploadToken = SupabaseClient.currentUserToken ?: ""
         val uploadId = "vsong_${UUID.randomUUID()}"
         val data = Data.Builder()
             .putString(UploadWorker.KEY_KIND, UploadWorker.KIND_VIDEO_SONG)
             .putString(UploadWorker.KEY_UPLOAD_ID, uploadId)
+            .putString(UploadWorker.KEY_USER_ID, uploadUserId)
+            .putString(UploadWorker.KEY_ACCESS_TOKEN, uploadToken)
             .putString(UploadWorker.KEY_AUDIO_PATH, audioPath)
             .putString(UploadWorker.KEY_VIDEO_PATH, videoPath)
             .putString(UploadWorker.KEY_TITLE, title)
@@ -297,15 +441,41 @@ object WorkUploadScheduler {
         title: String,
         mediaPaths: ArrayList<String>
     ) {
+        SupabaseClient.init(context)
+        val uploadUserId = SupabaseClient.currentUserId ?: ""
+        val uploadToken = SupabaseClient.currentUserToken ?: ""
         val uploadId = "product_${UUID.randomUUID()}"
         val data = Data.Builder()
             .putString(UploadWorker.KEY_KIND, UploadWorker.KIND_PRODUCT)
             .putString(UploadWorker.KEY_UPLOAD_ID, uploadId)
+            .putString(UploadWorker.KEY_USER_ID, uploadUserId)
+            .putString(UploadWorker.KEY_ACCESS_TOKEN, uploadToken)
             .putString(UploadWorker.KEY_TITLE, title)
             .putStringArray(UploadWorker.KEY_MEDIA_PATHS, mediaPaths.toTypedArray())
             .build()
 
         enqueueUploadRequest(context, uploadId, data)
+    }
+
+    @JvmStatic
+    fun cancelPostUpload(context: Context, uploadId: String): Boolean {
+        val safeId = uploadId.trim()
+        if (safeId.isBlank() || safeId.length > 160 || !safeId.matches(Regex("[a-zA-Z0-9_-]+"))) return false
+        return try {
+            // Keep the active marker briefly: WorkManager cancellation is asynchronous,
+            // and cleanup must not race a worker that is still unwinding.
+            markPostUploadCancelled(context, safeId)
+            val workManager = WorkManager.getInstance(context.applicationContext)
+            // Web composer jobs are named upload_<id>; the legacy native feed bridge
+            // uses the raw feed_<id> upload ID as its unique work name.
+            workManager.cancelUniqueWork("upload_$safeId")
+            workManager.cancelUniqueWork(safeId)
+            true
+        } catch (e: Exception) {
+            clearPostUploadCancelled(context, safeId)
+            Log.e(TAG, "cancelPostUpload error: ${e.message}")
+            false
+        }
     }
 
     private fun enqueueUploadRequest(context: Context, uniqueWorkName: String, data: Data, isPostUpload: Boolean = false) {

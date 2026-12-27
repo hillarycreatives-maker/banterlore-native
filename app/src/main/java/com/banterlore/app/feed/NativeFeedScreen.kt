@@ -1,4 +1,5 @@
 package com.banterlore.app.feed
+import android.os.SystemClock
 
 import android.view.LayoutInflater
 import android.view.TextureView
@@ -123,6 +124,8 @@ fun NativeFeedScreen(
     var isLoadingMore by remember { mutableStateOf(false) }
     var hasMore by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
+    var hasResolvedFeedAccount by remember { mutableStateOf(false) }
+    var feedAccountId by remember { mutableStateOf("anonymous") }
 
     var stories by remember { mutableStateOf<List<Story>>(emptyList()) }
     var activeStory by remember { mutableStateOf<Story?>(null) }
@@ -138,8 +141,20 @@ fun NativeFeedScreen(
 
     val reloadFeed: () -> Unit = {
         coroutineScope.launch {
+            FeedRotationManager.init(context)
+            val activeAccountId = SupabaseClient.currentUserId?.takeIf { it.isNotBlank() } ?: "anonymous"
+            val accountChanged = hasResolvedFeedAccount && feedAccountId != activeAccountId
+            if (accountChanged) {
+                // Never leave the previous account's content visible while the new feed loads.
+                posts = emptyList()
+                hasMore = true
+                isLoadingMore = false
+                pagerState.scrollToPage(0)
+            }
+            feedAccountId = activeAccountId
+            hasResolvedFeedAccount = true
+            FeedRotationManager.rotateSessionSeed()
             if (posts.isEmpty()) isLoading = true
-            else FeedRotationManager.rotateSessionSeed()
             loadError = null
             val targetDeferred = if (!initialPostId.isNullOrBlank()) {
                 async { repository.getPostByIdFast(initialPostId) }
@@ -196,6 +211,9 @@ fun NativeFeedScreen(
             }
             if (combined.isNotEmpty() || posts.isEmpty()) {
                 posts = combined
+                if (pagerState.pageCount > 0) {
+                    pagerState.scrollToPage(0)
+                }
             }
             hasMore = res.hasMore
             if (posts.isEmpty()) {
@@ -207,6 +225,14 @@ fun NativeFeedScreen(
 
     LaunchedEffect(initialPostId) {
         reloadFeed()
+    }
+
+    // Returning from background starts a fresh discovery session instead of replaying
+    // the previous in-memory page and its old ranking order.
+    LaunchedEffect(resumeEpoch) {
+        if (resumeEpoch > 0) {
+            reloadFeed()
+        }
     }
 
     BackHandler(enabled = activeStory != null || activePhotoViewerPost != null || activeCommentsPost != null) {
@@ -266,7 +292,7 @@ fun NativeFeedScreen(
             preloadManager.releaseInactivePlayers(pagerState.settledPage)
             val settledPost = posts.getOrNull(pagerState.settledPage)
             if (settledPost != null && settledPost.id.isNotBlank()) {
-                delay(400L)
+                delay(1_500L)
                 FeedRotationManager.markSeen(context, settledPost.postType, settledPost.id)
                 val updatedViews = repository.recordPostView(
                     postId = settledPost.id,
@@ -708,7 +734,8 @@ fun NativeFeedScreen(
                                         isActive = isPageActive,
                                         isAppResumed = isAppResumed,
                                         resumeEpoch = resumeEpoch,
-                                        preloadManager = preloadManager
+                                        preloadManager = preloadManager,
+                                        repository = repository
                                     )
                                 }
 
@@ -937,7 +964,20 @@ fun NativeFeedScreen(
                     posts = posts.map { if (it.id == updated.id) updated else it }
                     val isSongPost = commentPost.postType == "song" || commentPost.postType == "song_clip"
                     coroutineScope.launch {
-                        repository.toggleLike(commentPost.id, willLike, isSong = isSongPost, ownerId = commentPost.userId)
+                        val saved = repository.toggleLike(commentPost.id, willLike, isSong = isSongPost, ownerId = commentPost.userId)
+                        if (!saved) {
+                            posts = posts.map { post ->
+                                if (post.id == commentPost.id) post.copy(
+                                    isLiked = commentPost.isLiked,
+                                    likesCount = commentPost.likesCount
+                                ) else post
+                            }
+                            activeCommentsPost = activeCommentsPost?.copy(
+                                isLiked = commentPost.isLiked,
+                                likesCount = commentPost.likesCount
+                            )
+                            android.widget.Toast.makeText(context, "Could not update like. Please try again.", android.widget.Toast.LENGTH_SHORT).show()
+                        }
                     }
                 },
                 onRepostPost = {
@@ -952,7 +992,20 @@ fun NativeFeedScreen(
                         posts = posts.map { if (it.id == updated.id) updated else it }
                         val isSongPost = commentPost.postType == "song" || commentPost.postType == "song_clip"
                         coroutineScope.launch {
-                            repository.toggleRepost(commentPost.id, willRepost, isSong = isSongPost, ownerId = commentPost.userId)
+                            val saved = repository.toggleRepost(commentPost.id, willRepost, isSong = isSongPost, ownerId = commentPost.userId)
+                            if (!saved) {
+                                posts = posts.map { post ->
+                                    if (post.id == commentPost.id) post.copy(
+                                        isReposted = commentPost.isReposted,
+                                        repostsCount = commentPost.repostsCount
+                                    ) else post
+                                }
+                                activeCommentsPost = activeCommentsPost?.copy(
+                                    isReposted = commentPost.isReposted,
+                                    repostsCount = commentPost.repostsCount
+                                )
+                                android.widget.Toast.makeText(context, "Could not update repost. Please try again.", android.widget.Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 },
@@ -978,7 +1031,8 @@ private fun NativeVideoPlayerSurface(
     isActive: Boolean,
     isAppResumed: Boolean,
     resumeEpoch: Int,
-    preloadManager: VideoPreloadManager
+    preloadManager: VideoPreloadManager,
+    repository: SupabaseFeedRepository
 ) {
     val videoUrl = post.mediaUrl.trim()
     var isUserPaused by remember(post.id) { mutableStateOf(false) }
@@ -1028,6 +1082,27 @@ private fun NativeVideoPlayerSurface(
 
     val exoPlayer = remember(videoUrl, resumeEpoch, retryEpoch) {
         preloadManager.getOrCreatePlayer(pageIndex, videoUrl)
+    }
+
+    var monetizablePlaybackRecorded by remember(post.id) { mutableStateOf(false) }
+    var accumulatedPlaybackMs by remember(post.id) { mutableStateOf(0L) }
+    LaunchedEffect(exoPlayer, post.id) {
+        var lastTick = SystemClock.elapsedRealtime()
+        while (!monetizablePlaybackRecorded && accumulatedPlaybackMs < 30_000L) {
+            delay(250L)
+            val now = SystemClock.elapsedRealtime()
+            val delta = (now - lastTick).coerceAtLeast(0L)
+            lastTick = now
+            if (currentIsActive && currentIsAppResumed && !currentIsUserPaused &&
+                exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY
+            ) {
+                accumulatedPlaybackMs += delta
+            }
+        }
+        if (accumulatedPlaybackMs >= 30_000L && !monetizablePlaybackRecorded) {
+            monetizablePlaybackRecorded = true
+            repository.recordQualifiedVideoPlayback(post.id, post.postType, post.userId)
+        }
     }
 
     // Sync initial state cleanly in case the pooled player is already ready/playing when composed

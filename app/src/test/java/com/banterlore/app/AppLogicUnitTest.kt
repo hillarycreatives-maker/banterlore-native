@@ -111,6 +111,57 @@ class AppLogicUnitTest {
     }
 
     @Test
+    fun syntheticNotifications_onlyCreateGenuineRecentOrPostReadEvents() {
+        val now = java.time.Instant.parse("2026-12-23T00:00:00Z").toEpochMilli()
+        val recent = java.time.Instant.ofEpochMilli(now - 2L * 24L * 60L * 60L * 1000L).toString()
+        val old = java.time.Instant.ofEpochMilli(now - 45L * 24L * 60L * 60L * 1000L).toString()
+        val beforeSeen = java.time.Instant.ofEpochMilli(now - 10_000L).toString()
+        val afterSeen = java.time.Instant.ofEpochMilli(now + 10_000L).toString()
+
+        assertTrue(NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification(recent, 0L, now))
+        assertFalse(NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification(old, 0L, now))
+        assertFalse(NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification(beforeSeen, now, now))
+        assertTrue(NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification(afterSeen, now, now))
+        assertFalse(NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification("", 0L, now))
+        assertFalse(
+            NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification(
+                java.time.Instant.ofEpochMilli(now + 10L * 60L * 1000L).toString(), 0L, now
+            )
+        )
+    }
+
+    @Test
+    fun pushNotificationDeduplication_matchesEventIdentityNotJustTitleAndTime() {
+        val first = NotificationsSyncHelpers.RawAlertRecord(
+            id = "push-1",
+            notificationId = "notif-1",
+            title = "New Like",
+            message = "Alex liked your post",
+            actionUrl = "/post/post-1?actor=alex",
+            isRead = false,
+            createdAt = "2026-12-23T00:00:00Z",
+            rawType = "like",
+            actorId = "alex",
+            postId = "post-1"
+        )
+        val secondActor = first.copy(
+            id = "push-2",
+            notificationId = "notif-2",
+            message = "Blair liked your post",
+            actionUrl = "/post/post-1?actor=blair",
+            actorId = "blair"
+        )
+        assertFalse(NotificationsSyncHelpers.isDuplicatePushEvent(secondActor, listOf(first)))
+        assertTrue(NotificationsSyncHelpers.isDuplicatePushEvent(first.copy(id = "db-row"), listOf(first)))
+        assertTrue(
+            NotificationsSyncHelpers.isDuplicatePushEvent(
+                first.copy(id = "push-retry", notificationId = "notif-1"),
+                listOf(first)
+            )
+        )
+    }
+
+    @Test
     fun installReferrerHelper_normalizesInviteAndDeepLinkRoutesSafely() {
         val joinRoute = com.banterlore.app.utils.InstallReferrerHelper.normalizeRoute(
             "/join?ref=inviter-uuid-1234"
@@ -206,6 +257,76 @@ class AppLogicUnitTest {
     }
 
     @Test
+    fun notificationPollingStopsWhenActiveAccountChanges() {
+        assertTrue(com.banterlore.app.work.isNotificationPollingAccountCurrent("user-1", "user-1", "user-1"))
+        assertFalse(com.banterlore.app.work.isNotificationPollingAccountCurrent("user-1", "user-2", "user-2"))
+        assertFalse(com.banterlore.app.work.isNotificationPollingAccountCurrent("user-1", "user-1", "user-2"))
+        assertFalse(com.banterlore.app.work.isNotificationPollingAccountCurrent("user-1", null, "user-1"))
+        assertFalse(com.banterlore.app.work.isNotificationPollingAccountCurrent("", "user-1", "user-1"))
+    }
+
+    @Test
+    fun notificationsReadFilter_requiresRecipientScopeAndDeduplicatesIds() {
+        assertEquals(
+            "user_id=in.(user-1,user-2)&id=in.(notif-1,notif-2)",
+            NotificationsSyncHelpers.buildReadUpdateFilter(
+                listOf("user-1", "user-1", "user-2"),
+                listOf("notif-1", "notif-1", "notif-2")
+            )
+        )
+        assertEquals(null, NotificationsSyncHelpers.buildReadUpdateFilter(emptyList(), listOf("notif-1")))
+        assertEquals(null, NotificationsSyncHelpers.buildReadUpdateFilter(listOf("user-1"), emptyList()))
+    }
+
+    @Test
+    fun profileCandidateIds_preservesUserProfileAliasesWithoutDuplicates() {
+        assertEquals(
+            listOf("auth-1", "profile-1", "fallback-1"),
+            com.banterlore.app.profile.SupabaseProfileRepository.resolveProfileCandidateIds(
+                " auth-1 ", "profile-1", "fallback-1"
+            )
+        )
+    }
+
+    @Test
+    fun notificationMuteRulesCoverDirectAndGroupMessageEvents() {
+        val mute = listOf(NotificationMuteItem(muteType = "category", targetId = "message", reason = "Messages"))
+        listOf("direct_message", "group_message").forEach { eventType ->
+            val category = NotificationCategory.fromMeta(eventType, "New message", "You received a message", "/messages")
+            assertEquals(NotificationCategory.MESSAGE, category)
+            assertTrue(NotificationsSyncHelpers.isMutedByRules(category, null, null, emptyList(), mute))
+        }
+    }
+
+    @Test
+    fun notificationMuteRulesCoverCommentFriendLiveAndTrendingFallbacks() {
+        val mutes = listOf(
+            NotificationMuteItem(muteType = "category", targetId = "comment", reason = "Comments"),
+            NotificationMuteItem(muteType = "category", targetId = "friend", reason = "Friend activity"),
+            NotificationMuteItem(muteType = "category", targetId = "live", reason = "Live"),
+            NotificationMuteItem(muteType = "category", targetId = "trend", reason = "Trending"),
+            NotificationMuteItem(muteType = "post", targetId = "post-1", reason = "Post"),
+            NotificationMuteItem(muteType = "comment", targetId = "comment-1", reason = "Comment"),
+            NotificationMuteItem(muteType = "user", targetId = "actor-1", reason = "Creator")
+        )
+        assertTrue(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.COMMENT, "post-1", "comment-1", listOf("actor-1"), mutes))
+        assertTrue(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.FRIEND, "post-2", null, listOf("actor-1"), mutes))
+        assertTrue(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.LIVE, null, null, listOf("actor-1"), mutes))
+        assertTrue(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.TREND, "post-2", null, emptyList(), mutes))
+    }
+
+    @Test
+    fun notificationsSyncHelpers_songContentClassificationHandlesNullableIds() {
+        val songs = setOf("song-1", "song-2")
+        assertTrue(NotificationsSyncHelpers.isSongContent("song", null, songs))
+        assertTrue(NotificationsSyncHelpers.isSongContent(null, "song-1", songs))
+        assertTrue(NotificationsSyncHelpers.isSongContent("SONG", "", songs))
+        assertFalse(NotificationsSyncHelpers.isSongContent(null, null, songs))
+        assertFalse(NotificationsSyncHelpers.isSongContent("post", null, songs))
+        assertFalse(NotificationsSyncHelpers.isSongContent("post", "post-1", songs))
+    }
+
+    @Test
     fun notificationsSyncHelpers_parsesGroupedActorsAndFiltersPlaceholders() {
         val single = NotificationsSyncHelpers.parseGroupedMessageActors("Alice liked your post")
         assertEquals(listOf("Alice"), single.names)
@@ -277,11 +398,14 @@ class AppLogicUnitTest {
         val mutes = listOf(
             NotificationMuteItem(muteType = "category", targetId = "repost", reason = "Reposts"),
             NotificationMuteItem(muteType = "category", targetId = "friend_post", reason = "Friend Activity"),
+            NotificationMuteItem(muteType = "category", targetId = "message", reason = "Messages"),
             NotificationMuteItem(muteType = "user", targetId = "u9", reason = "Blocked user"),
             NotificationMuteItem(muteType = "post", targetId = "post-abc", reason = "Post")
         )
         assertTrue(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.SHARE, null, null, listOf("u1"), mutes))
         assertTrue(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.FRIEND, null, null, listOf("u1"), mutes))
+        assertTrue(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.MESSAGE, null, null, emptyList(), mutes))
+        assertTrue(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.MESSAGE, null, null, listOf("u9"), mutes))
         assertTrue(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.LIKE, null, null, listOf("u9"), mutes))
         assertFalse(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.LIKE, null, null, listOf("u9", "u2"), mutes))
         assertTrue(NotificationsSyncHelpers.isMutedByRules(NotificationCategory.COMMENT, "post-abc", null, listOf("u1"), mutes))
@@ -302,4 +426,53 @@ class AppLogicUnitTest {
             NotificationsSyncHelpers.extractQuotedComment("Maya commented on your song: \"Love this track!\"")
         )
     }
+
+    @Test
+    fun groupRecommendation_mutualFriendCountCanonicalizesBothSidesAndDeduplicatesAliases() {
+        val aliases = mapOf(
+            "profile-friend-1" to "auth-friend-1",
+            "profile-friend-2" to "auth-friend-2"
+        )
+
+        val count = com.banterlore.app.search.GroupRecommendationRanker.countMutualFriendMembers(
+            memberIds = listOf("profile-friend-1", "auth-friend-1", "profile-friend-2", "other-member"),
+            mutualFriendIds = setOf("profile-friend-1", "auth-friend-2", "auth-friend-2"),
+            canonicalByAlias = aliases
+        )
+
+        assertEquals(2, count)
+    }
+
+    @Test
+    fun groupRecommendation_publicDiscoveryRequiresExplicitPublicAndNotPrivate() {
+        val ranker = com.banterlore.app.search.GroupRecommendationRanker
+        assertTrue(ranker.isPubliclyDiscoverable(isPrivate = false, isPublic = true))
+        assertFalse(ranker.isPubliclyDiscoverable(isPrivate = true, isPublic = true))
+        assertFalse(ranker.isPubliclyDiscoverable(isPrivate = false, isPublic = false))
+    }
+
+    @Test
+    fun groupRecommendation_mutualFriendsOutweighDormantLargeGroupsAndExplainCorrectly() {
+        val ranker = com.banterlore.app.search.GroupRecommendationRanker
+        val friendDriven = ranker.score(
+            com.banterlore.app.search.GroupRecommendationRanker.Signals(friendMemberCount = 2, recentActivityCount = 0, memberCount = 500, ageHours = 720.0)
+        )
+        val dormantLarge = ranker.score(
+            com.banterlore.app.search.GroupRecommendationRanker.Signals(friendMemberCount = 0, recentActivityCount = 0, memberCount = 500, ageHours = 720.0)
+        )
+        assertTrue(friendDriven > dormantLarge)
+        assertEquals("2 mutual friends are here", ranker.reason(2, 0, 500))
+        assertEquals("Active discussions this week", ranker.reason(0, 5, 500))
+    }
+
+    @Test
+    fun groupRecommendation_aliasCanonicalizationIgnoresBlankAndWhitespaceIds() {
+        val count = com.banterlore.app.search.GroupRecommendationRanker.countMutualFriendMembers(
+            memberIds = listOf("", " ", " profile-1 ", "auth-1", "auth-1"),
+            mutualFriendIds = setOf("profile-1", "auth-1", "auth-2"),
+            canonicalByAlias = mapOf("profile-1" to "auth-1")
+        )
+        assertEquals(1, count)
+    }
+
 }

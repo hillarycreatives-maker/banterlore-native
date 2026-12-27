@@ -13,7 +13,9 @@
 //   R2_SECRET_ACCESS_KEY        (Cloudflare R2 S3 Secret Access Key)
 //   R2_BUCKET_NAME              (Cloudflare R2 Bucket Name, e.g. banterlore-media)
 
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+
+type AnySupabaseClient = SupabaseClient<any, "public", any>;
 
 const ALLOWED_ORIGINS = new Set([
   "https://banterlore.app",
@@ -50,6 +52,7 @@ function extractR2Key(rawUrl: unknown): string | null {
   if (typeof rawUrl !== "string") return null;
   let cleaned = rawUrl.split("?")[0].split("#")[0].trim();
   if (!cleaned) return null;
+  if (cleaned.startsWith("private://")) cleaned = cleaned.slice("private://".length);
 
   // Only accept R2 / BuzzBee CDN URLs or relative media keys — ignore external URLs (e.g. YouTube/Apple/Unsplash)
   if (cleaned.startsWith("http://") || cleaned.startsWith("https://")) {
@@ -81,9 +84,35 @@ function extractR2Key(rawUrl: unknown): string | null {
   return cleaned;
 }
 
+function collectSupabaseStoragePaths(row: Record<string, unknown>): string[] {
+  const values: string[] = [];
+  for (const field of ["media_url", "video_url", "thumbnail_url", "audio_url", "audio_snippet_url", "image_url", "cover_art_url", "full_audio_url", "preview_url", "storage_path"]) {
+    const value = row[field];
+    if (typeof value === "string" && value.trim()) values.push(value.trim());
+  }
+  const many = row.media_urls;
+  if (Array.isArray(many)) for (const value of many) if (typeof value === "string") values.push(value);
+  if (typeof many === "string" && many.trim().startsWith("[")) {
+    try { const parsed = JSON.parse(many); if (Array.isArray(parsed)) for (const value of parsed) if (typeof value === "string") values.push(value); } catch { /* ignore malformed legacy JSON */ }
+  }
+  const paths = new Set<string>();
+  for (const value of values) {
+    try {
+      const url = new URL(value);
+      const marker = "/storage/v1/object/";
+      const at = url.pathname.indexOf(marker);
+      if (at < 0) continue;
+      const tail = decodeURIComponent(url.pathname.slice(at + marker.length));
+      const match = tail.match(/^(?:public|sign|authenticated)\/media-uploads\/(.+)$/);
+      if (match?.[1] && !match[1].split("/").includes("..")) paths.add(match[1]);
+    } catch { /* not a URL; legacy storage paths handled below */ }
+  }
+  return [...paths];
+}
+
 function collectMediaKeysFromRow(row: Record<string, unknown>): string[] {
   const rawUrls: string[] = [];
-  for (const field of ["media_url", "thumbnail_url", "audio_url", "image_url"]) {
+  for (const field of ["media_url", "video_url", "thumbnail_url", "audio_url", "audio_snippet_url", "image_url", "cover_art_url", "full_audio_url", "preview_url", "storage_path"]) {
     const val = row[field];
     if (typeof val === "string" && val.trim()) rawUrls.push(val);
   }
@@ -119,6 +148,15 @@ function collectMediaKeysFromRow(row: Record<string, unknown>): string[] {
   return Array.from(keys);
 }
 
+function isPrivateMusicKey(key: string): boolean {
+  return (
+    (key.startsWith("audio-uploads/") && key.split("/")[2] === "artist-tracks") ||
+    key.startsWith("media-uploads/songs/masters/") ||
+    key.startsWith("media-uploads/songs/videos/") ||
+    key.startsWith("media-uploads/music_videos/")
+  );
+}
+
 // --- Pure WebCrypto AWS Signature V4 DELETE for Cloudflare R2 ---
 const encoder = new TextEncoder();
 
@@ -134,9 +172,12 @@ async function sha256Hex(data: string): Promise<string> {
 }
 
 async function hmacSha256(key: ArrayBuffer | Uint8Array, message: string): Promise<ArrayBuffer> {
+  const keyBytes = key instanceof ArrayBuffer ? new Uint8Array(key) : key;
+  const keyCopy = new Uint8Array(keyBytes.byteLength);
+  keyCopy.set(keyBytes);
   const cryptoKey = await crypto.subtle.importKey(
     "raw",
-    key,
+    keyCopy.buffer,
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"],
@@ -162,7 +203,9 @@ async function deleteObjectFromR2(objectKey: string): Promise<{ ok: boolean; sta
   const accountId = Deno.env.get("R2_ACCOUNT_ID") || "";
   const accessKeyId = Deno.env.get("R2_ACCESS_KEY_ID") || "";
   const secretAccessKey = Deno.env.get("R2_SECRET_ACCESS_KEY") || "";
-  const bucketName = Deno.env.get("R2_BUCKET_NAME") || "";
+  const publicBucketName = Deno.env.get("R2_BUCKET_NAME") || "";
+  const privateBucketName = Deno.env.get("R2_MUSIC_PRIVATE_BUCKET") || "banterlore-music-private";
+  const bucketName = isPrivateMusicKey(objectKey) ? privateBucketName : publicBucketName;
 
   if (!accountId || !accessKeyId || !secretAccessKey || !bucketName) {
     return { ok: false, error: "R2 environment secrets are not configured" };
@@ -227,7 +270,7 @@ async function deleteObjectFromR2(objectKey: string): Promise<{ ok: boolean; sta
 }
 
 async function isCallerAdmin(
-  adminClient: ReturnType<typeof createClient>,
+  adminClient: AnySupabaseClient,
   userId: string,
 ): Promise<boolean> {
   try {
@@ -244,14 +287,32 @@ async function isCallerAdmin(
 }
 
 async function wipeSingleRecord(
-  adminClient: ReturnType<typeof createClient>,
+  adminClient: AnySupabaseClient,
   table: "user_posts" | "posted_songs",
   row: Record<string, unknown>,
 ): Promise<{ deletedId: string; r2Deleted: string[]; r2Failed: string[] }> {
   const id = String(row.id);
   const r2Keys = collectMediaKeysFromRow(row);
+  const storagePaths = collectSupabaseStoragePaths(row);
   const r2Deleted: string[] = [];
   const r2Failed: string[] = [];
+  const linkedVideoRows: Record<string, unknown>[] = [];
+  const linkedVideoIds: string[] = [];
+
+  // A music release can own one or more linked feed video posts. Load the full
+  // media manifest and delete each child through the same retry-safe cleanup path.
+  if (table === "posted_songs") {
+    const { data: linkedPosts, error: linkedError } = await adminClient
+      .from("user_posts")
+      .select("id, user_id, video_url, media_url, thumbnail_url, audio_url, audio_snippet_url, media_urls, moderation_status, caption")
+      .eq("music_release_id", id);
+    if (linkedError) throw new Error(`Could not load linked music-video posts: ${linkedError.message}`);
+    for (const post of linkedPosts || []) {
+      linkedVideoRows.push(post as Record<string, unknown>);
+      linkedVideoIds.push(String(post.id));
+    }
+  }
+  const cleanupIds = [id, ...linkedVideoIds];
 
   for (const key of r2Keys) {
     const r = await deleteObjectFromR2(key);
@@ -259,19 +320,58 @@ async function wipeSingleRecord(
     else r2Failed.push(`${key} (${r.error || r.status})`);
   }
 
-  // Delete dependent rows first (best-effort across all linked tables)
-  await Promise.allSettled([
-    adminClient.from("reactions").delete().eq("content_id", id),
-    adminClient.from("comments").delete().eq("media_id", id),
-    adminClient.from("post_views").delete().eq("post_id", id),
-    adminClient.from("reposts").delete().eq("post_id", id),
-    adminClient.from("post_favorites").delete().eq("post_id", id),
-    adminClient.from("post_hashtags").delete().eq("post_id", id),
-    adminClient.from("notifications").delete().eq("post_id", id),
-    adminClient.from("shop_campaigns").delete().eq("video_post_id", id),
-    adminClient.from("content_reports").update({ status: "actioned", reviewed_at: new Date().toISOString(), admin_notes: "Post permanently removed" }).eq("content_id", id).eq("status", "pending"),
-    adminClient.from("video_view_events").delete().eq("content_id", id),
+  if (r2Failed.length > 0) {
+    throw new Error(`R2 cleanup incomplete; content row retained for safe retry: ${r2Failed.join(", ")}`);
+  }
+
+  if (storagePaths.length > 0) {
+    const { error: storageError } = await adminClient.storage.from("media-uploads").remove(storagePaths);
+    if (storageError) throw new Error(`Supabase Storage cleanup incomplete; content row retained for safe retry: ${storageError.message}`);
+  }
+
+  // Child video posts are deleted before the parent song. If any child cleanup
+  // fails, retain the parent release so the operation can be retried safely.
+  for (const linkedVideo of linkedVideoRows) {
+    const linkedResult = await wipeSingleRecord(adminClient, "user_posts", linkedVideo);
+    r2Deleted.push(...linkedResult.r2Deleted);
+    r2Failed.push(...linkedResult.r2Failed);
+  }
+
+  // Remove all known dependent records. Any database error stops the parent deletion,
+  // so callers never receive a false success while references remain.
+  const cleanup = await Promise.all([
+    adminClient.from("reactions").delete().in("content_id", cleanupIds),
+    adminClient.from("reactions").delete().in("post_id", cleanupIds),
+    adminClient.from("comments").delete().in("media_id", cleanupIds),
+    adminClient.from("comments").delete().in("post_id", cleanupIds),
+    adminClient.from("comments").delete().in("song_id", cleanupIds),
+    adminClient.from("post_views").delete().in("post_id", cleanupIds),
+    adminClient.from("reposts").delete().in("post_id", cleanupIds),
+    adminClient.from("reposts").delete().in("song_id", cleanupIds),
+    adminClient.from("post_favorites").delete().in("post_id", cleanupIds),
+    adminClient.from("post_hashtags").delete().in("post_id", cleanupIds),
+    adminClient.from("notifications").delete().in("post_id", cleanupIds),
+    adminClient.from("notifications").delete().in("event_id", cleanupIds),
+    adminClient.from("shop_campaigns").delete().in("video_post_id", cleanupIds),
+    adminClient.from("video_view_events").delete().in("content_id", cleanupIds),
+    adminClient.from("music_video_unlocks").delete().in("post_id", cleanupIds),
+    adminClient.from("profiles").update({
+      pinned_content_id: null,
+      pinned_content_type: null,
+    }).in("pinned_content_id", cleanupIds),
+    adminClient.from("content_reports").update({
+      status: "actioned",
+      reviewed_at: new Date().toISOString(),
+      admin_notes: "Content permanently removed",
+    }).in("content_id", cleanupIds).eq("status", "pending"),
   ]);
+  const cleanupError = cleanup.find((result) => result.error)?.error;
+  if (cleanupError) throw new Error(`Related-record cleanup failed: ${cleanupError.message}`);
+
+  if (table === "posted_songs") {
+    const { error: unlockError } = await adminClient.from("song_unlocks").delete().eq("song_id", id);
+    if (unlockError) throw new Error(`Song unlock cleanup failed: ${unlockError.message}`);
+  }
 
   const { error: deleteErr } = await adminClient.from(table).delete().eq("id", id);
   if (deleteErr) {
@@ -304,7 +404,7 @@ Deno.serve(async (req: Request) => {
   }
 
   // Verify caller's JWT with Supabase Auth
-  const userClient = createClient(supabaseUrl, supabaseAnonKey, {
+  const userClient: AnySupabaseClient = createClient(supabaseUrl, supabaseAnonKey, {
     global: { headers: { Authorization: authHeader } },
   });
   const { data: authData, error: authErr } = await userClient.auth.getUser();
@@ -314,7 +414,7 @@ Deno.serve(async (req: Request) => {
   const caller = authData.user;
 
   // Service-role client used ONLY after strict ownership/admin verification
-  const adminClient = createClient(supabaseUrl, supabaseServiceKey);
+  const adminClient: AnySupabaseClient = createClient(supabaseUrl, supabaseServiceKey);
   const callerIsAdmin = await isCallerAdmin(adminClient, caller.id);
 
   let payload: Record<string, unknown>;
@@ -344,14 +444,24 @@ Deno.serve(async (req: Request) => {
 
     // 1. Find posts in user_posts matching deletedIds OR soft-deleted status
     const postRowsMap = new Map<string, Record<string, unknown>>();
+    const reconcileErrors: string[] = [];
+    let callerProfileId: string | null = null;
+    if (!callerIsAdmin) {
+      const { data: callerProfile, error: profileError } = await adminClient
+        .from("profiles").select("id").eq("user_id", caller.id).maybeSingle();
+      if (profileError) return jsonResponse(req, { success: false, error: "Unable to verify profile ownership" }, 500);
+      if (!callerProfile?.id) return jsonResponse(req, { success: false, error: "Profile not found" }, 404);
+      callerProfileId = String(callerProfile.id);
+    }
 
     if (candidateIds.length > 0) {
       let q = adminClient
         .from("user_posts")
-        .select("id, user_id, media_url, thumbnail_url, audio_url, media_urls, moderation_status, caption")
+        .select("id, user_id, video_url, media_url, thumbnail_url, audio_url, audio_snippet_url, media_urls, moderation_status, caption")
         .in("id", candidateIds);
-      if (!callerIsAdmin) q = q.eq("user_id", caller.id);
-      const { data: matchedPosts } = await q;
+      if (callerProfileId) q = q.eq("user_id", callerProfileId);
+      const { data: matchedPosts, error: matchedPostsError } = await q;
+      if (matchedPostsError) reconcileErrors.push(`Unable to load candidate posts: ${matchedPostsError.message}`);
       for (const row of matchedPosts || []) {
         postRowsMap.set(String(row.id), row as Record<string, unknown>);
       }
@@ -360,11 +470,12 @@ Deno.serve(async (req: Request) => {
     // Also pick up any leftover soft-deleted rows ("deleted" / "[deleted]") still sitting on the website
     let softQ = adminClient
       .from("user_posts")
-      .select("id, user_id, media_url, thumbnail_url, audio_url, media_urls, moderation_status, caption")
+      .select("id, user_id, video_url, media_url, thumbnail_url, audio_url, audio_snippet_url, media_urls, moderation_status, caption")
       .or("moderation_status.eq.deleted,caption.eq.[deleted]")
       .limit(100);
-    if (!callerIsAdmin) softQ = softQ.eq("user_id", caller.id);
-    const { data: softDeletedPosts } = await softQ;
+    if (callerProfileId) softQ = softQ.eq("user_id", callerProfileId);
+    const { data: softDeletedPosts, error: softPostsError } = await softQ;
+    if (softPostsError) reconcileErrors.push(`Unable to load soft-deleted posts: ${softPostsError.message}`);
     for (const row of softDeletedPosts || []) {
       postRowsMap.set(String(row.id), row as Record<string, unknown>);
     }
@@ -376,6 +487,8 @@ Deno.serve(async (req: Request) => {
         r2DeletedTotal.push(...res.r2Deleted);
         r2FailedTotal.push(...res.r2Failed);
       } catch (e) {
+        const message = e instanceof Error ? e.message : "Unknown post cleanup failure";
+        reconcileErrors.push(`Post ${String(row.id)}: ${message}`);
         console.error("[delete-post reconcile] post wipe error:", e);
       }
     }
@@ -385,10 +498,11 @@ Deno.serve(async (req: Request) => {
     if (candidateIds.length > 0) {
       let sq = adminClient
         .from("posted_songs")
-        .select("id, user_id, audio_url, image_url")
+        .select("*")
         .in("id", candidateIds);
-      if (!callerIsAdmin) sq = sq.eq("user_id", caller.id);
-      const { data: matchedSongs } = await sq;
+      if (callerProfileId) sq = sq.eq("user_id", callerProfileId);
+      const { data: matchedSongs, error: matchedSongsError } = await sq;
+      if (matchedSongsError) reconcileErrors.push(`Unable to load candidate songs: ${matchedSongsError.message}`);
       for (const row of matchedSongs || []) {
         songRowsMap.set(String(row.id), row as Record<string, unknown>);
       }
@@ -401,17 +515,21 @@ Deno.serve(async (req: Request) => {
         r2DeletedTotal.push(...res.r2Deleted);
         r2FailedTotal.push(...res.r2Failed);
       } catch (e) {
+        const message = e instanceof Error ? e.message : "Unknown song cleanup failure";
+        reconcileErrors.push(`Song ${String(row.id)}: ${message}`);
         console.error("[delete-post reconcile] song wipe error:", e);
       }
     }
 
     return jsonResponse(req, {
-      success: true,
+      success: reconcileErrors.length === 0 && r2FailedTotal.length === 0,
+      partial: reconcileErrors.length > 0 || r2FailedTotal.length > 0,
       purgedPostIds,
       purgedSongIds,
       r2DeletedCount: r2DeletedTotal.length,
       r2FailedCount: r2FailedTotal.length,
-    });
+      errors: reconcileErrors,
+    }, reconcileErrors.length === 0 && r2FailedTotal.length === 0 ? 200 : 207);
   }
 
   // ---------------------------------------------------------------------------
@@ -426,14 +544,9 @@ Deno.serve(async (req: Request) => {
   }
 
   const table: "user_posts" | "posted_songs" = contentType === "song" ? "posted_songs" : "user_posts";
-  const selectCols =
-    table === "posted_songs"
-      ? "id, user_id, audio_url, image_url"
-      : "id, user_id, media_url, thumbnail_url, audio_url, media_urls";
-
   const { data: existingRow, error: fetchErr } = await adminClient
     .from(table)
-    .select(selectCols)
+    .select("*")
     .eq("id", postId)
     .maybeSingle();
 
@@ -454,8 +567,14 @@ Deno.serve(async (req: Request) => {
 
   // Enforce strict ownership check (owner or admin only)
   const ownerId = String((existingRow as Record<string, unknown>).user_id || "");
-  if (ownerId !== caller.id && !callerIsAdmin) {
-    return jsonResponse(req, { success: false, error: "You do not have permission to delete this post" }, 403);
+  const { data: ownerProfile, error: ownerProfileError } = await adminClient
+    .from("profiles").select("user_id").eq("id", ownerId).maybeSingle();
+  if (ownerProfileError) {
+    return jsonResponse(req, { success: false, error: "Unable to verify content ownership" }, 500);
+  }
+  const isOwner = ownerId === caller.id || ownerProfile?.user_id === caller.id;
+  if (!isOwner && !callerIsAdmin) {
+    return jsonResponse(req, { success: false, error: "You do not have permission to delete this content" }, 403);
   }
 
   try {

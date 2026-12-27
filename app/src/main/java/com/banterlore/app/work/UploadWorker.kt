@@ -11,12 +11,15 @@ import com.banterlore.app.upload.MediaPreparationHelper
 import com.banterlore.app.upload.Mp4FastStart
 import com.banterlore.app.upload.SupabaseClient
 import com.banterlore.app.upload.VideoCompressor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -49,15 +52,56 @@ class UploadWorker(
                 KIND_PRODUCT -> handleProduct(uploadId, authToken)
                 else -> Result.failure()
             }
+            if (result is Result.Failure && kind in UPLOAD_KINDS_WITH_STAGED_MEDIA) {
+                // Terminal failures cannot resume in WorkManager. Release unfinished R2
+                // multipart sessions and staged copies; the web upload queue retains its
+                // original retryable media blobs and can stage them again on explicit retry.
+                withContext(NonCancellable) {
+                    cleanupTerminalUpload(uploadId, authToken)
+                    if (kind == KIND_WEB_POST || kind == KIND_FEED_POST) {
+                        WorkUploadScheduler.clearPostUploadCancelled(applicationContext, uploadId)
+                    }
+                }
+            }
             if ((kind == KIND_WEB_POST || kind == KIND_FEED_POST) && result !is Result.Retry) {
                 WorkUploadScheduler.clearPostUploadActive(applicationContext, uploadId)
+                WorkUploadScheduler.clearPostUploadCancelled(applicationContext, uploadId)
             }
             result
+        } catch (cancelled: CancellationException) {
+            if (kind in UPLOAD_KINDS_WITH_STAGED_MEDIA) {
+                withContext(NonCancellable) {
+                    val explicitlyCancelled = (kind == KIND_WEB_POST || kind == KIND_FEED_POST) &&
+                        WorkUploadScheduler.wasPostUploadCancelledByUser(applicationContext, uploadId)
+                    if (explicitlyCancelled) {
+                        cleanupTerminalUpload(uploadId, authToken)
+                        WorkUploadScheduler.clearPostUploadActive(applicationContext, uploadId)
+                        WorkUploadScheduler.clearPostUploadCancelled(applicationContext, uploadId)
+                    } else {
+                        // WorkManager also cancels workers for lost constraints, OS stops and
+                        // process restarts. Preserve staged files and R2 part checkpoints so
+                        // the durable job can resume instead of restarting or losing media.
+                        Log.i(TAG, "Upload $uploadId was interrupted by the system; preserving resumable state.")
+                    }
+                }
+            }
+            throw cancelled
         } catch (e: Exception) {
             Log.e(TAG, "Unexpected error in UploadWorker ($kind)", e)
-            if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
+            val message = e.message ?: ""
+            if (e is IllegalArgumentException || message.contains("must be converted to H.264/AAC MP4", ignoreCase = true)) {
+                if (kind in UPLOAD_KINDS_WITH_STAGED_MEDIA) {
+                    withContext(NonCancellable) { cleanupTerminalUpload(uploadId, authToken) }
+                }
+                WorkUploadScheduler.clearPostUploadActive(applicationContext, uploadId)
+                notifyFailure(uploadId, message.ifBlank { "The selected video edit could not be prepared." })
+                Result.failure()
+            } else if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
                 Result.retry()
             } else {
+                if (kind in UPLOAD_KINDS_WITH_STAGED_MEDIA) {
+                    withContext(NonCancellable) { cleanupTerminalUpload(uploadId, authToken) }
+                }
                 WorkUploadScheduler.clearPostUploadActive(applicationContext, uploadId)
                 notifyFailure(uploadId, "Unable to complete background upload. Please try again.")
                 Result.failure()
@@ -65,9 +109,18 @@ class UploadWorker(
         }
     }
 
-    private fun latestAuthToken(initialAuthToken: String?): String? {
-        return SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() }
-            ?: initialAuthToken?.takeIf { it.isNotBlank() }
+    private fun latestAuthToken(initialAuthToken: String?, expectedUserId: String? = null): String? {
+        val candidates = listOfNotNull(
+            SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() },
+            initialAuthToken?.takeIf { it.isNotBlank() }
+        ).distinct()
+        return if (expectedUserId.isNullOrBlank()) {
+            candidates.firstOrNull()
+        } else {
+            candidates.firstOrNull { token ->
+                SupabaseClient.extractJwtSub(token) == expectedUserId
+            }
+        }
     }
 
     private fun inferVideoExtAndMime(path: String): Pair<String, String> {
@@ -130,23 +183,48 @@ class UploadWorker(
     }
 
     private suspend fun handleFeedPost(uploadId: String, authToken: String?): Result {
-        val userId = inputData.getString(KEY_USER_ID)?.takeIf { it.isNotBlank() }
-            ?: SupabaseClient.currentUserId
+        val scheduledUserId = inputData.getString(KEY_USER_ID)?.takeIf { it.isNotBlank() }
+        // Older queued work may lack KEY_USER_ID but still carries its original JWT.
+        // Never fall back to whichever account happens to be active when the worker runs.
+        val userId = scheduledUserId ?: SupabaseClient.extractJwtSub(authToken)
         if (userId.isNullOrBlank()) {
             Log.e(TAG, "Missing userId for feed post upload $uploadId")
             broadcastProgress(uploadId, "profile", "post", "", 0, "error", "Please sign in to upload posts.")
             return Result.failure()
         }
+        val activeUserId = SupabaseClient.currentUserId
+        if (!activeUserId.isNullOrBlank() && activeUserId != userId) {
+            val message = "Your BanterLore account changed while this upload was pending. Sign in to the original account to retry."
+            broadcastProgress(uploadId, "profile", "post", "", 0, "error", message)
+            return Result.failure()
+        }
+        if (latestAuthToken(authToken, userId).isNullOrBlank()) {
+            val message = "The original upload account is no longer authenticated. Sign in again to retry."
+            broadcastProgress(uploadId, "profile", "post", "", 0, "error", message)
+            return Result.failure()
+        }
 
         val singleMediaPath = inputData.getString(KEY_MEDIA_PATH) ?: ""
         val rawPaths = inputData.getStringArray(KEY_MEDIA_PATHS)
-        val mediaPaths = (if (rawPaths != null && rawPaths.isNotEmpty()) rawPaths.toList() else listOf(singleMediaPath))
-            .filter { it.isNotBlank() && File(it).let { f -> f.exists() && f.length() > 0L } }
+        val requestedMediaPaths = if (rawPaths != null && rawPaths.isNotEmpty()) rawPaths.toList() else listOf(singleMediaPath)
+        if (requestedMediaPaths.isEmpty() || requestedMediaPaths.any { path ->
+                path.isBlank() || !File(path).let { file -> file.isFile && file.length() > 0L }
+            }) {
+            val message = "One or more staged media files are missing. Please retry the upload."
+            broadcastProgress(uploadId, "profile", inputData.getString(KEY_MEDIA_TYPE) ?: "video", "", 0, "error", message)
+            return Result.failure()
+        }
+        val mediaPaths = requestedMediaPaths.map { File(it).canonicalPath }
         val thumbPath = inputData.getString(KEY_THUMB_PATH) ?: ""
         val mediaType = inputData.getString(KEY_MEDIA_TYPE) ?: "video"
         val caption = inputData.getString(KEY_CAPTION)?.trim() ?: ""
         val tagsJsonStr = inputData.getString(KEY_TAGS_JSON) ?: "[]"
         val soundId = inputData.getString(KEY_SOUND_ID)?.trim() ?: ""
+        val musicClipStart = inputData.getDouble(KEY_CLIP_START_SECONDS, 0.0).takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+        val musicClipEnd = inputData.getDouble(KEY_CLIP_END_SECONDS, 30.0).takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 30.0
+        val safeUploadId = uploadId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(120)
+        val trimStartMs = inputData.getLong(KEY_TRIM_START_MS, 0L).coerceAtLeast(0L)
+        val trimEndMs = inputData.getLong(KEY_TRIM_END_MS, 0L).coerceAtLeast(0L)
         val isVideo = mediaType.equals("video", ignoreCase = true)
 
         val (cachedUrls, cachedThumbUrl) = loadCachedUploadState(uploadId)
@@ -164,7 +242,6 @@ class UploadWorker(
                 return Result.failure()
             }
 
-            val ts = System.currentTimeMillis()
             broadcastProgress(uploadId, "profile", mediaType, caption, 5, "uploading")
 
             if (isVideo) {
@@ -173,26 +250,37 @@ class UploadWorker(
                     context = applicationContext,
                     inputFile = rawMediaFile,
                     uploadId = uploadId,
+                    trimStartMs = trimStartMs,
+                    trimEndMs = trimEndMs,
                     onProgress = { pct ->
                         val scaled = 5 + ((pct * 27) / 100)
                         broadcastProgress(uploadId, "profile", mediaType, caption, scaled.coerceIn(5, 32), "uploading", stage = "optimizing")
                     }
                 )
+                if (compressed.file.length() > 150L * 1024L * 1024L) {
+                    if (compressed.isTempFile) try { compressed.file.delete() } catch (_: Exception) {}
+                    val message = "The processed video is larger than the 150 MB upload limit. Please choose a shorter or smaller video."
+                    broadcastProgress(uploadId, "profile", mediaType, caption, 0, "error", message)
+                    notifyFailure(uploadId, message)
+                    clearCachedUploadState(uploadId)
+                    return Result.failure()
+                }
                 val vidExt = compressed.extension
                 val vidMime = compressed.mimeType
-                val fastStartFile = File(applicationContext.cacheDir, "faststart_${uploadId}_${ts}.mp4")
+                val fastStartFile = File(applicationContext.cacheDir, "faststart_${safeUploadId}.mp4")
                 val mediaFile = if (vidExt == "mp4" && Mp4FastStart.optimize(compressed.file, fastStartFile) && fastStartFile.exists() && fastStartFile.length() > 0L) {
                     fastStartFile
                 } else {
                     compressed.file
                 }
-                val remotePath = "user-posts/$userId/$ts.$vidExt"
-                val upRes = SupabaseClient.uploadFileToBucketDetailed(
+                val remotePath = "user-posts/$userId/$safeUploadId.$vidExt"
+                val upRes = SupabaseClient.uploadFileToBucketResumableDetailed(
                     context = applicationContext,
                     bucket = "media-uploads",
                     path = remotePath,
                     file = mediaFile,
                     mimeType = vidMime,
+                    uploadSessionKey = "$uploadId-video",
                     authTokenOverride = authToken,
                     onProgress = { pct ->
                         val scaled = 32 + ((pct * 54) / 100)
@@ -253,16 +341,24 @@ class UploadWorker(
                                         fileToUpload = compressedTempFile
                                     }
                                 }
+                                if (fileToUpload.length() > 25L * 1024L * 1024L) {
+                                    compressedTempFile?.delete()
+                                    return@withPermit SupabaseClient.UploadResult(
+                                        null, 413, true,
+                                        "Each photo must be 25 MB or smaller after image preparation."
+                                    )
+                                }
                                 val isGif = fileToUpload.name.endsWith(".gif", ignoreCase = true)
                                 val ext = if (isGif) "gif" else "webp"
                                 val mime = if (isGif) "image/gif" else "image/webp"
-                                val remotePath = "user-posts/$userId/${ts}_$idx.$ext"
-                                val upRes = SupabaseClient.uploadFileToBucketDetailed(
+                                val remotePath = "user-posts/$userId/${safeUploadId}_$idx.$ext"
+                                val upRes = SupabaseClient.uploadFileToBucketResumableDetailed(
                                     context = applicationContext,
                                     bucket = "media-uploads",
                                     path = remotePath,
                                     file = fileToUpload,
                                     mimeType = mime,
+                                    uploadSessionKey = "$uploadId-photo-$idx",
                                     authTokenOverride = authToken,
                                     onProgress = { pct ->
                                         synchronized(progressLock) { photoProgress[idx] = pct.coerceIn(0, 100) }
@@ -347,13 +443,13 @@ class UploadWorker(
                     "png" -> "image/png"
                     else -> "image/jpeg"
                 }
-                val ts = System.currentTimeMillis()
-                val thumbRes = SupabaseClient.uploadFileToBucketDetailed(
+                val thumbRes = SupabaseClient.uploadFileToBucketResumableDetailed(
                     context = applicationContext,
                     bucket = "media-uploads",
-                    path = "user-posts/thumbnails/$userId/$ts.$thumbExt",
+                    path = "user-posts/thumbnails/$userId/$safeUploadId.$thumbExt",
                     file = uploadThumbFile,
                     mimeType = thumbMime,
+                    uploadSessionKey = "$uploadId-thumbnail",
                     authTokenOverride = authToken
                 )
                 if (!thumbRes.publicUrl.isNullOrBlank()) {
@@ -367,83 +463,61 @@ class UploadWorker(
         }
 
         broadcastProgress(uploadId, "profile", mediaType, caption, 94, "processing")
-        val latestToken = latestAuthToken(authToken)
-        val jwtSub = SupabaseClient.extractJwtSub(latestToken)
-        val primaryUserId = jwtSub ?: userId
-        val resolvedProfileId = SupabaseClient.resolveProfileId(primaryUserId, latestToken, applicationContext)
-            ?: SupabaseClient.resolveProfileId(userId, latestToken, applicationContext)
-            ?: primaryUserId
-        val specTagsArray = parseTagsArray(tagsJsonStr)
-        val postPayload = JSONObject().apply {
-            put("user_id", primaryUserId)
-            put("caption", if (caption.isNotEmpty()) caption else JSONObject.NULL)
-            put("media_url", publicMediaUrl)
-            if (!isVideo && uploadedUrls.size > 1) {
-                put("media_urls", JSONArray(uploadedUrls))
-            }
-            put("thumbnail_url", publicThumbUrl ?: JSONObject.NULL)
-            put("post_type", if (isVideo) "video" else "photo")
-            put("moderation_status", "approved")
+        val accountAtSubmit = SupabaseClient.currentUserId
+        if (!accountAtSubmit.isNullOrBlank() && accountAtSubmit != userId) {
+            val message = "Your BanterLore account changed during this upload. Sign in to the original account to retry."
+            broadcastProgress(uploadId, "profile", mediaType, caption, 0, "error", message)
+            notifyFailure(uploadId, message)
+            return Result.failure()
+        }
+        val latestToken = latestAuthToken(authToken, userId)
+        if (latestToken.isNullOrBlank()) {
+            val message = "Your account changed before this post could be submitted. Sign in to the original account to retry."
+            broadcastProgress(uploadId, "profile", mediaType, caption, 0, "error", message)
+            notifyFailure(uploadId, message)
+            return Result.failure()
+        }
+        val tagPayload = try {
+            if (tagsJsonStr.trim().startsWith("{")) JSONObject(tagsJsonStr) else JSONObject()
+        } catch (_: Exception) { JSONObject() }
+        val specTagsArray = parseTagsArray(tagPayload.optJSONArray("specializationTags")?.toString() ?: tagsJsonStr)
+        val hashtagsArray = parseTagsArray(tagPayload.optJSONArray("tags")?.toString() ?: "[]")
+        val submitPayload = JSONObject().apply {
+            put("uploadId", uploadId)
+            put("postType", if (isVideo) "video" else "photo")
+            put("mediaUrls", JSONArray(uploadedUrls))
+            put("thumbnailUrl", publicThumbUrl ?: JSONObject.NULL)
+            // The editor renders the selected catalogue clip into the MP4 itself.
+            // Keep soundId for attribution/usage accounting, but don't ask feed playback
+            // to mix the same track a second time through user_posts.audio_url.
+            put("musicEmbedded", isVideo && soundId.isNotEmpty())
+            put("caption", caption)
+            put("tags", hashtagsArray)
+            put("specializationTags", specTagsArray)
             if (soundId.isNotEmpty()) {
-                put("sound_id", soundId)
-            }
-            if (specTagsArray.length() > 0) {
-                put("specialization_tags", specTagsArray)
+                put("soundId", soundId)
+                put("clipStart", musicClipStart)
+                put("clipEnd", musicClipEnd)
             }
         }
-
-        suspend fun tryInsertWithColumnFallback(base: JSONObject): SupabaseClient.RowInsertResult {
-            val tokenNow = latestAuthToken(authToken)
-            var res = SupabaseClient.insertRowDetailed(applicationContext, "user_posts", base, tokenNow)
-            if (res.data != null) return res
-            if (res.errorBody.contains("PGRST204") || res.errorBody.contains("specialization_tags", ignoreCase = true) || res.errorBody.contains("column", ignoreCase = true)) {
-                val stripped = JSONObject(base.toString()).apply { remove("specialization_tags") }
-                res = SupabaseClient.insertRowDetailed(applicationContext, "user_posts", stripped, latestAuthToken(authToken))
-                if (res.data != null) return res
-                if (res.errorBody.contains("moderation_status", ignoreCase = true)) {
-                    stripped.remove("moderation_status")
-                    res = SupabaseClient.insertRowDetailed(applicationContext, "user_posts", stripped, latestAuthToken(authToken))
-                    if (res.data != null) return res
-                }
-            }
-            if (res.errorBody.contains("sound_id", ignoreCase = true)) {
-                val noSound = JSONObject(base.toString()).apply {
-                    remove("sound_id")
-                    remove("specialization_tags")
-                }
-                res = SupabaseClient.insertRowDetailed(applicationContext, "user_posts", noSound, latestAuthToken(authToken))
-            }
-            return res
-        }
-
-        suspend fun tryInsertPost(payload: JSONObject): SupabaseClient.RowInsertResult {
-            val candidateIds = linkedSetOf<String>().apply {
-                if (!jwtSub.isNullOrBlank()) add(jwtSub)
-                if (userId.isNotBlank()) add(userId)
-                if (resolvedProfileId.isNotBlank()) add(resolvedProfileId)
-            }
-            var lastRes = tryInsertWithColumnFallback(payload)
-            if (lastRes.data != null) return lastRes
-
-            for (candId in candidateIds) {
-                if (candId == payload.optString("user_id")) continue
-                val altPayload = JSONObject(payload.toString()).apply { put("user_id", candId) }
-                lastRes = tryInsertWithColumnFallback(altPayload)
-                if (lastRes.data != null) return lastRes
-            }
-            return lastRes
-        }
-
-        val insertRes = tryInsertPost(postPayload)
+        val insertRes = SupabaseClient.submitCreatorPost(
+            applicationContext,
+            submitPayload,
+            latestToken
+        )
         val inserted = insertRes.data
         if (inserted == null) {
             return if (!insertRes.isPermanentError && runAttemptCount < MAX_RETRY_ATTEMPTS) {
                 Result.retry()
             } else {
-                val msg = if (insertRes.code == 401 || insertRes.code == 403) {
-                    "Session expired. Please sign in and retry."
-                } else {
-                    "Media uploaded, but publishing the post failed."
+                val serverMessage = try {
+                    JSONObject(insertRes.errorBody).optString("error", "").trim().take(240)
+                } catch (_: Exception) { "" }
+                val msg = when {
+                    insertRes.code == 401 || insertRes.code == 403 ->
+                        "Session expired. Please sign in and retry."
+                    serverMessage.isNotBlank() -> serverMessage
+                    else -> "Media uploaded, but publishing the post failed."
                 }
                 broadcastProgress(uploadId, "profile", mediaType, caption, 0, "error", msg)
                 notifyFailure(uploadId, msg)
@@ -452,26 +526,23 @@ class UploadWorker(
             }
         }
 
-        if (soundId.isNotEmpty()) {
-            SupabaseClient.incrementSoundUseCount(soundId, latestAuthToken(authToken))
-        }
-
-        // Clean up staged files and cached R2 state after DB insert succeeds
+        // Clean up staged files and multipart checkpoints only after the post is safely submitted.
+        SupabaseClient.clearResumableUploadState(applicationContext, uploadId)
         clearCachedUploadState(uploadId)
         mediaPaths.forEach { cleanupStagedFile(it) }
         if (thumbPath.isNotBlank()) cleanupStagedFile(thumbPath)
 
         val postId = inserted.optString("id", "")
         broadcastProgress(uploadId, "profile", mediaType, caption, 100, "completed")
+        // Cancel only this upload's notification; other native uploads may still be active.
         NotificationHelper.cancelUploadNotification(applicationContext, uploadId)
-        NotificationHelper.cancelAllUploadNotifications(applicationContext)
         recordCompletedUpload(uploadId, inserted.toString())
 
         val route = if (postId.isNotEmpty()) "/post/$postId" else "/user/$userId"
         NotificationHelper.showNotification(
             applicationContext,
-            "Post published!",
-            "Your post is now live on your profile under Recent Media and on Explore.",
+            "Post submitted for review",
+            "Your upload is complete and is waiting for Banterlore moderation before it appears publicly.",
             Math.abs(uploadId.hashCode()),
             route,
             "center",
@@ -482,9 +553,18 @@ class UploadWorker(
 
     private suspend fun handleSong(uploadId: String, authToken: String?): Result {
         val userId = inputData.getString(KEY_USER_ID)?.takeIf { it.isNotBlank() }
-            ?: SupabaseClient.currentUserId
         if (userId.isNullOrBlank()) {
-            notifyFailure(uploadId, "Please sign in to upload music.")
+            notifyFailure(uploadId, "Please sign in to upload this song under the account that started it.")
+            return Result.failure()
+        }
+        val activeUserId = SupabaseClient.currentUserId
+        if (!activeUserId.isNullOrBlank() && activeUserId != userId) {
+            notifyFailure(uploadId, "Your BanterLore account changed while this upload was pending. Sign in to the original account to retry.")
+            return Result.failure()
+        }
+        val uploadToken = latestAuthToken(authToken, userId)
+        if (uploadToken.isNullOrBlank()) {
+            notifyFailure(uploadId, "The original upload account is no longer authenticated. Sign in again to retry.")
             return Result.failure()
         }
         val audioPath = inputData.getString(KEY_AUDIO_PATH) ?: ""
@@ -494,10 +574,17 @@ class UploadWorker(
         val genre = inputData.getString(KEY_GENRE) ?: ""
 
         val audioFile = File(audioPath)
-        if (!audioFile.exists() || audioFile.length() == 0L) return Result.failure()
+        if (!audioFile.isFile || audioFile.length() <= 0L) {
+            notifyFailure(uploadId, "The selected audio file is missing. Please select it again.")
+            return Result.failure()
+        }
+        if (audioFile.length() > MAX_AUDIO_UPLOAD_BYTES) {
+            notifyFailure(uploadId, "Audio files must be 250 MB or smaller.")
+            return Result.failure()
+        }
 
         val (cachedUrls, cachedCover) = loadCachedUploadState(uploadId)
-        var audioUrl = cachedUrls.firstOrNull()
+        var audioUrl = cachedUrls.firstOrNull()?.takeIf { it.startsWith("private://") }
         var coverUrl = cachedCover
         val ts = System.currentTimeMillis()
 
@@ -511,13 +598,14 @@ class UploadWorker(
                 "/artist-profile"
             )
             val (audExt, audMime) = inferAudioExtAndMime(audioFile.name)
-            val res = SupabaseClient.uploadFileToBucketDetailed(
+            val res = SupabaseClient.uploadFileToBucketResumableDetailed(
                 context = applicationContext,
                 bucket = "media-uploads",
-                path = "songs/$userId/$ts.$audExt",
+                path = "songs/masters/$userId/$uploadId.$audExt",
                 file = audioFile,
                 mimeType = audMime,
-                authTokenOverride = authToken,
+                uploadSessionKey = "$uploadId-song-audio",
+                authTokenOverride = uploadToken,
                 onProgress = { pct ->
                     val scaled = 10 + (pct * 0.65).toInt()
                     broadcastProgress(uploadId, "artist", "song", title, scaled.coerceIn(10, 75), "uploading")
@@ -542,13 +630,14 @@ class UploadWorker(
                     MediaPreparationHelper.prepareImageFileForUpload(applicationContext, coverFile, 1280)
                 } else null
                 val fileToUpload = preparedCover ?: coverFile
-                val covRes = SupabaseClient.uploadFileToBucketDetailed(
+                val covRes = SupabaseClient.uploadFileToBucketResumableDetailed(
                     context = applicationContext,
                     bucket = "media-uploads",
-                    path = "songs/covers/$userId/$ts.webp",
+                    path = "songs/covers/$userId/$uploadId.webp",
                     file = fileToUpload,
                     mimeType = "image/webp",
-                    authTokenOverride = authToken
+                    uploadSessionKey = "$uploadId-song-cover",
+                    authTokenOverride = uploadToken
                 )
                 if (!covRes.publicUrl.isNullOrBlank()) {
                     coverUrl = covRes.publicUrl
@@ -559,27 +648,32 @@ class UploadWorker(
             }
         }
 
-        val songToken = latestAuthToken(authToken)
+        val songToken = uploadToken
         val resolvedProfileId = SupabaseClient.resolveProfileId(userId, songToken, applicationContext) ?: userId
         val row = JSONObject().apply {
             put("user_id", userId)
             put("title", title)
-            put("artist", artist)
+            put("artist_name", artist)
             put("audio_url", audioUrl)
+            put("full_audio_url", audioUrl ?: JSONObject.NULL)
+            put("storage_path", audioUrl?.removePrefix("private://") ?: JSONObject.NULL)
+            put("preview_url", JSONObject.NULL)
             put("image_url", coverUrl ?: JSONObject.NULL)
             put("genre", genre)
             put("clip_start", 0)
             put("clip_end", 30)
+            put("is_active", false)
+            put("moderation_status", "pending")
         }
         var insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, songToken)
         if (insertRes.data == null && (insertRes.errorBody.contains("PGRST204") || insertRes.errorBody.contains("clip_start") || insertRes.errorBody.contains("clip_end"))) {
             row.remove("clip_start")
             row.remove("clip_end")
-            insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, latestAuthToken(authToken))
+            insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, uploadToken)
         }
         if (insertRes.data == null && insertRes.errorBody.contains("23503") && resolvedProfileId != userId) {
             row.put("user_id", resolvedProfileId)
-            insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, latestAuthToken(authToken))
+            insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, uploadToken)
         }
         if (insertRes.data == null) {
             return if (!insertRes.isPermanentError && runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else {
@@ -589,12 +683,15 @@ class UploadWorker(
             }
         }
 
+        SupabaseClient.clearResumableUploadState(applicationContext, uploadId)
         clearCachedUploadState(uploadId)
+        cleanupStagedFile(audioPath)
+        cleanupStagedFile(coverPath)
         NotificationHelper.cancelUploadNotification(applicationContext, uploadId)
         NotificationHelper.showNotification(
             applicationContext,
-            "Track published!",
-            "$title is now live on BanterLore Music.",
+            "Track submitted for review",
+            "$title was uploaded successfully and is waiting for Banterlore moderation.",
             Math.abs(uploadId.hashCode()),
             "/",
             "center",
@@ -605,9 +702,18 @@ class UploadWorker(
 
     private suspend fun handleVideoSong(uploadId: String, authToken: String?): Result {
         val userId = inputData.getString(KEY_USER_ID)?.takeIf { it.isNotBlank() }
-            ?: SupabaseClient.currentUserId
         if (userId.isNullOrBlank()) {
-            notifyFailure(uploadId, "Please sign in to publish a music video.")
+            notifyFailure(uploadId, "Please sign in to upload this music video under the account that started it.")
+            return Result.failure()
+        }
+        val activeUserId = SupabaseClient.currentUserId
+        if (!activeUserId.isNullOrBlank() && activeUserId != userId) {
+            notifyFailure(uploadId, "Your BanterLore account changed while this upload was pending. Sign in to the original account to retry.")
+            return Result.failure()
+        }
+        val uploadToken = latestAuthToken(authToken, userId)
+        if (uploadToken.isNullOrBlank()) {
+            notifyFailure(uploadId, "The original upload account is no longer authenticated. Sign in again to retry.")
             return Result.failure()
         }
         val audioPath = inputData.getString(KEY_AUDIO_PATH) ?: ""
@@ -619,12 +725,20 @@ class UploadWorker(
         val ts = System.currentTimeMillis()
 
         val (cachedUrls, cachedCover) = loadCachedUploadState(uploadId)
-        var videoUrl = cachedUrls.getOrNull(0)?.takeIf { it.isNotBlank() }
-        var audioUrl = cachedUrls.getOrNull(1)?.takeIf { it.isNotBlank() }
+        var videoUrl = cachedUrls.getOrNull(0)?.takeIf { it.startsWith("private://") }
+        var audioUrl = cachedUrls.getOrNull(1)?.takeIf { it.startsWith("private://") }
         var coverUrl = cachedCover
 
         val rawVideoFile = File(videoPath)
         val audioFile = File(audioPath)
+        if (!rawVideoFile.isFile || rawVideoFile.length() <= 0L || !audioFile.isFile || audioFile.length() <= 0L) {
+            notifyFailure(uploadId, "Both the music video and its audio track are required.")
+            return Result.failure()
+        }
+        if (audioFile.length() > MAX_AUDIO_UPLOAD_BYTES) {
+            notifyFailure(uploadId, "Audio files must be 250 MB or smaller.")
+            return Result.failure()
+        }
         if (videoUrl == null && rawVideoFile.exists() && rawVideoFile.length() > 0L) {
             broadcastProgress(uploadId, "artist", "video", title, 5, "uploading", stage = "optimizing")
             val compressed = VideoCompressor.compressForUpload(
@@ -636,6 +750,11 @@ class UploadWorker(
                     broadcastProgress(uploadId, "artist", "video", title, scaled.coerceIn(5, 30), "uploading", stage = "optimizing")
                 }
             )
+            if (compressed.file.length() > MAX_VIDEO_UPLOAD_BYTES) {
+                if (compressed.isTempFile) compressed.file.delete()
+                notifyFailure(uploadId, "The prepared music video is larger than the 1 GB upload limit.")
+                return Result.failure()
+            }
             val vidExt = compressed.extension
             val vidMime = compressed.mimeType
             val fastVideoFile = File(applicationContext.cacheDir, "vsong_fast_${uploadId}_${ts}.mp4")
@@ -644,13 +763,14 @@ class UploadWorker(
             } else {
                 compressed.file
             }
-            val vidRes = SupabaseClient.uploadFileToBucketDetailed(
+            val vidRes = SupabaseClient.uploadFileToBucketResumableDetailed(
                 context = applicationContext,
                 bucket = "media-uploads",
-                path = "songs/videos/$userId/$ts.$vidExt",
+                path = "songs/videos/$userId/$uploadId.$vidExt",
                 file = fileToUpload,
                 mimeType = vidMime,
-                authTokenOverride = authToken,
+                uploadSessionKey = "$uploadId-video-song",
+                authTokenOverride = uploadToken,
                 onProgress = { pct ->
                     val scaled = 30 + (pct * 0.55).toInt()
                     broadcastProgress(uploadId, "artist", "video", title, scaled.coerceIn(30, 85), "uploading")
@@ -670,13 +790,14 @@ class UploadWorker(
         }
         if (audioUrl == null && audioFile.exists() && audioFile.length() > 0L) {
             val (audExt, audMime) = inferAudioExtAndMime(audioFile.name)
-            val audRes = SupabaseClient.uploadFileToBucketDetailed(
+            val audRes = SupabaseClient.uploadFileToBucketResumableDetailed(
                 context = applicationContext,
                 bucket = "media-uploads",
-                path = "songs/$userId/$ts.$audExt",
+                path = "songs/masters/$userId/${uploadId}_audio.$audExt",
                 file = audioFile,
                 mimeType = audMime,
-                authTokenOverride = authToken
+                uploadSessionKey = "$uploadId-video-song-audio",
+                authTokenOverride = uploadToken
             )
             if (audRes.publicUrl.isNullOrBlank() && audRes.isPermanentError && videoUrl == null) {
                 notifyFailure(uploadId, audRes.errorMessage ?: "Audio upload failed.")
@@ -703,13 +824,14 @@ class UploadWorker(
                     MediaPreparationHelper.prepareImageFileForUpload(applicationContext, coverFile, 1280)
                 } else null
                 val fileToUpload = preparedCover ?: coverFile
-                val covRes = SupabaseClient.uploadFileToBucketDetailed(
+                val covRes = SupabaseClient.uploadFileToBucketResumableDetailed(
                     context = applicationContext,
                     bucket = "media-uploads",
-                    path = "songs/covers/$userId/$ts.webp",
+                    path = "songs/covers/$userId/${uploadId}_cover.webp",
                     file = fileToUpload,
                     mimeType = "image/webp",
-                    authTokenOverride = authToken
+                    uploadSessionKey = "$uploadId-video-song-cover",
+                    authTokenOverride = uploadToken
                 )
                 if (!covRes.publicUrl.isNullOrBlank()) {
                     coverUrl = covRes.publicUrl
@@ -720,28 +842,33 @@ class UploadWorker(
             }
         }
 
-        val vsongToken = latestAuthToken(authToken)
+        val vsongToken = uploadToken
         val resolvedProfileId = SupabaseClient.resolveProfileId(userId, vsongToken, applicationContext) ?: userId
         val row = JSONObject().apply {
             put("user_id", userId)
             put("title", title)
-            put("artist", artist)
+            put("artist_name", artist)
             put("audio_url", audioUrl ?: videoUrl)
+            put("full_audio_url", audioUrl ?: JSONObject.NULL)
+            put("storage_path", audioUrl?.removePrefix("private://") ?: JSONObject.NULL)
+            put("preview_url", JSONObject.NULL)
             put("video_url", videoUrl ?: JSONObject.NULL)
             put("image_url", coverUrl ?: JSONObject.NULL)
             put("genre", genre)
             put("clip_start", 0)
             put("clip_end", 30)
+            put("is_active", false)
+            put("moderation_status", "pending")
         }
         var insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, vsongToken)
         if (insertRes.data == null && (insertRes.errorBody.contains("PGRST204") || insertRes.errorBody.contains("clip_start") || insertRes.errorBody.contains("clip_end"))) {
             row.remove("clip_start")
             row.remove("clip_end")
-            insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, latestAuthToken(authToken))
+            insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, uploadToken)
         }
         if (insertRes.data == null && insertRes.errorBody.contains("23503") && resolvedProfileId != userId) {
             row.put("user_id", resolvedProfileId)
-            insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, latestAuthToken(authToken))
+            insertRes = SupabaseClient.insertRowDetailed(applicationContext, "posted_songs", row, uploadToken)
         }
         if (insertRes.data == null) {
             return if (!insertRes.isPermanentError && runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else {
@@ -751,12 +878,16 @@ class UploadWorker(
             }
         }
 
+        SupabaseClient.clearResumableUploadState(applicationContext, uploadId)
         clearCachedUploadState(uploadId)
+        cleanupStagedFile(audioPath)
+        cleanupStagedFile(videoPath)
+        cleanupStagedFile(coverPath)
         NotificationHelper.cancelUploadNotification(applicationContext, uploadId)
         NotificationHelper.showNotification(
             applicationContext,
-            "Music video published!",
-            "$title is now live on BanterLore.",
+            "Music video submitted for review",
+            "$title was uploaded successfully and is waiting for Banterlore moderation.",
             Math.abs(uploadId.hashCode()),
             "/",
             "center",
@@ -767,17 +898,29 @@ class UploadWorker(
 
     private suspend fun handleProduct(uploadId: String, authToken: String?): Result {
         val userId = inputData.getString(KEY_USER_ID)?.takeIf { it.isNotBlank() }
-            ?: SupabaseClient.currentUserId
         if (userId.isNullOrBlank()) {
-            notifyFailure(uploadId, "Please sign in to upload product media.")
+            notifyFailure(uploadId, "Please sign in to upload this product media under the account that started it.")
+            return Result.failure()
+        }
+        val activeUserId = SupabaseClient.currentUserId
+        if (!activeUserId.isNullOrBlank() && activeUserId != userId) {
+            notifyFailure(uploadId, "Your BanterLore account changed while this upload was pending. Sign in to the original account to retry.")
+            return Result.failure()
+        }
+        val uploadToken = latestAuthToken(authToken, userId)
+        if (uploadToken.isNullOrBlank()) {
+            notifyFailure(uploadId, "The original upload account is no longer authenticated. Sign in again to retry.")
             return Result.failure()
         }
         val title = inputData.getString(KEY_TITLE) ?: "Product"
         val mediaPaths = inputData.getStringArray(KEY_MEDIA_PATHS) ?: emptyArray()
-        val validEntries = mediaPaths.mapNotNull { path ->
-            val f = File(path)
-            if (f.exists() && f.length() > 0L) path to f else null
+        if (mediaPaths.isEmpty() || mediaPaths.size > 20 || mediaPaths.any { path ->
+                path.isBlank() || !File(path).let { file -> file.isFile && file.length() > 0L }
+            }) {
+            notifyFailure(uploadId, "One or more product media files are missing. Please select the media again.")
+            return Result.failure()
         }
+        val validEntries = mediaPaths.map { path -> path to File(path) }
         val (cachedUrls, _) = loadCachedUploadState(uploadId)
         val uploadedUrls = cachedUrls.toMutableList()
         val ts = System.currentTimeMillis()
@@ -806,9 +949,8 @@ class UploadWorker(
                     async(Dispatchers.IO) {
                         if (resultUrls[idx] != null) return@async null
                         uploadSemaphore.withPermit {
-                            val isVid = path.endsWith(".mp4", ignoreCase = true) ||
-                                path.endsWith(".webm", ignoreCase = true) ||
-                                path.endsWith(".mov", ignoreCase = true)
+                            val isVid = listOf(".mp4", ".webm", ".mov", ".m4v", ".3gp", ".mkv")
+                                .any { path.endsWith(it, ignoreCase = true) }
                             var fileToUpload = f
                             var preparedTempFile: File? = null
                             var fastStartTempFile: File? = null
@@ -852,13 +994,24 @@ class UploadWorker(
                                 }
                                 "webp" to "image/webp"
                             }
-                            val res = SupabaseClient.uploadFileToBucketDetailed(
+                            val maxProductMediaBytes = if (isVid) MAX_VIDEO_UPLOAD_BYTES else MAX_IMAGE_UPLOAD_BYTES
+                            if (fileToUpload.length() > maxProductMediaBytes) {
+                                fastStartTempFile?.delete()
+                                preparedTempFile?.delete()
+                                return@withPermit SupabaseClient.UploadResult(
+                                    null, 413, true,
+                                    if (isVid) "Product videos must be 150 MB or smaller after preparation."
+                                    else "Product photos must be 25 MB or smaller after preparation."
+                                )
+                            }
+                            val res = SupabaseClient.uploadFileToBucketResumableDetailed(
                                 context = applicationContext,
                                 bucket = "media-uploads",
-                                path = "shop/$userId/${ts}_$idx.$ext",
+                                path = "shop/$userId/${uploadId}_$idx.$ext",
                                 file = fileToUpload,
                                 mimeType = mime,
-                                authTokenOverride = latestAuthToken(authToken),
+                                uploadSessionKey = "$uploadId-shop-$idx",
+                                authTokenOverride = uploadToken,
                                 onProgress = { pct ->
                                     val mapped = if (isVid) {
                                         35 + (pct * 0.65).toInt()
@@ -914,7 +1067,9 @@ class UploadWorker(
         }
 
         broadcastProgress(uploadId, "shop", "product", title, 100, "completed")
+        SupabaseClient.clearResumableUploadState(applicationContext, uploadId)
         clearCachedUploadState(uploadId)
+        mediaPaths.forEach { cleanupStagedFile(it) }
         NotificationHelper.cancelUploadNotification(applicationContext, uploadId)
         NotificationHelper.showNotification(
             applicationContext,
@@ -944,12 +1099,28 @@ class UploadWorker(
         return arr
     }
 
+    private suspend fun cleanupTerminalUpload(uploadId: String, authToken: String?) {
+        try {
+            SupabaseClient.abortResumableUploadSessions(applicationContext, uploadId, authToken)
+        } catch (e: Exception) {
+            Log.w(TAG, "Terminal upload multipart cleanup deferred: ${e.message}")
+        }
+        val stagedPaths = linkedSetOf<String>()
+        inputData.getStringArray(KEY_MEDIA_PATHS)?.filter { it.isNotBlank() }?.let { stagedPaths.addAll(it) }
+        listOf(KEY_MEDIA_PATH, KEY_THUMB_PATH, KEY_AUDIO_PATH, KEY_VIDEO_PATH, KEY_COVER_PATH)
+            .mapNotNull { inputData.getString(it)?.takeIf(String::isNotBlank) }
+            .forEach { stagedPaths.add(it) }
+        stagedPaths.forEach { cleanupStagedFile(it) }
+        clearCachedUploadState(uploadId)
+    }
+
     private fun cleanupStagedFile(path: String) {
         try {
-            val f = File(path)
-            val stagedRoot = File(applicationContext.filesDir, "pending_uploads")
-            if (f.exists() && f.absolutePath.startsWith(stagedRoot.absolutePath)) {
-                f.delete()
+            val stagedRoot = File(applicationContext.filesDir, "pending_uploads").canonicalFile
+            val candidate = File(path).canonicalFile
+            val rootPrefix = stagedRoot.path + File.separator
+            if (candidate.isFile && candidate.path.startsWith(rootPrefix)) {
+                candidate.delete()
             }
         } catch (_: Exception) {}
     }
@@ -1073,7 +1244,13 @@ class UploadWorker(
     companion object {
         private val lastNotifProgress = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Int>>()
         private const val TAG = "UploadWorker"
-        private const val MAX_RETRY_ATTEMPTS = 2
+        private const val MAX_RETRY_ATTEMPTS = 8
+        private const val MAX_VIDEO_UPLOAD_BYTES = 1024L * 1024L * 1024L
+        private const val MAX_IMAGE_UPLOAD_BYTES = 25L * 1024L * 1024L
+        private const val MAX_AUDIO_UPLOAD_BYTES = 250L * 1024L * 1024L
+        private val UPLOAD_KINDS_WITH_STAGED_MEDIA = setOf(
+            KIND_WEB_POST, KIND_FEED_POST, KIND_SONG, KIND_VIDEO_SONG, KIND_PRODUCT
+        )
 
         const val ACTION_UPLOAD_COMPLETED = "com.banterlore.app.ACTION_UPLOAD_COMPLETED"
         const val ACTION_UPLOAD_PROGRESS = "com.banterlore.app.ACTION_UPLOAD_PROGRESS"
@@ -1090,6 +1267,10 @@ class UploadWorker(
         const val KEY_CAPTION = "caption"
         const val KEY_TAGS_JSON = "tags_json"
         const val KEY_SOUND_ID = "sound_id"
+        const val KEY_CLIP_START_SECONDS = "clip_start_seconds"
+        const val KEY_CLIP_END_SECONDS = "clip_end_seconds"
+        const val KEY_TRIM_START_MS = "trim_start_ms"
+        const val KEY_TRIM_END_MS = "trim_end_ms"
 
         const val KEY_AUDIO_PATH = "audio_path"
         const val KEY_VIDEO_PATH = "video_path"
