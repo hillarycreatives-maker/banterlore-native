@@ -85,6 +85,9 @@ class FeedPreferenceScoringTest {
         ).map { it.signal }
         assertTrue(naturalEnd.contains(FeedPreferenceSignal.COMPLETED))
         assertFalse(naturalEnd.contains(FeedPreferenceSignal.REWATCHED))
+
+        val falseCompletion = FeedPreferenceScoring.playbackSignals(2_000L, 20_000L, true, 1)
+        assertFalse(falseCompletion.any { it.signal == FeedPreferenceSignal.COMPLETED })
     }
 
     @Test
