@@ -90,6 +90,7 @@ object FeedRotationManager {
     private val syncing = AtomicBoolean(false)
     private val lastFlushRequestMs = AtomicLong(0L)
     private val sessionSeedRef = AtomicLong(generateSeed())
+    private val preferenceRevisionRef = AtomicLong(0L)
     @Volatile
     private var lastFirstPostId: String = ""
     private val jsonMediaType = "application/json".toMediaType()
@@ -140,10 +141,14 @@ object FeedRotationManager {
                     .getString(KEY_LAST_FIRST_POST_ID, "").orEmpty()
                 rotateSessionSeed()
                 initialized.set(true)
+                preferenceRevisionRef.incrementAndGet()
             }
         }
         if (accountChanged && activeAccountId != "anonymous") syncPreferenceScoresAsync(appContext, force = true)
     }
+
+    @JvmStatic
+    fun getPreferenceRevision(): Long = preferenceRevisionRef.get()
 
     @JvmStatic
     fun rotateSessionSeed(): Long {
@@ -269,6 +274,7 @@ object FeedRotationManager {
                 updatePreferenceScore("topic:$topic", delta * topicMultiplier, now)
             }
             persistLocal(appContext)
+            preferenceRevisionRef.incrementAndGet()
         }
         syncPreferenceScoresAsync(appContext)
     }
@@ -738,6 +744,7 @@ object FeedRotationManager {
                             if (activeAccountId == accountId) {
                                 remotePreferenceScores.clear()
                                 remotePreferenceScores.putAll(mergedRemote)
+                                preferenceRevisionRef.incrementAndGet()
                             }
                         }
                     } else if (!response.isSuccessful) {
