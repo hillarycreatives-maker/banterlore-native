@@ -23,10 +23,10 @@ class SupabaseDashboardRepository(context: Context) {
         try {
             coroutineScope {
                 val walletDef = async { api.get("wallets?select=balance&user_id=eq.$uid&limit=1") }
-                val profDef = async { api.get("profiles?select=is_verified,subscription_price_ksh,subscribers_free_all_content&user_id=eq.$uid&limit=1") }
+                val profDef = async { api.get("profiles?select=user_id,username,display_name,created_at,is_verified,subscription_price_ksh,subscribers_free_all_content&user_id=eq.$uid&limit=1") }
                 val statsDef = async { api.rpc("get_creator_90day_stats", JSONObject().put("_user_id", uid)) }
                 val monetizationDef = async { api.rpc("get_creator_monetizable_view_count", JSONObject()) }
-                val dailyAnalyticsDef = async { api.rpc("get_creator_daily_analytics", JSONObject().put("p_days", 30)) }
+                val dailyAnalyticsDef = async { api.rpc("get_creator_daily_analytics", JSONObject().put("p_days", 365)) }
                 val criteriaDef = async { api.get("monetization_criteria?select=*&limit=1") }
                 val economyDef = async { api.get("platform_economy_settings?select=*&limit=1") }
                 val followDef = async { api.rpc("get_follow_counts", JSONObject().put("p_user_id", uid)) }
@@ -36,6 +36,7 @@ class SupabaseDashboardRepository(context: Context) {
                 val inviteWinDef = async { api.rpc("invite_win_get_dashboard", JSONObject()) }
                 val giftsDef = async { api.get("gift_transactions?select=receiver_share&receiver_id=eq.$uid&limit=200") }
                 val songTxDef = async { api.get("coin_transactions?select=amount&user_id=eq.$uid&transaction_type=eq.song_unlock_earning&limit=200") }
+                val boostsDef = async { api.get("post_boosts?select=id,post_id,status,goal,niche,budget_coins,spent_coins,views_gained,followers_gained,engagement_gained,created_at,completed_at&user_id=eq.$uid&order=created_at.desc&limit=100") }
                 val postsDef = async {
                     api.get(
                         "user_posts?select=id,caption,post_type,views_count,created_at" +
@@ -142,6 +143,55 @@ class SupabaseDashboardRepository(context: Context) {
                     }
                 }
 
+                val boostCampaigns = mutableListOf<DashboardBoostCampaign>()
+                boostsDef.await().let { r ->
+                    if (r.ok) {
+                        val a = NativeSupabaseApi.parseJsonArray(r.body)
+                        val postIds = (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("post_id")?.takeIf(String::isNotBlank) }.distinct()
+                        val titles = mutableMapOf<String, String>()
+                        if (postIds.isNotEmpty()) {
+                            val idFilter = postIds.joinToString(",")
+                            val postRows = api.get("user_posts?select=id,caption,post_type&id=in.($idFilter)")
+                            if (postRows.ok) {
+                                val rows = NativeSupabaseApi.parseJsonArray(postRows.body)
+                                for (i in 0 until rows.length()) {
+                                    val row = rows.optJSONObject(i) ?: continue
+                                    titles[row.optString("id")] = row.optString("caption").ifBlank { "Post" }
+                                }
+                            }
+                            val songRows = api.get("posted_songs?select=id,title&id=in.($idFilter)")
+                            if (songRows.ok) {
+                                val rows = NativeSupabaseApi.parseJsonArray(songRows.body)
+                                for (i in 0 until rows.length()) {
+                                    val row = rows.optJSONObject(i) ?: continue
+                                    titles[row.optString("id")] = row.optString("title").ifBlank { "Song" }
+                                }
+                            }
+                        }
+                        for (i in 0 until a.length()) {
+                            val row = a.optJSONObject(i) ?: continue
+                            val postId = row.optString("post_id", "")
+                            boostCampaigns.add(
+                                DashboardBoostCampaign(
+                                    id = row.optString("id", i.toString()),
+                                    postId = postId,
+                                    postTitle = titles[postId] ?: "Boosted content",
+                                    status = row.optString("status", "unknown"),
+                                    goal = row.optString("goal", ""),
+                                    niche = row.optString("niche", ""),
+                                    budgetCoins = row.optLong("budget_coins", 0L),
+                                    spentCoins = row.optLong("spent_coins", 0L),
+                                    viewsGained = row.optLong("views_gained", 0L),
+                                    followersGained = row.optLong("followers_gained", 0L),
+                                    engagementGained = row.optLong("engagement_gained", 0L),
+                                    createdAt = row.optString("created_at", ""),
+                                    completedAt = row.optString("completed_at", "")
+                                )
+                            )
+                        }
+                    }
+                }
+
                 val withdrawals = mutableListOf<WithdrawalHistoryItem>()
                 withdrawDef.await().let { r ->
                     if (r.ok) {
@@ -207,7 +257,11 @@ class SupabaseDashboardRepository(context: Context) {
                         topPosts = topPosts,
                         withdrawals = withdrawals,
                         inviteWin = inviteWin,
-                        dailyAnalytics = dailyAnalytics
+                        dailyAnalytics = dailyAnalytics,
+                        accountDisplayName = profRow?.optString("display_name", "") ?: "",
+                        accountUsername = profRow?.optString("username", "") ?: "",
+                        accountCreatedAt = profRow?.optString("created_at", "") ?: "",
+                        boostCampaigns = boostCampaigns
                     )
                 )
             }
