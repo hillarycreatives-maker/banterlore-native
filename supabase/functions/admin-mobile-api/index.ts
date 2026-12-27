@@ -333,12 +333,13 @@ Deno.serve(async (req: Request) => {
       });
       if (error) throw error;
       if (requestId) {
-        const { error: requestError } = await admin.from("verification_requests").update({
+        const { data: reviewedRequest, error: requestError } = await admin.from("verification_requests").update({
           status: grant ? "approved" : "rejected",
           reviewed_at: new Date().toISOString(),
           reviewed_by: authData.user.id,
-        }).eq("id", requestId);
+        }).eq("id", requestId).eq("user_id", targetId).select("id");
         if (requestError) throw requestError;
+        if (!reviewedRequest?.length) return json({ error: "Verification request not found for this user" }, 404);
       }
       await writeAudit(admin, authData.user.id, roles, grant ? "GRANT_VERIFICATION" : "REVOKE_VERIFICATION",
         "user", targetId, grant ? "Verification granted" : "Verification revoked");
