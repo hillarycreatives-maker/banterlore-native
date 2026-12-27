@@ -240,7 +240,7 @@ fun NativeDashboardScreen(
             }
             else -> {
                 val b = bundle!!
-                val estKsh = String.format(Locale.US, "%.0f", b.walletCoins * b.coinRateKsh)
+                val estKsh = if (b.coinRateKsh > 0.0) String.format(Locale.US, "%.0f", b.walletCoins * b.coinRateKsh) else null
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize().padding(padding).navigationBarsPadding(),
@@ -269,7 +269,7 @@ fun NativeDashboardScreen(
                                 }
                                 Spacer(Modifier.height(8.dp))
                                 Text("${b.walletCoins} Coins", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 28.sp)
-                                Text("Est. payout value: KES $estKsh", color = BanterRed, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text(estKsh?.let { "Est. payout value: KES $it" } ?: "Estimated payout value unavailable", color = BanterRed, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                 Spacer(Modifier.height(14.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Button(
@@ -401,16 +401,16 @@ fun NativeDashboardScreen(
                                     val netFollowers = b.dailyAnalytics.sumOf { it.newFollowers }
                                     val netSubscribers = b.dailyAnalytics.sumOf { it.newSubscribers }
                                     Column {
-                                        Text("Net followers", color = BanterMuted, fontSize = 11.sp)
-                                        Text(formatCompactCount(netFollowers), color = BanterText, fontWeight = FontWeight.Medium)
-                                    }
-                                    Column {
-                                        Text("Net subscribers", color = BanterMuted, fontSize = 11.sp)
-                                        Text(formatCompactCount(netSubscribers), color = BanterText, fontWeight = FontWeight.Medium)
+                                        Text("Organic views", color = BanterMuted, fontSize = 11.sp)
+                                        Text(formatCompactCount(b.dailyAnalytics.sumOf { it.organicViews }), color = BanterText, fontWeight = FontWeight.Medium)
                                     }
                                     Column {
                                         Text("Boosted views", color = BanterMuted, fontSize = 11.sp)
                                         Text(formatCompactCount(b.dailyAnalytics.sumOf { it.boostedViews }), color = BanterText, fontWeight = FontWeight.Medium)
+                                    }
+                                    Column {
+                                        Text("Followers / subs", color = BanterMuted, fontSize = 11.sp)
+                                        Text("${formatCompactCount(netFollowers)} / ${formatCompactCount(netSubscribers)}", color = BanterText, fontWeight = FontWeight.Medium)
                                     }
                                 }
                             }
