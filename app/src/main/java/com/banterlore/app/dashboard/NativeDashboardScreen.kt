@@ -298,6 +298,19 @@ fun NativeDashboardScreen(
 
 
                     }
+                        item {
+                            Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text("Creator earnings", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        KpiCard("Gift earnings", formatCompactCount(b.giftEarningsCoins), Modifier.weight(1f))
+                                        KpiCard("Song unlock earnings", formatCompactCount(b.songEarningsCoins), Modifier.weight(1f))
+                                    }
+                                    Text("Recorded earnings are shown from your wallet transaction records.", color = BanterMuted, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
                     if (selectedTab == "account") {
                     item {
                         Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
