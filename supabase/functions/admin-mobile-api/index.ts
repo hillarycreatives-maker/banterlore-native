@@ -44,6 +44,9 @@ async function snapshot(admin: Client) {
     streamsResult, verificationsResult, payoutsResult,
     usersCount, newUsersCount, postsCount, songsCount, livesCount,
     verificationsCount, payoutsCount, burnedCount, flaggedCount,
+    inviteCampaignsCount, inviteAttributionsCount, creditedInvitesCount, pendingInviteWinnersCount,
+    paidPermanentBadgeOrdersCount, activeBadgeSubscriptionsCount, pendingBadgeIdentityReviewsCount,
+    permanentBadgeRevenueResult, subscriptionBadgeRevenueResult, invitePrizesPaidResult,
   ] = await Promise.all([
     admin.from("profiles")
       .select("id,user_id,username,display_name,avatar_url,is_verified,created_at")
@@ -80,11 +83,25 @@ async function snapshot(admin: Client) {
     admin.from("burned_users").select("id", { count: "exact", head: true }).eq("status", "burned"),
     admin.from("user_posts").select("id", { count: "exact", head: true })
       .or("xenon_status.eq.flagged,xenon_status.eq.review,xenon_status.eq.held,moderation_status.eq.held,moderation_status.eq.blurred"),
+    admin.from("invite_win_campaigns").select("id", { count: "exact", head: true })
+      .in("status", ["active", "published", "running"]),
+    admin.from("invite_win_attributions").select("id", { count: "exact", head: true }),
+    admin.from("invite_win_attributions").select("id", { count: "exact", head: true }).eq("status", "credited"),
+    admin.from("invite_win_winners").select("id", { count: "exact", head: true })
+      .in("payout_status", ["pending", "approved", "processing"]),
+    admin.from("badge_purchase_orders").select("id", { count: "exact", head: true })
+      .eq("status", "paid").eq("plan", "permanent"),
+    admin.from("badge_subscriptions").select("id", { count: "exact", head: true }).eq("status", "active"),
+    admin.from("badge_identity_applications").select("id", { count: "exact", head: true }).eq("status", "pending"),
+    admin.from("badge_purchase_orders").select("amount_kes").eq("status", "paid").eq("plan", "permanent").limit(5000),
+    admin.from("badge_subscription_payments").select("amount_kes").eq("status", "paid").limit(5000),
+    admin.from("invite_win_winners").select("prize_amount_kes").eq("payout_status", "paid").limit(1000),
   ]);
 
   const failures = [
     profilesResult.error, rolesResult.error, burnedResult.error, postsResult.error, flaggedPostsResult.error,
     songsResult.error, streamsResult.error, verificationsResult.error, payoutsResult.error,
+    permanentBadgeRevenueResult.error, subscriptionBadgeRevenueResult.error, invitePrizesPaidResult.error,
   ].filter(Boolean);
   if (failures.length) {
     throw new Error("Admin data could not be loaded completely: " +
@@ -187,6 +204,16 @@ async function snapshot(admin: Client) {
       pendingPayouts: payoutsCount.count || 0,
       burnedUsers: burnedCount.count || 0,
       flaggedPosts: flaggedCount.count || 0,
+      activeInviteCampaigns: inviteCampaignsCount.count || 0,
+      inviteAttributions: inviteAttributionsCount.count || 0,
+      creditedInvites: creditedInvitesCount.count || 0,
+      pendingInviteWinners: pendingInviteWinnersCount.count || 0,
+      paidPermanentBadges: paidPermanentBadgeOrdersCount.count || 0,
+      activeBadgeSubscriptions: activeBadgeSubscriptionsCount.count || 0,
+      pendingBadgeIdentityReviews: pendingBadgeIdentityReviewsCount.count || 0,
+      permanentBadgeRevenueKes: (permanentBadgeRevenueResult.data || []).reduce((sum: number, row: any) => sum + Number(row.amount_kes || 0), 0),
+      subscriptionBadgeRevenueKes: (subscriptionBadgeRevenueResult.data || []).reduce((sum: number, row: any) => sum + Number(row.amount_kes || 0), 0),
+      invitePrizesPaidKes: (invitePrizesPaidResult.data || []).reduce((sum: number, row: any) => sum + Number(row.prize_amount_kes || 0), 0),
     },
   };
 }
