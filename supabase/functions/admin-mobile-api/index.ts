@@ -381,16 +381,6 @@ Deno.serve(async (req: Request) => {
       return json({ success: true });
     }
 
-    if (action === "reset_artist_claim") {
-      const targetId = String(payload.userId || "");
-      const { data, error } = await userClient.rpc("admin_reset_artist_claim", {
-        p_target_user_id: targetId,
-      });
-      if (error) throw error;
-      await writeAudit(admin, authData.user.id, roles, "RESET_ARTIST_CLAIM",
-        "user", targetId, "Artist claim reset");
-      return json({ success: true, result: data });
-    }
 
     return json({ error: "Unsupported admin action" }, 400);
   } catch (error) {
