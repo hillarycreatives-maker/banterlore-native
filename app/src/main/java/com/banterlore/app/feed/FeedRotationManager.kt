@@ -41,10 +41,7 @@ object FeedRotationManager {
     private val accountLock = Any()
 
     private fun accountScopedPrefsName(accountId: String): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(accountId.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-        return "${PREFS_BASE}_${digest.take(20)}"
+        return "${PREFS_BASE}_${FeedPreferenceScoring.accountScopeHash(accountId)}"
     }
 
     private fun accountScopedDeviceHash(context: Context, accountId: String): String {
@@ -59,11 +56,13 @@ object FeedRotationManager {
     private const val KEY_RECENT_SHOWN = "recent_shown_v1"
     private const val KEY_LAST_PULL_MS = "last_cloud_pull_ms"
     private const val KEY_LAST_FIRST_POST_ID = "last_first_post_id_v1"
+    private const val KEY_PREFERENCE_SCORES = "preference_scores_v1"
 
     const val COOLDOWN_MS: Long = 7L * 24L * 3600L * 1000L // 7 days
     const val FRESH_WINDOW_MS: Long = 72L * 3600L * 1000L // 72 hours
     const val CREATOR_SPACING_WINDOW: Int = 3
     private const val MAX_LOCAL_ENTRIES = 3000
+    private const val MAX_PREFERENCE_ENTRIES = 2000
     private const val MAX_RECENT_SHOWN = 50
     private const val CLOUD_PULL_MIN_INTERVAL_MS = 60_000L
     private const val SYNC_DEBOUNCE_MS = 4_000L
@@ -75,8 +74,11 @@ object FeedRotationManager {
         val lastSeenAtMs: Long
     )
 
+    private data class PreferenceEntry(val score: Double, val updatedAtMs: Long)
+
     private val seenMap = ConcurrentHashMap<String, SeenEntry>()
     private val pendingSync = ConcurrentHashMap<String, SeenEntry>()
+    private val preferenceScores = ConcurrentHashMap<String, PreferenceEntry>()
     private val recentShownOrder = mutableListOf<String>()
     private val recentLock = Any()
     private val initialized = AtomicBoolean(false)
@@ -121,6 +123,7 @@ object FeedRotationManager {
             if (activeAccountId != accountId || !initialized.get()) {
                 seenMap.clear()
                 pendingSync.clear()
+                preferenceScores.clear()
                 synchronized(recentLock) { recentShownOrder.clear() }
                 activeAccountId = accountId
                 activePrefsName = accountScopedPrefsName(accountId)
@@ -224,6 +227,70 @@ object FeedRotationManager {
         }
     }
 
+    /** Records local-only preference feedback in the active account's preference file. */
+    @JvmStatic
+    fun recordPreferenceSignal(
+        context: Context,
+        postId: String,
+        creatorId: String,
+        caption: String,
+        signal: FeedPreferenceSignal,
+        watchRatio: Double = 0.0,
+        expectedAccountId: String? = null
+    ) {
+        val cleanPostId = postId.trim()
+        if (cleanPostId.isBlank()) return
+        val appContext = context.applicationContext
+        init(appContext)
+        val delta = FeedPreferenceScoring.eventDelta(signal, watchRatio)
+        if (delta == 0.0) return
+
+        synchronized(accountLock) {
+            if (expectedAccountId != null && activeAccountId != expectedAccountId) return
+            val now = System.currentTimeMillis()
+            updatePreferenceScore("post:$cleanPostId", delta, now)
+            val cleanCreatorId = creatorId.trim()
+            if (cleanCreatorId.isNotBlank()) {
+                val creatorMultiplier = if (signal == FeedPreferenceSignal.NOT_INTERESTED) 0.55 else 0.35
+                updatePreferenceScore("creator:$cleanCreatorId", delta * creatorMultiplier, now)
+            }
+            val topicMultiplier = if (signal == FeedPreferenceSignal.NOT_INTERESTED) 0.45 else 0.40
+            FeedPreferenceScoring.extractTopics(caption).forEach { topic ->
+                updatePreferenceScore("topic:$topic", delta * topicMultiplier, now)
+            }
+            persistLocal(appContext)
+        }
+    }
+
+    /** Records watch feedback once when an active video page leaves composition. */
+    @JvmStatic
+    fun recordPlaybackFeedback(
+        context: Context,
+        postId: String,
+        creatorId: String,
+        caption: String,
+        watchedMs: Long,
+        durationMs: Long,
+        completed: Boolean,
+        expectedAccountId: String? = null
+    ) {
+        init(context.applicationContext)
+        if (expectedAccountId != null && activeAccountId != expectedAccountId) return
+        val seenCount = getSeenEntry(context, "post", postId)?.seenCount ?: 0
+        FeedPreferenceScoring.playbackSignals(watchedMs, durationMs, completed, seenCount)
+            .forEach { classified ->
+                recordPreferenceSignal(
+                    context = context,
+                    postId = postId,
+                    creatorId = creatorId,
+                    caption = caption,
+                    signal = classified.signal,
+                    watchRatio = classified.watchRatio,
+                    expectedAccountId = expectedAccountId
+                )
+            }
+    }
+
     @JvmStatic
     fun markSeenBatchJson(context: Context, jsonArrayStr: String?) {
         if (jsonArrayStr.isNullOrBlank()) return
@@ -304,7 +371,10 @@ object FeedRotationManager {
         getViewsCount: (T) -> Long,
         getLikesCount: (T) -> Long,
         seedOverride: Long? = null,
-        getAffinityScore: (T) -> Double = { 0.0 }
+        getAffinityScore: (T) -> Double = { 0.0 },
+        getTopicTags: (T) -> List<String> = { emptyList() },
+        getCommentsCount: (T) -> Long = { 0L },
+        getRepostsCount: (T) -> Long = { 0L }
     ): List<T> {
         init(context.applicationContext)
         if (items.size <= 1) return items
@@ -352,6 +422,8 @@ object FeedRotationManager {
             val ageMs = (now - createdMs).coerceAtLeast(0L)
             val views = getViewsCount(item).coerceAtLeast(0L)
             val likes = getLikesCount(item).coerceAtLeast(0L)
+            val comments = getCommentsCount(item).coerceAtLeast(0L)
+            val reposts = getRepostsCount(item).coerceAtLeast(0L)
             val entry = seenMap[mapKey(normType, id)]
             val lastSeenMs = entry?.lastSeenAtMs ?: 0L
             val seenCount = entry?.seenCount ?: 0
@@ -361,7 +433,7 @@ object FeedRotationManager {
             val itemSeed = seed xor id.hashCode().toLong() xor (creator.hashCode().toLong() shl 17)
             val randTie = Random(itemSeed).nextDouble()
 
-            val engagement = ln(1.0 + likes * 3.0 + views * 0.4)
+            val engagement = ln(1.0 + likes * 3.0 + comments * 2.0 + reposts * 1.2 + views * 0.4)
             val freshnessBoost = when {
                 ageMs <= 24L * 3600L * 1000L -> 2.4
                 ageMs <= FRESH_WINDOW_MS -> 1.5
@@ -370,7 +442,10 @@ object FeedRotationManager {
             }
             val lowViewBoost = if (views <= 10L) 1.6 else if (views <= 30L) 0.9 else 0.0
             val affinityBoost = getAffinityScore(item).coerceIn(0.0, 5.0)
-            val fairScore = freshnessBoost + lowViewBoost + engagement * 0.45 + affinityBoost + randTie * 3.2
+            val behaviorBoost = if (normType == "post") {
+                getPreferenceScore(id, creator, getTopicTags(item), now)
+            } else 0.0
+            val fairScore = freshnessBoost + lowViewBoost + engagement * 0.45 + affinityBoost + behaviorBoost + randTie * 3.2
 
             val s = Scored(item, id, creator, ageMs, views, likes, lastSeenMs, seenCount, randTie, fairScore)
             val entryKey = mapKey(normType, id)
@@ -390,12 +465,16 @@ object FeedRotationManager {
 
         // Weighted shuffle inside each bucket
         unseenFresh.sortByDescending { it.fairScore }
-        unseenFair.sortByDescending { it.randTie * 3.0 + if (it.views <= 3L) 1.2 else 0.4 }
+        unseenFair.sortByDescending { it.fairScore }
         unseenTrending.sortByDescending { it.fairScore }
         // Recycled & Cooldown: combine age-since-seen rank with strong session shuffle so it
         // NEVER replays the exact same oldest-seen-first loop on restart!
-        recycledPool.sortByDescending { it.randTie * 4.0 + ((now - it.lastSeenMs).toDouble() / COOLDOWN_MS) }
-        cooldownPool.sortByDescending { it.randTie * 3.5 + ((now - it.lastSeenMs).toDouble() / COOLDOWN_MS) }
+        recycledPool.sortByDescending {
+            it.randTie * 4.0 + ((now - it.lastSeenMs).toDouble() / COOLDOWN_MS) + it.fairScore * 0.12
+        }
+        cooldownPool.sortByDescending {
+            it.randTie * 3.5 + ((now - it.lastSeenMs).toDouble() / COOLDOWN_MS) + it.fairScore * 0.15
+        }
         // Shuffle justShown using sessionSeed so restarts NEVER replay the same oldest-seen post at index 0
         justShownPool.sortByDescending { it.randTie * 3.0 - (it.lastSeenMs.toDouble() / maxOf(1.0, now.toDouble())) * 0.25 }
 
@@ -630,9 +709,45 @@ object FeedRotationManager {
                     }
                 }
             }
+            val preferenceRaw = prefs.getString(KEY_PREFERENCE_SCORES, null)
+            if (!preferenceRaw.isNullOrBlank()) {
+                val obj = JSONObject(preferenceRaw)
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val values = obj.optJSONArray(key) ?: continue
+                    val score = values.optDouble(0, 0.0)
+                    val updatedAt = values.optLong(1, 0L)
+                    if (key.isNotBlank() && updatedAt > 0L && score.isFinite()) {
+                        preferenceScores[key] = PreferenceEntry(score, updatedAt)
+                    }
+                }
+            }
         } catch (e: Exception) {
             Log.w(TAG, "loadLocal error: ${e.message}")
         }
+    }
+
+    private fun updatePreferenceScore(key: String, delta: Double, now: Long) {
+        if (key.isBlank() || delta == 0.0) return
+        val previous = preferenceScores[key]
+        val decayed = previous?.let {
+            FeedPreferenceScoring.decay(it.score, (now - it.updatedAtMs).coerceAtLeast(0L))
+        } ?: 0.0
+        preferenceScores[key] = PreferenceEntry(FeedPreferenceScoring.updatedScore(decayed, delta), now)
+    }
+
+    private fun getPreferenceScore(postId: String, creatorId: String, topics: List<String>, now: Long): Double {
+        fun score(key: String): Double {
+            val entry = preferenceScores[key] ?: return 0.0
+            return FeedPreferenceScoring.decay(entry.score, (now - entry.updatedAtMs).coerceAtLeast(0L))
+        }
+        val topicScores = topics.map { score("topic:${it.trim().removePrefix("#").lowercase()}") }
+        return FeedPreferenceScoring.combine(
+            itemScore = score("post:$postId"),
+            creatorScore = score("creator:$creatorId"),
+            topicScores = topicScores
+        )
     }
 
     private fun recordRecentShown(key: String) {
@@ -652,6 +767,11 @@ object FeedRotationManager {
                 seenMap.clear()
                 sorted.take(MAX_LOCAL_ENTRIES).forEach { seenMap[it.key] = it.value }
             }
+            if (preferenceScores.size > MAX_PREFERENCE_ENTRIES) {
+                val sorted = preferenceScores.entries.sortedByDescending { it.value.updatedAtMs }
+                preferenceScores.clear()
+                sorted.take(MAX_PREFERENCE_ENTRIES).forEach { preferenceScores[it.key] = it.value }
+            }
             val obj = JSONObject()
             for ((k, v) in seenMap) {
                 obj.put(k, JSONArray().put(v.seenCount).put(v.lastSeenAtMs))
@@ -666,11 +786,16 @@ object FeedRotationManager {
                     recentArr.put(k)
                 }
             }
+            val preferenceObj = JSONObject()
+            for ((key, entry) in preferenceScores) {
+                preferenceObj.put(key, JSONArray().put(entry.score).put(entry.updatedAtMs))
+            }
             context.getSharedPreferences(activePrefsName, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_SEEN_MAP, obj.toString())
                 .putString(KEY_PENDING_SYNC, pendObj.toString())
                 .putString(KEY_RECENT_SHOWN, recentArr.toString())
+                .putString(KEY_PREFERENCE_SCORES, preferenceObj.toString())
                 .apply()
         } catch (e: Exception) {
             Log.w(TAG, "persistLocal error: ${e.message}")
