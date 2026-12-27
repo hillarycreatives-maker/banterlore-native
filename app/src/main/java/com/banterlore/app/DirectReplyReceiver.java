@@ -1071,6 +1071,7 @@ public class DirectReplyReceiver extends BroadcastReceiver {
                         currentUid,
                         SupabaseClient.getCurrentUserName() != null ? SupabaseClient.getCurrentUserName() : "You",
                         null,
+                        false,
                         groupId,
                         replyText,
                         nowIso,
