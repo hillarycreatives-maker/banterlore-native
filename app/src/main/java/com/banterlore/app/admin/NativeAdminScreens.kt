@@ -214,7 +214,7 @@ fun NativeAdminScreen(
                                 item {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         AdminStatTile("Active Campaigns", s.metrics.activeInviteCampaigns.toString(), Modifier.weight(1f))
-                                        AdminStatTile("Invite Attributions", s.metrics.inviteAttributions.toString(), Modifier.weight(1f))
+                                        AdminStatTile("Draft Campaigns", s.metrics.draftInviteCampaigns.toString(), Modifier.weight(1f))
                                     }
                                 }
                                 item {
@@ -230,7 +230,7 @@ fun NativeAdminScreen(
                                 item {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         AdminStatTile("Permanent Badges Sold", s.metrics.paidPermanentBadges.toString(), Modifier.weight(1f))
-                                        AdminStatTile("Monthly Subscriptions", s.metrics.activeBadgeSubscriptions.toString(), Modifier.weight(1f))
+                                        AdminStatTile("Pending Badge Orders", s.metrics.pendingBadgeOrders.toString(), Modifier.weight(1f))
                                     }
                                 }
                                 item {
