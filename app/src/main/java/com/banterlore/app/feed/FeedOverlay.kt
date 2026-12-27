@@ -141,13 +141,13 @@ fun FeedOverlay(
         coroutineScope.launch {
             val isSongPost = post.postType == "song" || post.postType == "song_clip"
             val persisted = repository.toggleLike(post.id, nextLiked, isSong = isSongPost, ownerId = post.userId)
-            if (persisted && nextLiked) {
+            if (persisted) {
                 FeedRotationManager.recordPreferenceSignal(
                     context = context,
                     postId = post.id,
                     creatorId = post.userId,
                     caption = post.caption,
-                    signal = FeedPreferenceSignal.LIKED,
+                    signal = if (nextLiked) FeedPreferenceSignal.LIKED else FeedPreferenceSignal.UNLIKED,
                     expectedAccountId = preferenceAccountId
                 )
             }
