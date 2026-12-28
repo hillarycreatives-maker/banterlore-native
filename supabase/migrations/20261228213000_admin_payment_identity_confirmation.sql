@@ -30,9 +30,7 @@ BEGIN
   ORDER BY paid_at DESC LIMIT 1 FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'No paid badge order is awaiting payment-identity confirmation'; END IF;
 
-  IF v_app.payment_name_match THEN
-    RAISE EXCEPTION 'Payment identity already matches; refresh badge status instead';
-  END IF;
+  -- Admin confirmation also repairs a paid order that remains pending despite a matching payer name.
 
   UPDATE public.badge_identity_applications
   SET payment_identity_verified_by_admin=true,updated_at=now()
