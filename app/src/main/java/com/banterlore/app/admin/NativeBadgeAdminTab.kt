@@ -1,0 +1,244 @@
+package com.banterlore.app.admin
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.banterlore.app.network.NativeSupabaseApi
+import com.banterlore.app.utils.*
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+
+@Composable
+fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
+    val context = LocalContext.current
+    val api = remember(context) { NativeSupabaseApi(context) }
+    val scope = rememberCoroutineScope()
+    var data by remember { mutableStateOf(JSONObject()) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf("") }
+    var permanentPrice by remember { mutableStateOf("500") }
+    var permanentEnabled by remember { mutableStateOf(true) }
+    var inventoryLimit by remember { mutableStateOf("1000") }
+    var monthlyPrice by remember { mutableStateOf("200") }
+    var monthlyEnabled by remember { mutableStateOf(true) }
+    var notes by remember { mutableStateOf("") }
+    var workingId by remember { mutableStateOf("") }
+
+    fun refresh() {
+        scope.launch {
+            loading = true
+            error = ""
+            try {
+                val response = api.rpc("badge_admin_get_sales_overview", JSONObject())
+                if (!response.ok) throw IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not load verification management"))
+                val root = JSONObject(response.body)
+                data = root
+                val pricing = root.optJSONObject("pricing") ?: JSONObject()
+                permanentPrice = pricing.optDouble("permanent_price_kes", 500.0).toString()
+                permanentEnabled = pricing.optBoolean("permanent_enabled", true)
+                inventoryLimit = pricing.optInt("permanent_inventory_limit", 1000).toString()
+                monthlyPrice = pricing.optDouble("monthly_price_kes", 200.0).toString()
+                monthlyEnabled = pricing.optBoolean("monthly_enabled", true)
+            } catch (e: Exception) {
+                error = e.message ?: "Could not load verification management"
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    fun runRpc(name: String, args: JSONObject, success: String, id: String = "") {
+        scope.launch {
+            workingId = id.ifBlank { name }
+            try {
+                val response = api.rpc(name, args)
+                val result = runCatching { JSONObject(response.body) }.getOrNull()
+                if (!response.ok || result?.optBoolean("success", false) != true) {
+                    throw IllegalStateException(result?.optString("error")?.takeIf { it.isNotBlank() }
+                        ?: NativeSupabaseApi.extractErrorMessage(response.body, "$success failed"))
+                }
+                onMessage(success)
+                refresh()
+            } catch (e: Exception) {
+                onMessage(e.message ?: "$success failed")
+            } finally {
+                workingId = ""
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) { refresh() }
+
+    val applications = data.optJSONArray("applications") ?: JSONArray()
+    val onboarding = data.optJSONArray("onboarding") ?: JSONArray()
+    val monetization = data.optJSONArray("monetization") ?: JSONArray()
+    val orders = data.optJSONArray("orders") ?: JSONArray()
+    val summary = data.optJSONObject("summary") ?: JSONObject()
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("Verification Badge & Monetization", color = BanterText, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        Text("Manage plan availability, pricing, inventory, private identity reviews and creator monetization decisions.", color = BanterMuted, fontSize = 12.sp)
+        if (loading) {
+            CircularProgressIndicator(color = BanterRed)
+        } else if (error.isNotBlank()) {
+            Text(error, color = BanterRed)
+            OutlinedButton(onClick = { refresh() }) { Text("Retry") }
+        } else {
+            Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Plan configuration", color = BanterText, fontWeight = FontWeight.SemiBold)
+                    OutlinedTextField(value = permanentPrice, onValueChange = { permanentPrice = it }, label = { Text("Permanent one-time price (KSh)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Permanent plan enabled", color = BanterText)
+                        Switch(checked = permanentEnabled, onCheckedChange = { permanentEnabled = it })
+                    }
+                    OutlinedTextField(value = inventoryLimit, onValueChange = { inventoryLimit = it.filter(Char::isDigit) }, label = { Text("Permanent inventory limit") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = monthlyPrice, onValueChange = { monthlyPrice = it }, label = { Text("Monthly price (KSh)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Monthly plan enabled", color = BanterText)
+                        Switch(checked = monthlyEnabled, onCheckedChange = { monthlyEnabled = it })
+                    }
+                    Button(
+                        enabled = workingId.isBlank(),
+                        onClick = {
+                            val permanent = permanentPrice.toDoubleOrNull()
+                            val monthly = monthlyPrice.toDoubleOrNull()
+                            val cap = inventoryLimit.toIntOrNull()
+                            if (permanent == null || cap == null || (monthlyEnabled && monthly == null)) {
+                                onMessage("Enter valid prices and inventory limits.")
+                            } else {
+                                runRpc("badge_admin_configure_plans", JSONObject()
+                                    .put("p_permanent_price_kes", permanent)
+                                    .put("p_permanent_enabled", permanentEnabled)
+                                    .put("p_permanent_inventory_limit", cap)
+                                    .put("p_monthly_price_kes", monthly ?: JSONObject.NULL)
+                                    .put("p_monthly_enabled", monthlyEnabled),
+                                    "Verification plan settings saved")
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Save plan settings") }
+                    Text("Permanent sold: ${summary.optInt("permanent_sold")} • Reserved: ${summary.optInt("permanent_reserved")} • Remaining: ${summary.optInt("permanent_remaining")}", color = BanterMuted, fontSize = 12.sp)
+                }
+            }
+
+            Text("Identity document review", color = BanterText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            if (applications.length() == 0) Text("No identity applications awaiting review.", color = BanterMuted)
+            for (i in 0 until applications.length()) {
+                val row = applications.optJSONObject(i) ?: continue
+                val id = row.optString("id")
+                Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("${row.optString("display_name", row.optString("username", "Creator"))} • ${row.optString("requested_plan").uppercase()}", color = BanterText, fontWeight = FontWeight.SemiBold)
+                        Text("Legal name: ${row.optString("legal_name")}\nUsername: @${row.optString("username")}\nDate of birth: ${row.optString("date_of_birth")}\nDocument: ${row.optString("id_document_type")}\nPayment identity check: ${if (row.optBoolean("payment_name_match")) "Matched" else "Pending after approval"}\nStatus: ${row.optString("status")}", color = BanterMuted, fontSize = 12.sp)
+                        OutlinedButton(
+                            enabled = workingId.isBlank(),
+                            onClick = {
+                                scope.launch {
+                                    workingId = id
+                                    try {
+                                        val response = api.invokeEdgeFunction("badge-identity-storage", JSONObject()
+                                            .put("action", "sign-download").put("object_key", row.optString("id_document_key")))
+                                        val result = JSONObject(response.body)
+                                        val url = result.optString("download_url")
+                                        if (!response.ok || url.isBlank()) throw IllegalStateException(result.optString("error", "Could not open private identity document"))
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                    } catch (e: Exception) {
+                                        onMessage(e.message ?: "Could not open private identity document")
+                                    } finally {
+                                        workingId = ""
+                                    }
+                                }
+                            }
+                        ) { Text("Open private ID document") }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Button(
+                                enabled = workingId.isBlank() && row.optString("status") != "resubmission_required",
+                                onClick = { runRpc("badge_admin_review_identity", JSONObject()
+                                    .put("p_application_id", id).put("p_decision", "approved").put("p_notes", notes),
+                                    "Identity approved", id) },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Approve") }
+                            OutlinedButton(
+                                enabled = workingId.isBlank(),
+                                onClick = { runRpc("badge_admin_review_identity", JSONObject()
+                                    .put("p_application_id", id).put("p_decision", "resubmission_required").put("p_notes", notes),
+                                    "Resubmission requested", id) },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Request new ID") }
+                            OutlinedButton(
+                                enabled = workingId.isBlank(),
+                                onClick = { runRpc("badge_admin_review_identity", JSONObject()
+                                    .put("p_application_id", id).put("p_decision", "rejected").put("p_notes", notes),
+                                    "Identity rejected", id) },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Reject") }
+                        }
+                    }
+                }
+            }
+
+            Text("Permanent creator 30-day assessments", color = BanterText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            if (onboarding.length() == 0) Text("No submitted permanent creator assessments.", color = BanterMuted)
+            for (i in 0 until onboarding.length()) {
+                val row = onboarding.optJSONObject(i) ?: continue
+                if (row.optString("status") !in listOf("submitted", "under_review")) continue
+                val id = row.optString("id")
+                Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("${row.optString("display_name", row.optString("username", "Creator"))} • ${row.optString("status").uppercase()}", color = BanterText, fontWeight = FontWeight.SemiBold)
+                        Text("Assessment ends: ${row.optString("ends_at")}\nOriginal content: ${row.optBoolean("original_content_declared")} • Watermark-free: ${row.optBoolean("watermark_free_declared")} • AI-generated declared: ${row.optBoolean("ai_generated_content_declared")}\nAI details: ${row.optString("ai_content_details")}", color = BanterMuted, fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(enabled = workingId.isBlank(), onClick = { runRpc("badge_admin_complete_onboarding", JSONObject()
+                                .put("p_review_id", id).put("p_decision", "completed").put("p_notes", notes),
+                                "Permanent creator assessment completed", id) }, modifier = Modifier.weight(1f)) { Text("Complete assessment") }
+                            OutlinedButton(enabled = workingId.isBlank(), onClick = { runRpc("badge_admin_complete_onboarding", JSONObject()
+                                .put("p_review_id", id).put("p_decision", "rejected").put("p_notes", notes),
+                                "Assessment rejected", id) }, modifier = Modifier.weight(1f)) { Text("Reject") }
+                        }
+                    }
+                }
+            }
+
+            Text("Monetization applications", color = BanterText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            if (monetization.length() == 0) Text("No monetization applications awaiting review.", color = BanterMuted)
+            for (i in 0 until monetization.length()) {
+                val row = monetization.optJSONObject(i) ?: continue
+                val id = row.optString("id")
+                val metrics = row.optJSONObject("eligibility_snapshot") ?: JSONObject()
+                Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("${row.optString("display_name", row.optString("username", "Creator"))} • ${row.optString("pathway")}", color = BanterText, fontWeight = FontWeight.SemiBold)
+                        Text("Organic views / 90d: ${metrics.optLong("organic_views_90d")}\nLifetime followers: ${metrics.optLong("lifetime_followers")}\nSubscribers / 90d: ${metrics.optLong("subscribers_90d")}\nStatus: ${row.optString("status")}", color = BanterMuted, fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(enabled = workingId.isBlank(), onClick = { runRpc("badge_admin_review_monetization_application", JSONObject()
+                                .put("p_application_id", id).put("p_decision", "approved").put("p_notes", notes),
+                                "Monetization approved", id) }, modifier = Modifier.weight(1f)) { Text("Approve") }
+                            OutlinedButton(enabled = workingId.isBlank(), onClick = { runRpc("badge_admin_review_monetization_application", JSONObject()
+                                .put("p_application_id", id).put("p_decision", "rejected").put("p_notes", notes),
+                                "Monetization rejected", id) }, modifier = Modifier.weight(1f)) { Text("Reject") }
+                        }
+                    }
+                }
+            }
+
+            OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Review notes / reason") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
+            Text("Recent badge orders: ${orders.length()} • Pending identity: ${summary.optInt("pending_identity_reviews")} • Pending monetization: ${summary.optInt("pending_monetization_reviews")}", color = BanterMuted, fontSize = 12.sp)
+            OutlinedButton(onClick = { refresh() }, enabled = workingId.isBlank(), modifier = Modifier.fillMaxWidth()) { Text("Refresh verification management") }
+        }
+    }
+}

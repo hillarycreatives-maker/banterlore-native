@@ -292,6 +292,14 @@ fun NativeAdminScreen(
                             )
                         }
 
+                        AdminTab.BADGES -> {
+                            NativeBadgeAdminTab(
+                                onMessage = { msg ->
+                                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                                }
+                            )
+                        }
+
                         AdminTab.SAFETY -> {
                             LazyColumn(
                                 modifier = Modifier.fillMaxSize(),
