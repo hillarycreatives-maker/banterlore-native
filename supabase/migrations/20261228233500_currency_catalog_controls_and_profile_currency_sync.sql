@@ -69,8 +69,7 @@ BEGIN
     'withdrawals_locked',NOT v_unlocked OR v_rate IS NULL,'entitlement',COALESCE(v_entitlement,'{}'::jsonb)
   );
 END;
-$function$
-
+$function$;
 
 CREATE OR REPLACE FUNCTION public.admin_get_currency_configuration()
  RETURNS jsonb
@@ -120,8 +119,7 @@ BEGIN
     'supported_payout_countries',(SELECT count(*) FROM public.bl_withdrawal_country_settings WHERE payout_enabled)
   );
 END;
-$function$
-
+$function$;
 
 CREATE OR REPLACE FUNCTION public.admin_add_supported_currency(
   p_currency_code text,p_currency_name text,p_symbol text,p_minor_units smallint,
