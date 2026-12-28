@@ -82,6 +82,24 @@ Deno.serve(async (req: Request) => {
     if (action === "sign-download") {
       const head = await s3.send(new HeadObjectCommand({ Bucket: PRIVATE_BUCKET, Key: key }));
       if (Number(head.ContentLength || 0) > 10 * 1024 * 1024) return json({ error: "Stored document exceeds permitted size" }, 400);
+      if (adminAccess) {
+        const { data: application, error: applicationError } = await admin
+          .from("badge_identity_applications")
+          .select("id,user_id")
+          .eq("id_document_key", key)
+          .maybeSingle();
+        if (applicationError) throw applicationError;
+        if (!application) return json({ error: "Identity document is not linked to an application" }, 404);
+        const { error: auditError } = await admin.from("badge_admin_audit").insert({
+          actor_user_id: user.id,
+          target_user_id: application.user_id,
+          action: "identity_document_viewed",
+          entity_type: "badge_identity_application",
+          entity_id: application.id,
+          details: { document_type: "private_identity_document" },
+        });
+        if (auditError) throw auditError;
+      }
       const downloadUrl = await getSignedUrl(s3, new GetObjectCommand({ Bucket: PRIVATE_BUCKET, Key: key }), { expiresIn: 120 });
       return json({ success: true, download_url: downloadUrl, expires_in: 120 });
     }

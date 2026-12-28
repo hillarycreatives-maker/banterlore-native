@@ -83,6 +83,7 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
     val applications = data.optJSONArray("applications") ?: JSONArray()
     val onboarding = data.optJSONArray("onboarding") ?: JSONArray()
     val monetization = data.optJSONArray("monetization") ?: JSONArray()
+    val paymentIdentityReviews = data.optJSONArray("payment_identity_reviews") ?: JSONArray()
     val orders = data.optJSONArray("orders") ?: JSONArray()
     val summary = data.optJSONObject("summary") ?: JSONObject()
 
@@ -188,6 +189,41 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
                                 modifier = Modifier.weight(1f)
                             ) { Text("Reject") }
                         }
+                    }
+                }
+            }
+
+            Text("Payment identity confirmation", color = BanterText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            if (paymentIdentityReviews.length() == 0) Text("No paid orders are waiting for manual payment-identity confirmation.", color = BanterMuted)
+            for (i in 0 until paymentIdentityReviews.length()) {
+                val row = paymentIdentityReviews.optJSONObject(i) ?: continue
+                val applicationId = row.optString("application_id")
+                Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("${row.optString("display_name", row.optString("username", "Creator"))} • ${row.optString("plan").uppercase()} • KSh ${row.optDouble("amount_kes").toLong()}", color = BanterText, fontWeight = FontWeight.SemiBold)
+                        Text("ID legal name: ${row.optString("legal_name")}\nPaystack payer name: ${row.optString("payment_name").ifBlank { "Not supplied" }}\nPayment identity match: ${row.optBoolean("payment_name_match")}", color = BanterMuted, fontSize = 12.sp)
+                        OutlinedButton(enabled = workingId.isBlank(), onClick = {
+                            scope.launch {
+                                workingId = applicationId
+                                try {
+                                    val response = api.invokeEdgeFunction("badge-identity-storage", JSONObject()
+                                        .put("action", "sign-download").put("object_key", row.optString("id_document_key")))
+                                    val result = JSONObject(response.body)
+                                    val url = result.optString("download_url")
+                                    if (!response.ok || url.isBlank()) throw IllegalStateException(result.optString("error", "Could not open private identity document"))
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                } catch (e: Exception) {
+                                    onMessage(e.message ?: "Could not open private identity document")
+                                } finally {
+                                    workingId = ""
+                                }
+                            }
+                        }) { Text("Review identity document") }
+                        Button(enabled = workingId.isBlank() && notes.isNotBlank(), onClick = {
+                            runRpc("badge_admin_confirm_payment_identity", JSONObject()
+                                .put("p_application_id", applicationId).put("p_notes", notes),
+                                "Payment identity confirmed and badge activated", applicationId)
+                        }, modifier = Modifier.fillMaxWidth()) { Text("Confirm payment identity") }
                     }
                 }
             }

@@ -149,7 +149,8 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                 identityPending = applicationStatus in listOf("pending", "under_review")
                 identityApproved = applicationStatus == "approved"
                 applicationRow?.optString("requested_plan")?.takeIf { it in listOf("permanent", "monthly") }?.let { selectedPlan = it }
-                hasPaidOrder = false
+                val orders = api.get("badge_purchase_orders?select=id,status&user_id=eq.$uid&status=eq.paid_pending_identity&limit=1")
+                hasPaidOrder = orders.ok && runCatching { JSONArray(orders.body).length() > 0 }.getOrDefault(false)
                 val profile = api.rpc("get_own_private_profile", JSONObject())
                 if (profile.ok) {
                     val profileRow = runCatching { JSONObject(profile.body) }.getOrNull()
@@ -410,7 +411,11 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                             }, modifier = Modifier.fillMaxWidth()) { Text("Cancel monthly auto-renewal") }
                         }
                         if (identityApproved) {
-                            Text("Your identity is approved. Complete the selected plan payment to activate the badge.", color = BanterMuted, fontSize = 12.sp)
+                            Text("Your identity is approved.", color = BanterMuted, fontSize = 12.sp)
+                            if (hasPaidOrder) {
+                                Text("Your payment has been received. The badge is awaiting final payment-identity confirmation; do not pay again. Refresh this screen for the latest status.", color = BanterMuted, fontSize = 12.sp)
+                            } else {
+                            Text("Complete the selected plan payment to activate the badge.", color = BanterMuted, fontSize = 12.sp)
                             if (selectedPlan == "permanent") {
                                 Button(enabled = !working && !hasPermanentBadge && !monthlyBlocksPermanent, onClick = { scope.launch { beginCheckout("permanent", "card") } }, modifier = Modifier.fillMaxWidth()) {
                                     Text("Pay KSh ${permanentPrice.toLong()} once for Permanent verification")
@@ -426,6 +431,7 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                                 OutlinedButton(enabled = !working && monthlyEnabled && (!isVerified || monthlyRenewalAvailable), onClick = { scope.launch { beginCheckout("monthly", "mpesa_manual") } }, modifier = Modifier.fillMaxWidth()) {
                                     Text(if (monthlyRenewalAvailable) "Renew with M-Pesa" else "Pay monthly with M-Pesa")
                                 }
+                            }
                             }
                         } else {
                             Text(if (identityPending) "Your identity application is awaiting administrator review. We aim to complete review within 1 day." else "Payment is locked until your identity documents have been approved.", color = BanterMuted, fontSize = 11.sp)
