@@ -50,7 +50,7 @@ data class AdminVerificationRow(
 data class AdminWithdrawalRow(
     val id: String,
     val userId: String,
-    val amountCoins: Long,
+    val amountKes: Double,
     val payoutMethod: String,
     val destination: String,
     val status: String,
@@ -123,6 +123,30 @@ data class AiChatMessage(
     val proposedActions: List<AiProposedAction> = emptyList()
 )
 
+data class AdminMetrics(
+    val totalUsers: Long = 0,
+    val newUsers7d: Long = 0,
+    val totalPosts: Long = 0,
+    val totalSongs: Long = 0,
+    val activeLives: Long = 0,
+    val pendingVerifications: Long = 0,
+    val pendingPayouts: Long = 0,
+    val burnedUsers: Long = 0,
+    val flaggedPosts: Long = 0,
+    val activeInviteCampaigns: Long = 0,
+    val draftInviteCampaigns: Long = 0,
+    val inviteAttributions: Long = 0,
+    val creditedInvites: Long = 0,
+    val pendingInviteWinners: Long = 0,
+    val paidPermanentBadges: Long = 0,
+    val pendingBadgeOrders: Long = 0,
+    val activeBadgeSubscriptions: Long = 0,
+    val pendingBadgeIdentityReviews: Long = 0,
+    val permanentBadgeRevenueKes: Double = 0.0,
+    val subscriptionBadgeRevenueKes: Double = 0.0,
+    val invitePrizesPaidKes: Double = 0.0
+)
+
 data class AdminSnapshot(
     val reports: List<AdminReportRow> = emptyList(),
     val users: List<AdminUserRow> = emptyList(),
@@ -133,5 +157,6 @@ data class AdminSnapshot(
     val songs: List<AdminSongRow> = emptyList(),
     val lives: List<AdminLiveRow> = emptyList(),
     val tickets: List<AdminTicketRow> = emptyList(),
-    val blockedKeywords: List<String> = emptyList()
+    val blockedKeywords: List<String> = emptyList(),
+    val metrics: AdminMetrics = AdminMetrics()
 )

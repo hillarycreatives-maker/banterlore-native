@@ -117,6 +117,7 @@ data class StoryRingGroup(
     val avatarUrl: String?,
     val isMine: Boolean = false,
     val hasUnread: Boolean = true,
+    val isVerified: Boolean = false,
     val stories: List<StoryEntry> = emptyList()
 )
 
@@ -135,6 +136,7 @@ data class ChatMessage(
     val senderId: String,
     val senderName: String = "",
     val senderAvatarUrl: String? = null,
+    val isVerified: Boolean = false,
     val receiverId: String,
     val text: String,
     val createdAt: String,

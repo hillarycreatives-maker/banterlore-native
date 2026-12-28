@@ -260,7 +260,8 @@ class NativeSearchVideoPool(private val context: Context) {
 
         val bypassCache = cacheBypassedUrls.contains(cleanUrl) ||
             BanterLoreMediaCache.isBypassed(cleanUrl) ||
-            cleanUrl.contains(".m3u8", ignoreCase = true)
+            cleanUrl.contains(".m3u8", ignoreCase = true) ||
+            cleanUrl.contains(".mpd", ignoreCase = true)
         val mediaItem = if (bypassCache) {
             MediaItem.Builder().setUri(cleanUrl).build()
         } else {
@@ -423,6 +424,7 @@ class NativeSearchVideoPool(private val context: Context) {
             val url = raw.trim()
             if (url.startsWith("http") &&
                 !url.contains(".m3u8", ignoreCase = true) &&
+                !url.contains(".mpd", ignoreCase = true) &&
                 url != activeUrl &&
                 !cacheBypassedUrls.contains(url) &&
                 !wanted.contains(url)

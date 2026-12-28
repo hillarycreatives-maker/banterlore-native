@@ -141,9 +141,11 @@ class NativeNotificationsActivity : ComponentActivity() {
             cleanPath == "/messages" -> startActivity(NativeChatActivity.createInboxIntent(this))
             cleanPath.startsWith("/user/") -> {
                 val uid = cleanPath.removePrefix("/user/").split("/")[0].trim()
-                openWebRouteFallback(this, "/user/$uid")
+                if (uid.isNotBlank()) {
+                    startActivity(com.banterlore.app.profile.NativeProfileActivity.createUserIntent(this, uid))
+                }
             }
-            cleanPath.startsWith("/profile") -> openWebRouteFallback(this, "/profile?force_web=1")
+            cleanPath.startsWith("/profile") -> startActivity(com.banterlore.app.profile.NativeProfileActivity.createOwnIntent(this))
             cleanPath.startsWith("/dashboard") -> openWebRouteFallback(this, "/dashboard?force_web=1")
             cleanPath.startsWith("/admin") -> startActivity(NativeAdminActivity.createIntent(this))
             else -> openWebRouteFallback(this, url)

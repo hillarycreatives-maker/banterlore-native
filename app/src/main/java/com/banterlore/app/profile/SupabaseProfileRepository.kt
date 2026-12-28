@@ -2,6 +2,7 @@ package com.banterlore.app.profile
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import com.banterlore.app.network.NativeSupabaseApi
 import com.banterlore.app.upload.SupabaseClient
 import kotlinx.coroutines.Dispatchers
@@ -12,6 +13,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class SupabaseProfileRepository(private val context: Context) {
+
+    companion object {
+        @JvmStatic
+        fun resolveProfileCandidateIds(userId: String?, profileId: String?, fallbackId: String? = null): List<String> =
+            listOf(userId, profileId, fallbackId).mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }.distinct()
+    }
 
     private val api = NativeSupabaseApi(context)
 
@@ -81,21 +88,24 @@ class SupabaseProfileRepository(private val context: Context) {
 
             val profileUserId = row.optString("user_id", "").ifBlank { targetRaw }
             val profileAltId = row.optString("id", "").takeIf { it.isNotBlank() && it != profileUserId }
-            val allCandidateIds = listOfNotNull(profileUserId, profileAltId).distinct()
+            val allCandidateIds = resolveProfileCandidateIds(profileUserId, profileAltId, targetRaw)
             val isOwn = !myUid.isNullOrBlank() && (myUid == profileUserId || myUid == profileAltId)
 
             coroutineScope {
                 val countsDef = async { fetchFollowCounts(profileUserId, allCandidateIds) }
                 val viewsDef = async { fetchTotalViews(profileUserId) }
-                val verifiedDef = async { fetchIsVerified(profileUserId, row.optBoolean("is_verified", false)) }
-                val onlineDef = async { fetchIsOnline(profileUserId) }
+                val verifiedDef = async { fetchIsVerified(allCandidateIds, row.optBoolean("is_verified", false)) }
+                val onlineDef = async { fetchIsOnline(allCandidateIds) }
+                val liveDef = async { fetchIsLive(allCandidateIds) }
                 val followingDef = async { if (!isOwn && !myUid.isNullOrBlank() && api.isAuthenticated()) fetchIsFollowing(myUid, allCandidateIds) else false }
                 val blockedDef = async { if (!isOwn && !myUid.isNullOrBlank() && api.isAuthenticated()) fetchIsBlocked(myUid, allCandidateIds) else false }
                 val adminDef = async { if (isOwn && !myUid.isNullOrBlank() && api.isAuthenticated()) checkIsAdmin(myUid) else false }
-                val socialDef = async { fetchSocialLinks(profileUserId) }
+                val dobDef = async { if (isOwn) fetchOwnPrivateField("get_own_date_of_birth") else null }
+                val phoneDef = async { if (isOwn) fetchOwnPrivateField("get_own_phone_number") else null }
+                val socialDef = async { fetchSocialLinks(allCandidateIds) }
                 val postsDef = async { fetchUserPosts(allCandidateIds) }
                 val songsDef = async { fetchUserSongs(allCandidateIds) }
-                val favsDef = async { fetchUserFavorites(profileUserId) }
+                val favsDef = async { fetchUserFavorites(allCandidateIds) }
 
                 val (followers, following) = countsDef.await()
                 val loadedPosts = postsDef.await()
@@ -127,20 +137,53 @@ class SupabaseProfileRepository(private val context: Context) {
                     isBlocked = blockedDef.await(),
                     isOwnProfile = isOwn,
                     isAdmin = adminDef.await(),
-                    socialLinks = socialDef.await()
+                    socialLinks = socialDef.await(),
+                    dateOfBirth = dobDef.await(),
+                    phoneNumber = phoneDef.await(),
+                    primaryDomain = row.optString("primary_domain", "").takeIf { it != "null" } ?: "",
+                    selectedDomains = jsonArrayStrings(row.optJSONArray("selected_domains")),
+                    specializations = jsonArrayStrings(row.optJSONArray("specializations")),
+                    isLive = liveDef.await()
                 )
+                val loadedSongs = songsDef.await()
+                val loadedFavorites = favsDef.await()
+                // Do not return a private-profile bundle fetched under a previous account
+                // if the user switched sessions while the parallel profile requests were running.
+                if (api.currentUserId() != myUid) {
+                    return@coroutineScope Result.failure(
+                        IllegalStateException("Account changed while loading profile. Please refresh.")
+                    )
+                }
                 Result.success(
                     ProfileBundle(
                         profile = summary,
                         posts = loadedPosts,
-                        songs = songsDef.await(),
-                        favorites = favsDef.await()
+                        songs = loadedSongs,
+                        favorites = loadedFavorites
                     )
                 )
             }
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    private fun jsonArrayStrings(array: JSONArray?): List<String> {
+        if (array == null) return emptyList()
+        return (0 until array.length()).mapNotNull { index ->
+            array.optString(index).trim().takeIf { it.isNotBlank() && it != "null" }
+        }.distinct()
+    }
+
+    private suspend fun fetchOwnPrivateField(functionName: String): String? {
+        val res = api.rpc(functionName, JSONObject())
+        if (!res.ok) return null
+        val raw = res.body.trim()
+        if (raw.isBlank() || raw == "null") return null
+        val value = if (raw.startsWith("\"")) {
+            try { org.json.JSONTokener(raw).nextValue()?.toString() } catch (_: Exception) { null }
+        } else raw.removeSurrounding("\"")
+        return value?.takeIf { it.isNotBlank() && it != "null" }
     }
 
     private suspend fun checkIsAdmin(userId: String): Boolean {
@@ -188,19 +231,37 @@ class SupabaseProfileRepository(private val context: Context) {
             val raw = res.body.trim().removeSurrounding("\"")
             raw.toLongOrNull()?.let { return it }
         }
+        Log.w("SupabaseProfile", "get_user_total_views failed (${res.code}); using per-post counters where available")
         return 0L
     }
 
-    private suspend fun fetchIsVerified(userId: String, profileVerified: Boolean): Boolean {
+    private suspend fun fetchIsVerified(candidateIds: List<String>, profileVerified: Boolean): Boolean {
         if (profileVerified) return true
-        val res = api.get("verification_badges?select=id&user_id=eq.$userId&limit=1")
+        val ids = candidateIds.filter { it.isNotBlank() }.distinct()
+        if (ids.isEmpty()) return false
+        val res = api.get("verification_badges?select=id&user_id=in.(${ids.joinToString(",")})&limit=1")
         return res.ok && NativeSupabaseApi.parseJsonArray(res.body).length() > 0
     }
 
-    private suspend fun fetchIsOnline(userId: String): Boolean {
-        val res = api.get("online_presence?select=is_online&user_id=eq.$userId&limit=1")
+    private suspend fun fetchIsLive(candidateIds: List<String>): Boolean {
+        val ids = candidateIds.map { it.trim() }.filter { it.matches(Regex("^[0-9a-fA-F-]{36}$")) }.distinct()
+        if (ids.isEmpty()) return false
+        return try {
+            val filter = ids.joinToString(",")
+            val response = api.get("streams?select=id&user_id=in.($filter)&is_live=eq.true&limit=1")
+            response.ok && NativeSupabaseApi.parseJsonArray(response.body).length() > 0
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private suspend fun fetchIsOnline(candidateIds: List<String>): Boolean {
+        val ids = candidateIds.filter { it.isNotBlank() }.distinct()
+        if (ids.isEmpty()) return false
+        val res = api.get("online_presence?select=is_online&user_id=in.(${ids.joinToString(",")})&limit=20")
         if (!res.ok) return false
-        return NativeSupabaseApi.parseJsonArray(res.body).optJSONObject(0)?.optBoolean("is_online", false) ?: false
+        val arr = NativeSupabaseApi.parseJsonArray(res.body)
+        return (0 until arr.length()).any { arr.optJSONObject(it)?.optBoolean("is_online", false) == true }
     }
 
     private suspend fun fetchIsFollowing(myUid: String, targetIds: List<String>): Boolean {
@@ -217,18 +278,22 @@ class SupabaseProfileRepository(private val context: Context) {
         return res.ok && NativeSupabaseApi.parseJsonArray(res.body).length() > 0
     }
 
-    private suspend fun fetchSocialLinks(userId: String): List<SocialLinkItem> {
-        val res = api.get("social_links?select=platform,url&user_id=eq.$userId")
+    private suspend fun fetchSocialLinks(candidateIds: List<String>): List<SocialLinkItem> {
+        val ids = candidateIds.filter { it.isNotBlank() }.distinct()
+        if (ids.isEmpty()) return emptyList()
+        val res = api.get("social_links?select=platform,url&user_id=in.(${ids.joinToString(",")})")
         if (!res.ok) return emptyList()
         val arr = NativeSupabaseApi.parseJsonArray(res.body)
-        val out = mutableListOf<SocialLinkItem>()
+        val out = LinkedHashMap<String, SocialLinkItem>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            val p = o.optString("platform", "").trim()
-            val u = o.optString("url", "").trim()
-            if (p.isNotBlank() && u.isNotBlank()) out.add(SocialLinkItem(p, u))
+            val platform = o.optString("platform", "").trim()
+            val url = o.optString("url", "").trim()
+            if (platform.isNotBlank() && url.isNotBlank()) {
+                out.putIfAbsent("$platform|$url", SocialLinkItem(platform, url))
+            }
         }
-        return out
+        return out.values.toList()
     }
 
     private suspend fun fetchUserPosts(ids: List<String>): List<ProfilePostCard> {
@@ -242,8 +307,10 @@ class SupabaseProfileRepository(private val context: Context) {
         return hydratePostCardViews(parsePostCards(NativeSupabaseApi.parseJsonArray(res.body)))
     }
 
-    private suspend fun fetchUserFavorites(userId: String): List<ProfilePostCard> {
-        val res = api.get("post_favorites?select=post_id&user_id=eq.$userId&order=created_at.desc&limit=30")
+    private suspend fun fetchUserFavorites(candidateIds: List<String>): List<ProfilePostCard> {
+        val ids = candidateIds.filter { it.isNotBlank() }.distinct()
+        if (ids.isEmpty()) return emptyList()
+        val res = api.get("post_favorites?select=post_id&user_id=in.(${ids.joinToString(",")})&order=created_at.desc&limit=30")
         if (!res.ok) return emptyList()
         val arr = NativeSupabaseApi.parseJsonArray(res.body)
         val pids = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("post_id")?.takeIf { s -> s.isNotBlank() } }.distinct()
@@ -256,44 +323,33 @@ class SupabaseProfileRepository(private val context: Context) {
         return hydratePostCardViews(parsePostCards(NativeSupabaseApi.parseJsonArray(postsRes.body)))
     }
 
-    private suspend fun hydratePostCardViews(cards: List<ProfilePostCard>): List<ProfilePostCard> = coroutineScope {
-        if (cards.isEmpty()) return@coroutineScope cards
-        val pids = cards.map { it.id }.filter { it.isNotBlank() }.distinct()
-        if (pids.isEmpty()) return@coroutineScope cards
-        val inClause = pids.joinToString(",")
-        val pvDef = async {
-            val counts = HashMap<String, Int>()
-            val r = api.get("post_views?select=post_id&post_id=in.($inClause)&limit=1000")
-            if (r.ok) {
-                val arr = NativeSupabaseApi.parseJsonArray(r.body)
-                for (i in 0 until arr.length()) {
-                    val pid = arr.optJSONObject(i)?.optString("post_id", "").orEmpty()
-                    if (pid.isNotBlank()) counts[pid] = (counts[pid] ?: 0) + 1
-                }
-            }
-            counts
+    private suspend fun hydratePostCardViews(cards: List<ProfilePostCard>): List<ProfilePostCard> {
+        if (cards.isEmpty()) return cards
+        val postIds = cards.map { it.id }.filter { it.isNotBlank() }.distinct()
+        if (postIds.isEmpty()) return cards
+
+        // The scoped RPC is the sole source for canonical post totals. Raw post_views
+        // access is intentionally not used by the client, and video watch events are
+        // a separate analytics ledger rather than additional post views.
+        val response = api.rpc(
+            "get_posts_view_counts",
+            JSONObject().put("p_post_ids", JSONArray(postIds))
+        )
+        if (!response.ok) {
+            Log.w("SupabaseProfile", "get_posts_view_counts failed (${response.code}); displaying stored post counters")
+            return cards
         }
-        val vvDef = async {
-            val counts = HashMap<String, Int>()
-            val r = api.get("video_view_events?select=content_id&content_id=in.($inClause)&limit=1000")
-            if (r.ok) {
-                val arr = NativeSupabaseApi.parseJsonArray(r.body)
-                for (i in 0 until arr.length()) {
-                    val cid = arr.optJSONObject(i)?.optString("content_id", "").orEmpty()
-                    if (cid.isNotBlank()) counts[cid] = (counts[cid] ?: 0) + 1
-                }
-            }
-            counts
+
+        val counts = HashMap<String, Long>()
+        val rows = NativeSupabaseApi.parseJsonArray(response.body)
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val id = row.optString("post_id", "").trim()
+            if (id.isNotBlank()) counts[id] = row.optLong("views_count", 0L).coerceAtLeast(0L)
         }
-        val pvCounts = pvDef.await()
-        val vvCounts = vvDef.await()
-        cards.map { c ->
-            val best = com.banterlore.app.feed.SupabaseFeedRepository.resolveBestViewsCount(
-                columnViews = c.viewsCount.toInt(),
-                postViewsRows = pvCounts[c.id] ?: 0,
-                videoViewRows = vvCounts[c.id] ?: 0
-            ).toLong()
-            if (best > c.viewsCount) c.copy(viewsCount = best) else c
+        return cards.map { card ->
+            val count = counts[card.id] ?: return@map card
+            if (count == card.viewsCount) card else card.copy(viewsCount = count)
         }
     }
 
@@ -440,7 +496,10 @@ class SupabaseProfileRepository(private val context: Context) {
         isPublic: Boolean,
         showEmail: Boolean,
         showPhone: Boolean,
-        showFavorites: Boolean
+        showFavorites: Boolean,
+        primaryDomain: String = "",
+        selectedDomains: List<String> = emptyList(),
+        specializations: List<String> = emptyList()
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val myUid = api.currentUserId()
         if (myUid.isNullOrBlank() || !api.isAuthenticated()) return@withContext Result.failure(IllegalStateException("Sign in required"))
@@ -459,6 +518,10 @@ class SupabaseProfileRepository(private val context: Context) {
             put("show_email", showEmail)
             put("show_phone", showPhone)
             put("show_favorites", showFavorites)
+            put("primary_domain", primaryDomain.trim())
+            put("selected_domains", JSONArray(selectedDomains.map { it.trim() }.filter { it.isNotBlank() }.distinct()))
+            put("specializations", JSONArray(specializations.map { it.trim() }.filter { it.isNotBlank() }.distinct()))
+            put("niche", specializations.firstOrNull()?.trim()?.takeIf { it.isNotBlank() } ?: primaryDomain.trim())
         }
         val res = api.patch("profiles?user_id=eq.$myUid", payload, prefer = "return=representation")
         if (res.ok && NativeSupabaseApi.parseJsonArray(res.body).length() > 0) {

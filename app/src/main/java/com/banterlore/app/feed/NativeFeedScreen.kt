@@ -1,4 +1,5 @@
 package com.banterlore.app.feed
+import android.os.SystemClock
 
 import android.view.LayoutInflater
 import android.view.TextureView
@@ -123,6 +124,35 @@ fun NativeFeedScreen(
     var isLoadingMore by remember { mutableStateOf(false) }
     var hasMore by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
+    var hasResolvedFeedAccount by remember { mutableStateOf(false) }
+    var feedAccountId by remember { mutableStateOf("anonymous") }
+    val recordedViewKeys = remember(feedAccountId) { mutableSetOf<String>() }
+
+    fun recordLoadedPostView(post: FeedPost) {
+        if (post.id.isBlank()) return
+        val viewKey = "${SupabaseFeedRepository.normalizeViewPostType(post.postType)}:${post.id}"
+        if (!recordedViewKeys.add(viewKey)) return
+        coroutineScope.launch {
+            val updatedViews = repository.recordPostView(
+                postId = post.id,
+                postType = post.postType,
+                ownerId = post.userId
+            )
+            if (updatedViews == null) {
+                // A later successful load/revisit may retry after the repository's
+                // bounded transient-network retry has also failed.
+                recordedViewKeys.remove(viewKey)
+                return@launch
+            }
+            if (updatedViews > 0) {
+                posts = posts.map { current ->
+                    if (current.id == post.id && updatedViews > current.viewsCount) {
+                        current.copy(viewsCount = updatedViews)
+                    } else current
+                }
+            }
+        }
+    }
 
     var stories by remember { mutableStateOf<List<Story>>(emptyList()) }
     var activeStory by remember { mutableStateOf<Story?>(null) }
@@ -138,8 +168,20 @@ fun NativeFeedScreen(
 
     val reloadFeed: () -> Unit = {
         coroutineScope.launch {
+            FeedRotationManager.init(context)
+            val activeAccountId = SupabaseClient.currentUserId?.takeIf { it.isNotBlank() } ?: "anonymous"
+            val accountChanged = hasResolvedFeedAccount && feedAccountId != activeAccountId
+            if (accountChanged) {
+                // Never leave the previous account's content visible while the new feed loads.
+                posts = emptyList()
+                hasMore = true
+                isLoadingMore = false
+                pagerState.scrollToPage(0)
+            }
+            feedAccountId = activeAccountId
+            hasResolvedFeedAccount = true
+            FeedRotationManager.rotateSessionSeed()
             if (posts.isEmpty()) isLoading = true
-            else FeedRotationManager.rotateSessionSeed()
             loadError = null
             val targetDeferred = if (!initialPostId.isNullOrBlank()) {
                 async { repository.getPostByIdFast(initialPostId) }
@@ -147,7 +189,10 @@ fun NativeFeedScreen(
                 null
             }
             val feedDeferred = async { repository.getFeedPostsResult(limit = 15, offset = 0) }
-            val storiesDeferred = async { repository.getStories() }
+            launch {
+                val loadedStories = repository.getStories()
+                if (feedAccountId == activeAccountId) stories = loadedStories
+            }
 
             val rawTargetPost = targetDeferred?.await()
             val targetPost = if (rawTargetPost != null && initialPreviewPost != null && rawTargetPost.id == initialPreviewPost.id) {
@@ -181,7 +226,6 @@ fun NativeFeedScreen(
             }
 
             val res = feedDeferred.await()
-            stories = storiesDeferred.await()
 
             val pinnedTarget = when {
                 targetPost != null -> targetPost
@@ -192,10 +236,17 @@ fun NativeFeedScreen(
             val combined = if (pinnedTarget != null) {
                 listOf(pinnedTarget) + res.posts.filterNot { it.id == pinnedTarget.id }
             } else {
-                res.posts
+                FeedRotationManager.enforceFreshFirstItem(
+                    items = res.posts,
+                    excludedFirstId = FeedRotationManager.getLastFirstPostId(context),
+                    getId = { it.id }
+                )
             }
             if (combined.isNotEmpty() || posts.isEmpty()) {
                 posts = combined
+                if (pagerState.pageCount > 0) {
+                    pagerState.scrollToPage(0)
+                }
             }
             hasMore = res.hasMore
             if (posts.isEmpty()) {
@@ -266,22 +317,23 @@ fun NativeFeedScreen(
             preloadManager.releaseInactivePlayers(pagerState.settledPage)
             val settledPost = posts.getOrNull(pagerState.settledPage)
             if (settledPost != null && settledPost.id.isNotBlank()) {
-                delay(400L)
                 FeedRotationManager.markSeen(context, settledPost.postType, settledPost.id)
-                val updatedViews = repository.recordPostView(
-                    postId = settledPost.id,
-                    postType = settledPost.postType,
-                    ownerId = settledPost.userId
-                )
-                if (updatedViews != null && updatedViews > settledPost.viewsCount) {
-                    posts = posts.map { p ->
-                        if (p.id == settledPost.id && updatedViews > p.viewsCount) {
-                            p.copy(viewsCount = updatedViews)
-                        } else p
-                    }
+                if (pagerState.settledPage == 0 && initialPostId.isNullOrBlank()) {
+                    FeedRotationManager.setLastFirstPostId(context, settledPost.id)
                 }
             }
         }
+    }
+
+    // Regular impressions do not require dwell time. Non-media items count as soon
+    // as they become the active page; images/videos count only after successful load.
+    LaunchedEffect(pagerState.currentPage, posts, isAppResumed, activeStory, activePhotoViewerPost, activeCommentsPost) {
+        val currentPost = posts.getOrNull(pagerState.currentPage)
+        val isModalOpen = activeStory != null || activePhotoViewerPost != null || activeCommentsPost != null
+        if (!isAppResumed || isModalOpen || currentPost == null) return@LaunchedEffect
+        val waitsForMediaLoad = currentPost.isPhotoPost ||
+            (currentPost.postType != "audio" && currentPost.postType != "song" && currentPost.postType != "text")
+        if (!waitsForMediaLoad) recordLoadedPostView(currentPost)
     }
 
     // Single coordinated preload pipeline (next 3 videos x 2 MB, cancels out-of-window jobs)
@@ -319,7 +371,7 @@ fun NativeFeedScreen(
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // =================================================================
-            // 1. TOP NAVBAR: [← BACK]      Explore      [Delete?] [X]
+            // 1. TOP NAVBAR: [← BACK]   Explore Feed   [Delete?] [X]
             // =================================================================
             Column(
                 modifier = Modifier
@@ -370,7 +422,7 @@ fun NativeFeedScreen(
 
                     // Center: Explore title
                     Text(
-                        text = "Explore",
+                        text = "Explore Feed",
                         color = palette.text,
                         fontSize = 16.5.sp,
                         fontWeight = FontWeight.Medium,
@@ -523,10 +575,11 @@ fun NativeFeedScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "No posts yet",
+                            text = "You're all caught up. No unseen posts are available right now.",
                             color = palette.text,
                             fontWeight = FontWeight.Medium,
-                            fontSize = 18.sp
+                            fontSize = 16.sp,
+                            textAlign = TextAlign.Center
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         OutlinedButton(
@@ -536,7 +589,7 @@ fun NativeFeedScreen(
                                 .heightIn(min = 48.dp)
                                 .testTag("native_feed_empty_refresh_button")
                         ) {
-                            Text("Refresh", color = palette.text)
+                            Text("Check for new posts", color = palette.text)
                         }
                     }
                 } else {
@@ -554,6 +607,14 @@ fun NativeFeedScreen(
                     ) { page ->
                         val post = posts.getOrNull(page)
                         if (post != null) {
+                            var photoMediaLoaded by remember(post.id) { mutableStateOf(false) }
+                            LaunchedEffect(photoMediaLoaded, page, pagerState.currentPage, isAppResumed) {
+                                if (post.isPhotoPost && photoMediaLoaded && isAppResumed &&
+                                    pagerState.currentPage == page
+                                ) {
+                                    recordLoadedPostView(post)
+                                }
+                            }
                             Box(modifier = Modifier.fillMaxSize()) {
                                 if (post.isPhotoPost) {
                                     val photos = post.allPhotos
@@ -577,7 +638,8 @@ fun NativeFeedScreen(
                                                     model = singlePhoto,
                                                     contentDescription = post.caption.ifBlank { "Photo post" },
                                                     modifier = Modifier.fillMaxWidth(),
-                                                    contentScale = ContentScale.FillWidth
+                                                    contentScale = ContentScale.FillWidth,
+                                                    onSuccess = { photoMediaLoaded = true }
                                                 )
                                             }
                                         }
@@ -588,7 +650,8 @@ fun NativeFeedScreen(
                                                 model = firstPhoto,
                                                 contentDescription = null,
                                                 modifier = Modifier.fillMaxSize(),
-                                                contentScale = ContentScale.Crop
+                                                contentScale = ContentScale.Crop,
+                                                onSuccess = { photoMediaLoaded = true }
                                             )
                                             Box(
                                                 modifier = Modifier
@@ -708,7 +771,10 @@ fun NativeFeedScreen(
                                         isActive = isPageActive,
                                         isAppResumed = isAppResumed,
                                         resumeEpoch = resumeEpoch,
-                                        preloadManager = preloadManager
+                                        preloadManager = preloadManager,
+                                        repository = repository,
+                                        accountScope = feedAccountId,
+                                        onContentLoaded = { recordLoadedPostView(post) }
                                     )
                                 }
 
@@ -937,7 +1003,20 @@ fun NativeFeedScreen(
                     posts = posts.map { if (it.id == updated.id) updated else it }
                     val isSongPost = commentPost.postType == "song" || commentPost.postType == "song_clip"
                     coroutineScope.launch {
-                        repository.toggleLike(commentPost.id, willLike, isSong = isSongPost, ownerId = commentPost.userId)
+                        val saved = repository.toggleLike(commentPost.id, willLike, isSong = isSongPost, ownerId = commentPost.userId)
+                        if (!saved) {
+                            posts = posts.map { post ->
+                                if (post.id == commentPost.id) post.copy(
+                                    isLiked = commentPost.isLiked,
+                                    likesCount = commentPost.likesCount
+                                ) else post
+                            }
+                            activeCommentsPost = activeCommentsPost?.copy(
+                                isLiked = commentPost.isLiked,
+                                likesCount = commentPost.likesCount
+                            )
+                            android.widget.Toast.makeText(context, "Could not update like. Please try again.", android.widget.Toast.LENGTH_SHORT).show()
+                        }
                     }
                 },
                 onRepostPost = {
@@ -952,7 +1031,20 @@ fun NativeFeedScreen(
                         posts = posts.map { if (it.id == updated.id) updated else it }
                         val isSongPost = commentPost.postType == "song" || commentPost.postType == "song_clip"
                         coroutineScope.launch {
-                            repository.toggleRepost(commentPost.id, willRepost, isSong = isSongPost, ownerId = commentPost.userId)
+                            val saved = repository.toggleRepost(commentPost.id, willRepost, isSong = isSongPost, ownerId = commentPost.userId)
+                            if (!saved) {
+                                posts = posts.map { post ->
+                                    if (post.id == commentPost.id) post.copy(
+                                        isReposted = commentPost.isReposted,
+                                        repostsCount = commentPost.repostsCount
+                                    ) else post
+                                }
+                                activeCommentsPost = activeCommentsPost?.copy(
+                                    isReposted = commentPost.isReposted,
+                                    repostsCount = commentPost.repostsCount
+                                )
+                                android.widget.Toast.makeText(context, "Could not update repost. Please try again.", android.widget.Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 },
@@ -978,8 +1070,12 @@ private fun NativeVideoPlayerSurface(
     isActive: Boolean,
     isAppResumed: Boolean,
     resumeEpoch: Int,
-    preloadManager: VideoPreloadManager
+    preloadManager: VideoPreloadManager,
+    repository: SupabaseFeedRepository,
+    accountScope: String,
+    onContentLoaded: () -> Unit
 ) {
+    val context = LocalContext.current
     val videoUrl = post.mediaUrl.trim()
     var isUserPaused by remember(post.id) { mutableStateOf(false) }
     var isMuted by remember(post.id) { mutableStateOf(false) }
@@ -987,6 +1083,11 @@ private fun NativeVideoPlayerSurface(
     var firstFrameRendered by remember(post.id, videoUrl, resumeEpoch) { mutableStateOf(false) }
     var isBuffering by remember(post.id, videoUrl, resumeEpoch) { mutableStateOf(true) }
     val thumb = post.thumbnailUrl?.takeIf { it.isNotBlank() }
+    val currentOnContentLoaded by rememberUpdatedState(onContentLoaded)
+
+    LaunchedEffect(firstFrameRendered, isActive, isAppResumed) {
+        if (firstFrameRendered && isActive && isAppResumed) currentOnContentLoaded()
+    }
 
     LaunchedEffect(isActive) {
         if (!isActive) {
@@ -1010,7 +1111,8 @@ private fun NativeVideoPlayerSurface(
                     model = thumb,
                     contentDescription = "Post media",
                     modifier = Modifier.fillMaxSize(),
-                    contentScale = if (isLandscapeVideo) ContentScale.Fit else ContentScale.Crop
+                    contentScale = if (isLandscapeVideo) ContentScale.Fit else ContentScale.Crop,
+                    onSuccess = { if (isActive && isAppResumed) currentOnContentLoaded() }
                 )
             }
         }
@@ -1028,6 +1130,51 @@ private fun NativeVideoPlayerSurface(
 
     val exoPlayer = remember(videoUrl, resumeEpoch, retryEpoch) {
         preloadManager.getOrCreatePlayer(pageIndex, videoUrl)
+    }
+
+    var monetizablePlaybackRecorded by remember(post.id) { mutableStateOf(false) }
+    var accumulatedPlaybackMs by remember(post.id) { mutableStateOf(0L) }
+    var mediaDurationMs by remember(post.id, videoUrl) { mutableLongStateOf(0L) }
+    var completedPlayback by remember(post.id, videoUrl) { mutableStateOf(false) }
+    val currentWatchedMs by rememberUpdatedState(accumulatedPlaybackMs)
+    val feedbackWatchedMs by rememberUpdatedState(accumulatedPlaybackMs)
+    val feedbackDurationMs by rememberUpdatedState(maxOf(mediaDurationMs, exoPlayer.duration.takeIf { it > 0L } ?: 0L))
+    val feedbackCompleted by rememberUpdatedState(completedPlayback)
+
+    DisposableEffect(post.id, videoUrl, accountScope) {
+        onDispose {
+            FeedRotationManager.recordPlaybackFeedback(
+                context = context,
+                postId = post.id,
+                creatorId = post.userId,
+                caption = post.caption,
+                watchedMs = feedbackWatchedMs,
+                durationMs = feedbackDurationMs,
+                completed = feedbackCompleted,
+                expectedAccountId = accountScope,
+                itemType = post.postType
+            )
+        }
+    }
+
+    LaunchedEffect(exoPlayer, post.id) {
+        var lastTick = SystemClock.elapsedRealtime()
+        while (true) {
+            delay(250L)
+            val now = SystemClock.elapsedRealtime()
+            val delta = (now - lastTick).coerceAtLeast(0L)
+            lastTick = now
+            if (exoPlayer.duration > 0L) mediaDurationMs = exoPlayer.duration
+            if (currentIsActive && currentIsAppResumed && !currentIsUserPaused &&
+                exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY
+            ) {
+                accumulatedPlaybackMs += delta
+            }
+            if (accumulatedPlaybackMs >= 30_000L && !monetizablePlaybackRecorded) {
+                monetizablePlaybackRecorded = true
+                repository.recordQualifiedVideoPlayback(post.id, post.postType, post.userId)
+            }
+        }
     }
 
     // Sync initial state cleanly in case the pooled player is already ready/playing when composed
@@ -1103,6 +1250,7 @@ private fun NativeVideoPlayerSurface(
                     Player.STATE_READY -> {
                         playbackFailed = false
                         isBuffering = false
+                        if (exoPlayer.duration > 0L) mediaDurationMs = exoPlayer.duration
                         if (exoPlayer.videoSize.width > 0 && exoPlayer.videoSize.height > 0) {
                             isLandscapeVideo = exoPlayer.videoSize.width > exoPlayer.videoSize.height
                         }
@@ -1112,6 +1260,10 @@ private fun NativeVideoPlayerSurface(
                         }
                     }
                     Player.STATE_ENDED -> {
+                        val actualDuration = exoPlayer.duration
+                        val reachedNaturalEnd = actualDuration > 0L &&
+                            exoPlayer.currentPosition >= (actualDuration - maxOf(1_000L, actualDuration / 20L))
+                        if (currentWatchedMs >= 1_000L && reachedNaturalEnd) completedPlayback = true
                         exoPlayer.seekTo(0L)
                         if (currentIsActive && !currentIsUserPaused) exoPlayer.play()
                     }

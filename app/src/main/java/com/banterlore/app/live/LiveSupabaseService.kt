@@ -313,6 +313,7 @@ class LiveSupabaseService(private val context: Context) {
         togetherSlots: Int,
         coverUrl: String?
     ): LiveStreamRecord = withContext(Dispatchers.IO) {
+        require(mode != LiveMode.TOGETHER) { "This feature is currently locked and still in production. It will be available in a future update." }
         // Ensure JWT is fresh BEFORE DB inserts without rotating a still-valid refresh token
         SupabaseClient.init(context)
         try { SupabaseClient.refreshAccessTokenBlocking(context, force = false) } catch (_: Exception) {}
@@ -1185,6 +1186,34 @@ class LiveSupabaseService(private val context: Context) {
             }
             currentlyFollowing
         }
+
+    /** Loads followed creators in one request so live recommendations avoid N+1 lookups. */
+    suspend fun fetchFollowedHostIds(myUserId: String): Set<String> = withContext(Dispatchers.IO) {
+        val uid = myUserId.trim()
+        if (uid.isBlank() || uid.startsWith("viewer_")) return@withContext emptySet()
+        try {
+            val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/follows?select=following_id&follower_id=eq.$uid&limit=500"
+            val req = Request.Builder()
+                .url(url)
+                .header("apikey", SupabaseClient.ANON_KEY)
+                .header("Authorization", "Bearer ${bearerToken()}")
+                .get()
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext emptySet()
+                val rows = JSONArray(resp.body?.string().orEmpty().ifBlank { "[]" })
+                buildSet {
+                    for (i in 0 until rows.length()) {
+                        val id = rows.optJSONObject(i)?.optString("following_id").orEmpty().trim()
+                        if (id.isNotBlank() && id != uid && id != "null") add(id)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchFollowedHostIds notice: ${e.message}")
+            emptySet()
+        }
+    }
 
     suspend fun fetchActiveStreams(excludeStreamId: String? = null): List<LiveStreamRecord> =
         withContext(Dispatchers.IO) {

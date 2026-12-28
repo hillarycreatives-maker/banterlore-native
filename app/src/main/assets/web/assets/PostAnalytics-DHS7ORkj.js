@@ -116,12 +116,12 @@ const PostAnalytics = () => {
       }
 
       const isSong = !postRow;
-      const pvTry = await safe(
-        r.from("post_views").select("id, created_at, is_boosted, boost_id").eq("post_id", t).gte("created_at", sinceIso).limit(10000),
+      const pvRpc = await safe(
+        r.rpc("get_owner_post_view_events", { p_post_id: t, p_since: sinceIso }),
         null
       );
-      const pvRes = pvTry || await safe(
-        r.from("post_views").select("id, created_at").eq("post_id", t).gte("created_at", sinceIso).limit(10000),
+      const pvRes = pvRpc && Array.isArray(pvRpc.data) ? pvRpc : await safe(
+        r.from("post_views").select("id, created_at, is_boosted, boost_id").eq("post_id", t).gte("created_at", sinceIso).limit(10000),
         { data: [] }
       );
 
@@ -141,7 +141,7 @@ const PostAnalytics = () => {
         isSong ? Promise.resolve({ data: [] }) : safe(r.from("comments").select("id, created_at").eq("post_id", t).limit(5000), { data: [] }),
         safe(r.from("post_boosts").select("*").eq("post_id", t).order("created_at", { ascending: false }), { data: [] }),
         safe(r.from("gift_transactions").select("id, receiver_share, created_at").in("receiver_id", cids).eq("post_id", t).limit(2000), { data: [] }),
-        safe(r.from("post_views").select("id", { count: "exact", head: true }).eq("post_id", t), { count: 0 })
+        safe(r.rpc("get_posts_view_counts", { p_post_ids: [t] }), { data: [] })
       ]);
 
       const boostList = boostRes.data || [];
@@ -196,7 +196,7 @@ const PostAnalytics = () => {
         ? P(target.image_url || target.cover_url)
         : (target.thumbnail_url ? P(target.thumbnail_url) : (String(target.post_type || "").toLowerCase() === "video" ? null : P(target.media_url)));
 
-      const lifetimeViews = Math.max(Number(pvTotalCount.count) || 0, Number(isSong ? target.play_count : target.views_count) || 0, viewsRows.length);
+      const lifetimeViews = Math.max(Number(pvTotalCount.data?.[0]?.views_count) || 0, Number(isSong ? Math.max(Number(target.plays_count)||0, Number(target.view_count)||0) : target.views_count) || 0, viewsRows.length);
       const lifetimeReacts = Math.max(rxList.length, Number(target.likes_count) || 0);
       const lifetimeComms = Math.max(cmList.length, Number(target.comments_count) || 0);
 
@@ -233,7 +233,8 @@ const PostAnalytics = () => {
       timer = setTimeout(() => loadData(true), 600);
     };
     const ch = r.channel(`post-analytics-${t}`)
-      .on("postgres_changes", { event: "INSERT", schema: "public", table: "post_views", filter: `post_id=eq.${t}` }, kick)
+      .on("postgres_changes", { event: "UPDATE", schema: "public", table: "user_posts", filter: `id=eq.${t}` }, kick)
+      .on("postgres_changes", { event: "UPDATE", schema: "public", table: "posted_songs", filter: `id=eq.${t}` }, kick)
       .on("postgres_changes", { event: "*", schema: "public", table: "reactions", filter: `content_id=eq.${t}` }, kick)
       .on("postgres_changes", { event: "*", schema: "public", table: "comments", filter: `media_id=eq.${t}` }, kick)
       .on("postgres_changes", { event: "*", schema: "public", table: "post_boosts", filter: `post_id=eq.${t}` }, kick)

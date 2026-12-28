@@ -207,6 +207,15 @@ fun NativeChatThreadScreen(
         }
     }
 
+    // Cached conversations are already in chronological order; open at the newest
+    // message instead of leaving the user at the very top of the conversation.
+    LaunchedEffect(initialPartner.userId, initialCached.size) {
+        if (initialCached.isNotEmpty()) {
+            delay(32L)
+            runCatching { listState.scrollToItem(initialCached.lastIndex) }
+        }
+    }
+
     LaunchedEffect(isRecording) {
         while (isRecording) {
             delay(500L)
@@ -251,7 +260,7 @@ fun NativeChatThreadScreen(
             val merged = repository.mergeMessages(res.getOrThrow(), messages)
             messages = merged
             repository.markThreadRead(initialPartner.userId, initialPartner.altId)
-            if (messages.isNotEmpty() && initialCached.isEmpty()) {
+            if (messages.isNotEmpty()) {
                 runCatching { listState.scrollToItem(messages.lastIndex) }
             }
         }
@@ -952,13 +961,21 @@ fun RichChatBubble(
         modifier = Modifier.fillMaxWidth()
     ) {
         if (showSenderName && !isMine && message.senderName.isNotBlank()) {
-            Text(
-                text = message.senderName,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                color = ChatPalette.Emerald,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(start = 6.dp, bottom = 2.dp)
-            )
+            ) {
+                Text(
+                    text = message.senderName,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = ChatPalette.Emerald
+                )
+                if (message.isVerified) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    VerifiedBlueBadge(size = 12.dp)
+                }
+            }
         }
         val bubbleShape = RoundedCornerShape(
             topStart = 16.dp,

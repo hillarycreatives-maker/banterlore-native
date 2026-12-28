@@ -222,12 +222,13 @@ object NativeMediaPipelineHelper {
                 }
 
                 val safeMime = contentType.trim().ifBlank { "application/octet-stream" }
-                val result = SupabaseClient.uploadFileToBucketDetailed(
+                val result = SupabaseClient.uploadFileToBucketResumableDetailed(
                     context = appCtx,
                     bucket = bucket,
                     path = path,
                     file = srcFile,
                     mimeType = safeMime,
+                    uploadSessionKey = "web-r2-$cbId",
                     authTokenOverride = accessToken?.takeIf { it.isNotBlank() },
                     onProgress = onProgress
                 )

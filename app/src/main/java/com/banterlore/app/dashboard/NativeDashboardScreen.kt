@@ -1,6 +1,11 @@
 package com.banterlore.app.dashboard
 
 import androidx.activity.compose.BackHandler
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -10,15 +15,20 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AttachMoney
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -33,17 +43,18 @@ import java.util.Locale
 fun NativeDashboardScreen(
     repository: SupabaseDashboardRepository,
     onBack: () -> Unit,
-    onOpenPost: (String) -> Unit
+    onOpenPost: (String) -> Unit,
+    onOpenVerification: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
 
     var bundle by remember { mutableStateOf<DashboardBundle?>(null) }
     var loading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     var showWithdrawDialog by remember { mutableStateOf(false) }
-    var showPricingDialog by remember { mutableStateOf(false) }
     var withdrawAmount by remember { mutableStateOf("") }
     var withdrawMethod by remember { mutableStateOf("mpesa") }
     var withdrawDest by remember { mutableStateOf("") }
@@ -51,6 +62,11 @@ fun NativeDashboardScreen(
 
     var subPriceText by remember { mutableStateOf("0") }
     var subFreeAll by remember { mutableStateOf(false) }
+    var showInviteLeaderboard by remember { mutableStateOf(false) }
+    var selectedTab by remember { mutableStateOf("account") }
+    var contentSubTab by remember { mutableStateOf("content") }
+    var selectedMetric by remember { mutableStateOf("views") }
+    var analyticsRange by remember { mutableStateOf("30D") }
 
     fun reload() {
         scope.launch {
@@ -70,9 +86,14 @@ fun NativeDashboardScreen(
 
     LaunchedEffect(Unit) { reload() }
 
-    BackHandler(enabled = showWithdrawDialog || showPricingDialog) {
-        showWithdrawDialog = false
-        showPricingDialog = false
+    BackHandler(enabled = showInviteLeaderboard || showWithdrawDialog) {
+        if (showInviteLeaderboard) showInviteLeaderboard = false
+        else showWithdrawDialog = false
+    }
+
+    if (showInviteLeaderboard && bundle != null) {
+        InviteLeaderboardPage(summary = bundle!!.inviteWin, onBack = { showInviteLeaderboard = false })
+        return
     }
 
     if (showWithdrawDialog && bundle != null) {
@@ -145,60 +166,6 @@ fun NativeDashboardScreen(
         )
     }
 
-    if (showPricingDialog) {
-        AlertDialog(
-            onDismissRequest = { if (!submitting) showPricingDialog = false },
-            containerColor = BanterSurface,
-            title = { Text("Subscription Pricing", color = BanterText, fontWeight = FontWeight.Medium) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = subPriceText,
-                        onValueChange = { subPriceText = it.filter { c -> c.isDigit() } },
-                        label = { Text("Monthly price (KSH)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Unlock All Paid Content", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 14.sp)
-                            Text("Subscribers access exclusive posts & music free", color = BanterMuted, fontSize = 12.sp)
-                        }
-                        Switch(checked = subFreeAll, onCheckedChange = { subFreeAll = it })
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = !submitting,
-                    onClick = {
-                        val price = subPriceText.toIntOrNull() ?: 0
-                        scope.launch {
-                            submitting = true
-                            repository.updateSubscriptionPricing(price, subFreeAll).fold(
-                                onSuccess = {
-                                    showPricingDialog = false
-                                    snackbarHostState.showSnackbar("Subscription pricing saved")
-                                    reload()
-                                },
-                                onFailure = { snackbarHostState.showSnackbar(it.message ?: "Failed to save") }
-                            )
-                            submitting = false
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) { Text("Save") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showPricingDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("Cancel", color = BanterMuted)
-                }
-            }
-        )
-    }
-
     Scaffold(
         containerColor = BanterBg,
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -232,7 +199,7 @@ fun NativeDashboardScreen(
             }
             else -> {
                 val b = bundle!!
-                val estKsh = String.format(Locale.US, "%.0f", b.walletCoins * b.coinRateKsh)
+                val estKsh = if (b.coinRateKsh > 0.0) String.format(Locale.US, "%.0f", b.walletCoins * b.coinRateKsh) else null
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize().padding(padding).navigationBarsPadding(),
@@ -240,6 +207,106 @@ fun NativeDashboardScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     item {
+                        TabRow(selectedTabIndex = listOf("account", "content", "analytics", "monetization").indexOf(selectedTab).coerceAtLeast(0), containerColor = BanterBg, contentColor = BanterRed) {
+                            listOf("account" to "Account", "content" to "Content", "analytics" to "Analytics", "monetization" to "Monetization").forEach { (key, label) ->
+                                Tab(selected = selectedTab == key, onClick = { selectedTab = key }, text = { Text(label, maxLines = 1, fontSize = 10.sp) })
+                            }
+                        }
+                    }
+                    if (selectedTab == "monetization") {
+                        item {
+                            Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text("Ways to earn", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                                    Text("Content Monetization", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                    Text("Earn from qualifying organic content views after meeting the eligibility milestones below.", color = BanterMuted, fontSize = 11.sp)
+                                    Text("Other creator earnings", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        KpiCard("Gift earnings", formatCompactCount(b.giftEarningsCoins), Modifier.weight(1f))
+                                        KpiCard("Song unlock earnings", formatCompactCount(b.songEarningsCoins), Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                        item {
+                            Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text("Content Monetization Eligibility", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                                    GoalProgressBar("Organic views (last 90 days)", b.organicViews90d.toFloat(), b.minOrganicViews.toFloat())
+                                    GoalProgressBar("Lifetime followers", b.followersCount.toFloat(), b.minFollowers.toFloat())
+                                    GoalProgressBar("Subscribers (last 90 days)", b.subscribers90d.toFloat(), b.minSubscribers.toFloat())
+                                    if (b.isMonetizationEligible && b.monetizableViews != null) {
+                                        Text("Monetizable views: ${formatCompactCount(b.monetizableViews ?: 0L)}", color = BanterRed, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                                    } else {
+                                        Text("Eligibility requires 100,000 organic views in 90 days, 5,000 lifetime followers, and 50 subscribers in 90 days. Boosted views do not count.", color = BanterMuted, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (selectedTab == "monetization") {
+                        item {
+                            val monthlyPriceOptions = listOf(50, 100, 300, 600, 1200)
+                            Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text("Creator subscriptions", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                                    Text("Choose a fixed monthly price for people who subscribe to you.", color = BanterMuted, fontSize = 12.sp)
+                                    Text(
+                                        "Current price: KSh ${b.subscriptionPriceKsh} per month",
+                                        color = BanterText,
+                                        fontSize = 12.sp
+                                    )
+                                    if (b.subscriptionPriceKsh !in monthlyPriceOptions) {
+                                        Text("Choose one of the fixed prices below to replace your current custom price.", color = BanterMuted, fontSize = 11.sp)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        monthlyPriceOptions.take(3).forEach { price ->
+                                            FilterChip(
+                                                selected = subPriceText.toIntOrNull() == price,
+                                                onClick = { subPriceText = price.toString() },
+                                                label = { Text("KSh $price", fontSize = 11.sp) }
+                                            )
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        monthlyPriceOptions.drop(3).forEach { price ->
+                                            FilterChip(
+                                                selected = subPriceText.toIntOrNull() == price,
+                                                onClick = { subPriceText = price.toString() },
+                                                label = { Text("KSh $price", fontSize = 11.sp) }
+                                            )
+                                        }
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("Include all paid content", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                            Text("Subscribers can access your paid posts and music.", color = BanterMuted, fontSize = 11.sp)
+                                        }
+                                        Switch(checked = subFreeAll, onCheckedChange = { subFreeAll = it })
+                                    }
+                                    Button(
+                                        enabled = !submitting && subPriceText.toIntOrNull()?.let { it in monthlyPriceOptions } == true,
+                                        onClick = {
+                                            val price = subPriceText.toIntOrNull() ?: 0
+                                            scope.launch {
+                                                submitting = true
+                                                repository.updateSubscriptionPricing(price, subFreeAll).fold(
+                                                    onSuccess = {
+                                                        snackbarHostState.showSnackbar("Subscription settings saved")
+                                                        reload()
+                                                    },
+                                                    onFailure = { snackbarHostState.showSnackbar(it.message ?: "Failed to save") }
+                                                )
+                                                submitting = false
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                    ) { Text(if (submitting) "Saving…" else "Save subscription settings") }
+                                }
+                            }
+                        }
+                        item {
                         Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -253,87 +320,307 @@ fun NativeDashboardScreen(
                                 }
                                 Spacer(Modifier.height(8.dp))
                                 Text("${b.walletCoins} Coins", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 28.sp)
-                                Text("Est. payout value: KES $estKsh", color = BanterRed, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text(estKsh?.let { "Est. payout value: KES $it" } ?: "Estimated payout value unavailable", color = BanterRed, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                 Spacer(Modifier.height(14.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Button(
-                                        onClick = { showWithdrawDialog = true },
-                                        colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.weight(1f).height(48.dp).testTag("dashboard_withdraw_button")
-                                    ) {
-                                        Icon(Icons.Filled.AttachMoney, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Withdraw", color = Color.White, fontWeight = FontWeight.Medium)
-                                    }
-                                    OutlinedButton(
-                                        onClick = { showPricingDialog = true },
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.weight(1f).height(48.dp).testTag("dashboard_pricing_button")
-                                    ) {
-                                        Icon(Icons.Filled.Star, contentDescription = null, tint = BanterRed, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("KES ${b.subscriptionPriceKsh}/mo", color = BanterText, fontWeight = FontWeight.Medium)
-                                    }
+                                Button(
+                                    onClick = { showWithdrawDialog = true },
+                                    colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("dashboard_withdraw_button")
+                                ) {
+                                    Icon(Icons.Filled.AttachMoney, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Withdraw", color = Color.White, fontWeight = FontWeight.Medium)
                                 }
                             }
                         }
                     }
-
+                    }
+                    if (selectedTab == "account") {
                     item {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            KpiCard("90d Views", formatCompactCount(b.views90d), Modifier.weight(1f))
-                            KpiCard("Watch Hrs", String.format(Locale.US, "%.1fh", b.watchHours90d), Modifier.weight(1f))
-                            KpiCard("Subscribers", formatCompactCount(b.subscribersCount), Modifier.weight(1f))
+                        Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Account overview", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                                Text(b.accountDisplayName.ifBlank { "Banterlore creator" }, color = BanterMuted, fontSize = 12.sp)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    KpiCard("Followers", formatCompactCount(b.followersCount), Modifier.weight(1f))
+                                    KpiCard("Subscribers", formatCompactCount(b.subscribersCount), Modifier.weight(1f))
+                                    KpiCard("Published", formatCompactCount(b.publishedContentCount), Modifier.weight(1f))
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    KpiCard("Total views", formatCompactCount(b.views90d), Modifier.weight(1f))
+                                    Spacer(Modifier.weight(2f))
+                                }
+                            }
                         }
                     }
-
                     item {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            KpiCard("Gift Coins", formatCompactCount(b.giftEarningsCoins), Modifier.weight(1f))
-                            KpiCard("Song Unlocks", formatCompactCount(b.songEarningsCoins), Modifier.weight(1f))
-                            KpiCard("Followers", formatCompactCount(b.followersCount), Modifier.weight(1f))
+                        Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Verification Badge", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                                Text(
+                                    if (b.isVerified) "Your creator profile has an active verification badge."
+                                    else "Build trust with a verification badge on your creator profile.",
+                                    color = BanterMuted,
+                                    fontSize = 12.sp
+                                )
+                                OutlinedButton(
+                                    onClick = onOpenVerification,
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                ) {
+                                    Text(if (b.isVerified) "Manage Verification Badge" else "Purchase Verification Badge")
+                                }
+                            }
                         }
                     }
 
                     item {
                         Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Monetization Eligibility", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
-                                GoalProgressBar("Followers", b.followersCount.toFloat(), b.minFollowers.toFloat())
-                                GoalProgressBar("Subscribers", b.subscribersCount.toFloat(), b.minSubscribers.toFloat())
-                                GoalProgressBar("90d Watch Hours", b.watchHours90d.toFloat(), b.minWatchHours.toFloat())
+                                Text("Invite & Win", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                                val invite = b.inviteWin
+                                val referralUrl = "https://banterlore.app/join?ref=${b.accountUserId}"
+                                when {
+                                    invite == null -> {
+                                        Text("Invite & Win details are temporarily unavailable. Try refreshing the dashboard.", color = BanterMuted, fontSize = 12.sp)
+                                    }
+                                    else -> {
+                                        val campaignStatus = invite.campaignStatus.lowercase()
+                                        Text(
+                                            "${invite.referralCount}/5 genuine referrals${invite.rank?.let { " • Rank #$it" } ?: ""}",
+                                            color = BanterText,
+                                            fontSize = 13.sp
+                                        )
+                                        LinearProgressIndicator(
+                                            progress = { (invite.referralCount / 5f).coerceIn(0f, 1f) },
+                                            color = BanterRed,
+                                            trackColor = BanterSurfaceVariant,
+                                            modifier = Modifier.fillMaxWidth().height(7.dp)
+                                        )
+                                        Text(
+                                            when (campaignStatus) {
+                                                "published" -> "Invite eligible new users. Five genuine referrals are required to qualify for the competition."
+                                                "paused" -> "The competition is paused. Your referral progress is saved."
+                                                "completed" -> "The competition has ended."
+                                                else -> "The competition has not started yet. Your referral link will become active when it is published."
+                                            },
+                                            color = BanterMuted,
+                                            fontSize = 11.sp
+                                        )
+                                        Text("Global competition prizes: KSh 50,000", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                                        val prizeRows = invite.prizes.ifEmpty {
+                                            listOf(InvitePrize(1, 18_000), InvitePrize(2, 13_000), InvitePrize(3, 9_000), InvitePrize(4, 5_000), InvitePrize(5, 5_000))
+                                        }
+                                        prizeRows.sortedBy { it.rank }.forEach { prize ->
+                                            Text("#${prize.rank} prize: ${String.format(Locale.US, "KSh %,d", prize.amountKsh)}", color = BanterText, fontSize = 12.sp)
+                                        }
+                                        Text(
+                                            "To qualify, get 5 valid referrals in the 60-day campaign. A referral must be a first-time Play Store install that passes Play Integrity and creates a new account on that device. Reinstalls, existing accounts, duplicate devices and self-referrals do not count; no first post is required. Tied places share the combined prizes for those ranks.",
+                                            color = BanterMuted,
+                                            fontSize = 11.sp
+                                        )
+                                        Text("Leaderboard — top 5", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                        if (invite.leaderboard.isEmpty()) {
+                                            Text("No qualified participants are listed yet. Participants need at least 5 valid referrals to enter the ranked leaderboard.", color = BanterMuted, fontSize = 11.sp)
+                                        } else {
+                                            invite.leaderboard.take(5).forEach { entry ->
+                                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                    Text("#${entry.rank}  ${entry.displayName.ifBlank { entry.username.ifBlank { "Participant" } }}", color = BanterText, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text("${entry.referrals} referrals", color = BanterMuted, fontSize = 11.sp)
+                                                }
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = { showInviteLeaderboard = true },
+                                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                        ) { Text("Show more — view ranks 1–100") }
+                                        Text(referralUrl, color = BanterMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedButton(
+                                                enabled = campaignStatus == "published" && b.accountUserId.isNotBlank(),
+                                                onClick = {
+                                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                    clipboard.setPrimaryClip(ClipData.newPlainText("BanterLore invite link", referralUrl))
+                                                    scope.launch { snackbarHostState.showSnackbar("Invite link copied") }
+                                                },
+                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                            ) {
+                                                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Copy invite link", maxLines = 1)
+                                            }
+                                            OutlinedButton(
+                                                enabled = campaignStatus == "published" && b.accountUserId.isNotBlank(),
+                                                onClick = {
+                                                    val share = Intent(Intent.ACTION_SEND).apply {
+                                                        type = "text/plain"
+                                                        putExtra(Intent.EXTRA_TEXT, "Join me on BanterLore: $referralUrl")
+                                                    }
+                                                    context.startActivity(Intent.createChooser(share, "Share your invite link"))
+                                                },
+                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                            ) {
+                                                Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Share", maxLines = 1)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
 
-                    if (b.withdrawals.isNotEmpty()) {
+
+                        item {
+                            Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Account information", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                                    Text(b.accountDisplayName.ifBlank { "Banterlore creator" }, color = BanterText, fontSize = 14.sp)
+                                    if (b.accountUsername.isNotBlank()) Text("@${b.accountUsername}", color = BanterMuted, fontSize = 12.sp)
+                                    if (b.accountCreatedAt.isNotBlank()) Text("Member since ${b.accountCreatedAt.take(10)}", color = BanterMuted, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                    if (selectedTab == "analytics") {
+                    if (b.analyticsError != null) {
+                        item {
+                            Text("Some historical analytics could not be loaded: ${b.analyticsError}", color = BanterMuted, fontSize = 12.sp)
+                        }
+                    }
+                    item {
+                        val monthKey = java.text.SimpleDateFormat("yyyy-MM", Locale.US).format(java.util.Date())
+                        val monthPoints = b.dailyAnalytics.filter { it.day.startsWith(monthKey) }
+                        val monthViews = monthPoints.sumOf { it.organicViews + it.boostedViews }
+                        val monthOrganicViews = monthPoints.sumOf { it.organicViews }
+                        val monthBoostedViews = monthPoints.sumOf { it.boostedViews }
+                        val monthFollowers = monthPoints.sumOf { it.newFollowers }
+                        val monthSubscribers = monthPoints.sumOf { it.newSubscribers }
+                        val monthReactions = monthPoints.sumOf { it.reactions }
+                        val monthComments = monthPoints.sumOf { it.comments }
+                        val monthGifts = monthPoints.sumOf { it.gifts }
+                        val monthEarnings = monthPoints.sumOf { it.earningsCoins }
+                        val postRecords = b.topPosts.filter { it.postType != "song" }
+                        val lifetimePostViews = postRecords.sumOf { it.viewsCount }
+                        val lifetimeLikes = postRecords.sumOf { it.likesCount }
+                        val lifetimeComments = postRecords.sumOf { it.commentsCount }
+                        val lifetimeShares = postRecords.sumOf { it.sharesCount }
+                        val engagementRate = if (lifetimePostViews > 0L) {
+                            (lifetimeLikes + lifetimeComments + lifetimeShares) * 100.0 / lifetimePostViews
+                        } else 0.0
+                        Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Content performance", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                                Text("Lifetime counters from your published posts", color = BanterMuted, fontSize = 11.sp)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    KpiCard("Published", formatCompactCount(b.publishedContentCount), Modifier.weight(1f))
+                                    KpiCard("Post views", formatCompactCount(lifetimePostViews), Modifier.weight(1f))
+                                    KpiCard("Likes", formatCompactCount(lifetimeLikes), Modifier.weight(1f))
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    KpiCard("Comments", formatCompactCount(lifetimeComments), Modifier.weight(1f))
+                                    KpiCard("Shares", formatCompactCount(lifetimeShares), Modifier.weight(1f))
+                                    KpiCard("Engagement", String.format(Locale.US, "%.1f%%", engagementRate), Modifier.weight(1f))
+                                }
+                                Text("Engagement rate = post likes + comments + shares ÷ post views. Songs are excluded where post-level counters are unavailable.", color = BanterMuted, fontSize = 10.sp)
+                            }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("This month", color = BanterMuted, fontSize = 12.sp)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                KpiCard("Views", formatCompactCount(monthViews), Modifier.weight(1f), onClick = { selectedMetric = "views" })
+                                KpiCard("Followers", formatCompactCount(monthFollowers), Modifier.weight(1f), onClick = { selectedMetric = "followers" })
+                                KpiCard("Likes & reactions", formatCompactCount(monthReactions), Modifier.weight(1f), onClick = { selectedMetric = "reactions" })
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                KpiCard("Comments", formatCompactCount(monthComments), Modifier.weight(1f), onClick = { selectedMetric = "comments" })
+                                KpiCard("Gifts", formatCompactCount(monthGifts), Modifier.weight(1f), onClick = { selectedMetric = "gifts" })
+                                KpiCard("Earnings", String.format(Locale.US, "%.1f", monthEarnings), Modifier.weight(1f), onClick = { selectedMetric = "earnings" })
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                KpiCard("Subscribers", formatCompactCount(monthSubscribers), Modifier.weight(1f), onClick = { selectedMetric = "subscribers" })
+                                KpiCard("Organic views", formatCompactCount(monthOrganicViews), Modifier.weight(1f), onClick = { selectedMetric = "organic" })
+                                KpiCard("Boosted views", formatCompactCount(monthBoostedViews), Modifier.weight(1f), onClick = { selectedMetric = "boosted" })
+                            }
+                        }
+                    }
+                    item {
+                        Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Creator Analytics", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                                Text("Explore daily reach and audience activity. Tap a statistic above to change the chart.", color = BanterMuted, fontSize = 12.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(selected = analyticsRange == "30D", onClick = { analyticsRange = "30D" }, label = { Text("30 Days") })
+                                    FilterChip(selected = analyticsRange == "1Y", onClick = { analyticsRange = "1Y" }, label = { Text("1 Year") })
+                                }
+                                DailyAnalyticsChart(if (analyticsRange == "1Y") b.dailyAnalytics.takeLast(365) else b.dailyAnalytics.takeLast(30), selectedMetric)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    val netFollowers = b.dailyAnalytics.sumOf { it.newFollowers }
+                                    val netSubscribers = b.dailyAnalytics.sumOf { it.newSubscribers }
+                                    Column {
+                                        Text("Organic views", color = BanterMuted, fontSize = 11.sp)
+                                        Text(formatCompactCount(b.dailyAnalytics.sumOf { it.organicViews }), color = BanterText, fontWeight = FontWeight.Medium)
+                                    }
+                                    Column {
+                                        Text("Boosted views", color = BanterMuted, fontSize = 11.sp)
+                                        Text(formatCompactCount(b.dailyAnalytics.sumOf { it.boostedViews }), color = BanterText, fontWeight = FontWeight.Medium)
+                                    }
+                                    Column {
+                                        Text("Followers / subs", color = BanterMuted, fontSize = 11.sp)
+                                        Text("${formatCompactCount(netFollowers)} / ${formatCompactCount(netSubscribers)}", color = BanterText, fontWeight = FontWeight.Medium)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    }
+                    if (selectedTab == "monetization") {
+                    if (b.withdrawalsError != null) {
+                        item {
+                            Text("Withdrawal history could not be loaded: ${b.withdrawalsError}", color = BanterMuted, fontSize = 12.sp)
+                        }
+                    } else if (b.withdrawals.isNotEmpty()) {
                         item {
                             Text("Recent Withdrawals", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
                         }
-                        items(b.withdrawals.take(5), key = { it.id }) { w ->
+                        items(b.withdrawals, key = { it.id }) { w ->
                             Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
                                         Text("${w.amountCoins} coins via ${w.payoutMethod.uppercase()}", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 14.sp)
                                         Text(formatRelativeTime(w.createdAt), color = BanterMuted, fontSize = 12.sp)
                                     }
-                                    AssistChip(
-                                        onClick = {},
-                                        label = { Text(w.status.uppercase(), fontSize = 11.sp, fontWeight = FontWeight.Medium) },
-                                        modifier = Modifier.heightIn(min = 48.dp)
-                                    )
+                                    Text(w.status.uppercase(), color = BanterRed, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                                 }
                             }
                         }
+                    } else {
+                        item {
+                            Text("No withdrawal requests yet.", color = BanterMuted, fontSize = 12.sp)
+                        }
                     }
 
-                    item {
-                        Text("Top Performing Posts", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
                     }
-                    if (b.topPosts.isEmpty()) {
+                    if (selectedTab == "content") {
                         item {
-                            Text("Upload videos or posts to track views and earnings here.", color = BanterMuted, fontSize = 13.sp)
+                            ScrollableTabRow(selectedTabIndex = if (contentSubTab == "content") 0 else 1, containerColor = BanterSurface, contentColor = BanterRed, edgePadding = 0.dp) {
+                                Tab(selected = contentSubTab == "content", onClick = { contentSubTab = "content" }, text = { Text("Content") })
+                                Tab(selected = contentSubTab == "boost", onClick = { contentSubTab = "boost" }, text = { Text("Boost") })
+                            }
+                        }
+                        if (contentSubTab == "content") {
+                    item {
+                        Text("Your published content", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                    }
+                    if (b.contentError != null) {
+                        item {
+                            Text("Your content could not be loaded: ${b.contentError}", color = BanterMuted, fontSize = 12.sp)
+                        }
+                    } else if (b.topPosts.isEmpty()) {
+                        item {
+                            Text("You have no published content to show yet.", color = BanterMuted, fontSize = 13.sp)
                         }
                     } else {
                         items(b.topPosts, key = { it.id }) { post ->
@@ -362,6 +649,123 @@ fun NativeDashboardScreen(
                             }
                         }
                     }
+                        } else {
+                            if (b.boostsError != null) {
+                                item {
+                                    Text("Boost campaigns could not be loaded: ${b.boostsError}", color = BanterMuted, fontSize = 12.sp)
+                                }
+                            } else if (b.boostCampaigns.isEmpty()) {
+                                item {
+                                    Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                                        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text("No boost campaigns yet", color = BanterText, fontWeight = FontWeight.Medium)
+                                            Text("Campaigns you launch from your posts will appear here with their actual delivery and performance.", color = BanterMuted, fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            } else {
+                                item {
+                                    val campaigns = b.boostCampaigns
+                                    val spent = campaigns.sumOf { it.spentCoins }
+                                    val gainedViews = campaigns.sumOf { it.viewsGained }
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        KpiCard("Spent", formatCompactCount(spent), Modifier.weight(1f))
+                                        KpiCard("Views gained", formatCompactCount(gainedViews), Modifier.weight(1f))
+                                        KpiCard("Campaigns", campaigns.size.toString(), Modifier.weight(1f))
+                                    }
+                                }
+                                items(b.boostCampaigns, key = { "boost-${it.id}" }) { campaign ->
+                                    Surface(onClick = { if (campaign.postId.isNotBlank()) onOpenPost(campaign.postId) }, color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(campaign.postTitle, color = BanterText, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text(listOf(campaign.goal, campaign.niche).filter { it.isNotBlank() }.joinToString(" • ").ifBlank { "Boost campaign" }, color = BanterMuted, fontSize = 11.sp)
+                                                }
+                                                Text(campaign.status.uppercase(), color = BanterRed, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                                            }
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                Text("Spent: ${formatCompactCount(campaign.spentCoins)} coins", color = BanterMuted, fontSize = 11.sp)
+                                                Text("Budget: ${formatCompactCount(campaign.budgetCoins)} coins", color = BanterMuted, fontSize = 11.sp)
+                                            }
+                                            LinearProgressIndicator(
+                                                progress = { if (campaign.budgetCoins > 0) (campaign.spentCoins.toFloat() / campaign.budgetCoins).coerceIn(0f, 1f) else 0f },
+                                                color = BanterRed, trackColor = BanterSurfaceVariant, modifier = Modifier.fillMaxWidth().height(6.dp)
+                                            )
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                Text("${formatCompactCount(campaign.viewsGained)} views", color = BanterText, fontSize = 12.sp)
+                                                Text("+${formatCompactCount(campaign.followersGained)} followers", color = BanterText, fontSize = 12.sp)
+                                                Text("${formatCompactCount(campaign.engagementGained)} engagement", color = BanterText, fontSize = 12.sp)
+                                            }
+                                            Text("Status dates: ${campaign.createdAt.take(10)}${campaign.completedAt.takeIf { it.isNotBlank() }?.let { " – ${it.take(10)}" } ?: ""}", color = BanterMuted, fontSize = 10.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun InviteLeaderboardPage(summary: InviteWinSummary?, onBack: () -> Unit) {
+    val entries = summary?.leaderboard.orEmpty().take(100)
+    val prizes = summary?.prizes?.ifEmpty {
+        listOf(InvitePrize(1, 18_000), InvitePrize(2, 13_000), InvitePrize(3, 9_000), InvitePrize(4, 5_000), InvitePrize(5, 5_000))
+    }.orEmpty()
+    Scaffold(
+        containerColor = BanterBg,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = BanterBg),
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = BanterText)
+                    }
+                },
+                title = { Text("Invite & Win leaderboard", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 17.sp) }
+            )
+        }
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding).navigationBarsPadding(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            item {
+                Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Ranks 1–100", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 16.sp)
+                        Text("Ranked participants must have at least five valid referrals in the 60-day campaign. Tied places share the combined prizes for the ranks they occupy.", color = BanterMuted, fontSize = 12.sp)
+                        summary?.campaignEndsAt?.takeIf { it.isNotBlank() }?.let {
+                            Text("Campaign ends: ${it.take(10)}", color = BanterMuted, fontSize = 11.sp)
+                        }
+                        prizes.sortedBy { it.rank }.forEach { prize ->
+                            Text("#${prize.rank}: ${String.format(Locale.US, "KSh %,d", prize.amountKsh)}", color = BanterText, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+            if (entries.isEmpty()) {
+                item {
+                    Text("No qualified participants are listed yet. The leaderboard will appear here as participants reach five valid referrals.", color = BanterMuted, fontSize = 13.sp)
+                }
+            } else {
+                items(entries, key = { entry -> entry.userId.ifBlank { "invite-rank-${entry.rank}-${entry.username}" } }) { entry ->
+                    Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("#${entry.rank}", color = BanterRed, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.width(48.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(entry.displayName.ifBlank { entry.username.ifBlank { "Participant" } }, color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (entry.username.isNotBlank()) Text("@${entry.username.removePrefix("@")}", color = BanterMuted, fontSize = 11.sp)
+                            }
+                            Text("${entry.referrals} referrals", color = BanterMuted, fontSize = 11.sp)
+                        }
+                    }
                 }
             }
         }
@@ -369,8 +773,97 @@ fun NativeDashboardScreen(
 }
 
 @Composable
-private fun KpiCard(title: String, value: String, modifier: Modifier = Modifier) {
-    Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = modifier) {
+private fun DailyAnalyticsChart(points: List<CreatorDailyMetric>, metric: String = "organic") {
+    if (points.isEmpty()) {
+        Text("Analytics will appear as your views and audience activity are recorded.", color = BanterMuted, fontSize = 12.sp)
+        return
+    }
+    val chartPoints = if (points.size > 60) points.chunked(12).map { group ->
+        CreatorDailyMetric(
+            day = group.last().day,
+            organicViews = group.sumOf { it.organicViews },
+            boostedViews = group.sumOf { it.boostedViews },
+            newFollowers = group.sumOf { it.newFollowers },
+            newSubscribers = group.sumOf { it.newSubscribers },
+            reactions = group.sumOf { it.reactions },
+            comments = group.sumOf { it.comments },
+            gifts = group.sumOf { it.gifts },
+            earningsCoins = group.sumOf { it.earningsCoins }
+        )
+    } else points
+    fun metricValue(point: CreatorDailyMetric): Float = when (metric) {
+        "views" -> (point.organicViews + point.boostedViews).toFloat()
+        "boosted" -> point.boostedViews.toFloat()
+        "followers" -> point.newFollowers.toFloat()
+        "subscribers" -> point.newSubscribers.toFloat()
+        "reactions" -> point.reactions.toFloat()
+        "comments" -> point.comments.toFloat()
+        "gifts" -> point.gifts.toFloat()
+        "earnings" -> point.earningsCoins.toFloat()
+        else -> point.organicViews.toFloat()
+    }
+    val maxValue = (chartPoints.maxOfOrNull {
+        if (metric == "views") (it.organicViews + it.boostedViews).toFloat() else metricValue(it)
+    } ?: 0f).coerceAtLeast(1f)
+    val chartBorderColor = BanterBorder
+    val chartMutedColor = BanterMuted
+    Canvas(Modifier.fillMaxWidth().height(156.dp)) {
+        val plotBottom = size.height - 8.dp.toPx()
+        val plotHeight = plotBottom - 8.dp.toPx()
+        val gridLines = 4
+        for (i in 0..gridLines) {
+            val y = 8.dp.toPx() + plotHeight * i / gridLines
+            drawLine(chartBorderColor.copy(alpha = 0.65f), Offset(0f, y), Offset(size.width, y), strokeWidth = 1.dp.toPx())
+        }
+        if (metric == "views") {
+            val gap = 3.dp.toPx()
+            val barWidth = ((size.width - gap * (chartPoints.size - 1)) / chartPoints.size).coerceAtLeast(2.dp.toPx())
+            chartPoints.forEachIndexed { index, point ->
+                val x = index * (barWidth + gap)
+                val organic = (point.organicViews.toFloat() / maxValue * plotHeight).coerceAtLeast(if (point.organicViews > 0) 2.dp.toPx() else 0f)
+                val boosted = (point.boostedViews.toFloat() / maxValue * plotHeight).coerceAtLeast(if (point.boostedViews > 0) 2.dp.toPx() else 0f)
+                if (organic > 0f) drawRoundRect(BanterRed, Offset(x, plotBottom - organic), Size(barWidth, organic), CornerRadius(4.dp.toPx()))
+                if (boosted > 0f) drawRoundRect(chartMutedColor, Offset(x, plotBottom - organic - boosted), Size(barWidth, boosted), CornerRadius(4.dp.toPx()))
+            }
+        } else {
+            val pointsOnChart = chartPoints.mapIndexed { index, point ->
+                val x = if (chartPoints.size == 1) size.width / 2f else index * size.width / (chartPoints.size - 1)
+                val y = plotBottom - (metricValue(point) / maxValue) * plotHeight
+                Offset(x, y)
+            }
+            if (pointsOnChart.isNotEmpty()) {
+                val linePath = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(pointsOnChart.first().x, pointsOnChart.first().y)
+                    pointsOnChart.drop(1).forEach { lineTo(it.x, it.y) }
+                }
+                val areaPath = androidx.compose.ui.graphics.Path().apply {
+                    addPath(linePath)
+                    lineTo(pointsOnChart.last().x, plotBottom)
+                    lineTo(pointsOnChart.first().x, plotBottom)
+                    close()
+                }
+                drawPath(areaPath, androidx.compose.ui.graphics.Brush.verticalGradient(listOf(BanterRed.copy(alpha = 0.30f), BanterRed.copy(alpha = 0.01f)), 0f, plotBottom))
+                drawPath(linePath, BanterRed, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx()))
+                val radius = if (pointsOnChart.size <= 31) 2.5.dp.toPx() else 1.5.dp.toPx()
+                pointsOnChart.forEach { drawCircle(BanterRed, radius, it) }
+            }
+        }
+    }
+    if (metric == "views") {
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text("● Organic", color = BanterRed, fontSize = 10.sp)
+            Text("● Boosted", color = BanterMuted, fontSize = 10.sp)
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(points.first().day.takeLast(5), color = BanterMuted, fontSize = 10.sp)
+        Text(points.last().day.takeLast(5), color = BanterMuted, fontSize = 10.sp)
+    }
+}
+
+@Composable
+private fun KpiCard(title: String, value: String, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
+    Surface(onClick = onClick ?: {}, enabled = onClick != null, color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = modifier) {
         Column(Modifier.padding(12.dp)) {
             Text(title, color = BanterMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(4.dp))

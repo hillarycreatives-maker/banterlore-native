@@ -1,0 +1,5 @@
+[functions.dispatch-notification-outbox]
+verify_jwt = false
+
+[functions.admin-mobile-api]
+verify_jwt = true

@@ -3,6 +3,15 @@ package com.banterlore.app.search
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.view.TextureView
+import androidx.media3.ui.PlayerView
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.common.MediaItem
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.Lifecycle
+import androidx.compose.ui.draw.shadow
+import android.view.ViewGroup
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -12,6 +21,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -426,7 +436,7 @@ fun TrendingGroupCard(
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                text = group.description?.takeIf { it.isNotBlank() } ?: "Active community group on BanterLore",
+                text = group.description?.takeIf { it.isNotBlank() } ?: "Community group on BanterLore",
                 color = BanterMuted,
                 fontSize = 11.sp,
                 maxLines = 2,
@@ -434,6 +444,17 @@ fun TrendingGroupCard(
                 lineHeight = 14.sp,
                 modifier = Modifier.heightIn(min = 28.dp)
             )
+            group.recommendationReason?.takeIf { it.isNotBlank() }?.let { reason ->
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    text = reason,
+                    color = Color(0xFF059669),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Spacer(Modifier.height(8.dp))
             Box(
                 modifier = Modifier
@@ -1399,6 +1420,47 @@ fun LiveStreamCarouselSection(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalBanterPalette.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    // One muted preview player follows the first visible live card; never allocate one decoder per card.
+    val liveRowState = rememberLazyListState()
+    val firstVisibleIndex by remember { derivedStateOf { liveRowState.firstVisibleItemIndex } }
+    val previewStream = streams.drop(firstVisibleIndex).firstOrNull { !it.playbackUrl.isNullOrBlank() }
+    val previewUrl = previewStream?.playbackUrl
+    val previewPlayer = remember(previewUrl) {
+        previewUrl?.let { url ->
+            runCatching {
+                ExoPlayer.Builder(context.applicationContext).build().apply {
+                    setMediaItem(MediaItem.fromUri(url))
+                    repeatMode = Player.REPEAT_MODE_ONE
+                    volume = 0f
+                    playWhenReady = true
+                    prepare()
+                }
+            }.getOrNull()
+        }
+    }
+    DisposableEffect(previewPlayer, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> previewPlayer?.pause()
+                Lifecycle.Event.ON_RESUME -> previewPlayer?.play()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            runCatching {
+                previewPlayer?.run {
+                    playWhenReady = false
+                    stop()
+                    release()
+                }
+            }
+        }
+    }
+
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -1408,37 +1470,18 @@ fun LiveStreamCarouselSection(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(BanterRed)
-                )
+                Box(Modifier.size(8.dp).clip(CircleShape).background(BanterRed))
                 Spacer(Modifier.width(6.dp))
-                Text(
-                    text = title,
-                    color = palette.muted,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.5.sp
-                )
+                Text(title, color = palette.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.5.sp)
             }
             if (onViewAll != null) {
-                TextButton(
-                    onClick = onViewAll,
-                    contentPadding = PaddingValues(horizontal = 10.dp),
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) {
-                    Text(
-                        text = "View all",
-                        color = BanterRed,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                TextButton(onClick = onViewAll, contentPadding = PaddingValues(horizontal = 10.dp), modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("View all", color = BanterRed, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }
         LazyRow(
+            state = liveRowState,
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -1448,112 +1491,89 @@ fun LiveStreamCarouselSection(
                     shape = RoundedCornerShape(14.dp),
                     color = Color.Black,
                     border = BorderStroke(0.6.dp, palette.border),
-                    modifier = Modifier
-                        .width(168.dp)
-                        .height(220.dp)
-                        .testTag("live_stream_card_${stream.id}")
+                    modifier = Modifier.width(168.dp).height(220.dp).testTag("live_stream_card_${stream.id}")
                 ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxSize()) {
                         val cover = stream.thumbnailUrl ?: stream.avatarUrl
                         if (!cover.isNullOrBlank()) {
                             AsyncImage(
                                 model = cover,
-                                contentDescription = stream.title,
+                                contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(
-                                            Color.Black.copy(alpha = 0.35f),
-                                            Color.Transparent,
-                                            Color.Black.copy(alpha = 0.85f)
+                        if (stream.id == previewStream?.id && previewPlayer != null) {
+                            AndroidView(
+                                factory = { viewContext ->
+                                    PlayerView(viewContext).apply {
+                                        useController = false
+                                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                        player = previewPlayer
+                                        layoutParams = ViewGroup.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
                                         )
-                                    )
+                                    }
+                                },
+                                update = { it.player = previewPlayer },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        Box(
+                            Modifier.fillMaxSize().background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Black.copy(alpha = 0.24f), Color.Transparent, Color.Black.copy(alpha = 0.88f))
                                 )
+                            )
                         )
                         Row(
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(8.dp),
+                            modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(BanterRed)
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = "LIVE",
-                                    color = Color.White,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
+                            Box(Modifier.clip(RoundedCornerShape(6.dp)).background(BanterRed).padding(horizontal = 6.dp, vertical = 3.dp)) {
+                                Text("LIVE", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Color.Black.copy(alpha = 0.6f))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = formatCompactCount(stream.viewerCount),
-                                    color = Color.White,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
+                            Box(Modifier.clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.62f)).padding(horizontal = 6.dp, vertical = 3.dp)) {
+                                Text(formatCompactCount(stream.viewerCount), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Medium)
                             }
                         }
-                        Column(
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .fillMaxWidth()
-                                .padding(10.dp)
+                        // Prominent creator identity sits over the live video; the video remains visible around it.
+                        Box(
+                            modifier = Modifier.align(Alignment.Center).size(104.dp)
+                                .shadow(18.dp, CircleShape)
+                                .clip(CircleShape)
+                                .background(BanterRed.copy(alpha = 0.22f))
+                                .border(2.dp, BanterRed.copy(alpha = 0.9f), CircleShape),
+                            contentAlignment = Alignment.Center
                         ) {
-                            if (stream.modeLabel.isNotBlank()) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(Color.White.copy(alpha = 0.18f))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        text = stream.modeLabel,
-                                        color = Color.White,
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1
-                                    )
-                                }
-                                Spacer(Modifier.height(6.dp))
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                BanterLoreAvatar(stream.avatarUrl, stream.displayName, size = 24.dp)
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = stream.displayName,
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Spacer(Modifier.height(3.dp))
+                            BanterLoreAvatar(stream.avatarUrl, stream.displayName, size = 88.dp)
+                        }
+                        Column(
+                            modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
                             Text(
-                                text = stream.title.ifBlank { "Live on BanterLore" },
-                                color = Color.White.copy(alpha = 0.9f),
-                                fontSize = 11.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                lineHeight = 14.sp
+                                stream.displayName,
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            Text(
+                                stream.title.ifBlank { "Live on BanterLore" },
+                                color = Color.White.copy(alpha = 0.92f),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(stream.modeLabel, color = Color.White.copy(alpha = 0.82f), fontSize = 9.sp, maxLines = 1)
+                                Text("·", color = Color.White.copy(alpha = 0.7f), fontSize = 10.sp)
+                                Text("Tap to watch", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
@@ -1561,7 +1581,6 @@ fun LiveStreamCarouselSection(
         }
     }
 }
-
 @Composable
 fun CompactCatalogSongCard(
     song: SearchCatalogSongItem,

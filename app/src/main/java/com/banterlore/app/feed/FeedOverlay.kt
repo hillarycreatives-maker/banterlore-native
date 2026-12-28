@@ -75,6 +75,7 @@ fun FeedOverlay(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val preferenceAccountId = com.banterlore.app.upload.SupabaseClient.currentUserId?.takeIf { it.isNotBlank() } ?: "anonymous"
     val coroutineScope = rememberCoroutineScope()
     val clipboardManager = LocalClipboardManager.current
 
@@ -139,7 +140,17 @@ fun FeedOverlay(
         // Supabase persistence
         coroutineScope.launch {
             val isSongPost = post.postType == "song" || post.postType == "song_clip"
-            repository.toggleLike(post.id, nextLiked, isSong = isSongPost, ownerId = post.userId)
+            val persisted = repository.toggleLike(post.id, nextLiked, isSong = isSongPost, ownerId = post.userId)
+            if (persisted) {
+                FeedRotationManager.recordPreferenceSignal(
+                    context = context,
+                    postId = post.id,
+                    creatorId = post.userId,
+                    caption = post.caption,
+                    signal = if (nextLiked) FeedPreferenceSignal.LIKED else FeedPreferenceSignal.UNLIKED,
+                    expectedAccountId = preferenceAccountId
+                )
+            }
         }
     }
 
@@ -886,6 +897,10 @@ fun FeedOverlay(
                                 onClick = {
                                     coroutineScope.launch {
                                         val ok = repository.toggleFavorite(post.id, true)
+                                        if (ok) FeedRotationManager.recordPreferenceSignal(
+                                            context, post.id, post.userId, post.caption,
+                                            FeedPreferenceSignal.FAVORITED, expectedAccountId = preferenceAccountId
+                                        )
                                         Toast.makeText(context, if (ok) "Added to Favorites" else "Could not save favorite", Toast.LENGTH_SHORT).show()
                                     }
                                     isMoreMenuOpen = false
@@ -918,6 +933,10 @@ fun FeedOverlay(
                             onClick = {
                                 coroutineScope.launch {
                                     val ok = repository.toggleFavorite(post.id, true)
+                                    if (ok) FeedRotationManager.recordPreferenceSignal(
+                                        context, post.id, post.userId, post.caption,
+                                        FeedPreferenceSignal.FAVORITED, expectedAccountId = preferenceAccountId
+                                    )
                                     Toast.makeText(context, if (ok) "Added to Favorites" else "Could not save favorite", Toast.LENGTH_SHORT).show()
                                 }
                                 isMoreMenuOpen = false
@@ -929,8 +948,16 @@ fun FeedOverlay(
                             tint = palette.text,
                             onClick = {
                                 coroutineScope.launch {
-                                    repository.setContentInterest(post.id, "not_interested")
-                                    Toast.makeText(context, "We will show fewer posts like this.", Toast.LENGTH_SHORT).show()
+                                    val ok = repository.setContentInterest(post.id, "not_interested")
+                                    if (ok) FeedRotationManager.recordPreferenceSignal(
+                                        context, post.id, post.userId, post.caption,
+                                        FeedPreferenceSignal.NOT_INTERESTED, expectedAccountId = preferenceAccountId
+                                    )
+                                    Toast.makeText(
+                                        context,
+                                        if (ok) "We will show fewer posts like this." else "Could not save this preference.",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 }
                                 isMoreMenuOpen = false
                             }

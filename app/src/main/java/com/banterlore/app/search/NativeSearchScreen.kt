@@ -1,6 +1,7 @@
 package com.banterlore.app.search
 
 import androidx.activity.compose.BackHandler
+import androidx.media3.common.Player
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -77,6 +78,7 @@ fun NativeSearchScreen(
     onSharePost: (postId: String, caption: String) -> Unit
 ) {
     val context = LocalContext.current
+    val preferenceAccountId = com.banterlore.app.upload.SupabaseClient.currentUserId?.takeIf { it.isNotBlank() } ?: "anonymous"
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -212,6 +214,8 @@ fun NativeSearchScreen(
                     com.banterlore.app.feed.FeedRotationManager.flushSyncAsync(context)
                 }
                 Lifecycle.Event.ON_RESUME -> {
+                    // Returning from a profile/post is not a new Search session.
+                    // Keep the current discovery list and its exact LazyListState position.
                     transitioningPostId = null
                     // Ensure stuck autocomplete dropdown never lingers on return from a post
                     if (hasSubmittedQuery) {
@@ -254,6 +258,9 @@ fun NativeSearchScreen(
         }
         loadingDiscovery = false
     }
+
+    // Search refreshes only when a genuinely new Search screen session is created.
+    // Child Activities (profiles/posts/messages) must never rotate or replace this feed.
 
     // Initial query support if launched with EXTRA_QUERY
     LaunchedEffect(initialQuery) {
@@ -323,6 +330,53 @@ fun NativeSearchScreen(
 
     val postsByKey = remember(visibleFeedPosts) {
         visibleFeedPosts.associateBy { "post_${it.id}" }
+    }
+    val activeSearchVideoPost = visibleFeedPosts.firstOrNull { it.id == activeVideoPostId && it.isVideo }
+
+    // Search playback contributes the same watch/completion/rewatch signals as Explore.
+    // Only time reported by the active ExoPlayer while it is actually playing is accumulated.
+    LaunchedEffect(activeVideoPostId, preferenceAccountId) {
+        val post = activeSearchVideoPost ?: return@LaunchedEffect
+        val rawPostId = post.id.substringBefore("_c")
+        var hasMarkedSeen = false
+        var watchedMs = 0L
+        var durationMs = 0L
+        var completed = false
+        var lastTickMs = System.currentTimeMillis()
+        try {
+            while (true) {
+                delay(250L)
+                val now = System.currentTimeMillis()
+                val delta = (now - lastTickMs).coerceAtLeast(0L)
+                lastTickMs = now
+                val player = videoPool.getPlayerOrNull()
+                if (player != null) {
+                    if (player.duration > 0L) durationMs = player.duration
+                    if (player.isPlaying && player.playbackState == Player.STATE_READY) {
+                        watchedMs += delta
+                        if (!hasMarkedSeen && watchedMs >= 1_500L) {
+                            com.banterlore.app.feed.FeedRotationManager.markSeen(context, post.postType, rawPostId)
+                            hasMarkedSeen = true
+                        }
+                    }
+                    if (durationMs > 0L && player.isPlaying &&
+                        player.currentPosition >= (durationMs - maxOf(1_000L, durationMs / 20L))
+                    ) completed = true
+                }
+            }
+        } finally {
+            com.banterlore.app.feed.FeedRotationManager.recordPlaybackFeedback(
+                context = context,
+                postId = rawPostId,
+                creatorId = post.userId,
+                caption = post.caption,
+                watchedMs = watchedMs,
+                durationMs = durationMs,
+                completed = completed,
+                expectedAccountId = preferenceAccountId,
+                itemType = post.postType
+            )
+        }
     }
 
     LaunchedEffect(activeListState, postsByKey, activeTab, isShowingResults) {
@@ -432,6 +486,7 @@ fun NativeSearchScreen(
         }
         val rawPostId = post.id.substringBefore("_c")
         val targetLiked = !post.isLiked
+        val preferenceAccountId = com.banterlore.app.upload.SupabaseClient.currentUserId?.takeIf { it.isNotBlank() } ?: "anonymous"
         val optDelta = if (targetLiked) 1L else -1L
         // Optimistic immediate UI feedback
         fun applyLikeState(liked: Boolean, delta: Long) {
@@ -451,6 +506,14 @@ fun NativeSearchScreen(
         scope.launch {
             repository.toggleLike(rawPostId, post.postType, post.isLiked).fold(
                 onSuccess = { nowLiked ->
+                    com.banterlore.app.feed.FeedRotationManager.recordPreferenceSignal(
+                        context = context,
+                        postId = rawPostId,
+                        creatorId = post.userId,
+                        caption = post.caption,
+                        signal = if (nowLiked) com.banterlore.app.feed.FeedPreferenceSignal.LIKED else com.banterlore.app.feed.FeedPreferenceSignal.UNLIKED,
+                        expectedAccountId = preferenceAccountId
+                    )
                     if (nowLiked != targetLiked) {
                         applyLikeState(nowLiked, if (nowLiked) 1L else -1L)
                     }

@@ -82,6 +82,17 @@ internal object NotificationsSyncHelpers {
         val isStillLive: Boolean
     )
 
+    fun buildReadUpdateFilter(userIds: List<String>, notificationIds: List<String>): String? {
+        val users = userIds.filter { it.isNotBlank() }.distinct()
+        val ids = notificationIds.filter { it.isNotBlank() }.distinct()
+        if (users.isEmpty() || ids.isEmpty()) return null
+        return "user_id=in.(${users.joinToString(",")})&id=in.(${ids.joinToString(",")})"
+    }
+
+    fun isSongContent(contentType: String?, contentId: String?, songIds: Set<String>): Boolean =
+        contentType.equals("song", ignoreCase = true) ||
+            (!contentId.isNullOrBlank() && contentId in songIds)
+
     fun stripEmoji(text: String?): String =
         EMOJI_REGEX.replace(text.orEmpty(), "").replace(Regex("\\s+"), " ").trim()
 
@@ -108,6 +119,36 @@ internal object NotificationsSyncHelpers {
     fun isRecoveryPhoneNotif(title: String?, actionUrl: String?): Boolean {
         return actionUrl?.contains("#open-recovery-phone", ignoreCase = true) == true ||
             title.orEmpty().lowercase(Locale.ROOT).contains("recovery phone")
+    }
+
+    /**
+     * Deduplicate a locally stored push only when it represents the same event.
+     * Matching only title and time can incorrectly discard separate likes/follows
+     * from different people that happen within the same five-minute window.
+     */
+    fun isDuplicatePushEvent(
+        candidate: RawAlertRecord,
+        existing: List<RawAlertRecord>,
+        windowMs: Long = 5L * 60L * 1000L
+    ): Boolean {
+        val candidateMs = parseIsoMillis(candidate.createdAt)
+        return existing.any { prior ->
+            val sameStableId = candidate.id == prior.id ||
+                (candidate.notificationId.isNotBlank() && candidate.notificationId == prior.notificationId)
+            if (sameStableId) return@any true
+
+            val priorMs = parseIsoMillis(prior.createdAt)
+            val sameTime = candidateMs > 0L && priorMs > 0L &&
+                kotlin.math.abs(candidateMs - priorMs) < windowMs
+            val sameEventIdentity = candidate.rawType.orEmpty().equals(prior.rawType.orEmpty(), ignoreCase = true) &&
+                candidate.actionUrl.orEmpty().trim() == prior.actionUrl.orEmpty().trim() &&
+                candidate.actorId == prior.actorId &&
+                candidate.postId == prior.postId &&
+                candidate.commentId == prior.commentId &&
+                (candidate.actorId != null || candidate.postId != null || candidate.commentId != null ||
+                    (candidate.title == prior.title && candidate.message == prior.message))
+            sameTime && sameEventIdentity
+        }
     }
 
     fun isOfficialBanterLore(
@@ -218,6 +259,27 @@ internal object NotificationsSyncHelpers {
         if (iso.isNullOrBlank()) return 0L
         return runCatching { Instant.parse(iso.trim()).toEpochMilli() }.getOrElse {
             runCatching { java.time.OffsetDateTime.parse(iso.trim()).toInstant().toEpochMilli() }.getOrDefault(0L)
+        }
+    }
+
+    /**
+     * Synthetic activity rows are only a fallback for events missing from the notification
+     * table. Never turn old activity history into fresh alerts: after the user has viewed
+     * notifications, only events newer than that read watermark qualify. On first use,
+     * limit fallback alerts to the most recent 30 days.
+     */
+    fun shouldCreateSyntheticActivityNotification(
+        createdAt: String?,
+        seenAtMs: Long,
+        nowMs: Long,
+        maxAgeMs: Long = 30L * 24L * 60L * 60L * 1000L
+    ): Boolean {
+        val createdAtMs = parseIsoMillis(createdAt)
+        if (createdAtMs <= 0L || createdAtMs > nowMs + 5L * 60L * 1000L) return false
+        return if (seenAtMs > 0L) {
+            createdAtMs > seenAtMs
+        } else {
+            maxAgeMs >= 0L && nowMs - createdAtMs <= maxAgeMs
         }
     }
 

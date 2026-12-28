@@ -1309,14 +1309,13 @@ const BL_executeAdminCommand=async(action,targetId,params={})=>{
   if(act==="grant_artist_verification")return BL_executeAdminCommand("grant_artist_badge",tid,params);
   if(act==="revoke_artist_verification")return BL_executeAdminCommand("revoke_artist_badge",tid,params);
   if(act==="navigate_tool"){if(typeof params.onNavigate==="function"&&tid)params.onNavigate(tid);else if(tid)try{window.dispatchEvent(new CustomEvent("banterlore-admin-navigate",{detail:{tool:tid}}))}catch{}return {ok:!0,message:"Opened "+(tid||"section")+"."};}
-  if(act==="grant_verification"||act==="revoke_verification"){if(!tid)throw new Error("Missing user ID");const bt=act==="grant_verification"?(params.badgeType||"blue"):"none";const isV=act==="grant_verification";const{error:vrErr}=await m.rpc("admin_set_verification_badge",{p_user_id:tid,p_badge_type:bt});if(vrErr){const{error:pfErr}=await m.from("profiles").update({is_verified:isV}).eq("user_id",tid);if(pfErr)throw new Error(vrErr.message||pfErr.message)}try{window.dispatchEvent(new CustomEvent("banterlore-profile-cache-updated",{detail:{userId:tid,isVerified:isV}}))}catch{}if(!silent)await BL_logAdminAction(act.toUpperCase(),params.name||tid.slice(0,8),isV?"Granted verification badge":"Revoked verification badge");return {ok:!0,message:isV?"Verification badge granted.":"Verification badge revoked."};}
+  if(act==="grant_verification"||act==="revoke_verification"){if(!tid)throw new Error("Missing user ID");const bt=act==="grant_verification"?(params.badgeType||"blue"):"verified";const isV=act==="grant_verification";const{data:adminResult,error:adminError}=await m.functions.invoke("admin-mobile-api",{body:{action:"set_verification",userId:tid,grant:isV,badgeType:bt}});if(adminError)throw adminError;if(!adminResult||adminResult.success!==true)throw new Error((adminResult&&adminResult.error)||"Verification update failed");try{window.dispatchEvent(new CustomEvent("banterlore-profile-cache-updated",{detail:{userId:tid,isVerified:isV}}))}catch{}if(!silent)await BL_logAdminAction(act.toUpperCase(),params.name||tid.slice(0,8),isV?"Granted verification badge":"Revoked verification badge");return {ok:!0,message:isV?"Verification badge granted.":"Verification badge revoked."};}
 
   if(act==="end_livestream"){
     if(!tid)throw new Error("Missing livestream ID");
-    await Promise.allSettled([
-      m.from("live_streams").update({status:"ended",ended_at:nowIso,viewer_count:0}).eq("id",tid),
-      m.from("streams").update({is_live:!1,viewer_count:0}).eq("id",tid)
-    ]);
+    const {data:adminResult,error:adminError}=await m.functions.invoke("admin-mobile-api",{body:{action:"end_live",streamId:tid}});
+    if(adminError)throw adminError;
+    if(!adminResult||adminResult.success!==true)throw new Error((adminResult&&adminResult.error)||"Could not end livestream");
     await BL_modOverridePatch(ov=>{ov.endedStreams=ov.endedStreams||{};ov.endedStreams[tid]=nowIso});
     if(params.hostId&&!silent){
       try{await BL_sendTeamNotification(params.hostId,"Livestream Ended by Our Team","Our team ended your livestream session ("+(params.title||"Livestream")+") following a moderation check.","/notifications")}catch{}
@@ -1373,11 +1372,9 @@ const BL_executeAdminCommand=async(action,targetId,params={})=>{
 
   if(act==="delete_song"){
     if(!tid)throw new Error("Missing song ID");
-    await Promise.allSettled([
-      m.functions.invoke("delete-post",{body:{action:"delete",postId:tid,contentType:"song"}}),
-      m.from("posted_songs").delete().eq("id",tid),
-      m.from("posted_songs").update({is_active:!1}).eq("id",tid)
-    ]);
+    const {data:deleteResult,error:deleteError}=await m.functions.invoke("delete-post",{body:{action:"delete",postId:tid,contentType:"song"}});
+    if(deleteError)throw deleteError;
+    if(!deleteResult||deleteResult.success!==true)throw new Error((deleteResult&&deleteResult.error)||"Release deletion failed");
     await BL_modOverridePatch(ov=>{
       ov.deletedSongs=ov.deletedSongs||{};
       ov.deletedSongs[tid]=nowIso;
@@ -1390,9 +1387,9 @@ const BL_executeAdminCommand=async(action,targetId,params={})=>{
 
   if(act==="approve_song"){
     if(!tid)throw new Error("Missing song ID");
-    await Promise.allSettled([
-      m.from("posted_songs").update({is_active:!0}).eq("id",tid)
-    ]);
+    const {data:adminResult,error:adminError}=await m.functions.invoke("admin-mobile-api",{body:{action:"set_song_status",songId:tid,active:true}});
+    if(adminError)throw adminError;
+    if(!adminResult||adminResult.success!==true)throw new Error((adminResult&&adminResult.error)||"Release approval failed");
     await BL_modOverridePatch(ov=>{
       ov.approvedSongs=ov.approvedSongs||{};
       ov.approvedSongs[tid]=nowIso;
@@ -1416,9 +1413,9 @@ const BL_executeAdminCommand=async(action,targetId,params={})=>{
 
   if(act==="hold_song"){
     if(!tid)throw new Error("Missing song ID");
-    await Promise.allSettled([
-      m.from("posted_songs").update({is_active:!1}).eq("id",tid)
-    ]);
+    const {data:adminResult,error:adminError}=await m.functions.invoke("admin-mobile-api",{body:{action:"set_song_status",songId:tid,active:false}});
+    if(adminError)throw adminError;
+    if(!adminResult||adminResult.success!==true)throw new Error((adminResult&&adminResult.error)||"Release hold failed");
     await BL_modOverridePatch(ov=>{
       ov.heldSongs=ov.heldSongs||{};
       ov.heldSongs[tid]=nowIso;
@@ -1464,10 +1461,9 @@ const BL_executeAdminCommand=async(action,targetId,params={})=>{
 
   if(act==="delete_artist_claim"){if(!tid)throw new Error("Missing artist user ID");let rpcOk=!1,rpcRes=null,rpcErrMsg="";try{const {data:rd,error:re}=await m.rpc("admin_reset_artist_claim",{p_target_user_id:tid});if(!re){rpcOk=!0;rpcRes=rd||null;}else{rpcErrMsg=re.message||String(re);console.warn("[Admin] admin_reset_artist_claim notice:",rpcErrMsg);}}catch(ex){rpcErrMsg=(ex&&ex.message)||String(ex);console.warn("[Admin] admin_reset_artist_claim exc:",rpcErrMsg);}if(!rpcOk){const specs=(Array.isArray(params.specializations)?params.specializations:[]).filter(x=>x!=="Verified Artist"&&x!=="Music Artist");const {error:puErr}=await m.from("profiles").update({primary_domain:null,apple_music_artist_id:null,youtube_channel_id:null,is_verified:!1,specializations:specs}).eq("user_id",tid);try{await m.rpc("admin_set_verification_badge",{p_user_id:tid,p_badge_type:"none"});}catch{}let songsDeleted=0;if(params.deleteSongs!==!1){try{const {data:artistSongs}=await m.from("posted_songs").select("id").eq("user_id",tid);for(const sg of (artistSongs||[])){try{await BL_executeAdminCommand("delete_song",sg.id,{silent:!0});songsDeleted++;}catch{}}}catch{}}if(puErr)throw new Error("Could not reset artist profile in database: "+(rpcErrMsg||puErr.message)+". Run the artist lockdown SQL migration first.");rpcRes={songs_deleted:songsDeleted,videos_deleted:0};}await BL_modOverridePatch(ov=>{ov.deletedArtists=ov.deletedArtists||{};ov.revokedArtists=ov.revokedArtists||{};ov.deletedArtists[tid]=nowIso;ov.revokedArtists[tid]=nowIso;if(ov.grantedArtists)delete ov.grantedArtists[tid];});try{window.dispatchEvent(new CustomEvent("banterlore-profile-cache-updated",{detail:{userId:tid,isVerified:!1,appleMusicArtistId:null}}));}catch{}const sc=Number((rpcRes&&rpcRes.songs_deleted)||0),vc=Number((rpcRes&&rpcRes.videos_deleted)||0);if(!silent)await BL_logAdminAction("DELETE_ARTIST_CLAIM",params.name||tid.slice(0,8),`Removed artist profile claim, badge, ${sc} song(s), ${vc} video(s)`);return {ok:!0,songsDeleted:sc,videosDeleted:vc,message:`Artist profile reset (${sc} song(s) & ${vc} video(s) deleted).`};}  if(act==="delete_post"){
     if(!tid)throw new Error("Missing post ID");
-    await Promise.allSettled([
-      m.functions.invoke("delete-post",{body:{action:"delete",postId:tid,contentType:"post"}}),
-      m.from("user_posts").delete().eq("id",tid)
-    ]);
+    const {data:deleteResult,error:deleteError}=await m.functions.invoke("delete-post",{body:{action:"delete",postId:tid,contentType:"post"}});
+    if(deleteError)throw deleteError;
+    if(!deleteResult||deleteResult.success!==true)throw new Error((deleteResult&&deleteResult.error)||"Post deletion failed");
     await BL_modOverridePatch(ov=>{
       ov.deletedPosts=ov.deletedPosts||{};
       ov.deletedPosts[tid]=nowIso;
@@ -1480,9 +1476,9 @@ const BL_executeAdminCommand=async(action,targetId,params={})=>{
   if(act==="blur_post"){
     if(!tid)throw new Error("Missing post ID");
     const reason=params.reason||"Sensitive content — viewer discretion advised";
-    await Promise.allSettled([
-      m.from("user_posts").update({xenon_status:"flagged_blurred",xenon_reason:reason}).eq("id",tid)
-    ]);
+    const {data:adminResult,error:adminError}=await m.functions.invoke("admin-mobile-api",{body:{action:"set_post_status",postId:tid,status:"blurred",reason}});
+    if(adminError)throw adminError;
+    if(!adminResult||adminResult.success!==true)throw new Error((adminResult&&adminResult.error)||"Could not blur post");
     await BL_modOverridePatch(ov=>{
       ov.blurredPosts=ov.blurredPosts||{};
       ov.blurredPosts[tid]={reason,at:nowIso};
@@ -1493,9 +1489,9 @@ const BL_executeAdminCommand=async(action,targetId,params={})=>{
 
   if(act==="restore_post"){
     if(!tid)throw new Error("Missing post ID");
-    await Promise.allSettled([
-      m.from("user_posts").update({xenon_status:"clean",xenon_reason:null}).eq("id",tid)
-    ]);
+    const {data:adminResult,error:adminError}=await m.functions.invoke("admin-mobile-api",{body:{action:"clear_safety_flag",postId:tid}});
+    if(adminError)throw adminError;
+    if(!adminResult||adminResult.success!==true)throw new Error((adminResult&&adminResult.error)||"Could not restore post");
     await BL_modOverridePatch(ov=>{
       if(ov.blurredPosts)delete ov.blurredPosts[tid];
       if(ov.deletedPosts)delete ov.deletedPosts[tid];
@@ -1517,11 +1513,9 @@ const BL_executeAdminCommand=async(action,targetId,params={})=>{
   if(act==="burn_user"){
     if(!tid)throw new Error("Missing user ID");
     const reason=params.reason||"Community guidelines violation";
-    let _bOk=!1,_bErr="";
-    try{const{error:fe}=await m.functions.invoke("burn-user",{body:{action:"burn",user_id:tid,reason}});if(!fe)_bOk=!0;else _bErr=fe.message||""}catch(ex){_bErr=(ex&&ex.message)||""}
-    const{error:dbErr}=await m.from("burned_users").upsert({user_id:tid,status:"burned",reason,burned_at:nowIso},{onConflict:"user_id"});
-    if(!dbErr)_bOk=!0;else if(!_bOk)_bErr=dbErr.message||_bErr;
-    if(!_bOk)throw new Error("Could not burn account: "+(_bErr||"check admin permissions or burned_users RLS."));
+    const {data:adminResult,error:adminError}=await m.functions.invoke("admin-mobile-api",{body:{action:"burn_user",userId:tid,reason}});
+    if(adminError)throw adminError;
+    if(!adminResult||adminResult.success!==true)throw new Error((adminResult&&adminResult.error)||"Could not suspend account");
     await BL_modOverridePatch(ov=>{ov.burnedUsers=ov.burnedUsers||{};ov.burnedUsers[tid]={reason,at:nowIso}});
     if(!silent)await BL_logAdminAction("BURN_USER",params.name||tid.slice(0,8),reason);
     return {ok:!0,message:"Account burned and hidden from feeds."};
@@ -1529,11 +1523,9 @@ const BL_executeAdminCommand=async(action,targetId,params={})=>{
 
   if(act==="unburn_user"){
     if(!tid)throw new Error("Missing user ID");
-    let _uOk=!1,_uErr="";
-    try{const{error:fe}=await m.functions.invoke("burn-user",{body:{action:"unburn",user_id:tid}});if(!fe)_uOk=!0;else _uErr=fe.message||""}catch(ex){_uErr=(ex&&ex.message)||""}
-    const{error:dbErr}=await m.from("burned_users").update({status:"restored"}).eq("user_id",tid);
-    if(!dbErr)_uOk=!0;else if(!_uOk)_uErr=dbErr.message||_uErr;
-    if(!_uOk)throw new Error("Could not restore account: "+(_uErr||"check admin permissions."));
+    const {data:adminResult,error:adminError}=await m.functions.invoke("admin-mobile-api",{body:{action:"unburn_user",userId:tid}});
+    if(adminError)throw adminError;
+    if(!adminResult||adminResult.success!==true)throw new Error((adminResult&&adminResult.error)||"Could not restore account");
     await BL_modOverridePatch(ov=>{if(ov.burnedUsers)delete ov.burnedUsers[tid]});
     if(!silent)await BL_logAdminAction("UNBURN_USER",params.name||tid.slice(0,8),"Restored account");
     return {ok:!0,message:"Account restored."};

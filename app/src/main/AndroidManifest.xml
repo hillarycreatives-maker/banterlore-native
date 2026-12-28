@@ -204,6 +204,13 @@
             android:theme="@style/Theme.BanterLore" />
 
         <activity
+            android:name=".profile.NativeVerificationActivity"
+            android:exported="false"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.BanterLore" />
+
+        <activity
             android:name=".dashboard.NativeDashboardActivity"
             android:exported="false"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"

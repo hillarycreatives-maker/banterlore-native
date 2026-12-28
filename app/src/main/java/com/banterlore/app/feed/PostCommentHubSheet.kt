@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.banterlore.app.upload.SupabaseClient
+import com.banterlore.app.utils.VerifiedCheckIcon
 import com.banterlore.app.utils.openWebRouteFallback
 import kotlinx.coroutines.launch
 
@@ -105,7 +106,7 @@ fun PostCommentHubSheet(
     val focusManager = LocalFocusManager.current
 
     // Partial lower-half start so the post/video remains visible above the sheet (Facebook style)
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var comments by remember { mutableStateOf<List<PostComment>>(emptyList()) }
     var recentPosts by remember { mutableStateOf<List<CreatorRecentPost>>(emptyList()) }
@@ -167,12 +168,28 @@ fun PostCommentHubSheet(
             timeAgo = "just now"
         )
         comments = listOf(optimistic) + comments
-        onCommentAdded()
         val isSongPost = post.postType == "song" || post.postType == "song_clip"
+        val submittingAccountId = SupabaseClient.currentUserId?.takeIf { it.isNotBlank() } ?: "anonymous"
         coroutineScope.launch {
-            val saved = repository.addComment(post.id, text, isSong = isSongPost, ownerId = post.userId)
-            comments = comments.map { if (it.id == optimisticId) saved else it }
-            isSubmittingComment = false
+            try {
+                val saved = repository.addComment(post.id, text, isSong = isSongPost, ownerId = post.userId)
+                comments = comments.map { if (it.id == optimisticId) saved else it }
+                FeedRotationManager.recordPreferenceSignal(
+                    context, post.id, post.userId, post.caption,
+                    FeedPreferenceSignal.COMMENTED, expectedAccountId = submittingAccountId
+                )
+                onCommentAdded()
+            } catch (error: Exception) {
+                comments = comments.filterNot { it.id == optimisticId }
+                commentInputText = text
+                Toast.makeText(
+                    context,
+                    error.message ?: "Your comment could not be saved. Please try again.",
+                    Toast.LENGTH_LONG
+                ).show()
+            } finally {
+                isSubmittingComment = false
+            }
         }
     }
 
@@ -236,7 +253,7 @@ fun PostCommentHubSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 380.dp, max = 640.dp)
+                .fillMaxHeight(0.9f)
                 .navigationBarsPadding()
                 .imePadding()
                 .background(Color.White)
@@ -843,18 +860,24 @@ private fun CommentItemRow(
                 comment.displayName
             } else "@${comment.username}"
 
-            Column(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFFF0F2F5))
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = authorLabel,
                     color = Color(0xFF050505),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold
                 )
+                if (comment.isVerified) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    VerifiedCheckIcon(size = 13.dp)
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFFF0F2F5))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
                 Spacer(modifier = Modifier.height(1.dp))
                 Text(
                     text = comment.text,

@@ -396,6 +396,14 @@ fun NativeGroupThreadScreen(
         }
     }
 
+    // Keep cached group conversations anchored to the newest message on entry.
+    LaunchedEffect(initialGroup.id, initialCached.size) {
+        if (initialCached.isNotEmpty()) {
+            delay(32L)
+            runCatching { listState.scrollToItem(initialCached.lastIndex) }
+        }
+    }
+
     LaunchedEffect(isRecording) {
         while (isRecording) {
             delay(500L)
@@ -423,7 +431,7 @@ fun NativeGroupThreadScreen(
             val res = repository.loadGroupMessages(group.id)
             if (res.isSuccess) {
                 messages = repository.mergeMessages(res.getOrThrow(), messages)
-                if (messages.isNotEmpty() && initialCached.isEmpty()) listState.scrollToItem(messages.lastIndex)
+                if (messages.isNotEmpty()) listState.scrollToItem(messages.lastIndex)
             }
         }
         isLoading = false
@@ -453,6 +461,7 @@ fun NativeGroupThreadScreen(
                 .fillMaxSize()
                 .background(Color.White)
                 .padding(innerPadding)
+                .imePadding()
         ) {
             Row(
                 modifier = Modifier
@@ -587,7 +596,7 @@ fun NativeGroupThreadScreen(
                                                 group = group.copy(hasPendingJoinRequest = true)
                                                 snackbarHostState.showSnackbar("Request sent")
                                             } else {
-                                                snackbarHostState.showSnackbar("Could not send join request")
+                                                snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: "Could not send join request")
                                             }
                                         }
                                     },
@@ -624,7 +633,7 @@ fun NativeGroupThreadScreen(
                         ) {
                             items(SupabaseChatRepository.dedupeMessagesById(messages), key = { it.id }) { msg ->
                                 RichChatBubble(
-                                    message = msg,
+                                    message = msg.copy(isMine = msg.senderId == repository.getCurrentUserId()),
                                     showSenderName = true,
                                     onLongPress = {},
                                     onImageClick = {},
@@ -643,18 +652,25 @@ fun NativeGroupThreadScreen(
             } else if (!group.isMember) {
                 Surface(color = Color.White, shadowElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
                     Button(
-                        enabled = !joiningBusy,
+                        enabled = !joiningBusy && !group.hasPendingJoinRequest,
                         onClick = {
                             joiningBusy = true
                             scope.launch {
-                                val joinRes = repository.joinGroupDetailed(group.id)
+                                val result = if (group.requireAdminApproval) {
+                                    repository.requestToJoinGroup(group.id)
+                                } else {
+                                    repository.joinGroupDetailed(group.id)
+                                }
                                 joiningBusy = false
-                                if (joinRes.isSuccess) {
+                                if (result.isSuccess && group.requireAdminApproval) {
+                                    group = group.copy(hasPendingJoinRequest = true)
+                                    snackbarHostState.showSnackbar("Join request sent")
+                                } else if (result.isSuccess) {
                                     group = group.copy(isMember = true, memberCount = group.memberCount + 1)
                                     snackbarHostState.showSnackbar("Joined ${group.name}")
                                 } else {
                                     snackbarHostState.showSnackbar(
-                                        joinRes.exceptionOrNull()?.message ?: "Could not join group"
+                                        result.exceptionOrNull()?.message ?: "Could not join group"
                                     )
                                 }
                             }
@@ -663,7 +679,16 @@ fun NativeGroupThreadScreen(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().padding(14.dp).height(48.dp).testTag("join_public_group_button")
                     ) {
-                        Text(if (joiningBusy) "Joining..." else "Join Group", color = Color.White, fontWeight = FontWeight.Medium)
+                        Text(
+                            when {
+                                joiningBusy -> "Please wait..."
+                                group.hasPendingJoinRequest -> "Request Sent"
+                                group.requireAdminApproval -> "Request to Join"
+                                else -> "Join Group"
+                            },
+                            color = Color.White,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
                 }
             } else {

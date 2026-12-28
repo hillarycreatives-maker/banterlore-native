@@ -27,10 +27,10 @@ class SupabaseSearchRepository(private val context: Context) {
     companion object {
         private const val TAG = "SupabaseSearchRepo"
         private const val PREFS_NAME = "banterlore_search_prefs"
-        private const val KEY_RECENT = "recent_searches_json"
+        private const val KEY_RECENT_PREFIX = "recent_searches_json_"
         private const val MAX_RECENT = 12
         private const val POST_SELECT =
-            "id,user_id,post_type,caption,video_url,media_url,media_urls,audio_url,thumbnail_url,bg_color,created_at,views_count,shares_count,moderation_status"
+            "id,user_id,post_type,caption,video_url,media_url,media_urls,audio_url,thumbnail_url,bg_color,created_at,views_count,likes_count,comments_count,shares_count,moderation_status"
         private const val PEOPLE_SELECT_FULL =
             "id,user_id,display_name,username,avatar_url,bio,is_public,is_verified,is_artist,apple_music_artist_id,primary_domain,specializations"
         private const val PEOPLE_SELECT_MIN =
@@ -60,14 +60,32 @@ class SupabaseSearchRepository(private val context: Context) {
         @Volatile private var cachedDiscoveryPool: List<SearchPostItem> = emptyList()
         @Volatile private var cachedDiscoverySeed: Long = 0L
         @Volatile private var cachedAtMs: Long = 0L
+        @Volatile private var cachedDiscoveryAccountScope: String = ""
+        @Volatile private var cachedDiscoveryPoolAccountScope: String = ""
+        @Volatile private var cachedDiscoveryPostsAccountScope: String = ""
+        @Volatile private var cachedDiscoveryPreferenceRevision: Long = -1L
+
+        @JvmStatic
+        fun resolveRecentSearchesPrefsKey(userId: String?): String =
+            KEY_RECENT_PREFIX + (userId?.trim()?.takeIf { it.isNotEmpty() } ?: "anon")
     }
 
+    private fun currentAccountScope(): String =
+        api.currentUserId()?.trim()?.takeIf { it.isNotEmpty() } ?: "anon"
+
+    private fun recentSearchesPrefsKey(): String = resolveRecentSearchesPrefsKey(api.currentUserId())
+
     fun getCachedDiscovery(): SearchDiscoveryBundle? =
-        cachedDiscovery?.takeIf { System.currentTimeMillis() - cachedAtMs < CACHE_TTL_MS }
+        cachedDiscovery?.takeIf {
+            cachedDiscoveryAccountScope == currentAccountScope() &&
+                System.currentTimeMillis() - cachedAtMs < CACHE_TTL_MS
+        }
 
     fun getCachedDiscoveryPosts(): List<SearchPostItem> {
         val seed = com.banterlore.app.feed.FeedRotationManager.getSessionSeed()
-        return if (cachedDiscoverySeed == seed && System.currentTimeMillis() - cachedAtMs < CACHE_TTL_MS) {
+        return if (cachedDiscoveryPostsAccountScope == currentAccountScope() &&
+            cachedDiscoverySeed == seed && cachedDiscoveryPreferenceRevision == com.banterlore.app.feed.FeedRotationManager.getPreferenceRevision() && System.currentTimeMillis() - cachedAtMs < CACHE_TTL_MS
+        ) {
             cachedDiscoveryPosts
         } else {
             emptyList()
@@ -125,9 +143,9 @@ class SupabaseSearchRepository(private val context: Context) {
     // endregion
 
     // region Recent Searches
-    fun getRecentSearches(): List<String> {
+    private fun readRecentSearches(key: String): List<String> {
         return try {
-            val raw = prefs.getString(KEY_RECENT, null) ?: return emptyList()
+            val raw = prefs.getString(key, null) ?: return emptyList()
             val arr = JSONArray(raw)
             (0 until arr.length())
                 .mapNotNull { arr.optString(it).trim().takeIf { s -> s.isNotEmpty() && !s.equals("null", true) } }
@@ -137,24 +155,29 @@ class SupabaseSearchRepository(private val context: Context) {
         }
     }
 
+    fun getRecentSearches(): List<String> = readRecentSearches(recentSearchesPrefsKey())
+
     fun saveRecentSearch(term: String): List<String> {
         val clean = term.trim()
-        if (clean.isEmpty()) return getRecentSearches()
-        val updated = (listOf(clean) + getRecentSearches().filterNot { it.equals(clean, ignoreCase = true) })
+        val key = recentSearchesPrefsKey()
+        if (clean.isEmpty()) return readRecentSearches(key)
+        val updated = (listOf(clean) + readRecentSearches(key).filterNot { it.equals(clean, ignoreCase = true) })
             .take(MAX_RECENT)
         val arr = JSONArray()
         updated.forEach { arr.put(it) }
-        prefs.edit().putString(KEY_RECENT, arr.toString()).apply()
+        prefs.edit().putString(key, arr.toString()).apply()
         return updated
     }
 
     fun clearRecentSearches() {
-        prefs.edit().remove(KEY_RECENT).apply()
+        prefs.edit().remove(recentSearchesPrefsKey()).apply()
     }
     // endregion
 
     // region Discovery (Trending Words + Live Streams + Public Groups + Infinite Feed)
     suspend fun loadDiscovery(): SearchDiscoveryBundle = withContext(Dispatchers.IO) {
+        val accountScope = currentAccountScope()
+        val recentSearches = getRecentSearches()
         coroutineScope {
             val trendingDef = async { loadQualityTrendingWords() }
             val groupsDef = async { loadTrendingGroups() }
@@ -168,11 +191,14 @@ class SupabaseSearchRepository(private val context: Context) {
                 trendingWords = trendingDef.await(),
                 groups = groupsDef.await(),
                 liveStreams = liveDef.await(),
-                recentSearches = getRecentSearches(),
+                recentSearches = if (currentAccountScope() == accountScope) recentSearches else getRecentSearches(),
                 totalMemberCount = membersDef.await()
             )
-            cachedDiscovery = bundle
-            cachedAtMs = System.currentTimeMillis()
+            if (currentAccountScope() == accountScope) {
+                cachedDiscovery = bundle
+                cachedDiscoveryAccountScope = accountScope
+                cachedAtMs = System.currentTimeMillis()
+            }
             bundle
         }
     }
@@ -253,22 +279,154 @@ class SupabaseSearchRepository(private val context: Context) {
     }
 
     private suspend fun loadTrendingGroups(): List<SearchGroupItem> {
+        // Never broaden discovery to an ambiguous privacy state if a query fallback is needed.
         var res = api.get(
-            "groups?select=id,name,description,avatar_url,image_url,is_private,is_public,created_by,group_members(user_id)&order=created_at.desc&limit=16"
+            "groups?select=id,name,description,avatar_url,image_url,is_private,is_public,created_by,created_at,group_members(user_id)" +
+                "&is_private=eq.false&is_public=eq.true&order=created_at.desc&limit=60"
         )
         if (!res.ok) {
             res = api.get(
-                "groups?select=id,name,description,avatar_url,is_private,created_by&limit=12"
+                "groups?select=id,name,description,avatar_url,image_url,is_private,is_public,created_by,group_members(user_id)" +
+                    "&is_private=eq.false&is_public=eq.true&limit=40"
             )
-        }
-        if (!res.ok) {
-            res = api.get("groups?select=id,name,description,avatar_url&limit=12")
         }
         if (!res.ok) {
             Log.w(TAG, "loadTrendingGroups failed (${res.code}): ${res.body.take(180)}")
             return emptyList()
         }
-        return parseGroupsWithState(NativeSupabaseApi.parseJsonArray(res.body))
+
+        val rows = NativeSupabaseApi.parseJsonArray(res.body)
+        val parsed = parseGroupsWithState(rows)
+            .filter { group ->
+                !group.isMember &&
+                    !group.hasPendingJoinRequest &&
+                    GroupRecommendationRanker.isPubliclyDiscoverable(
+                        isPrivate = group.isPrivate,
+                        isPublic = rows.findGroupPublicFlag(group.id)
+                    )
+            }
+        if (parsed.isEmpty()) return emptyList()
+
+        val friendIdentities = loadMutualFollowIds()
+        val activityCounts = loadRecentPublicGroupActivityCounts()
+        val signals = HashMap<String, GroupRecommendationRanker.Signals>()
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val groupId = cleanJsonStr(row, "id")
+            if (groupId.isBlank()) continue
+            // Treat missing public flags as non-discoverable: privacy must fail closed.
+            if (!GroupRecommendationRanker.isPubliclyDiscoverable(
+                    isPrivate = row.optBoolean("is_private", false),
+                    isPublic = row.optBoolean("is_public", false)
+                )) continue
+            val members = row.optJSONArray("group_members")
+            val memberIds = (0 until (members?.length() ?: 0)).mapNotNull { index ->
+                members?.optJSONObject(index)?.let { cleanJsonStr(it, "user_id").takeIf(String::isNotBlank) }
+            }
+            val createdAt = cleanJsonStr(row, "created_at")
+            val createdMs = runCatching { java.time.OffsetDateTime.parse(createdAt).toInstant().toEpochMilli() }.getOrDefault(0L)
+            val ageHours = if (createdMs > 0L) ((System.currentTimeMillis() - createdMs).coerceAtLeast(0L) / 3_600_000.0) else 24.0 * 30.0
+            signals[groupId] = GroupRecommendationRanker.Signals(
+                friendMemberCount = GroupRecommendationRanker.countMutualFriendMembers(
+                    memberIds = memberIds,
+                    mutualFriendIds = friendIdentities.canonicalIds,
+                    canonicalByAlias = friendIdentities.canonicalByAlias
+                ),
+                recentActivityCount = activityCounts[groupId] ?: 0,
+                memberCount = maxOf(row.optInt("member_count", 0), members?.length() ?: 0, 1),
+                ageHours = ageHours
+            )
+        }
+
+        return parsed.filter { it.id in signals }.map { group ->
+            val signal = signals[group.id] ?: GroupRecommendationRanker.Signals()
+            group.copy(
+                friendMemberCount = signal.friendMemberCount,
+                recentActivityCount = signal.recentActivityCount,
+                recommendationReason = GroupRecommendationRanker.reason(
+                    signal.friendMemberCount, signal.recentActivityCount, signal.memberCount
+                )
+            )
+        }.sortedByDescending { group ->
+            val signal = signals[group.id] ?: GroupRecommendationRanker.Signals()
+            GroupRecommendationRanker.score(signal)
+        }.take(16)
+    }
+
+    private data class FriendIdentitySet(
+        val canonicalIds: Set<String> = emptySet(),
+        val canonicalByAlias: Map<String, String> = emptyMap()
+    )
+
+    // BanterLore defines friends as mutual follows (the same relationship used by Chats).
+    private suspend fun loadMutualFollowIds(): FriendIdentitySet {
+        val myIds = api.getMyAllIds().filter(String::isNotBlank).distinct()
+        if (myIds.isEmpty()) return FriendIdentitySet()
+        val inList = buildInList(myIds)
+        val outgoing = api.get("follows?select=following_id&follower_id=in.($inList)&limit=1000")
+        val incoming = api.get("follows?select=follower_id&following_id=in.($inList)&limit=1000")
+        if (!outgoing.ok || !incoming.ok) return FriendIdentitySet()
+        val following = NativeSupabaseApi.parseJsonArray(outgoing.body).let { arr ->
+            (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let { o -> cleanJsonStr(o, "following_id") } }.toSet()
+        }
+        val followers = NativeSupabaseApi.parseJsonArray(incoming.body).let { arr ->
+            (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let { o -> cleanJsonStr(o, "follower_id") } }.toSet()
+        }
+        val aliases = (following + followers + myIds).filter(String::isNotBlank).distinct()
+        val aliasFilter = buildInList(aliases)
+        var profileRows = api.get(
+            "public_profiles?select=id,user_id&or=(id.in.($aliasFilter),user_id.in.($aliasFilter))"
+        )
+        if (!profileRows.ok) {
+            profileRows = api.get(
+                "profiles?select=id,user_id&or=(id.in.($aliasFilter),user_id.in.($aliasFilter))"
+            )
+        }
+        val canonicalByAlias = HashMap<String, String>()
+        if (profileRows.ok) {
+            val rows = NativeSupabaseApi.parseJsonArray(profileRows.body)
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                val id = cleanJsonStr(row, "id")
+                val userId = cleanJsonStr(row, "user_id")
+                if (userId.isNotBlank()) {
+                    canonicalByAlias[userId] = userId
+                    if (id.isNotBlank()) canonicalByAlias[id] = userId
+                }
+            }
+        }
+        fun canonicalize(ids: Set<String>) = ids.map { canonicalByAlias[it] ?: it }.toSet()
+        val mutualCanonical = canonicalize(following).intersect(canonicalize(followers)) -
+            canonicalize(myIds.toSet())
+        return FriendIdentitySet(
+            canonicalIds = mutualCanonical,
+            canonicalByAlias = canonicalByAlias
+        )
+    }
+
+    private fun JSONArray.findGroupPublicFlag(groupId: String): Boolean {
+        for (index in 0 until length()) {
+            val row = optJSONObject(index) ?: continue
+            if (cleanJsonStr(row, "id") == groupId) return row.optBoolean("is_public", false)
+        }
+        return false
+    }
+
+    // group_messages RLS exposes only public-group messages to discovery callers.
+    private suspend fun loadRecentPublicGroupActivityCounts(): Map<String, Int> {
+        val result = api.get("group_messages?select=group_id,created_at&order=created_at.desc&limit=500")
+        if (!result.ok) return emptyMap()
+        val cutoff = System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L
+        val counts = HashMap<String, Int>()
+        val rows = NativeSupabaseApi.parseJsonArray(result.body)
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val groupId = cleanJsonStr(row, "group_id")
+            val createdAt = cleanJsonStr(row, "created_at")
+            val createdMs = runCatching { java.time.OffsetDateTime.parse(createdAt).toInstant().toEpochMilli() }.getOrDefault(0L)
+            if (groupId.isNotBlank() && createdMs >= cutoff) counts[groupId] = (counts[groupId] ?: 0) + 1
+        }
+        return counts
     }
 
     private fun isFreshPost(createdAt: String): Boolean {
@@ -285,18 +443,47 @@ class SupabaseSearchRepository(private val context: Context) {
         }
     }
 
+    private fun rankDiscoveryPool(items: List<SearchPostItem>, seed: Long): List<SearchPostItem> =
+        com.banterlore.app.feed.FeedRotationManager.rankAndSpace(
+            context = context,
+            items = items,
+            itemType = "post",
+            getId = { it.id },
+            getCreatorId = { it.userId },
+            getCreatedAtIso = { it.createdAt },
+            getViewsCount = { it.viewsCount },
+            getLikesCount = { it.likesCount },
+            seedOverride = seed,
+            getAffinityScore = { post ->
+                (if (post.isAuthorFollowing) 2.8 else 0.0) +
+                    (if (post.isLiked) 1.6 else 0.0) +
+                    (if (post.isReposted) 1.0 else 0.0)
+            },
+            getTopicTags = { com.banterlore.app.feed.FeedPreferenceScoring.extractContentTopics(it.caption) },
+            getCommentsCount = { it.commentsCount },
+            getRepostsCount = { maxOf(it.repostsCount, it.sharesCount) }
+        )
+
     suspend fun loadDiscoveryFeedPage(offset: Int, limit: Int = 10): List<SearchPostItem> = withContext(Dispatchers.IO) {
         val safeOffset = offset.coerceAtLeast(0)
         val safeLimit = limit.coerceAtLeast(1)
         val seed = com.banterlore.app.feed.FeedRotationManager.getSessionSeed()
+        val preferenceRevision = com.banterlore.app.feed.FeedRotationManager.getPreferenceRevision()
+        val accountScope = currentAccountScope()
 
-        // Smooth in-session pagination directly from the fair-ranked discovery pool
-        if (safeOffset > 0 && cachedDiscoverySeed == seed && cachedDiscoveryPool.isNotEmpty() && safeOffset < cachedDiscoveryPool.size) {
+        // Smooth in-session pagination, but rerank only unseen candidates when feedback changes.
+        if (safeOffset > 0 && cachedDiscoveryPoolAccountScope == accountScope && cachedDiscoverySeed == seed && cachedDiscoveryPool.isNotEmpty() && safeOffset < cachedDiscoveryPool.size) {
+            if (cachedDiscoveryPreferenceRevision != preferenceRevision) {
+                val alreadyServed = cachedDiscoveryPool.take(safeOffset)
+                val remainingPool = cachedDiscoveryPool.drop(safeOffset)
+                cachedDiscoveryPool = alreadyServed + rankDiscoveryPool(remainingPool, seed)
+                cachedDiscoveryPreferenceRevision = preferenceRevision
+            }
             val slice = cachedDiscoveryPool.subList(safeOffset, minOf(safeOffset + safeLimit, cachedDiscoveryPool.size)).toList()
             return@withContext hydratePostsFull(slice)
         }
 
-        val rawPosts = if (safeOffset == 0 || cachedDiscoverySeed != seed) {
+        val rawPosts = if (safeOffset == 0 || cachedDiscoverySeed != seed || cachedDiscoveryPoolAccountScope != accountScope) {
             val pool = coroutineScope {
                 val trendDef = async {
                     api.get(
@@ -335,19 +522,13 @@ class SupabaseSearchRepository(private val context: Context) {
                 merged.values.toList()
             }
 
-            val rankedPool = com.banterlore.app.feed.FeedRotationManager.rankAndSpace(
-                context = context,
-                items = pool,
-                itemType = "post",
-                getId = { it.id },
-                getCreatorId = { it.userId },
-                getCreatedAtIso = { it.createdAt },
-                getViewsCount = { it.viewsCount },
-                getLikesCount = { it.likesCount },
-                seedOverride = seed
-            )
-            cachedDiscoveryPool = rankedPool
-            cachedDiscoverySeed = seed
+            val rankedPool = rankDiscoveryPool(pool, seed)
+            if (currentAccountScope() == accountScope) {
+                cachedDiscoveryPool = rankedPool
+                cachedDiscoverySeed = seed
+                cachedDiscoveryPoolAccountScope = accountScope
+                cachedDiscoveryPreferenceRevision = preferenceRevision
+            }
             rankedPool.take(safeLimit)
         } else {
             val res = api.get(
@@ -388,12 +569,22 @@ class SupabaseSearchRepository(private val context: Context) {
                 getCreatedAtIso = { it.createdAt },
                 getViewsCount = { it.viewsCount },
                 getLikesCount = { it.likesCount },
-                seedOverride = seed
+                seedOverride = seed,
+                getAffinityScore = { post ->
+                    (if (post.isAuthorFollowing) 2.8 else 0.0) +
+                        (if (post.isLiked) 1.6 else 0.0) +
+                        (if (post.isReposted) 1.0 else 0.0)
+                },
+                getTopicTags = { com.banterlore.app.feed.FeedPreferenceScoring.extractContentTopics(it.caption) },
+                getCommentsCount = { it.commentsCount },
+                getRepostsCount = { maxOf(it.repostsCount, it.sharesCount) }
             ).take(safeLimit)
         }
         val hydrated = hydratePostsFull(rawPosts)
-        if (safeOffset == 0 && hydrated.isNotEmpty()) {
+        if (safeOffset == 0 && hydrated.isNotEmpty() && currentAccountScope() == accountScope) {
             cachedDiscoveryPosts = hydrated
+            cachedDiscoveryPostsAccountScope = accountScope
+            cachedDiscoveryPreferenceRevision = com.banterlore.app.feed.FeedRotationManager.getPreferenceRevision()
             cachedAtMs = System.currentTimeMillis()
         }
         hydrated
@@ -462,13 +653,15 @@ class SupabaseSearchRepository(private val context: Context) {
                     if (!res.ok) {
                         res = api.get(
                             "posted_songs?select=id,title,artist_name,image_url,cover_art_url" +
-                                "&or=(title.ilike.$encPat,artist_name.ilike.$encPat)&audio_url=not.is.null&limit=3"
+                                "&and=(or(is_active.eq.true,is_active.is.null),or(title.ilike.$encPat,artist_name.ilike.$encPat))" +
+                                "&audio_url=not.is.null&limit=3"
                         )
                     }
                     if (!res.ok) {
                         res = api.get(
                             "posted_songs?select=id,title,style,image_url,cover_art_url" +
-                                "&or=(title.ilike.$encPat,style.ilike.$encPat)&limit=3"
+                                "&and=(or(is_active.eq.true,is_active.is.null),or(title.ilike.$encPat,style.ilike.$encPat))" +
+                                "&audio_url=not.is.null&limit=3"
                         )
                     }
                     if (res.ok) NativeSupabaseApi.parseJsonArray(res.body) else JSONArray()
@@ -1007,6 +1200,8 @@ class SupabaseSearchRepository(private val context: Context) {
                     bgColor = cleanJsonStr(o, "bg_color").takeIf { it.isNotBlank() },
                     viewsCount = o.optLong("views_count", 0L).coerceAtLeast(0L),
                     sharesCount = o.optLong("shares_count", 0L).coerceAtLeast(0L),
+                    likesCount = o.optLong("likes_count", 0L).coerceAtLeast(0L),
+                    commentsCount = o.optLong("comments_count", 0L).coerceAtLeast(0L),
                     createdAt = cleanJsonStr(o, "created_at")
                 )
             )
@@ -1231,17 +1426,15 @@ class SupabaseSearchRepository(private val context: Context) {
         if (!res.ok) {
             res = api.get(
                 "posted_songs?select=$SONG_SELECT_MIN" +
-                    "&audio_url=not.is.null" +
-                    "&or=(title.ilike.$encPattern,style.ilike.$encPattern,caption.ilike.$encPattern)" +
-                    "&limit=25"
+                    "&and=(or(is_active.eq.true,is_active.is.null),or(title.ilike.$encPattern,style.ilike.$encPattern,caption.ilike.$encPattern))" +
+                    "&audio_url=not.is.null&limit=25"
             )
         }
         if (!res.ok) {
             res = api.get(
                 "posted_songs?select=$SONG_SELECT_FALLBACK" +
-                    "&audio_url=not.is.null" +
-                    "&or=(title.ilike.$encPattern,artist_name.ilike.$encPattern)" +
-                    "&limit=25"
+                    "&and=(or(is_active.eq.true,is_active.is.null),or(title.ilike.$encPattern,artist_name.ilike.$encPattern))" +
+                    "&audio_url=not.is.null&limit=25"
             )
         }
         if (!res.ok) {
@@ -1263,7 +1456,7 @@ class SupabaseSearchRepository(private val context: Context) {
         )
         if (!res.ok) {
             res = api.get(
-                "posted_songs?select=$SONG_SELECT_MIN&audio_url=not.is.null&user_id=in.($inU)&limit=25"
+                "posted_songs?select=$SONG_SELECT_MIN&and=(or(is_active.eq.true,is_active.is.null),user_id.in.($inU))&audio_url=not.is.null&limit=25"
             )
         }
         return if (res.ok) parseSongs(NativeSupabaseApi.parseJsonArray(res.body)) else emptyList()
@@ -1460,7 +1653,18 @@ class SupabaseSearchRepository(private val context: Context) {
                 val o = a.optJSONObject(i) ?: continue
                 if (!isFreshLiveStream(o, nowMs)) continue
                 val id = cleanJsonStr(o, "id")
-                if (id.isNotBlank() && id !in rawRows) rawRows[id] = o
+                if (id.isBlank()) continue
+                val existing = rawRows[id]
+                if (existing == null) {
+                    rawRows[id] = o
+                } else {
+                    // The base streams table has no playback_url; enrich it from the live_streams view.
+                    listOf("playback_url", "thumbnail_url", "room_type", "viewer_count", "updated_at", "started_at").forEach { key ->
+                        if (cleanJsonStr(existing, key).isBlank() && cleanJsonStr(o, key).isNotBlank()) {
+                            existing.put(key, o.opt(key))
+                        }
+                    }
+                }
             }
         }
         if (rawRows.isEmpty()) return@coroutineScope emptyList()
@@ -1507,14 +1711,26 @@ class SupabaseSearchRepository(private val context: Context) {
                 username = un,
                 avatarUrl = av,
                 thumbnailUrl = thumb,
+                playbackUrl = resolveMediaUrl(cleanJsonStr(o, "playback_url")),
                 viewerCount = o.optLong("viewer_count", 1L).coerceAtLeast(1L),
                 modeLabel = modeLabel
             )
-        }.sortedByDescending { it.viewerCount }
+        }
 
         val q = query.trim().lowercase()
         if (q.isEmpty()) {
-            items.take(10)
+            val myIds = api.getMyAllIds().filter(String::isNotBlank).distinct()
+            val followedIds = if (myIds.isEmpty()) emptySet() else {
+                val follows = api.get("follows?select=following_id&follower_id=in.(${buildInList(myIds)})&limit=1000")
+                if (follows.ok) {
+                    val arr = NativeSupabaseApi.parseJsonArray(follows.body)
+                    (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let { o -> cleanJsonStr(o, "following_id") } }.toSet()
+                } else emptySet()
+            }
+            items.sortedWith(
+                compareByDescending<SearchLiveStreamItem> { it.userId in followedIds }
+                    .thenByDescending { it.viewerCount }
+            ).take(10)
         } else {
             items.filter { st ->
                 st.displayName.lowercase().contains(q) ||
@@ -1527,20 +1743,25 @@ class SupabaseSearchRepository(private val context: Context) {
     }
 
     private suspend fun fetchGroups(encPattern: String): List<SearchGroupItem> {
+        // Search discovery must follow the same public-only rule as trending groups.
+        // Keep both privacy predicates on every schema-compatibility fallback; dropping
+        // selected columns must never broaden the result set to private/unknown groups.
+        val publicFilters = "&is_private=eq.false&is_public=eq.true"
+        val searchFilter = "&or=(name.ilike.$encPattern,description.ilike.$encPattern)&limit=15"
         var res = api.get(
             "groups?select=id,name,description,avatar_url,image_url,is_private,is_public,created_by,group_members(user_id)" +
-                "&or=(name.ilike.$encPattern,description.ilike.$encPattern)&limit=15"
+                publicFilters + searchFilter
         )
         if (!res.ok) {
             res = api.get(
                 "groups?select=id,name,description,avatar_url,is_private,created_by" +
-                    "&or=(name.ilike.$encPattern,description.ilike.$encPattern)&limit=15"
+                    publicFilters + searchFilter
             )
         }
         if (!res.ok) {
             res = api.get(
                 "groups?select=id,name,description,avatar_url" +
-                    "&or=(name.ilike.$encPattern,description.ilike.$encPattern)&limit=15"
+                    publicFilters + searchFilter
             )
         }
         if (!res.ok) {

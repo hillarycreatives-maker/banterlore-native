@@ -14,6 +14,11 @@
             /BanterLoreAndroid/i.test(ua) ||
             !!(window.AndroidBridge && window.AndroidBridge.isAndroidApp);
           if (isNativeAndroid) {
+            try {
+              sessionStorage.removeItem("banterlore_feed_post_id");
+              sessionStorage.removeItem("banterlore_feed_index");
+              sessionStorage.removeItem("banterlore_feed_session_alive");
+            } catch (e) {}
             var vp = document.getElementById("app-viewport-meta") || document.querySelector('meta[name="viewport"]');
             if (vp) {
               var content = vp.getAttribute("content") || "";
@@ -1356,6 +1361,7 @@
         } catch (e) {}
       })();
     </script>
+  <script src="/assets/native-upload-video-renderer.js"></script>
   <script type="module" src="/assets/index-BlZXKlh4.js"></script>
   <link rel="modulepreload" href="/assets/vendor-lucide-DK1Ma6XY.js">
   <link rel="modulepreload" href="/assets/vendor-recharts-DYZCVu2z.js">

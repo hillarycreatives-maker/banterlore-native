@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -36,7 +37,11 @@ class SupabaseFeedRepository(private val context: Context) {
         @Volatile private var cachedRankedPool: List<FeedPost> = emptyList()
         @Volatile private var cachedPoolSeed: Long = 0L
         @Volatile private var cachedPoolAtMs: Long = 0L
+        @Volatile private var cachedPoolAccountScope: String = ""
+        @Volatile private var cachedPoolPreferenceRevision: Long = -1L
         private const val RANKED_POOL_TTL_MS = 5L * 60_000L
+        private const val VIEW_DEVICE_ID_PREF_KEY = "view_tracking_device_id"
+        private val viewDeviceIdLock = Any()
 
         @JvmStatic
         fun normalizeViewPostType(rawType: String?): String {
@@ -57,12 +62,12 @@ class SupabaseFeedRepository(private val context: Context) {
         fun parseRpcViewCount(rawBody: String?): Int? {
             val clean = rawBody?.trim().orEmpty()
             if (clean.isEmpty() || clean == "null") return null
-            clean.toIntOrNull()?.takeIf { it > 0 }?.let { return it }
+            clean.toIntOrNull()?.takeIf { it >= 0 }?.let { return it }
             return try {
                 val obj = JSONObject(clean)
-                obj.optInt("views_count", -1).takeIf { it > 0 }
-                    ?: obj.optInt("play_count", -1).takeIf { it > 0 }
-                    ?: obj.optInt("count", -1).takeIf { it > 0 }
+                obj.optInt("views_count", -1).takeIf { it >= 0 }
+                    ?: obj.optInt("play_count", -1).takeIf { it >= 0 }
+                    ?: obj.optInt("count", -1).takeIf { it >= 0 }
             } catch (_: Exception) {
                 null
             }
@@ -84,47 +89,49 @@ class SupabaseFeedRepository(private val context: Context) {
         return SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() } ?: anonKey
     }
 
-    // Current user device identity
-    private val currentUserId: String by lazy {
-        SupabaseClient.init(context)
+    private fun anonymousViewDeviceId(): String = synchronized(viewDeviceIdLock) {
         val prefs = context.getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
-        var id = SupabaseClient.currentUserId ?: prefs.getString("user_id", null)
-        if (id.isNullOrEmpty()) {
-            val fallbackPrefs = context.getSharedPreferences("banterlore_native_prefs", Context.MODE_PRIVATE)
-            id = fallbackPrefs.getString("user_id", null)
+        prefs.getString(VIEW_DEVICE_ID_PREF_KEY, null)?.takeIf { it.isNotBlank() } ?: run {
+            val generated = "native_android_${UUID.randomUUID()}"
+            prefs.edit().putString(VIEW_DEVICE_ID_PREF_KEY, generated).commit()
+            prefs.getString(VIEW_DEVICE_ID_PREF_KEY, null)?.takeIf { it.isNotBlank() } ?: generated
         }
-        if (id.isNullOrEmpty()) {
-            id = UUID.randomUUID().toString()
-            context.getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
-                .edit().putString("user_id", id).apply()
-        }
-        id
     }
 
-    private val currentDisplayName: String by lazy {
-        val prefs = context.getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
-        var name = prefs.getString("display_name", null)
-        if (name.isNullOrBlank() || name.equals("user", ignoreCase = true)) {
-            name = SupabaseClient.currentUserName
+    // Resolve identity at point of use. A repository can outlive an account switch;
+    // caching this value (or writing a synthetic UUID into the auth prefs) can attribute
+    // feed actions to the previous account.
+    private val currentUserId: String
+        get() {
+            SupabaseClient.init(context)
+            return SupabaseClient.currentUserId?.takeIf { it.isNotBlank() } ?: ""
         }
-        if (name.isNullOrBlank() || name.equals("user", ignoreCase = true) || name.equals("creator", ignoreCase = true)) {
-            val un = prefs.getString("username", null) ?: SupabaseClient.currentUserHandle
-            name = if (!un.isNullOrBlank() && !un.equals("user", ignoreCase = true) && !un.equals("creator", ignoreCase = true)) un else "Loading..."
-        }
-        name
-    }
 
-    private val currentUsername: String by lazy {
-        val prefs = context.getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
-        var un = prefs.getString("username", null)
-        if (un.isNullOrBlank() || un.equals("user", ignoreCase = true) || un.equals("creator", ignoreCase = true)) {
-            un = SupabaseClient.currentUserHandle
+    private val currentDisplayName: String
+        get() {
+            SupabaseClient.init(context)
+            val prefs = context.getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
+            val candidates = listOf(
+                SupabaseClient.currentUserName,
+                prefs.getString("display_name", null),
+                SupabaseClient.currentUserHandle,
+                prefs.getString("username", null)
+            )
+            return candidates.firstOrNull {
+                !it.isNullOrBlank() && !it.equals("user", true) && !it.equals("creator", true)
+            } ?: "Loading..."
         }
-        if (un.isNullOrBlank() || un.equals("user", ignoreCase = true) || un.equals("creator", ignoreCase = true)) {
-            un = ""
+
+    private val currentUsername: String
+        get() {
+            SupabaseClient.init(context)
+            val prefs = context.getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
+            val value = SupabaseClient.currentUserHandle?.takeIf { it.isNotBlank() }
+                ?: prefs.getString("username", null)
+            return value?.takeIf {
+                it.isNotBlank() && !it.equals("user", true) && !it.equals("creator", true)
+            } ?: ""
         }
-        un
-    }
 
     private suspend fun getAllUserIds(token: String): List<String> {
         val ids = mutableListOf<String>()
@@ -136,6 +143,34 @@ class SupabaseFeedRepository(private val context: Context) {
             }
         } catch (_: Exception) {}
         return ids.distinct()
+    }
+
+    suspend fun recordQualifiedVideoPlayback(postId: String, postType: String, ownerId: String?) = withContext(Dispatchers.IO) {
+        if (postId.isBlank()) return@withContext
+        try {
+            val token = authToken()
+            val viewerCandidates = getAllUserIds(token)
+            val primaryViewer = viewerCandidates.firstOrNull()
+            val deviceId = primaryViewer ?: anonymousViewDeviceId()
+            val payload = JSONObject().apply {
+                put("p_content_id", postId)
+                put("p_content_type", if (normalizeViewPostType(postType) == "song") "song" else postType.trim().lowercase().ifBlank { "post" })
+                put("p_watch_seconds", 30)
+                put("p_device_id", deviceId)
+                put("p_is_boosted", false)
+            }
+            val request = Request.Builder()
+                .url("$supabaseUrl/rest/v1/rpc/record_video_view")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $token")
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) Log.w("SupabaseFeed", "Qualified playback RPC failed (${response.code}) for $postId")
+            }
+        } catch (e: Exception) {
+            Log.w("SupabaseFeed", "Qualified playback tracking warning: ${e.message}")
+        }
     }
 
     suspend fun recordPostView(
@@ -151,16 +186,21 @@ class SupabaseFeedRepository(private val context: Context) {
             val token = authToken()
             val viewerCandidates = getAllUserIds(token)
             val primaryViewer = viewerCandidates.firstOrNull()
-            val deviceId = primaryViewer ?: "native_android_${android.os.Build.MODEL?.replace(Regex("[^a-zA-Z0-9_-]"), "_") ?: "device"}"
+            val deviceId = primaryViewer ?: anonymousViewDeviceId()
             val jsonMedia = "application/json".toMediaType()
 
             // 1. Primary RPC: record_post_view with normalized post_type ("post" | "song")
             var rpcOk = false
+            var attempt = 0
+            var retryableFailure = true
             val rpcJson = JSONObject().apply {
                 put("p_post_id", postId)
                 put("p_viewer_id", primaryViewer ?: JSONObject.NULL)
                 put("p_device_id", deviceId)
                 put("p_post_type", normalizedType)
+                // Select the canonical text-ID overload explicitly; the UUID compatibility
+                // overload has the same first four argument names and defaults.
+                put("p_is_boosted", false)
             }
             val rpcReq = Request.Builder()
                 .url("$supabaseUrl/rest/v1/rpc/record_post_view")
@@ -168,86 +208,42 @@ class SupabaseFeedRepository(private val context: Context) {
                 .addHeader("Authorization", "Bearer $token")
                 .post(rpcJson.toString().toRequestBody(jsonMedia))
                 .build()
-            client.newCall(rpcReq).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (resp.isSuccessful) {
-                    rpcOk = true
-                    authoritativeCount = parseRpcViewCount(body)
-                } else {
-                    Log.w("SupabaseFeed", "record_post_view RPC failed (${resp.code}) for $postId: ${body.take(200)}")
-                }
-            }
-
-            // 2. Fallback plain POST into post_views (no risky resolution=ignore-duplicates header)
-            if (!rpcOk) {
-                var inserted = false
-                val candidateIds: List<String?> = viewerCandidates.ifEmpty { listOf<String?>(null) } + listOf<String?>(null)
-                for (cand in candidateIds.distinct()) {
-                    val fallbackJson = JSONObject().apply {
-                        put("post_id", postId)
-                        put("viewer_id", cand ?: JSONObject.NULL)
-                        put("device_id", deviceId)
-                        put("post_type", normalizedType)
-                    }
-                    val fbReq = Request.Builder()
-                        .url("$supabaseUrl/rest/v1/post_views")
-                        .addHeader("apikey", anonKey)
-                        .addHeader("Authorization", "Bearer $token")
-                        .addHeader("Prefer", "return=minimal")
-                        .post(fallbackJson.toString().toRequestBody(jsonMedia))
-                        .build()
-                    client.newCall(fbReq).execute().use { resp ->
+            while (attempt < 2 && !rpcOk && retryableFailure) {
+                retryableFailure = false
+                try {
+                    client.newCall(rpcReq).execute().use { resp ->
                         val body = resp.body?.string().orEmpty()
-                        if (resp.isSuccessful || resp.code == 409 || body.contains("23505")) {
-                            inserted = true
+                        if (resp.isSuccessful) {
+                            authoritativeCount = parseRpcViewCount(body)
+                            rpcOk = authoritativeCount != null
+                            retryableFailure = !rpcOk
+                            if (!rpcOk) {
+                                Log.w("SupabaseFeed", "record_post_view returned no parseable count for $postId: ${body.take(200)}")
+                            }
                         } else {
-                            Log.w("SupabaseFeed", "post_views fallback failed (${resp.code}) for $postId viewer=$cand: ${body.take(200)}")
+                            retryableFailure = resp.code == 429 || resp.code >= 500
+                            Log.w("SupabaseFeed", "record_post_view RPC failed (${resp.code}) for $postId: ${body.take(200)}")
                         }
                     }
-                    if (inserted) break
+                } catch (e: Exception) {
+                    retryableFailure = true
+                    Log.w("SupabaseFeed", "record_post_view attempt ${attempt + 1} warning for $postId: ${e.message}")
                 }
+                attempt++
+                if (!rpcOk && retryableFailure && attempt < 2) delay(400L)
             }
 
-            // 3. Mirror web video_view_events logging so counts stay unified across native and web
-            val videoRpcType = if (normalizedType == "song") "song" else postType.trim().lowercase().ifBlank { "post" }
-            try {
-                val vvRpcJson = JSONObject().apply {
-                    put("p_content_id", postId)
-                    put("p_content_type", videoRpcType)
-                    put("p_watch_seconds", 1)
-                    put("p_device_id", deviceId)
-                    put("p_is_boosted", false)
-                }
-                val vvRpcReq = Request.Builder()
-                    .url("$supabaseUrl/rest/v1/rpc/record_video_view")
-                    .addHeader("apikey", anonKey)
-                    .addHeader("Authorization", "Bearer $token")
-                    .post(vvRpcJson.toString().toRequestBody(jsonMedia))
-                    .build()
-                val vvOk = client.newCall(vvRpcReq).execute().use { it.isSuccessful }
-                if (!vvOk) {
-                    val vvFallback = JSONObject().apply {
-                        put("viewer_id", primaryViewer ?: JSONObject.NULL)
-                        if (!ownerId.isNullOrBlank()) put("owner_id", ownerId)
-                        put("content_type", videoRpcType)
-                        put("content_id", postId)
-                        put("watch_seconds", 1)
-                        put("is_boosted", false)
-                    }
-                    val vvFbReq = Request.Builder()
-                        .url("$supabaseUrl/rest/v1/video_view_events")
-                        .addHeader("apikey", anonKey)
-                        .addHeader("Authorization", "Bearer $token")
-                        .addHeader("Prefer", "return=minimal")
-                        .post(vvFallback.toString().toRequestBody(jsonMedia))
-                        .build()
-                    client.newCall(vvFbReq).execute().use { resp ->
-                        if (!resp.isSuccessful && resp.code != 409) {
-                            Log.w("SupabaseFeed", "video_view_events fallback (${resp.code}) for $postId: ${resp.body?.string()?.take(180)}")
-                        }
-                    }
-                }
-            } catch (_: Exception) {}
+            if (rpcOk && authoritativeCount == 0) {
+                val canonicalCount = fetchAccurateViewCount(postId, normalizedType)
+                if (canonicalCount > 0) authoritativeCount = canonicalCount
+            }
+
+            // Never write directly to post_views: the protected recorder RPC is the
+            // only supported path. A failed RPC remains a failed view attempt.
+            if (!rpcOk) {
+                Log.w("SupabaseFeed", "View was not recorded because record_post_view failed for $postId")
+            }
+
         } catch (e: Exception) {
             Log.w("SupabaseFeed", "recordPostView warning: ${e.message}")
         }
@@ -257,26 +253,22 @@ class SupabaseFeedRepository(private val context: Context) {
     suspend fun fetchAccurateViewCount(postId: String, postType: String = "post"): Int = withContext(Dispatchers.IO) {
         if (postId.isBlank()) return@withContext 0
         try {
-            val isSong = normalizeViewPostType(postType) == "song"
-            val table = if (isSong) "posted_songs" else "user_posts"
-            val col = if (isSong) "play_count" else "views_count"
-            coroutineScope {
-                val colDef = async {
-                    val (ok, body) = executeGet("$supabaseUrl/rest/v1/$table?id=eq.$postId&select=$col&limit=1")
-                    if (ok) {
-                        val arr = JSONArray(body.ifBlank { "[]" })
-                        arr.optJSONObject(0)?.optInt(col, 0) ?: 0
-                    } else 0
+            val payload = JSONObject().put("p_post_ids", JSONArray().put(postId))
+            val request = Request.Builder()
+                .url("$supabaseUrl/rest/v1/rpc/get_posts_view_counts")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer ${authToken()}")
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    Log.w("SupabaseFeed", "get_posts_view_counts failed (${response.code}) for $postId")
+                    0
+                } else {
+                    val rows = JSONArray(response.body?.string().orEmpty())
+                    rows.optJSONObject(0)?.optLong("views_count", 0L)
+                        ?.coerceAtLeast(0L)?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: 0
                 }
-                val pvDef = async {
-                    val (ok, body) = executeGet("$supabaseUrl/rest/v1/post_views?post_id=eq.$postId&select=id&limit=1000")
-                    if (ok) JSONArray(body.ifBlank { "[]" }).length() else 0
-                }
-                val vvDef = async {
-                    val (ok, body) = executeGet("$supabaseUrl/rest/v1/video_view_events?content_id=eq.$postId&select=id&limit=1000")
-                    if (ok) JSONArray(body.ifBlank { "[]" }).length() else 0
-                }
-                resolveBestViewsCount(colDef.await(), pvDef.await(), vvDef.await())
             }
         } catch (e: Exception) {
             Log.w("SupabaseFeed", "fetchAccurateViewCount warning: ${e.message}")
@@ -342,10 +334,48 @@ class SupabaseFeedRepository(private val context: Context) {
             val safeLimit = limit.coerceAtLeast(1)
             val safeOffset = offset.coerceAtLeast(0)
             val seed = FeedRotationManager.getSessionSeed()
+            val preferenceRevision = FeedRotationManager.getPreferenceRevision()
+            val accountScope = SupabaseClient.currentUserId?.takeIf { it.isNotBlank() } ?: "anonymous"
             val now = System.currentTimeMillis()
+
+            // A cached pool is valid only for the account and session that created it.
+            if (cachedPoolAccountScope != accountScope || cachedPoolSeed != seed) {
+                cachedRankedPool = emptyList()
+                cachedPoolSeed = 0L
+                cachedPoolAtMs = 0L
+                cachedPoolPreferenceRevision = -1L
+                cachedPoolAccountScope = accountScope
+            }
 
             // Reuse the ranked pool for smooth in-session pagination with zero repeat jumps
             if (safeOffset > 0 && cachedPoolSeed == seed && now - cachedPoolAtMs < RANKED_POOL_TTL_MS && safeOffset < cachedRankedPool.size) {
+                if (cachedPoolPreferenceRevision != preferenceRevision) {
+                    val alreadyServed = cachedRankedPool.take(safeOffset)
+                    val remainingPool = cachedRankedPool.drop(safeOffset)
+                    val rerankedRemaining = FeedRotationManager.rankAndSpace(
+                        context = context,
+                        items = remainingPool,
+                        itemType = "post",
+                        getId = { it.id },
+                        getCreatorId = { it.userId },
+                        getCreatedAtIso = { it.createdAt },
+                        getViewsCount = { it.viewsCount.toLong() },
+                        getLikesCount = { it.likesCount.toLong() },
+                        seedOverride = seed,
+                        getAffinityScore = { post ->
+                            (if (post.isFollowing) 2.8 else 0.0) +
+                                (if (post.isSubscribed) 2.4 else 0.0) +
+                                (if (post.isLiked) 1.6 else 0.0) +
+                                (if (post.isReposted) 1.0 else 0.0)
+                        },
+                        getTopicTags = { FeedPreferenceScoring.extractContentTopics(it.caption) },
+                        getCommentsCount = { it.commentsCount.toLong() },
+                        getRepostsCount = { it.repostsCount.toLong() }
+                    )
+                    cachedRankedPool = alreadyServed + rerankedRemaining
+                    cachedPoolPreferenceRevision = preferenceRevision
+                    cachedPoolAtMs = now
+                }
                 val slice = cachedRankedPool.subList(safeOffset, minOf(safeOffset + safeLimit, cachedRankedPool.size)).toList()
                 return@withContext FeedLoadResult(
                     posts = slice,
@@ -389,20 +419,33 @@ class SupabaseFeedRepository(private val context: Context) {
                 val mergedArr = JSONArray()
                 rawPool.forEach { mergedArr.put(it) }
                 val allPosts = hydratePosts(mergedArr, token)
+                val unseenPosts = allPosts.filter { post ->
+                    FeedRotationManager.getSeenEntry(context, post.postType, post.id) == null
+                }
                 val ranked = FeedRotationManager.rankAndSpace(
                     context = context,
-                    items = allPosts,
+                    items = unseenPosts,
                     itemType = "post",
                     getId = { it.id },
                     getCreatorId = { it.userId },
                     getCreatedAtIso = { it.createdAt },
                     getViewsCount = { it.viewsCount.toLong() },
                     getLikesCount = { it.likesCount.toLong() },
-                    seedOverride = seed
+                    seedOverride = seed,
+                    getAffinityScore = { post ->
+                        (if (post.isFollowing) 2.8 else 0.0) +
+                            (if (post.isSubscribed) 2.4 else 0.0) +
+                            (if (post.isLiked) 1.6 else 0.0) +
+                            (if (post.isReposted) 1.0 else 0.0)
+                    },
+                    getTopicTags = { FeedPreferenceScoring.extractContentTopics(it.caption) },
+                    getCommentsCount = { it.commentsCount.toLong() },
+                    getRepostsCount = { it.repostsCount.toLong() }
                 )
                 cachedRankedPool = ranked
                 cachedPoolSeed = seed
                 cachedPoolAtMs = now
+                cachedPoolPreferenceRevision = preferenceRevision
                 val page = ranked.take(safeLimit)
                 return@withContext FeedLoadResult(
                     posts = page,
@@ -419,7 +462,9 @@ class SupabaseFeedRepository(private val context: Context) {
             }
 
             val jsonArray = JSONArray(body.ifBlank { "[]" })
-            val posts = hydratePosts(jsonArray, token)
+            val posts = hydratePosts(jsonArray, token).filter { post ->
+                FeedRotationManager.getSeenEntry(context, post.postType, post.id) == null
+            }
             val ranked = FeedRotationManager.rankAndSpace(
                 context = context,
                 items = posts,
@@ -429,7 +474,16 @@ class SupabaseFeedRepository(private val context: Context) {
                 getCreatedAtIso = { it.createdAt },
                 getViewsCount = { it.viewsCount.toLong() },
                 getLikesCount = { it.likesCount.toLong() },
-                seedOverride = seed
+                seedOverride = seed,
+                getAffinityScore = { post ->
+                    (if (post.isFollowing) 2.8 else 0.0) +
+                        (if (post.isSubscribed) 2.4 else 0.0) +
+                        (if (post.isLiked) 1.6 else 0.0) +
+                        (if (post.isReposted) 1.0 else 0.0)
+                },
+                getTopicTags = { FeedPreferenceScoring.extractContentTopics(it.caption) },
+                getCommentsCount = { it.commentsCount.toLong() },
+                getRepostsCount = { it.repostsCount.toLong() }
             )
             FeedLoadResult(posts = ranked, hasMore = jsonArray.length() >= safeLimit, errorMessage = null)
         } catch (e: Exception) {
@@ -635,34 +689,28 @@ class SupabaseFeedRepository(private val context: Context) {
             val map = mutableMapOf<String, Int>()
             if (fetchedPostIds.isEmpty()) return@async map
             try {
-                val (pvOk, pvBody) = executeGet("$supabaseUrl/rest/v1/post_views?post_id=in.($postIdsFilter)&select=post_id&limit=1000")
-                if (pvOk) {
-                    val arr = JSONArray(pvBody.ifBlank { "[]" })
-                    for (r in 0 until arr.length()) {
-                        val pid = arr.getJSONObject(r).optCleanString("post_id", "")
-                        if (pid.isNotEmpty()) map[pid] = (map[pid] ?: 0) + 1
+                val payload = JSONObject().put("p_post_ids", JSONArray(fetchedPostIds.distinct()))
+                val request = Request.Builder()
+                    .url("$supabaseUrl/rest/v1/rpc/get_posts_view_counts")
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $token")
+                    .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    if (response.isSuccessful) {
+                        val rows = JSONArray(response.body?.string().orEmpty())
+                        for (i in 0 until rows.length()) {
+                            val row = rows.optJSONObject(i) ?: continue
+                            val id = row.optString("post_id", "").trim()
+                            if (id.isNotBlank()) map[id] = row.optLong("views_count", 0L)
+                                .coerceAtLeast(0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                        }
+                    } else {
+                        Log.w("SupabaseFeed", "get_posts_view_counts failed (${response.code})")
                     }
                 }
             } catch (e: Exception) {
-                Log.w("SupabaseFeed", "post_views hydration warning: ${e.message}")
-            }
-            map
-        }
-
-        val videoViewCountsDeferred = async {
-            val map = mutableMapOf<String, Int>()
-            if (fetchedPostIds.isEmpty()) return@async map
-            try {
-                val (vvOk, vvBody) = executeGet("$supabaseUrl/rest/v1/video_view_events?content_id=in.($postIdsFilter)&select=content_id&limit=1000")
-                if (vvOk) {
-                    val arr = JSONArray(vvBody.ifBlank { "[]" })
-                    for (r in 0 until arr.length()) {
-                        val cid = arr.getJSONObject(r).optCleanString("content_id", "")
-                        if (cid.isNotEmpty()) map[cid] = (map[cid] ?: 0) + 1
-                    }
-                }
-            } catch (e: Exception) {
-                Log.w("SupabaseFeed", "video_view_events hydration warning: ${e.message}")
+                Log.w("SupabaseFeed", "Canonical view-count hydration warning: ${e.message}")
             }
             map
         }
@@ -671,7 +719,6 @@ class SupabaseFeedRepository(private val context: Context) {
         val repostedIds = repostsDeferred.await() + repostReactionsDeferred.await()
         val repostCountsMap = repostCountsDeferred.await()
         val postViewCountsMap = postViewCountsDeferred.await()
-        val videoViewCountsMap = videoViewCountsDeferred.await()
         val profilesMap = profilesDeferred.await()
         val publicProfilesMap = publicProfilesDeferred.await()
         val verifiedIds = verifiedDeferred.await()
@@ -709,11 +756,7 @@ class SupabaseFeedRepository(private val context: Context) {
             val likes = item.optInt("likes_count", 0)
             val comments = item.optInt("comments_count", 0)
             val shares = maxOf(item.optInt("shares_count", 0), repostCountsMap[id] ?: 0)
-            val views = resolveBestViewsCount(
-                columnViews = item.optInt("views_count", 0),
-                postViewsRows = postViewCountsMap[id] ?: 0,
-                videoViewRows = videoViewCountsMap[id] ?: 0
-            )
+            val views = postViewCountsMap[id] ?: item.optInt("views_count", 0).coerceAtLeast(0)
             val createdAt = item.optCleanString("created_at", "")
 
             val mediaUrlsList = mutableListOf<String>()
@@ -818,7 +861,16 @@ class SupabaseFeedRepository(private val context: Context) {
             }
 
             val profileMap = mutableMapOf<String, Triple<String, String, String?>>()
+            val verifiedCommentUsers = mutableSetOf<String>()
             if (userIds.isNotEmpty()) {
+                val verifiedFilter = userIds.joinToString(",")
+                val (vOk, vBody) = executeGet("$supabaseUrl/rest/v1/verification_badges?user_id=in.($verifiedFilter)&select=user_id")
+                if (vOk) {
+                    val verifiedRows = JSONArray(vBody.ifBlank { "[]" })
+                    for (v in 0 until verifiedRows.length()) {
+                        verifiedRows.optJSONObject(v)?.optString("user_id")?.takeIf { it.isNotBlank() }?.let(verifiedCommentUsers::add)
+                    }
+                }
                 val filter = userIds.joinToString(",")
                 val (pOk, pBody) = executeGet("$supabaseUrl/rest/v1/profiles?or=(user_id.in.($filter),id.in.($filter))&select=id,user_id,username,display_name,avatar_url")
                 if (pOk) {
@@ -857,6 +909,7 @@ class SupabaseFeedRepository(private val context: Context) {
                         username = uName,
                         displayName = dName,
                         userAvatar = prof?.third,
+                        isVerified = userId in verifiedCommentUsers,
                         text = text,
                         timeAgo = formatTimeAgo(createdAt),
                         likesCount = 0,
@@ -945,9 +998,13 @@ class SupabaseFeedRepository(private val context: Context) {
                     actionUrl = "/$routePrefix/$postId?openComments=1"
                 )
             }
+            if (!saved) {
+                throw IllegalStateException("Your comment could not be saved. Please try again.")
+            }
             recordPostView(postId, if (isSong) "song" else "post", ownerId = ownerId)
         } catch (e: Exception) {
             Log.e("SupabaseFeed", "Failed to insert comment into Supabase: ${e.message}")
+            throw e
         }
 
         comment
@@ -958,7 +1015,8 @@ class SupabaseFeedRepository(private val context: Context) {
         shouldLike: Boolean,
         isSong: Boolean = false,
         ownerId: String? = null
-    ) = withContext(Dispatchers.IO) {
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (postId.isBlank()) return@withContext false
         try {
             val token = authToken()
             val myIds = getAllUserIds(token)
@@ -995,29 +1053,28 @@ class SupabaseFeedRepository(private val context: Context) {
                             .addHeader("Prefer", "resolution=merge-duplicates")
                             .post(json.toString().toRequestBody("application/json".toMediaType()))
                             .build()
-                        val ok = client.newCall(req).execute().use { it.isSuccessful }
-                        if (ok) {
+                        if (client.newCall(req).execute().use { it.isSuccessful }) {
                             saved = true
                             break
                         }
                     }
                     if (saved) break
                 }
-                if (saved) {
-                    val actorName = currentDisplayName.takeIf { it.isNotBlank() && it != "User" }
-                        ?: currentUsername.takeIf { it.isNotBlank() }
-                        ?: "Someone"
-                    val routePrefix = if (isSong) "song" else "post"
-                    dispatchSocialPushAsync(
-                        postId = postId,
-                        explicitOwnerId = ownerId,
-                        isSong = isSong,
-                        eventType = "like",
-                        title = "$actorName liked your ${if (isSong) "song" else "post"}",
-                        message = "Tap to view",
-                        actionUrl = "/$routePrefix/$postId"
-                    )
-                }
+                if (!saved) return@withContext false
+                val actorName = currentDisplayName.takeIf { it.isNotBlank() && it != "User" }
+                    ?: currentUsername.takeIf { it.isNotBlank() }
+                    ?: "Someone"
+                val routePrefix = if (isSong) "song" else "post"
+                dispatchSocialPushAsync(
+                    postId = postId,
+                    explicitOwnerId = ownerId,
+                    isSong = isSong,
+                    eventType = "like",
+                    title = "$actorName liked your ${if (isSong) "song" else "post"}",
+                    message = "Tap to view",
+                    actionUrl = "/$routePrefix/$postId"
+                )
+                true
             } else {
                 val filter = if (myIds.isNotEmpty()) "user_id=in.($myIdsFilter)" else "user_id=eq.$currentUserId"
                 val url = "$supabaseUrl/rest/v1/reactions?$filter&content_id=eq.$postId&reaction_type=eq.love"
@@ -1027,10 +1084,11 @@ class SupabaseFeedRepository(private val context: Context) {
                     .addHeader("Authorization", "Bearer $token")
                     .delete()
                     .build()
-                client.newCall(request).execute().close()
+                client.newCall(request).execute().use { it.isSuccessful }
             }
         } catch (e: Exception) {
             Log.e("SupabaseFeed", "Error syncing reaction: ${e.message}")
+            false
         }
     }
 
@@ -1039,7 +1097,8 @@ class SupabaseFeedRepository(private val context: Context) {
         shouldRepost: Boolean,
         isSong: Boolean = false,
         ownerId: String? = null
-    ) = withContext(Dispatchers.IO) {
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (postId.isBlank()) return@withContext false
         try {
             val token = authToken()
             val myIds = getAllUserIds(token)
@@ -1059,14 +1118,13 @@ class SupabaseFeedRepository(private val context: Context) {
                         .addHeader("Authorization", "Bearer $token")
                         .post(json.toString().toRequestBody("application/json".toMediaType()))
                         .build()
-                    val ok = client.newCall(req).execute().use { it.isSuccessful }
-                    if (ok) {
+                    if (client.newCall(req).execute().use { it.isSuccessful }) {
                         saved = true
                         break
                     }
                 }
                 if (!saved && isSong) {
-                    // Fallback to reactions table when reposts.song_id isn't migrated yet
+                    // Legacy-schema fallback: persist song reposts as reactions.
                     for (uid in uidCandidates) {
                         val rJson = JSONObject().apply {
                             put("user_id", uid)
@@ -1087,21 +1145,21 @@ class SupabaseFeedRepository(private val context: Context) {
                         }
                     }
                 }
-                if (saved) {
-                    val actorName = currentDisplayName.takeIf { it.isNotBlank() && it != "User" }
-                        ?: currentUsername.takeIf { it.isNotBlank() }
-                        ?: "Someone"
-                    val routePrefix = if (isSong) "song" else "post"
-                    dispatchSocialPushAsync(
-                        postId = postId,
-                        explicitOwnerId = ownerId,
-                        isSong = isSong,
-                        eventType = "repost",
-                        title = "$actorName reposted your ${if (isSong) "song" else "post"}",
-                        message = "Shared with their followers",
-                        actionUrl = "/$routePrefix/$postId"
-                    )
-                }
+                if (!saved) return@withContext false
+                val actorName = currentDisplayName.takeIf { it.isNotBlank() && it != "User" }
+                    ?: currentUsername.takeIf { it.isNotBlank() }
+                    ?: "Someone"
+                val routePrefix = if (isSong) "song" else "post"
+                dispatchSocialPushAsync(
+                    postId = postId,
+                    explicitOwnerId = ownerId,
+                    isSong = isSong,
+                    eventType = "repost",
+                    title = "$actorName reposted your ${if (isSong) "song" else "post"}",
+                    message = "Shared with their followers",
+                    actionUrl = "/$routePrefix/$postId"
+                )
+                true
             } else {
                 val filter = if (myIds.isNotEmpty()) "user_id=in.($myIdsFilter)" else "user_id=eq.$currentUserId"
                 val url = "$supabaseUrl/rest/v1/reposts?$filter&$col=eq.$postId"
@@ -1111,7 +1169,8 @@ class SupabaseFeedRepository(private val context: Context) {
                     .addHeader("Authorization", "Bearer $token")
                     .delete()
                     .build()
-                client.newCall(request).execute().close()
+                val repostDeleted = client.newCall(request).execute().use { it.isSuccessful }
+                if (!repostDeleted) return@withContext false
                 if (isSong) {
                     val rUrl = "$supabaseUrl/rest/v1/reactions?$filter&content_id=eq.$postId&reaction_type=eq.repost"
                     val rReq = Request.Builder()
@@ -1120,11 +1179,12 @@ class SupabaseFeedRepository(private val context: Context) {
                         .addHeader("Authorization", "Bearer $token")
                         .delete()
                         .build()
-                    client.newCall(rReq).execute().close()
-                }
+                    client.newCall(rReq).execute().use { it.isSuccessful }
+                } else true
             }
         } catch (e: Exception) {
             Log.e("SupabaseFeed", "Error syncing repost: ${e.message}")
+            false
         }
     }
 

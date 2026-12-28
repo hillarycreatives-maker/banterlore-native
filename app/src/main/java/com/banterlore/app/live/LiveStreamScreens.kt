@@ -243,11 +243,21 @@ private fun SetupStep1ModePicker(
         )
 
         ModeOptionCard(
+            title = "Rooms",
+            subtitle = "Pair with another creator for a two-person live. Switch partners and layouts while live.",
+            badge = "TWO-PERSON LIVE",
+            icon = Icons.Filled.Groups,
+            tag = "mode_rooms_card",
+            onClick = { onSelectMode(LiveMode.ROOMS) }
+        )
+
+        ModeOptionCard(
             title = "Together (3–10 Spots)",
-            subtitle = "Host a multi-guest stage and approve viewers to join on camera.",
-            badge = "MULTI-GUEST",
+            subtitle = "This feature is currently locked and still in production. It will be available in a future update.",
+            badge = "IN PRODUCTION · LOCKED",
             icon = Icons.Filled.Groups,
             tag = "mode_together_card",
+            enabled = false,
             onClick = { onSelectMode(LiveMode.TOGETHER) }
         )
     }
@@ -260,6 +270,7 @@ private fun ModeOptionCard(
     badge: String,
     icon: ImageVector,
     tag: String,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     Row(
@@ -268,9 +279,9 @@ private fun ModeOptionCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(CardDark)
+            .background(CardDark.copy(alpha = if (enabled) 1f else 0.62f))
             .border(0.6.dp, BorderSubtle, RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 14.dp)
             .testTag(tag)
     ) {
