@@ -129,7 +129,10 @@ Deno.serve(async (req: Request) => {
       if(verified?.status===true) transferData=verified.data;
     }
     if(!transferData) {
-      const amountSubunits=Math.round(Number(amountText)*100);
+      const [wholePart,fractionPart=""]=amountText.split(".");
+      const amountSubunitsBig=BigInt(wholePart)*100n+BigInt((fractionPart+"00").slice(0,2));
+      if(amountSubunitsBig>BigInt(Number.MAX_SAFE_INTEGER)) return reply(req,{error:"Withdrawal amount exceeds the supported provider limit."},400);
+      const amountSubunits=Number(amountSubunitsBig);
       const sent=await fetch("https://api.paystack.co/transfer",{
         method:"POST",
         headers:{Authorization:"Bearer "+paystack,"Content-Type":"application/json"},
