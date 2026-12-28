@@ -308,15 +308,10 @@ async function wipeSingleRecord(
     adminClient.from("reposts").delete().eq("song_id", id),
     adminClient.from("post_favorites").delete().eq("post_id", id),
     adminClient.from("post_hashtags").delete().eq("post_id", id),
-    // Keep the repository source aligned with deployed cleanup and remove dependent activity.
     adminClient.from("notifications").delete().eq("post_id", id),
-    adminClient.from("shop_campaigns").delete().eq("video_post_id", id),
+    // video_view_events exists in the deployed schema; keep cleanup scoped to
+    // relations verified in the current schema until their migrations exist.
     adminClient.from("video_view_events").delete().eq("content_id", id),
-    adminClient.from("content_reports").update({
-      status: "actioned",
-      reviewed_at: new Date().toISOString(),
-      admin_notes: "Content permanently removed",
-    }).eq("content_id", id).eq("status", "pending"),
   ]);
   const cleanupError = cleanup.find((result) => result.error)?.error;
   if (cleanupError) throw new Error(`Related-record cleanup failed: ${cleanupError.message}`);
