@@ -39,12 +39,30 @@ fun NativeCurrencyAdminTab(
     var minimumAmount by remember { mutableStateOf("1300") }
     var payoutEnabled by remember { mutableStateOf(false) }
     var minimumReason by remember { mutableStateOf("") }
+    var currencyName by remember { mutableStateOf("") }
+    var currencySymbol by remember { mutableStateOf("") }
+    var minorUnits by remember { mutableStateOf("2") }
+    var addCurrencyReason by remember { mutableStateOf("") }
+    var mappingCountry by remember { mutableStateOf("KE") }
+    var mappingCurrency by remember { mutableStateOf("KES") }
+    var mappingReason by remember { mutableStateOf("") }
+    var statusReason by remember { mutableStateOf("") }
+    var policyLock by remember { mutableStateOf(true) }
+    var policyMinimumUsd by remember { mutableStateOf("10") }
+    var policyReason by remember { mutableStateOf("") }
 
     fun reload() {
         scope.launch {
             loading = true
             repository.loadCurrencyConfiguration().fold(
-                onSuccess = { snapshot = it },
+                onSuccess = {
+                    snapshot = it
+                    val policy = it.optJSONObject("financial_policy")
+                    if (policy != null) {
+                        policyLock = policy.optBoolean("universal_withdrawal_lock", true)
+                        policyMinimumUsd = policy.optString("minimum_withdrawal_usd", "10")
+                    }
+                },
                 onFailure = { onMessage(it.message ?: "Currency configuration unavailable") }
             )
             loading = false
@@ -85,9 +103,65 @@ fun NativeCurrencyAdminTab(
                     Text("Currency & Exchange Rates", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
                     Text("USD is the accounting reference. Historical rate versions are retained; new rates apply only from their effective time.", color = BanterMuted, fontSize = 12.sp)
                     Text("Rates requiring review: ${snapshot.optInt("rates_requiring_review", 0)}", color = Color(0xFFE0A12B), fontWeight = FontWeight.Medium)
+                    Text("Enabled payout countries: ${snapshot.optInt("supported_payout_countries", 0)}", color = BanterMuted, fontSize = 11.sp)
                     OutlinedButton(onClick = { reload() }, modifier = Modifier.fillMaxWidth()) { Text(if (loading) "Refreshing…" else "Refresh currency data") }
                 }
             }
+        }
+        item {
+            Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Global financial policy", color = BanterText, fontWeight = FontWeight.Medium)
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text("Hold all creator earnings until monetization unlocks", color = BanterText, modifier = Modifier.weight(1f), fontSize = 12.sp)
+                        Switch(checked = policyLock, onCheckedChange = { policyLock = it })
+                    }
+                    OutlinedTextField(policyMinimumUsd, { policyMinimumUsd = it }, label = { Text("Global minimum (USD)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(policyReason, { policyReason = it }, label = { Text("Mandatory policy change reason") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
+                    Button(enabled = policyMinimumUsd.toBigDecimalOrNull() != null && policyReason.trim().length >= 8,
+                        onClick = {
+                            pendingAction = { repository.updateFinancialPolicy(policyLock, policyMinimumUsd, policyReason) }
+                            confirmation = "Apply the global withdrawal lock and USD minimum policy? This affects all creator withdrawals."
+                        }, modifier = Modifier.fillMaxWidth()) { Text("Confirm global financial policy") }
+                }
+            }
+        }
+        item {
+            Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Add supported currency", color = BanterText, fontWeight = FontWeight.Medium)
+                    OutlinedTextField(currencyCode, { currencyCode = it.uppercase().take(3) }, label = { Text("ISO 4217 code") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(currencyName, { currencyName = it }, label = { Text("Currency name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(currencySymbol, { currencySymbol = it }, label = { Text("Currency symbol") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(minorUnits, { minorUnits = it.filter(Char::isDigit).take(1) }, label = { Text("Minor units (0–4)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(addCurrencyReason, { addCurrencyReason = it }, label = { Text("Mandatory reason") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
+                    Button(enabled = currencyCode.length == 3 && currencyName.trim().length >= 2 && currencySymbol.isNotBlank() &&
+                        minorUnits.toIntOrNull() in 0..4 && addCurrencyReason.trim().length >= 8,
+                        onClick = {
+                            pendingAction = { repository.addSupportedCurrency(currencyCode, currencyName, currencySymbol, minorUnits.toInt(), addCurrencyReason) }
+                            confirmation = "Add or update $currencyCode in the supported currency catalog? A verified exchange rate will still be required before it can be used for payouts."
+                        }, modifier = Modifier.fillMaxWidth()) { Text("Confirm currency catalog change") }
+                }
+            }
+        }
+        item {
+            Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Add supported country mapping", color = BanterText, fontWeight = FontWeight.Medium)
+                    OutlinedTextField(mappingCountry, { mappingCountry = it.uppercase().take(2) }, label = { Text("ISO country code") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(mappingCurrency, { mappingCurrency = it.uppercase().take(3) }, label = { Text("Existing active currency code") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(mappingReason, { mappingReason = it }, label = { Text("Mandatory reason") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
+                    Button(enabled = mappingCountry.length == 2 && mappingCurrency.length == 3 && mappingReason.trim().length >= 8,
+                        onClick = {
+                            pendingAction = { repository.addSupportedCountry(mappingCountry, mappingCurrency, mappingReason) }
+                            confirmation = "Add or update the $mappingCountry country-to-currency mapping? This does not enable payouts automatically."
+                        }, modifier = Modifier.fillMaxWidth()) { Text("Confirm country mapping") }
+                }
+            }
+        }
+        item {
+            OutlinedTextField(statusReason, { statusReason = it }, label = { Text("Reason for currency activation changes") },
+                modifier = Modifier.fillMaxWidth(), minLines = 2)
         }
         item {
             Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
@@ -153,12 +227,21 @@ fun NativeCurrencyAdminTab(
                     Text("Adjustment: ${row.optString("adjustment_percent", "—")}% · ${row.optString("rate_status")}", color = BanterMuted, fontSize = 10.sp)
                     Text("Effective: ${row.optString("effective_at", "Not configured")}", color = BanterMuted, fontSize = 10.sp)
                     Text("Source: ${row.optString("source", "Needs review")}", color = BanterMuted, fontSize = 10.sp)
-                    TextButton(onClick = {
-                        currencyCode = code
-                        referenceRate = row.optString("reference_rate", "")
-                        configuredRate = row.optString("configured_rate", "")
-                        source = row.optString("source", source)
-                    }) { Text("Load into editor") }
+                    Text("Last changed by: ${row.optString("updated_by", "System / initial preload")}", color = BanterMuted, fontSize = 10.sp)
+                    Row {
+                        TextButton(onClick = {
+                            currencyCode = code
+                            referenceRate = row.optString("reference_rate", "")
+                            configuredRate = row.optString("configured_rate", "")
+                            source = row.optString("source", source)
+                        }) { Text("Load into editor") }
+                        TextButton(enabled = statusReason.trim().length >= 8 && (code !in setOf("USD", "KES") || !row.optBoolean("active")),
+                            onClick = {
+                                val activate = !row.optBoolean("active")
+                                pendingAction = { repository.setCurrencyActive(code, activate, statusReason) }
+                                confirmation = "${if (activate) "Activate" else "Deactivate"} $code? Existing historical rate records will be retained."
+                            }) { Text(if (row.optBoolean("active")) "Deactivate" else "Activate") }
+                    }
                 }
             }
         }
@@ -169,6 +252,16 @@ fun NativeCurrencyAdminTab(
                 color = BanterMuted, fontSize = 11.sp
             )
         }
+        item { Text("Country currency and payout coverage", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 15.sp) }
+        items(countryRows(snapshot), key = { it.optString("country_code") }) { row ->
+            Text("${row.optString("country_code")} · ${row.optString("currency_code")} · minimum ${row.optString("minimum_withdrawal", "—")} · payouts ${if (row.optBoolean("payout_enabled")) "enabled" else "disabled"}",
+                color = BanterMuted, fontSize = 11.sp)
+        }
+        item { Text("Currency conversion activity", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 15.sp) }
+        items(conversionRows(snapshot), key = { it.optString("currency_code") }) { row ->
+            Text("${row.optString("currency_code")} · ${row.optString("transaction_count")} ledger conversions · last ${row.optString("last_conversion_at", "—")}",
+                color = BanterMuted, fontSize = 11.sp)
+        }
     }
 }
 
@@ -178,5 +271,13 @@ private fun currencyRows(snapshot: JSONObject): List<JSONObject> {
 }
 private fun rateHistory(snapshot: JSONObject): List<JSONObject> {
     val array = snapshot.optJSONArray("rate_history") ?: JSONArray()
+    return (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+}
+private fun countryRows(snapshot: JSONObject): List<JSONObject> {
+    val array = snapshot.optJSONArray("country_mappings") ?: JSONArray()
+    return (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+}
+private fun conversionRows(snapshot: JSONObject): List<JSONObject> {
+    val array = snapshot.optJSONArray("conversion_activity") ?: JSONArray()
     return (0 until array.length()).mapNotNull { array.optJSONObject(it) }
 }
