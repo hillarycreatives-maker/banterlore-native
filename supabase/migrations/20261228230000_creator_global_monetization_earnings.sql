@@ -591,8 +591,8 @@ BEGIN
     COALESCE(SUM(usd_amount) FILTER(WHERE earning_category='content_monetization'),0)
   INTO v_total,v_post,v_live,v_sub,v_song,v_content
   FROM public.creator_earnings_ledger WHERE creator_id=v_uid AND transaction_status='confirmed';
-  SELECT COALESCE(SUM(amount_usd),0) FILTER(WHERE status IN ('pending','processing')),
-    COALESCE(SUM(amount_usd),0) FILTER(WHERE status='completed')
+  SELECT COALESCE(SUM(amount_usd) FILTER(WHERE status IN ('pending','processing')),0),
+    COALESCE(SUM(amount_usd) FILTER(WHERE status='completed'),0)
   INTO v_pending,v_completed FROM public.withdrawal_requests WHERE user_id=v_uid;
   v_locked:=CASE WHEN v_unlocked THEN 0 ELSE v_total END;
   v_withdrawable:=CASE WHEN v_unlocked THEN GREATEST(v_total-v_pending-v_completed,0) ELSE 0 END;
