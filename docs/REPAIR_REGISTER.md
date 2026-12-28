@@ -47,3 +47,11 @@ This register tracks implementation, evidence, and remaining blockers across the
 - Read-only Supabase checks on 2026-12-27 returned warning counts: 49 anon-executable SECURITY DEFINER functions, 104 authenticated-executable SECURITY DEFINER functions, 3 mutable function search paths, 1 leaked-password-protection warning; performance checks: 39 RLS init-plan warnings, 12 duplicate-index warnings, and 55 multiple-permissive-policy warnings. These are existing advisory findings, not newly confirmed application defects. No production database changes or deployments were made.
 - Re-fetched the active `delete-post` Edge Function: it remains version 11 with JWT verification enabled. Current source comparison still shows repository-only references to `video_view_events`, `shop_campaigns`, and `content_reports`; this is unresolved source drift and remains intentionally undeployed. Both sources include `video_url` reads.
 - Safety: no production writes, migrations, function deployments, destructive tests, releases, or merges. Main and backup branches were not modified.
+
+
+## Verification update (2026-12-28)
+
+- PR #21 head `860d7c2f58f989c4b6c2da6f6adeb7a652378d34` was validated by [workflow run 52033342725](https://github.com/hillarycreatives-maker/banterlore-native/actions/runs/52033342725). The run completed successfully: Java 17 setup, Gradle setup, JVM regression tests, temporary CI keystore creation, and `:app:assembleDebug` all passed. The APK upload step was correctly skipped for this pull-request event, so this run consumed no new APK artifact storage.
+- This verifies the PR #21 workflow change for a pull-request event. Manual `workflow_dispatch` artifact upload was not exercised in this run; no manual upload was started because artifact storage remains constrained.
+- Current open draft PRs at inspection: #7, #8, and #21. PR #21 remains a draft and targets `fix/banterlore-comprehensive-repair-20261223`; no PR was merged.
+- Live `delete-post` source inspection confirms `video_url` and `video_view_events` are present, while `shop_campaigns` and `content_reports` are absent from the deployed function source. Repository-side reconciliation remains pending; no deployment or production mutation was performed.
