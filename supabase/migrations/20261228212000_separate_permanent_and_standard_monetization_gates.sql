@@ -214,7 +214,10 @@ SECURITY DEFINER
 SET search_path=public,pg_temp
 AS $
 BEGIN
-  IF auth.uid() IS NULL OR (p_user_id IS DISTINCT FROM auth.uid() AND NOT public.is_platform_admin()) THEN
+  IF p_user_id IS NULL OR (
+    COALESCE(auth.role(),'')<>'service_role'
+    AND (auth.uid() IS NULL OR (p_user_id IS DISTINCT FROM auth.uid() AND NOT public.is_platform_admin()))
+  ) THEN
     RAISE EXCEPTION 'Not authorized to inspect this creator monetization status' USING ERRCODE='42501';
   END IF;
   RETURN EXISTS(
