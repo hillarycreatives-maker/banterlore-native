@@ -370,7 +370,8 @@ class SupabaseFeedRepository(private val context: Context) {
                         },
                         getTopicTags = { FeedPreferenceScoring.extractContentTopics(it.caption) },
                         getCommentsCount = { it.commentsCount.toLong() },
-                        getRepostsCount = { it.repostsCount.toLong() }
+                        getRepostsCount = { it.repostsCount.toLong() },
+                        getItemType = { it.postType }
                     )
                     cachedRankedPool = alreadyServed + rerankedRemaining
                     cachedPoolPreferenceRevision = preferenceRevision
@@ -441,7 +442,8 @@ class SupabaseFeedRepository(private val context: Context) {
                     },
                     getTopicTags = { FeedPreferenceScoring.extractContentTopics(it.caption) },
                     getCommentsCount = { it.commentsCount.toLong() },
-                    getRepostsCount = { it.repostsCount.toLong() }
+                    getRepostsCount = { it.repostsCount.toLong() },
+                        getItemType = { it.postType }
                 )
                 cachedRankedPool = ranked
                 cachedPoolSeed = seed
@@ -485,7 +487,8 @@ class SupabaseFeedRepository(private val context: Context) {
                 },
                 getTopicTags = { FeedPreferenceScoring.extractContentTopics(it.caption) },
                 getCommentsCount = { it.commentsCount.toLong() },
-                getRepostsCount = { it.repostsCount.toLong() }
+                getRepostsCount = { it.repostsCount.toLong() },
+                        getItemType = { it.postType }
             )
             FeedLoadResult(posts = ranked, hasMore = jsonArray.length() >= safeLimit, errorMessage = null)
         } catch (e: Exception) {

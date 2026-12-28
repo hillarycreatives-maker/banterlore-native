@@ -394,7 +394,8 @@ object FeedRotationManager {
         getAffinityScore: (T) -> Double = { 0.0 },
         getTopicTags: (T) -> List<String> = { emptyList() },
         getCommentsCount: (T) -> Long = { 0L },
-        getRepostsCount: (T) -> Long = { 0L }
+        getRepostsCount: (T) -> Long = { 0L },
+        getItemType: (T) -> String = { itemType }
     ): List<T> {
         init(context.applicationContext)
         if (items.size <= 1) return items
@@ -444,7 +445,8 @@ object FeedRotationManager {
             val likes = getLikesCount(item).coerceAtLeast(0L)
             val comments = getCommentsCount(item).coerceAtLeast(0L)
             val reposts = getRepostsCount(item).coerceAtLeast(0L)
-            val entry = seenMap[mapKey(normType, id)]
+            val itemNormType = normalizeType(getItemType(item))
+            val entry = seenMap[mapKey(itemNormType, id)]
             val lastSeenMs = entry?.lastSeenAtMs ?: 0L
             val seenCount = entry?.seenCount ?: 0
 
@@ -472,7 +474,7 @@ object FeedRotationManager {
                 behaviorBoost + creatorDiscoveryBoost + randTie * 3.2
 
             val s = Scored(item, id, creator, ageMs, views, likes, lastSeenMs, seenCount, randTie, fairScore)
-            val entryKey = mapKey(normType, id)
+            val entryKey = mapKey(itemNormType, id)
             when {
                 entryKey in recentSet -> justShownPool.add(s)
                 seenCount == 0 || lastSeenMs <= 0L -> {
