@@ -46,6 +46,43 @@ Deno.serve(async (req) => {
   if (!body || typeof body !== "object") return reply({ error: "Invalid request body" }, 400);
   const postType = body.postType === "video" ? "video" : body.postType === "photo" ? "photo" : body.postType === "text" ? "text" : "";
   if (!postType) return reply({ error: "Post type must be text, photo, or video" }, 400);
+  const rawDeclaration = body.contentDeclaration && typeof body.contentDeclaration === "object" ? body.contentDeclaration : null;
+  const contentOrigin = String(rawDeclaration?.contentOrigin || "");
+  const rightsBasis = String(rawDeclaration?.rightsBasis || "");
+  const aiDetails = String(rawDeclaration?.aiDetails || "").trim().slice(0, 1000);
+  const rightsDetails = String(rawDeclaration?.rightsDetails || "").trim().slice(0, 1000);
+  const declaredAt = new Date(String(rawDeclaration?.declaredAt || ""));
+  if (!rawDeclaration || !["original","ai_assisted","ai_generated"].includes(contentOrigin)) {
+    return reply({ error: "Declare whether this post is original, AI-assisted or AI-generated before publishing" }, 400);
+  }
+  if (rawDeclaration.ownershipConfirmed !== true || typeof rawDeclaration.watermarkFreeConfirmed !== "boolean") {
+    return reply({ error: "Confirm content ownership or licensing and declare watermark status before publishing" }, 400);
+  }
+  if (!["owned","licensed","permission","public_domain"].includes(rightsBasis)) {
+    return reply({ error: "Select the rights basis for this content" }, 400);
+  }
+  if (rightsBasis !== "owned" && rightsDetails.length < 3) {
+    return reply({ error: "Add details about the licence, permission or public-domain source" }, 400);
+  }
+  if (contentOrigin !== "original" && aiDetails.length < 3) {
+    return reply({ error: "Describe the AI tools or assistance used for this content" }, 400);
+  }
+  if (rawDeclaration.declarationVersion !== "bl-content-v1" ||
+      Number.isNaN(declaredAt.getTime()) || declaredAt.getTime() > Date.now() + 5 * 60 * 1000) {
+    return reply({ error: "Content declaration version or timestamp is invalid" }, 400);
+  }
+  const contentDeclaration = {
+    content_origin: contentOrigin,
+    ai_assisted: contentOrigin === "ai_assisted",
+    ai_generated: contentOrigin === "ai_generated",
+    ai_details: contentOrigin === "original" ? null : aiDetails,
+    rights_basis: rightsBasis,
+    rights_details: rightsBasis === "owned" ? null : rightsDetails,
+    ownership_confirmed: true,
+    watermark_free_confirmed: rawDeclaration.watermarkFreeConfirmed,
+    declaration_version: "bl-content-v1",
+    declared_at: declaredAt.toISOString(),
+  };
   const mediaUrls = Array.isArray(body.mediaUrls) ? body.mediaUrls : [];
   if (postType === "text") {
     if (mediaUrls.length) return reply({ error: "Text posts cannot contain media files" }, 400);
@@ -118,11 +155,54 @@ Deno.serve(async (req) => {
 
   const uploadId = typeof body.uploadId === "string" ? body.uploadId.trim() : "";
   if (!uploadId || uploadId.length > 160 || !/^[a-zA-Z0-9_-]+$/.test(uploadId)) return reply({ error: "A valid upload ID is required" }, 400);
+  const ensureDeclaration = async (postId: string | null) => {
+    const { data: prior, error: priorError } = await admin.from("creator_content_declarations")
+      .select("id,user_id,profile_id,post_id,content_origin,ai_assisted,ai_generated,ai_details,rights_basis,rights_details,ownership_confirmed,watermark_free_confirmed,declaration_version")
+      .eq("upload_id", uploadId).maybeSingle();
+    if (priorError) throw priorError;
+    if (prior) {
+      if (prior.user_id !== user.id || prior.profile_id !== postOwnerId ||
+          prior.content_origin !== contentDeclaration.content_origin ||
+          prior.ai_assisted !== contentDeclaration.ai_assisted ||
+          prior.ai_generated !== contentDeclaration.ai_generated ||
+          prior.ai_details !== contentDeclaration.ai_details ||
+          prior.rights_basis !== contentDeclaration.rights_basis ||
+          prior.rights_details !== contentDeclaration.rights_details ||
+          prior.ownership_confirmed !== true ||
+          prior.watermark_free_confirmed !== contentDeclaration.watermark_free_confirmed ||
+          prior.declaration_version !== contentDeclaration.declaration_version) {
+        throw new Error("This upload ID is already linked to a different content declaration");
+      }
+      if (postId && prior.post_id && prior.post_id !== postId) throw new Error("Content declaration is linked to a different post");
+      if (postId && !prior.post_id) {
+        const { error } = await admin.from("creator_content_declarations")
+          .update({ post_id: postId, attached_at: new Date().toISOString() }).eq("id", prior.id);
+        if (error) throw error;
+      }
+      return;
+    }
+    const { error: insertDeclarationError } = await admin.from("creator_content_declarations").insert({
+      upload_id: uploadId,
+      post_id: postId,
+      user_id: user.id,
+      profile_id: postOwnerId,
+      ...contentDeclaration,
+      attached_at: postId ? new Date().toISOString() : null,
+    });
+    if (insertDeclarationError) throw insertDeclarationError;
+  };
+
   const { data: existing, error: existingError } = await admin.from("user_posts")
     .select("id,user_id,post_type,media_url,media_urls,video_url,thumbnail_url,audio_url,caption,bg_color,tags,specialization_tags,sound_id,clip_start,clip_end,moderation_status,is_published,created_at")
     .eq("user_id", postOwnerId).eq("creator_upload_id", uploadId).maybeSingle();
   if (existingError) return reply({ error: "Could not verify the existing upload" }, 500);
   if (existing) {
+    try {
+      await ensureDeclaration(existing.id);
+    } catch (error) {
+      console.error("creator content declaration repair failed", error);
+      return reply({ error: "Could not verify the content declaration for this upload" }, 409);
+    }
     // Repair the narrow crash window where the post insert succeeded but the Edge
     // Function stopped before recording its catalogue-music usage ledger row.
     if (existing.sound_id) {
@@ -157,6 +237,12 @@ Deno.serve(async (req) => {
   const specializationTags = Array.isArray(body.specializationTags)
     ? body.specializationTags.filter((v: unknown) => typeof v === "string").slice(0, 30)
     : [];
+  try {
+    await ensureDeclaration(null);
+  } catch (error) {
+    console.error("creator content declaration insert failed", error);
+    return reply({ error: "Could not record the required content declaration" }, 409);
+  }
   const row: Record<string, unknown> = {
     creator_upload_id: uploadId,
     user_id: postOwnerId,
@@ -185,8 +271,16 @@ Deno.serve(async (req) => {
       const { data: duplicate } = await admin.from("user_posts")
         .select("id,user_id,post_type,media_url,media_urls,video_url,thumbnail_url,audio_url,caption,bg_color,tags,specialization_tags,sound_id,clip_start,clip_end,moderation_status,is_published,created_at")
         .eq("user_id", postOwnerId).eq("creator_upload_id", uploadId).maybeSingle();
-      if (duplicate) return reply({ ok: true, duplicate: true, post: duplicate });
+      if (duplicate) {
+        try { await ensureDeclaration(duplicate.id); } catch (declarationError) {
+          console.error("creator declaration duplicate repair failed", declarationError);
+          return reply({ error: "Could not restore the required content declaration" }, 500);
+        }
+        return reply({ ok: true, duplicate: true, post: duplicate });
+      }
     }
+    await admin.from("creator_content_declarations").delete()
+      .eq("upload_id", uploadId).is("post_id", null);
     console.error("creator-upload-submit insert failed", insertError);
     return reply({ error: "Could not submit post for moderation" }, 500);
   }
