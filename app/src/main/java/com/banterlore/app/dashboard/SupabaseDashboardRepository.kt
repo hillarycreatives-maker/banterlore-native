@@ -444,12 +444,13 @@ class SupabaseDashboardRepository(context: Context) {
         }
     }
 
-    suspend fun requestWithdrawal(amountLocal: Double, payoutMethod: String, destination: String): Result<Unit> = withContext(Dispatchers.IO) {
-        if (amountLocal <= 0.0) return@withContext Result.failure(IllegalArgumentException("Enter a valid withdrawal amount."))
+    suspend fun requestWithdrawal(amountLocal: String, payoutMethod: String, destination: String, idempotencyKey: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val amount = amountLocal.toBigDecimalOrNull()
+        if (amount == null || amount <= java.math.BigDecimal.ZERO || amount.scale() > 2) return@withContext Result.failure(IllegalArgumentException("Enter a valid withdrawal amount with up to two decimal places."))
         if (destination.isBlank()) return@withContext Result.failure(IllegalArgumentException("Enter your payout number or email."))
         val body = JSONObject().apply {
             put("amount_local", amountLocal)
-            put("idempotency_key", java.util.UUID.randomUUID().toString())
+            put("idempotency_key", idempotencyKey)
             put("payout_method", payoutMethod)
             put("payout_details", JSONObject().put("destination", destination.trim()))
         }
