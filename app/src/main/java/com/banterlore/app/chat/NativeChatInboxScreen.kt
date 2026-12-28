@@ -40,6 +40,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -1151,6 +1158,53 @@ private fun NativeStoryViewerDialog(
     var index by remember { mutableIntStateOf(0) }
     var replyText by remember { mutableStateOf("") }
     val story = ring.stories.getOrNull(index) ?: return
+    val context = LocalContext.current
+    val mediaUrl = story.imageUrl?.takeIf { it.startsWith("http", true) }
+    val isVideo = mediaUrl?.substringBefore('?')?.substringBefore('#')?.lowercase()
+        ?.let { it.endsWith(".mp4") || it.endsWith(".m4v") || it.endsWith(".mov") || it.endsWith(".webm") || it.endsWith(".m3u8") } == true
+    val storyPlayer = remember(story.id, mediaUrl) {
+        if (isVideo && mediaUrl != null) {
+            ExoPlayer.Builder(context).build().apply {
+                repeatMode = Player.REPEAT_MODE_OFF
+                setMediaItem(MediaItem.fromUri(mediaUrl))
+            }
+        } else null
+    }
+    var storyProgress by remember(story.id) { mutableFloatStateOf(0f) }
+    var imageLoading by remember(story.id) { mutableStateOf(mediaUrl != null && !isVideo) }
+
+    DisposableEffect(storyPlayer) {
+        onDispose { storyPlayer?.release() }
+    }
+
+    LaunchedEffect(story.id, storyPlayer) {
+        storyProgress = 0f
+        if (storyPlayer == null) {
+            val startedAt = android.os.SystemClock.elapsedRealtime()
+            while (true) {
+                val elapsed = android.os.SystemClock.elapsedRealtime() - startedAt
+                storyProgress = (elapsed.toFloat() / 30_000f).coerceIn(0f, 1f)
+                if (elapsed >= 30_000L) break
+                delay(50L)
+            }
+            if (index < ring.stories.lastIndex) index++ else onClose()
+        } else {
+            storyPlayer.prepare()
+            storyPlayer.playWhenReady = true
+            while (true) {
+                val duration = storyPlayer.duration
+                if (duration > 0L && duration < Long.MAX_VALUE) {
+                    storyProgress = (storyPlayer.currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+                }
+                if (storyPlayer.playbackState == Player.STATE_ENDED) {
+                    storyProgress = 1f
+                    if (index < ring.stories.lastIndex) index++ else onClose()
+                    break
+                }
+                delay(50L)
+            }
+        }
+    }
 
     Dialog(
         onDismissRequest = onClose,
@@ -1161,13 +1215,51 @@ private fun NativeStoryViewerDialog(
                 .fillMaxSize()
                 .background(Color.Black)
         ) {
-            if (!story.imageUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = story.imageUrl,
-                    contentDescription = story.title,
-                    contentScale = ContentScale.Fit,
+            if (storyPlayer != null) {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            useController = false
+                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            player = storyPlayer
+                        }
+                    },
+                    update = { it.player = storyPlayer },
                     modifier = Modifier.fillMaxSize()
                 )
+                if (storyPlayer.playbackState == Player.STATE_BUFFERING) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.align(Alignment.Center),
+                        color = Color.White
+                    )
+                }
+            } else if (!mediaUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = mediaUrl,
+                    contentDescription = story.title,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                    onSuccess = { imageLoading = false },
+                    onError = { imageLoading = false }
+                )
+                if (imageLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.align(Alignment.Center),
+                        color = Color.White
+                    )
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(story.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 26.sp, textAlign = TextAlign.Center)
+                    if (story.description.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(story.description, color = Color.White, fontSize = 17.sp, textAlign = TextAlign.Center)
+                    }
+                }
             }
             // Top progress bars + author header
             Column(
@@ -1180,12 +1272,19 @@ private fun NativeStoryViewerDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
                     ring.stories.forEachIndexed { idx, _ ->
                         Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(3.dp)
-                                .clip(CircleShape)
-                                .background(if (idx <= index) Color.White else Color.White.copy(alpha = 0.35f))
-                        )
+                            modifier = Modifier.weight(1f).height(3.dp).clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.35f))
+                        ) {
+                            val fraction = when {
+                                idx < index -> 1f
+                                idx > index -> 0f
+                                else -> storyProgress
+                            }
+                            Box(
+                                modifier = Modifier.fillMaxWidth(fraction).fillMaxHeight()
+                                    .background(Color.White)
+                            )
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(10.dp))

@@ -1,6 +1,10 @@
 package com.banterlore.app.dashboard
 
 import androidx.activity.compose.BackHandler
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -11,8 +15,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AttachMoney
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -23,6 +29,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,6 +49,7 @@ fun NativeDashboardScreen(
 ) {
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
 
     var bundle by remember { mutableStateOf<DashboardBundle?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -249,9 +257,40 @@ fun NativeDashboardScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     item {
-                        ScrollableTabRow(selectedTabIndex = listOf("account", "content", "analytics", "monetization").indexOf(selectedTab).coerceAtLeast(0), containerColor = BanterBg, contentColor = BanterRed, edgePadding = 0.dp) {
+                        TabRow(selectedTabIndex = listOf("account", "content", "analytics", "monetization").indexOf(selectedTab).coerceAtLeast(0), containerColor = BanterBg, contentColor = BanterRed) {
                             listOf("account" to "Account", "content" to "Content", "analytics" to "Analytics", "monetization" to "Monetization").forEach { (key, label) ->
-                                Tab(selected = selectedTab == key, onClick = { selectedTab = key }, text = { Text(label, maxLines = 1) })
+                                Tab(selected = selectedTab == key, onClick = { selectedTab = key }, text = { Text(label, maxLines = 1, fontSize = 10.sp) })
+                            }
+                        }
+                    }
+                    if (selectedTab == "monetization") {
+                        item {
+                            Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text("Ways to earn", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                                    Text("Content Monetization", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                    Text("Earn from qualifying organic content views after meeting the eligibility milestones below.", color = BanterMuted, fontSize = 11.sp)
+                                    Text("Other creator earnings", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        KpiCard("Gift earnings", formatCompactCount(b.giftEarningsCoins), Modifier.weight(1f))
+                                        KpiCard("Song unlock earnings", formatCompactCount(b.songEarningsCoins), Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                        item {
+                            Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text("Content Monetization Eligibility", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                                    GoalProgressBar("Organic views (last 90 days)", b.organicViews90d.toFloat(), b.minOrganicViews.toFloat())
+                                    GoalProgressBar("Lifetime followers", b.followersCount.toFloat(), b.minFollowers.toFloat())
+                                    GoalProgressBar("Subscribers (last 90 days)", b.subscribers90d.toFloat(), b.minSubscribers.toFloat())
+                                    if (b.isMonetizationEligible && b.monetizableViews != null) {
+                                        Text("Monetizable views: ${formatCompactCount(b.monetizableViews ?: 0L)}", color = BanterRed, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                                    } else {
+                                        Text("Eligibility requires 100,000 organic views in 90 days, 5,000 lifetime followers, and 50 subscribers in 90 days. Boosted views do not count.", color = BanterMuted, fontSize = 12.sp)
+                                    }
+                                }
                             }
                         }
                     }
@@ -296,21 +335,21 @@ fun NativeDashboardScreen(
                             }
                         }
                     }
-
-                        item {
-                            Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text("Creator earnings", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        KpiCard("Gift earnings", formatCompactCount(b.giftEarningsCoins), Modifier.weight(1f))
-                                        KpiCard("Song unlock earnings", formatCompactCount(b.songEarningsCoins), Modifier.weight(1f))
-                                    }
-                                    Text("Recorded earnings are shown from your wallet transaction records.", color = BanterMuted, fontSize = 11.sp)
+                    }
+                    if (selectedTab == "account") {
+                    item {
+                        Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Account overview", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                                Text(b.accountDisplayName.ifBlank { "Banterlore creator" }, color = BanterMuted, fontSize = 12.sp)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    KpiCard("Followers", formatCompactCount(b.followersCount), Modifier.weight(1f))
+                                    KpiCard("Subscribers", formatCompactCount(b.subscribersCount), Modifier.weight(1f))
+                                    KpiCard("Views", formatCompactCount(b.views90d), Modifier.weight(1f))
                                 }
                             }
                         }
                     }
-                    if (selectedTab == "account") {
                     item {
                         Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -336,18 +375,13 @@ fun NativeDashboardScreen(
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("Invite & Win", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
                                 val invite = b.inviteWin
+                                val referralUrl = "https://banterlore.app/join?ref=${b.accountUserId}"
                                 when {
                                     invite == null -> {
-                                        Text("Invite & Win is not currently available.", color = BanterMuted, fontSize = 12.sp)
-                                    }
-                                    invite.campaignStatus.lowercase() != "published" -> {
-                                        Text(
-                                            "The campaign is ${invite.campaignStatus.lowercase()}. Details will appear when an admin starts it.",
-                                            color = BanterMuted,
-                                            fontSize = 12.sp
-                                        )
+                                        Text("Invite & Win details are temporarily unavailable. Try refreshing the dashboard.", color = BanterMuted, fontSize = 12.sp)
                                     }
                                     else -> {
+                                        val campaignStatus = invite.campaignStatus.lowercase()
                                         Text(
                                             "${invite.referralCount}/5 genuine referrals${invite.rank?.let { " • Rank #$it" } ?: ""}",
                                             color = BanterText,
@@ -359,7 +393,48 @@ fun NativeDashboardScreen(
                                             trackColor = BanterSurfaceVariant,
                                             modifier = Modifier.fillMaxWidth().height(7.dp)
                                         )
-                                        Text("Invite eligible new users and track your competition progress here.", color = BanterMuted, fontSize = 11.sp)
+                                        Text(
+                                            when (campaignStatus) {
+                                                "published" -> "Invite eligible new users. Five genuine referrals are required to qualify for the competition."
+                                                "paused" -> "The competition is paused. Your referral progress is saved."
+                                                "completed" -> "The competition has ended."
+                                                else -> "The competition has not started yet. Your referral link will become active when it is published."
+                                            },
+                                            color = BanterMuted,
+                                            fontSize = 11.sp
+                                        )
+                                        Text("Global competition prizes: KSh 50,000", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                                        Text(referralUrl, color = BanterMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedButton(
+                                                enabled = campaignStatus == "published" && b.accountUserId.isNotBlank(),
+                                                onClick = {
+                                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                    clipboard.setPrimaryClip(ClipData.newPlainText("BanterLore invite link", referralUrl))
+                                                    scope.launch { snackbarHostState.showSnackbar("Invite link copied") }
+                                                },
+                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                            ) {
+                                                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Copy invite link", maxLines = 1)
+                                            }
+                                            OutlinedButton(
+                                                enabled = campaignStatus == "published" && b.accountUserId.isNotBlank(),
+                                                onClick = {
+                                                    val share = Intent(Intent.ACTION_SEND).apply {
+                                                        type = "text/plain"
+                                                        putExtra(Intent.EXTRA_TEXT, "Join me on BanterLore: $referralUrl")
+                                                    }
+                                                    context.startActivity(Intent.createChooser(share, "Share your invite link"))
+                                                },
+                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                            ) {
+                                                Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Share", maxLines = 1)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -439,22 +514,6 @@ fun NativeDashboardScreen(
 
                     }
                     if (selectedTab == "monetization") {
-                    item {
-                        Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Monetization Eligibility", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
-                                GoalProgressBar("Organic views (90 days)", b.organicViews90d.toFloat(), b.minOrganicViews.toFloat())
-                                GoalProgressBar("Lifetime followers", b.followersCount.toFloat(), b.minFollowers.toFloat())
-                                GoalProgressBar("Subscribers (last 30 days)", b.subscribers30d.toFloat(), b.minSubscribers.toFloat())
-                                if (b.isMonetizationEligible && b.monetizableViews != null) {
-                                    Text("Monetizable views: ${formatCompactCount(b.monetizableViews ?: 0L)}", color = BanterRed, fontWeight = FontWeight.Medium, fontSize = 14.sp)
-                                } else {
-                                    Text("Monetizable view reporting unlocks after all three eligibility requirements are met.", color = BanterMuted, fontSize = 12.sp)
-                                }
-                            }
-                        }
-                    }
-
                     if (b.withdrawalsError != null) {
                         item {
                             Text("Withdrawal history could not be loaded: ${b.withdrawalsError}", color = BanterMuted, fontSize = 12.sp)

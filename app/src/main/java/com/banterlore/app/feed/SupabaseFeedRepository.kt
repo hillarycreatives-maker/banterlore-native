@@ -382,9 +382,12 @@ class SupabaseFeedRepository(private val context: Context) {
                 val mergedArr = JSONArray()
                 rawPool.forEach { mergedArr.put(it) }
                 val allPosts = hydratePosts(mergedArr, token)
+                val unseenPosts = allPosts.filter { post ->
+                    FeedRotationManager.getSeenEntry(context, post.postType, post.id) == null
+                }
                 val ranked = FeedRotationManager.rankAndSpace(
                     context = context,
-                    items = allPosts,
+                    items = unseenPosts,
                     itemType = "post",
                     getId = { it.id },
                     getCreatorId = { it.userId },
@@ -422,7 +425,9 @@ class SupabaseFeedRepository(private val context: Context) {
             }
 
             val jsonArray = JSONArray(body.ifBlank { "[]" })
-            val posts = hydratePosts(jsonArray, token)
+            val posts = hydratePosts(jsonArray, token).filter { post ->
+                FeedRotationManager.getSeenEntry(context, post.postType, post.id) == null
+            }
             val ranked = FeedRotationManager.rankAndSpace(
                 context = context,
                 items = posts,

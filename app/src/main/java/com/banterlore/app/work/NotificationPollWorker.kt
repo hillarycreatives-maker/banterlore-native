@@ -923,7 +923,7 @@ class NotificationPollWorker(
         try {
             val sinceIso = isoHoursAgo(48)
             val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/user_posts" +
-                "?created_at=gte.$sinceIso&order=views_count.desc&limit=10" +
+                "?created_at=gte.$sinceIso&order=views_count.desc&limit=100" +
                 "&select=id,user_id,caption,title,views_count"
             val req = Request.Builder()
                 .url(url)
@@ -1089,24 +1089,30 @@ class NotificationPollWorker(
     private fun fetchSeenPostIds(myIds: List<String>, postIds: List<String>, token: String): Set<String> {
         if (postIds.isEmpty()) return emptySet()
         val seen = mutableSetOf<String>()
+        postIds.filterTo(seen) { postId ->
+            com.banterlore.app.feed.FeedRotationManager.getSeenEntry(applicationContext, "post", postId) != null
+        }
+        if (myIds.isEmpty()) return postIds.toSet()
         try {
-            val userFilter = if (myIds.size > 1) "user_id=in.(${myIds.joinToString(",")})" else "user_id=eq.${myIds.first()}"
+            val viewerFilter = if (myIds.size > 1) "viewer_id=in.(${myIds.joinToString(",")})" else "viewer_id=eq.${myIds.first()}"
             val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/post_views" +
-                "?$userFilter&post_id=in.(${postIds.joinToString(",")})&select=post_id"
+                "?$viewerFilter&post_id=in.(${postIds.joinToString(",")})&select=post_id"
             val req = Request.Builder()
                 .url(url)
                 .addHeader("apikey", SupabaseClient.ANON_KEY)
                 .addHeader("Authorization", "Bearer $token")
                 .build()
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return seen
+                if (!resp.isSuccessful) return postIds.toSet()
                 val arr = JSONArray(resp.body?.string() ?: "[]")
                 for (i in 0 until arr.length()) {
                     val pid = arr.optJSONObject(i)?.optString("post_id", "")?.trim().orEmpty()
                     if (pid.isNotEmpty()) seen.add(pid)
                 }
             }
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+            return postIds.toSet()
+        }
         return seen
     }
 

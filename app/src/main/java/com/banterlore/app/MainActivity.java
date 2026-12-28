@@ -4174,17 +4174,19 @@ public class MainActivity extends Activity {
             }
             if (activity.nativeExploreAutoLaunchPending) {
                 activity.nativeExploreAutoLaunchPending = false;
-                boolean hasExternalRoute = routeToDeliver != null && !routeToDeliver.trim().isEmpty();
-                boolean isDefaultExploreEntry = url != null && (
-                        "https://appassets.androidplatform.net/".equals(url)
-                                || "https://appassets.androidplatform.net/explore".equals(url)
-                                || "https://appassets.androidplatform.net/explore/".equals(url));
-                if (!hasExternalRoute && isDefaultExploreEntry) {
+                Intent launchIntent = activity.getIntent();
+                boolean hasExplicitLaunchRoute = launchIntent == null
+                        || !Intent.ACTION_MAIN.equals(launchIntent.getAction())
+                        || launchIntent.getData() != null
+                        || !TextUtils.isEmpty(launchIntent.getStringExtra("notification_route"))
+                        || !TextUtils.isEmpty(launchIntent.getStringExtra("route"))
+                        || !TextUtils.isEmpty(launchIntent.getStringExtra("url"));
+                // The launcher icon always opens the feed. Explicit notification/deep-link intents
+                // retain their requested destination, while deferred install attribution is handled
+                // separately and must not replace the normal app entry screen.
+                if (!hasExplicitLaunchRoute) {
                     view.postDelayed(() -> {
                         if (activity.isFinishing() || activity.isDestroyed()) return;
-                        if (activity.pendingNotificationRoute != null && !activity.pendingNotificationRoute.trim().isEmpty()) return;
-                        String deferredRoute = InstallReferrerHelper.peekPendingRoute(activity);
-                        if (deferredRoute != null && !deferredRoute.trim().isEmpty()) return;
                         com.banterlore.app.player.NativeAudioManager.pause();
                         Intent exploreIntent = new Intent(activity, com.banterlore.app.feed.NativeFeedActivity.class);
                         exploreIntent.putExtra("native_explore_default_entry", true);

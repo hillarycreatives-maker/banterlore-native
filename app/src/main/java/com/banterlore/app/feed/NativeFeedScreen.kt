@@ -162,7 +162,10 @@ fun NativeFeedScreen(
                 null
             }
             val feedDeferred = async { repository.getFeedPostsResult(limit = 15, offset = 0) }
-            val storiesDeferred = async { repository.getStories() }
+            launch {
+                val loadedStories = repository.getStories()
+                if (feedAccountId == activeAccountId) stories = loadedStories
+            }
 
             val rawTargetPost = targetDeferred?.await()
             val targetPost = if (rawTargetPost != null && initialPreviewPost != null && rawTargetPost.id == initialPreviewPost.id) {
@@ -196,7 +199,6 @@ fun NativeFeedScreen(
             }
 
             val res = feedDeferred.await()
-            stories = storiesDeferred.await()
 
             val pinnedTarget = when {
                 targetPost != null -> targetPost
@@ -225,14 +227,6 @@ fun NativeFeedScreen(
 
     LaunchedEffect(initialPostId) {
         reloadFeed()
-    }
-
-    // Returning from background starts a fresh discovery session instead of replaying
-    // the previous in-memory page and its old ranking order.
-    LaunchedEffect(resumeEpoch) {
-        if (resumeEpoch > 0) {
-            reloadFeed()
-        }
     }
 
     BackHandler(enabled = activeStory != null || activePhotoViewerPost != null || activeCommentsPost != null) {
@@ -292,8 +286,8 @@ fun NativeFeedScreen(
             preloadManager.releaseInactivePlayers(pagerState.settledPage)
             val settledPost = posts.getOrNull(pagerState.settledPage)
             if (settledPost != null && settledPost.id.isNotBlank()) {
-                delay(1_500L)
                 FeedRotationManager.markSeen(context, settledPost.postType, settledPost.id)
+                delay(1_500L)
                 val updatedViews = repository.recordPostView(
                     postId = settledPost.id,
                     postType = settledPost.postType,
@@ -345,7 +339,7 @@ fun NativeFeedScreen(
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // =================================================================
-            // 1. TOP NAVBAR: [← BACK]      Explore      [Delete?] [X]
+            // 1. TOP NAVBAR: [← BACK]   Explore Feed   [Delete?] [X]
             // =================================================================
             Column(
                 modifier = Modifier
@@ -396,7 +390,7 @@ fun NativeFeedScreen(
 
                     // Center: Explore title
                     Text(
-                        text = "Explore",
+                        text = "Explore Feed",
                         color = palette.text,
                         fontSize = 16.5.sp,
                         fontWeight = FontWeight.Medium,
@@ -549,10 +543,11 @@ fun NativeFeedScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "No posts yet",
+                            text = "You're all caught up. No unseen posts are available right now.",
                             color = palette.text,
                             fontWeight = FontWeight.Medium,
-                            fontSize = 18.sp
+                            fontSize = 16.sp,
+                            textAlign = TextAlign.Center
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         OutlinedButton(
@@ -562,7 +557,7 @@ fun NativeFeedScreen(
                                 .heightIn(min = 48.dp)
                                 .testTag("native_feed_empty_refresh_button")
                         ) {
-                            Text("Refresh", color = palette.text)
+                            Text("Check for new posts", color = palette.text)
                         }
                     }
                 } else {
