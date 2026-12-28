@@ -19,7 +19,7 @@ class SupabaseAdminRepository(context: Context) {
         val roles = NativeSupabaseApi.parseJsonArray(response.body)
         (0 until roles.length()).any { index ->
             val role = roles.optJSONObject(index)?.optString("role", "")?.lowercase().orEmpty()
-            role == "admin" || role == "super_admin"
+            role == "admin" || role == "super_admin" || role == "finance_admin"
         }
     }
 
@@ -174,7 +174,8 @@ class SupabaseAdminRepository(context: Context) {
             payouts.add(AdminWithdrawalRow(
                 id = row.optString("id"),
                 userId = row.optString("userId"),
-                amountKes = row.optDouble("amountKes"),
+                amount = row.optDouble("amount"),
+                currencyCode = row.optString("currencyCode", "USD"),
                 payoutMethod = row.optString("payoutMethod", "mpesa"),
                 destination = row.optString("destination"),
                 status = row.optString("status", "pending"),
@@ -222,6 +223,49 @@ class SupabaseAdminRepository(context: Context) {
         )
     }
 
+
+    private suspend fun currencyAdminAction(payload: JSONObject): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) return@withContext Result.failure(IllegalAccessException("Administrator privileges required."))
+        val response = api.invokeEdgeFunction("currency-admin", payload)
+        if (!response.ok) return@withContext Result.failure(IllegalStateException(
+            NativeSupabaseApi.extractErrorMessage(response.body, "Currency administration failed")
+        ))
+        runCatching {
+            val root = JSONObject(response.body)
+            if (!root.optBoolean("success", false)) throw IllegalStateException(root.optString("error", "Currency administration failed"))
+            root.optJSONObject("data") ?: JSONObject()
+        }
+    }
+
+    suspend fun loadCurrencyConfiguration(): Result<JSONObject> =
+        currencyAdminAction(JSONObject().put("action", "snapshot"))
+
+    suspend fun updateExchangeRate(
+        currencyCode: String, referenceRate: String, configuredRate: String,
+        source: String, effectiveAt: String, reason: String
+    ): Result<JSONObject> = currencyAdminAction(JSONObject()
+        .put("action", "update_rate").put("currency_code", currencyCode.trim().uppercase())
+        .put("reference_rate", referenceRate).put("configured_rate", configuredRate)
+        .put("source", source.trim()).put("effective_at", effectiveAt.trim())
+        .put("reason", reason.trim()).put("finance_confirmation", true))
+
+    suspend fun updateWithdrawalMinimum(
+        countryCode: String, currencyCode: String, minimum: String, payoutEnabled: Boolean, reason: String
+    ): Result<JSONObject> = currencyAdminAction(JSONObject()
+        .put("action", "set_minimum").put("country_code", countryCode.trim().uppercase())
+        .put("currency_code", currencyCode.trim().uppercase()).put("minimum", minimum)
+        .put("payout_enabled", payoutEnabled).put("reason", reason.trim()).put("finance_confirmation", true))
+
+    suspend fun setCurrencyActive(currencyCode: String, active: Boolean, reason: String): Result<JSONObject> =
+        currencyAdminAction(JSONObject().put("action", "set_currency_status")
+            .put("currency_code", currencyCode.trim().uppercase()).put("is_active", active)
+            .put("reason", reason.trim()).put("finance_confirmation", true))
+
+    suspend fun addSupportedCountry(countryCode: String, currencyCode: String, reason: String): Result<JSONObject> =
+        currencyAdminAction(JSONObject().put("action", "add_country")
+            .put("country_code", countryCode.trim().uppercase()).put("currency_code", currencyCode.trim().uppercase())
+            .put("reason", reason.trim()).put("finance_confirmation", true))
+
     fun buildAiSnapshotJson(snapshot: AdminSnapshot): String {
         val json = JSONObject()
         json.put("platform_metrics", JSONObject()
@@ -248,7 +292,7 @@ class SupabaseAdminRepository(context: Context) {
         json.put("pending_payouts", JSONArray().apply {
             snapshot.withdrawals.filter { it.status == "pending" }.take(10).forEach { payout ->
                 put(JSONObject().put("id", payout.id).put("userId", payout.userId)
-                    .put("amountKes", payout.amountKes).put("method", payout.payoutMethod))
+                    .put("amount", payout.amount).put("currencyCode", payout.currencyCode).put("method", payout.payoutMethod))
             }
         })
         json.put("live_streams", JSONArray().apply {

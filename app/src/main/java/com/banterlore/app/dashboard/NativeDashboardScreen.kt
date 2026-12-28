@@ -104,7 +104,7 @@ fun NativeDashboardScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Available: ${bundle!!.walletCoins} coins (Min ${bundle!!.minWithdrawalCoins})",
+                        "Available: ${bundle!!.earnings?.currencySymbol ?: "$"} ${String.format(Locale.US, "%,.2f", bundle!!.earnings?.withdrawableBalance ?: 0.0)} · Minimum: ${bundle!!.earnings?.currencySymbol ?: "$"} ${String.format(Locale.US, "%,.2f", bundle!!.earnings?.minimumWithdrawal ?: 10.0)}",
                         color = BanterMuted,
                         fontSize = 12.sp
                     )
@@ -120,8 +120,8 @@ fun NativeDashboardScreen(
                     }
                     OutlinedTextField(
                         value = withdrawAmount,
-                        onValueChange = { withdrawAmount = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("Coins to withdraw") },
+                        onValueChange = { value -> withdrawAmount = value.filterIndexed { index, ch -> ch.isDigit() || (ch == '.' && value.indexOf('.') == index) } },
+                        label = { Text("Amount to withdraw (${bundle!!.earnings?.currencyCode ?: "USD"})") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -139,7 +139,7 @@ fun NativeDashboardScreen(
                 Button(
                     enabled = !submitting,
                     onClick = {
-                        val amt = withdrawAmount.toLongOrNull() ?: 0L
+                        val amt = withdrawAmount.toDoubleOrNull() ?: 0.0
                         scope.launch {
                             submitting = true
                             repository.requestWithdrawal(amt, withdrawMethod, withdrawDest).fold(
@@ -215,15 +215,50 @@ fun NativeDashboardScreen(
                     }
                     if (selectedTab == "monetization") {
                         item {
+                            val e = b.earnings
+                            Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Earnings summary", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                                    Text(e?.let { if (it.rateAvailable) String.format(Locale.US, "%s %,.2f", it.currencySymbol, it.totalEarned) else "Currency rate review pending" } ?: "Earnings unavailable",
+                                        color = BanterText, fontWeight = FontWeight.Bold, fontSize = 26.sp)
+                                    Text("Total accumulated earnings", color = BanterMuted, fontSize = 11.sp)
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        KpiCard("Locked", e?.let { if (it.rateAvailable) String.format(Locale.US, "%s %,.2f", it.currencySymbol, it.lockedBalance) else "—" } ?: "—", Modifier.weight(1f))
+                                        KpiCard("Withdrawable", e?.let { if (it.rateAvailable) String.format(Locale.US, "%s %,.2f", it.currencySymbol, it.withdrawableBalance) else "—" } ?: "—", Modifier.weight(1f))
+                                    }
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        KpiCard("Pending", e?.let { if (it.rateAvailable) String.format(Locale.US, "%s %,.2f", it.currencySymbol, it.pendingWithdrawal) else "—" } ?: "—", Modifier.weight(1f))
+                                        KpiCard("Paid out", e?.let { if (it.rateAvailable) String.format(Locale.US, "%s %,.2f", it.currencySymbol, it.completedWithdrawals) else "—" } ?: "—", Modifier.weight(1f))
+                                    }
+                                    Text(if (e?.rateAvailable == false) "Display currency: ${e.currencyCode} · a verified exchange rate is required before amounts and payouts can be shown." else "Display currency: ${e?.currencyCode ?: "USD"} · amounts are converted from the immutable USD accounting ledger.",
+                                        color = BanterMuted, fontSize = 10.sp)
+                                }
+                            }
+                        }
+                        item {
                             Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Text("Ways to earn", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
-                                    Text("Content Monetization", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                                    Text("Earn from qualifying organic content views after meeting the eligibility milestones below.", color = BanterMuted, fontSize = 11.sp)
-                                    Text("Other creator earnings", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 12.sp)
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        KpiCard("Gift earnings", formatCompactCount(b.giftEarningsCoins), Modifier.weight(1f))
-                                        KpiCard("Song unlock earnings", formatCompactCount(b.songEarningsCoins), Modifier.weight(1f))
+                                    val e = b.earnings
+                                    val activeColor = Color(0xFF2EAD68)
+                                    val lockedColor = Color(0xFFE0A12B)
+                                    val unavailableColor = BanterMuted
+                                    MonetizationMethodRow("Post / Video Gifts", "ACTIVE", e?.let { String.format(Locale.US, "%s %,.2f", it.currencySymbol, it.postVideoGifts) }, activeColor)
+                                    MonetizationMethodRow("Livestream Gifts", "ACTIVE", e?.let { String.format(Locale.US, "%s %,.2f", it.currencySymbol, it.livestreamGifts) }, activeColor)
+                                    MonetizationMethodRow("Creator Subscriptions", "ACTIVE", e?.let { String.format(Locale.US, "%s %,.2f", it.currencySymbol, it.creatorSubscriptions) }, activeColor)
+                                    if (b.hasClaimedArtistProfile && e?.artistProfileClaimed == true) {
+                                        MonetizationMethodRow("Song Unlock Earnings", "ACTIVE", e.songUnlocks?.let { String.format(Locale.US, "%s %,.2f", e.currencySymbol, it) }, activeColor)
+                                    }
+                                    MonetizationMethodRow("Comics Earnings", "NOT AVAILABLE", null, unavailableColor)
+                                    MonetizationMethodRow("Movie Share Earnings", "NOT AVAILABLE", null, unavailableColor)
+                                    MonetizationMethodRow("Content Monetization", if (e?.monetizationUnlocked == true) "ACTIVE" else "LOCKED",
+                                        e?.let { String.format(Locale.US, "%s %,.2f", it.currencySymbol, it.contentMonetization) },
+                                        if (e?.monetizationUnlocked == true) activeColor else lockedColor)
+                                    Text("Earnings continue accumulating while monetization is locked. Withdrawals remain unavailable until monetization unlocks.",
+                                        color = BanterMuted, fontSize = 11.sp)
+                                    if (e?.entitlementPathway == "permanent_verification" && e.entitlementStatus == "waiting") {
+                                        Text("Permanent verification guarantees monetization access after the 30-day waiting period. Unlock date: ${e.unlocksAt ?: "being calculated"}",
+                                            color = lockedColor, fontWeight = FontWeight.Medium, fontSize = 11.sp)
                                     }
                                 }
                             }
@@ -319,11 +354,13 @@ fun NativeDashboardScreen(
                                     }
                                 }
                                 Spacer(Modifier.height(8.dp))
-                                Text("${b.walletCoins} Coins", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 28.sp)
-                                Text(estKsh?.let { "Est. payout value: KES $it" } ?: "Estimated payout value unavailable", color = BanterRed, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text(b.earnings?.let { String.format(Locale.US, "%s %,.2f", it.currencySymbol, it.totalEarned) } ?: "—",
+                                    color = BanterText, fontWeight = FontWeight.Medium, fontSize = 28.sp)
+                                Text(if (b.earnings?.monetizationUnlocked == true) "Withdrawals unlocked · Available: ${b.earnings.currencySymbol} ${String.format(Locale.US, "%,.2f", b.earnings.withdrawableBalance)}"
+                                     else "All earnings are held until monetization unlocks.", color = BanterRed, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                 Spacer(Modifier.height(14.dp))
                                 Button(
-                                    onClick = { showWithdrawDialog = true },
+                                    onClick = { if (b.earnings?.withdrawalsLocked != false) scope.launch { snackbarHostState.showSnackbar("Your earnings are safely stored until you unlock your monetization after finishing your monetization criteria.") } else showWithdrawDialog = true },
                                     colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth().height(48.dp).testTag("dashboard_withdraw_button")
@@ -589,7 +626,7 @@ fun NativeDashboardScreen(
                             Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
-                                        Text("${w.amountCoins} coins via ${w.payoutMethod.uppercase()}", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                                        Text("${w.currencyCode} ${String.format(Locale.US, "%,.2f", w.amountLocal)} · ${w.payoutMethod.uppercase()}", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 14.sp)
                                         Text(formatRelativeTime(w.createdAt), color = BanterMuted, fontSize = 12.sp)
                                     }
                                     Text(w.status.uppercase(), color = BanterRed, fontSize = 11.sp, fontWeight = FontWeight.Medium)
@@ -887,5 +924,16 @@ private fun GoalProgressBar(label: String, current: Float, target: Float) {
             trackColor = BanterSurfaceVariant,
             modifier = Modifier.fillMaxWidth().height(7.dp)
         )
+    }
+}
+
+@Composable
+private fun MonetizationMethodRow(title: String, status: String, amount: String?, statusColor: Color) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, color = BanterText, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+            if (amount != null) Text(amount, color = BanterMuted, fontSize = 11.sp)
+        }
+        Text(status, color = statusColor, fontWeight = FontWeight.SemiBold, fontSize = 10.sp)
     }
 }

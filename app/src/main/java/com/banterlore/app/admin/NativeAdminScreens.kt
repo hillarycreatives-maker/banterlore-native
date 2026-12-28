@@ -483,25 +483,13 @@ fun NativeAdminScreen(
                                         Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                                             Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                                 Column(Modifier.weight(1f)) {
-                                                    Text("KSh ${w.amountKes.toLong()} • ${w.payoutMethod.uppercase()}", color = BanterText, fontWeight = FontWeight.Medium)
+                                                    Text("${w.currencyCode} ${String.format(Locale.US, "%,.2f", w.amount)} • ${w.payoutMethod.uppercase()}", color = BanterText, fontWeight = FontWeight.Medium)
                                                     Text("${w.destination.ifBlank { w.userId.take(8) }} • ${w.status.uppercase()}", color = BanterMuted, fontSize = 12.sp)
                                                 }
-                                                if (w.status == "pending") {
-                                                    IconButton(onClick = {
-                                                        askForConfirmation("Mark this payout request approved? This only updates the request status; it does not send money.") {
-                                                            runAdminAction("Payout request marked approved") { repository.updateWithdrawal(w.id, true) }
-                                                        }
-                                                    }) {
-                                                        Icon(Icons.Filled.Check, contentDescription = "Approve payout request", tint = Color(0xFF16A34A))
-                                                    }
-                                                    IconButton(onClick = {
-                                                        askForConfirmation("Reject this creator payout request?") {
-                                                            runAdminAction("Payout request rejected") { repository.updateWithdrawal(w.id, false) }
-                                                        }
-                                                    }) {
-                                                        Icon(Icons.Filled.Close, contentDescription = "Reject payout", tint = BanterRed)
-                                                    }
-                                                }
+                                                Text(
+                                                    if (w.status == "pending" || w.status == "processing") "Provider confirmation required" else "Provider status recorded",
+                                                    color = BanterMuted, fontSize = 10.sp
+                                                )
                                             }
                                         }
                                     }
@@ -608,6 +596,13 @@ fun NativeAdminScreen(
                                     }
                                 }
                             }
+                        }
+
+                        AdminTab.CURRENCY -> {
+                            NativeCurrencyAdminTab(
+                                repository = repository,
+                                onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg); reload() } }
+                            )
                         }
                     }
                 }

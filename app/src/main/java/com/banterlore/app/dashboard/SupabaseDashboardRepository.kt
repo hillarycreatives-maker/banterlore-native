@@ -31,7 +31,8 @@ class SupabaseDashboardRepository(context: Context) {
             val ownerFilter = "in.(${ownerIds.joinToString(",")})"
             coroutineScope {
                 val walletDef = async { api.get("wallets?select=balance&user_id=$ownerFilter&limit=1") }
-                val profDef = async { api.get("profiles?select=user_id,username,display_name,created_at,is_verified,subscription_price_ksh,subscribers_free_all_content&user_id=eq.$uid&limit=1") }
+                val earningsDef = async { api.rpc("creator_get_earnings_summary", JSONObject()) }
+                val profDef = async { api.get("profiles?select=user_id,username,display_name,created_at,is_verified,subscription_price_ksh,subscribers_free_all_content,apple_music_artist_id&user_id=eq.$uid&limit=1") }
                 val statsDef = async { api.rpc("get_creator_view_counts", JSONObject()) }
                 val monetizationDef = async { api.rpc("get_creator_monetizable_view_count", JSONObject()) }
                 val dailyAnalyticsDef = async { api.rpc("get_creator_daily_analytics", JSONObject().put("p_days", 365)) }
@@ -89,7 +90,7 @@ class SupabaseDashboardRepository(context: Context) {
                     api.get("posted_songs?select=id,title,caption,plays_count,view_count,created_at&user_id=$ownerFilter&order=created_at.desc&limit=400")
                 }
                 val withdrawDef = async {
-                    api.get("withdrawal_requests?select=id,amount_coins,payout_method,status,created_at&user_id=$ownerFilter&order=created_at.desc&limit=20")
+                    api.get("withdrawal_requests?select=id,amount_local,currency_code,payout_account_id,status,created_at&user_id=eq.$uid&order=created_at.desc&limit=20")
                 }
 
                 val walletResponse = walletDef.await()
@@ -194,6 +195,25 @@ class SupabaseDashboardRepository(context: Context) {
                 val subsArr = subsDef.await().let { if (it.ok) NativeSupabaseApi.parseJsonArray(it.body) else null }
                 val hasBadge = verBadgeDef.await().let { it.ok && NativeSupabaseApi.parseJsonArray(it.body).length() > 0 }
                 val verReqRow = verReqDef.await().let { if (it.ok) NativeSupabaseApi.parseJsonArray(it.body).optJSONObject(0) else null }
+                val earningsSummary = earningsDef.await().let { response ->
+                    if (!response.ok) null else runCatching {
+                        val root = if (response.body.trim().startsWith("[")) NativeSupabaseApi.parseJsonArray(response.body).optJSONObject(0) ?: JSONObject() else JSONObject(response.body)
+                        val entitlement = root.optJSONObject("entitlement") ?: JSONObject()
+                        CreatorEarningsSummary(
+                            currencyCode = root.optString("currency_code", "USD"), currencySymbol = root.optString("currency_symbol", "$"),
+                            totalEarned = root.optDouble("total_earned", 0.0), lockedBalance = root.optDouble("locked_balance", 0.0),
+                            withdrawableBalance = root.optDouble("withdrawable_balance", 0.0), pendingWithdrawal = root.optDouble("pending_withdrawal", 0.0),
+                            completedWithdrawals = root.optDouble("completed_withdrawals", 0.0), postVideoGifts = root.optDouble("post_video_gifts", 0.0),
+                            livestreamGifts = root.optDouble("livestream_gifts", 0.0), creatorSubscriptions = root.optDouble("creator_subscriptions", 0.0),
+                            songUnlocks = if (root.isNull("song_unlocks")) null else root.optDouble("song_unlocks"),
+                            contentMonetization = root.optDouble("content_monetization", 0.0), minimumWithdrawal = root.optDouble("minimum_withdrawal", 0.0),
+                            rateAvailable = root.optBoolean("rate_available", true),
+                            monetizationUnlocked = root.optBoolean("monetization_unlocked", false), withdrawalsLocked = root.optBoolean("withdrawals_locked", true),
+                            artistProfileClaimed = root.optBoolean("artist_profile_claimed", false), entitlementPathway = entitlement.optString("pathway", ""),
+                            entitlementStatus = entitlement.optString("status", ""), unlocksAt = entitlement.optString("unlocks_at").takeIf { it.isNotBlank() && it != "null" }
+                        )
+                    }.getOrNull()
+                }
                 val inviteWin = inviteWinDef.await().let { response ->
                     if (!response.ok || response.body.isBlank()) null else runCatching {
                         val root = if (response.body.trim().startsWith("[") ) {
@@ -348,8 +368,9 @@ class SupabaseDashboardRepository(context: Context) {
                             withdrawals.add(
                                 WithdrawalHistoryItem(
                                     id = o.optString("id", i.toString()),
-                                    amountCoins = o.optLong("amount_coins", 0L),
-                                    payoutMethod = o.optString("payout_method", "mpesa"),
+                                    amountLocal = o.optDouble("amount_local", 0.0),
+                                    currencyCode = o.optString("currency_code", "USD"),
+                                    payoutMethod = "payout",
                                     status = o.optString("status", "pending"),
                                     createdAt = o.optString("created_at", "")
                                 )
@@ -412,7 +433,9 @@ class SupabaseDashboardRepository(context: Context) {
                         analyticsError = analyticsError,
                         boostsError = boostsError,
                         contentError = contentError,
-                        withdrawalsError = withdrawalsError
+                        withdrawalsError = withdrawalsError,
+                        earnings = earningsSummary,
+                        hasClaimedArtistProfile = profRow?.optString("apple_music_artist_id").orEmpty().isNotBlank()
                     )
                 )
             }
@@ -421,11 +444,12 @@ class SupabaseDashboardRepository(context: Context) {
         }
     }
 
-    suspend fun requestWithdrawal(amountCoins: Long, payoutMethod: String, destination: String): Result<Unit> = withContext(Dispatchers.IO) {
-        if (amountCoins <= 0L) return@withContext Result.failure(IllegalArgumentException("Enter a valid coin amount."))
+    suspend fun requestWithdrawal(amountLocal: Double, payoutMethod: String, destination: String): Result<Unit> = withContext(Dispatchers.IO) {
+        if (amountLocal <= 0.0) return@withContext Result.failure(IllegalArgumentException("Enter a valid withdrawal amount."))
         if (destination.isBlank()) return@withContext Result.failure(IllegalArgumentException("Enter your payout number or email."))
         val body = JSONObject().apply {
-            put("amount_coins", amountCoins)
+            put("amount_local", amountLocal)
+            put("idempotency_key", java.util.UUID.randomUUID().toString())
             put("payout_method", payoutMethod)
             put("payout_details", JSONObject().put("destination", destination.trim()))
         }

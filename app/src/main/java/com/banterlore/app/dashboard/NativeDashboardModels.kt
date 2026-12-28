@@ -33,7 +33,9 @@ data class DashboardBundle(
     val analyticsError: String? = null,
     val boostsError: String? = null,
     val contentError: String? = null,
-    val withdrawalsError: String? = null
+    val withdrawalsError: String? = null,
+    val earnings: CreatorEarningsSummary? = null,
+    val hasClaimedArtistProfile: Boolean = false
 )
 
 data class InviteWinSummary(
@@ -68,10 +70,34 @@ data class DashboardPostMetric(
 
 data class WithdrawalHistoryItem(
     val id: String,
-    val amountCoins: Long,
+    val amountLocal: Double,
+    val currencyCode: String,
     val payoutMethod: String,
     val status: String,
     val createdAt: String
+)
+
+data class CreatorEarningsSummary(
+    val currencyCode: String,
+    val currencySymbol: String,
+    val totalEarned: Double,
+    val lockedBalance: Double,
+    val withdrawableBalance: Double,
+    val pendingWithdrawal: Double,
+    val completedWithdrawals: Double,
+    val postVideoGifts: Double,
+    val livestreamGifts: Double,
+    val creatorSubscriptions: Double,
+    val songUnlocks: Double?,
+    val contentMonetization: Double,
+    val minimumWithdrawal: Double,
+    val rateAvailable: Boolean,
+    val monetizationUnlocked: Boolean,
+    val withdrawalsLocked: Boolean,
+    val artistProfileClaimed: Boolean,
+    val entitlementPathway: String,
+    val entitlementStatus: String,
+    val unlocksAt: String?
 )
 
 data class CreatorDailyMetric(

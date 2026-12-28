@@ -3,3 +3,16 @@ verify_jwt = false
 
 [functions.admin-mobile-api]
 verify_jwt = true
+
+
+[functions.request-withdrawal]
+verify_jwt = true
+
+[functions.currency-admin]
+verify_jwt = true
+
+[functions.creator-earnings]
+verify_jwt = false
+
+[functions.payout-provider-webhook]
+verify_jwt = false

@@ -81,8 +81,8 @@ async function snapshot(admin: Client) {
     admin.from("verification_requests")
       .select("id,user_id,status,created_at,admin_notes,follower_count,subscriber_count,view_count")
       .order("created_at", { ascending: false }).limit(40),
-    admin.from("creator_payouts")
-      .select("id,user_id,amount_kes,payout_method,status,created_at")
+    admin.from("withdrawal_requests")
+      .select("id,user_id,amount_local,currency_code,payout_account_id,status,created_at")
       .order("created_at", { ascending: false }).limit(40),
     admin.from("profiles").select("id", { count: "exact", head: true }),
     admin.from("profiles").select("id", { count: "exact", head: true })
@@ -91,7 +91,7 @@ async function snapshot(admin: Client) {
     admin.from("posted_songs").select("id", { count: "exact", head: true }),
     admin.from("streams").select("id", { count: "exact", head: true }).eq("is_live", true),
     admin.from("verification_requests").select("id", { count: "exact", head: true }).eq("status", "pending"),
-    admin.from("creator_payouts").select("id", { count: "exact", head: true }).eq("status", "pending"),
+    admin.from("withdrawal_requests").select("id", { count: "exact", head: true }).in("status", ["pending", "processing"]),
     admin.from("burned_users").select("id", { count: "exact", head: true }).eq("status", "burned"),
     admin.from("user_posts").select("id", { count: "exact", head: true })
       .or("xenon_status.eq.flagged,xenon_status.eq.review,xenon_status.eq.held,moderation_status.eq.held,moderation_status.eq.blurred"),
@@ -192,14 +192,22 @@ async function snapshot(admin: Client) {
       createdAt: v.created_at || "",
     };
   });
+  const payoutAccountIds = [...new Set((payoutsResult.data || []).map((p: any) => String(p.payout_account_id || "")).filter(Boolean))];
+  const payoutAccountsResult = payoutAccountIds.length
+    ? await admin.from("creator_payout_accounts").select("id,provider,masked_destination,country_code,currency_code").in("id", payoutAccountIds)
+    : { data: [], error: null };
+  if (payoutAccountsResult.error) throw payoutAccountsResult.error;
+  const payoutAccountById = new Map((payoutAccountsResult.data || []).map((a: any) => [String(a.id), a]));
   const withdrawals = (payoutsResult.data || []).map((p: any) => {
-    const profile: any = profileById.get(String(p.user_id)) || profileByAuthId.get(String(p.user_id));
+    const profile: any = profileByAuthId.get(String(p.user_id)) || profileById.get(String(p.user_id));
+    const account: any = payoutAccountById.get(String(p.payout_account_id));
     return {
       id: p.id,
       userId: profile?.user_id || p.user_id,
-      amountKes: Number(p.amount_kes || 0),
-      payoutMethod: p.payout_method || "mpesa",
-      destination: profile?.display_name || profile?.username || "",
+      amount: Number(p.amount_local || 0),
+      currencyCode: p.currency_code || account?.currency_code || "USD",
+      payoutMethod: account?.provider || "pending",
+      destination: account?.masked_destination || "",
       status: p.status || "pending",
       createdAt: p.created_at || "",
     };
@@ -260,7 +268,7 @@ Deno.serve(async (req: Request) => {
     .from("user_roles").select("role").eq("user_id", authData.user.id);
   if (roleError) return json(req, { error: "Could not verify administrator role" }, 500);
   const roles = (roleRows || []).map((r: any) => String(r.role));
-  if (!roles.some((r: string) => ["admin", "super_admin"].includes(r))) {
+  if (!roles.some((r: string) => ["admin", "super_admin", "finance_admin"].includes(r))) {
     return json(req, { error: "Administrator privileges required" }, 403);
   }
 
@@ -361,16 +369,9 @@ Deno.serve(async (req: Request) => {
     }
 
     if (action === "set_payout_status") {
-      const payoutId = String(payload.payoutId || "");
-      const status = String(payload.status || "");
-      if (!["approved", "rejected"].includes(status)) return json(req, { error: "Unsupported payout status" }, 400);
-      const { data, error } = await admin.from("creator_payouts")
-        .update({ status }).eq("id", payoutId).select("id");
-      if (error) throw error;
-      if (!data?.length) return json(req, { error: "Payout request not found" }, 404);
-      await writeAudit(admin, authData.user.id, roles, "UPDATE_CREATOR_PAYOUT",
-        "creator_payout", payoutId, "Creator payout status updated", { status });
-      return json(req, { success: true });
+      return json(req, {
+        error: "Withdrawal status is controlled by signed payout-provider events. Administrators cannot manually mark a payout successful."
+      }, 403);
     }
 
     if (action === "end_live") {

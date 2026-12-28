@@ -7,7 +7,8 @@ enum class AdminTab(val label: String) {
     USERS("Users"),
     PAYOUTS("Payouts"),
     CONTENT("Content"),
-    BADGES("Verification & Monetization")
+    BADGES("Verification & Monetization"),
+    CURRENCY("Currency & Exchange Rates")
 }
 
 data class AdminReportRow(
@@ -51,7 +52,8 @@ data class AdminVerificationRow(
 data class AdminWithdrawalRow(
     val id: String,
     val userId: String,
-    val amountKes: Double,
+    val amount: Double,
+    val currencyCode: String,
     val payoutMethod: String,
     val destination: String,
     val status: String,
