@@ -20,3 +20,11 @@ Updated: 2026-12-26
 - Never perform production deletion or destructive verification.
 - Account deletion remains disabled until dependency, media, and retention inventories are complete and the full staging test suite passes.
 - Live staging verification is blocked until an isolated staging project with disposable users and media is available.
+
+
+## Verification update (2026-12-28 — delete-post schema reconciliation)
+
+- Read-only production schema inspection of `information_schema.columns` confirmed that `video_view_events` exists with `content_id text`, while no `shop_campaigns` or `content_reports` table exists in the current `public` schema. A repository migration-tree inspection found no migration creating either table.
+- The repository `delete-post` source had added `shop_campaigns.video_post_id` deletion and `content_reports` update operations to a `Promise.all` cleanup block. Because these relations are not provisioned in the inspected schema, those operations would return relation/column errors and cause the whole cleanup operation to fail before deleting content. Removed only those two unprovisioned relation operations; retained `video_view_events.content_id` cleanup because the table and column are confirmed present. Source commit: `aa9611f6547224f5eeec0e88fb472c1d7d895fa1`.
+- This is a repository-source correction only. No production writes, migrations, or Edge Function deployment were performed. The deployed function remains unchanged.
+- PR #21 workflow verification: run [52033342725](https://github.com/hillarycreatives-maker/banterlore-native/actions/runs/52033342725) succeeded on PR head `860d7c2f58f989c4b6c2da6f6adeb7a652378d34`; JVM tests and APK assembly passed, and APK upload was skipped as intended for a pull-request event. Register-only commit: `951b90f6e026fc2fecf8cb04dbff2c8f45ec7a6d`.
