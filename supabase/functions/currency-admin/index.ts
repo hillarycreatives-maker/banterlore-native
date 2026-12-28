@@ -27,6 +27,9 @@ Deno.serve(async(req:Request)=>{
       p_currency_code:body.currency_code,p_is_active:body.is_active===true,p_reason:body.reason,p_finance_confirmation:body.finance_confirmation===true}},
     add_country:{name:"admin_add_supported_country",args:{
       p_country_code:body.country_code,p_currency_code:body.currency_code,p_reason:body.reason,p_finance_confirmation:body.finance_confirmation===true}},
+    add_currency:{name:"admin_add_supported_currency",args:{
+      p_currency_code:body.currency_code,p_currency_name:body.currency_name,p_symbol:body.symbol,
+      p_minor_units:body.minor_units,p_reason:body.reason,p_finance_confirmation:body.finance_confirmation===true}},
     get_policy:{name:"admin_get_financial_policy",args:{}},
     set_policy:{name:"admin_set_financial_policy",args:{
       p_universal_withdrawal_lock:body.universal_withdrawal_lock===true,
