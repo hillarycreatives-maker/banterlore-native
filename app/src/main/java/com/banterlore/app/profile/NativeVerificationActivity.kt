@@ -59,6 +59,8 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var permanentPrice by remember { mutableStateOf(500.0) }
+    var permanentEnabled by remember { mutableStateOf(true) }
+    var permanentRemaining by remember { mutableStateOf(1000) }
     var monthlyPrice by remember { mutableStateOf(200.0) }
     var monthlyEnabled by remember { mutableStateOf(true) }
     var isVerified by remember { mutableStateOf(false) }
@@ -106,12 +108,13 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
         scope.launch {
             loading = true
             val uid = api.currentUserId()
-            val pricing = api.get("badge_pricing_settings?select=permanent_price_kes,monthly_price_kes,monthly_enabled&id=eq.true")
+            val pricing = api.rpc("badge_get_public_plan_settings", JSONObject())
             if (pricing.ok) {
-                val rows = runCatching { JSONArray(pricing.body) }.getOrNull()
-                val row = rows?.optJSONObject(0)
+                val row = runCatching { JSONObject(pricing.body) }.getOrNull()
                 if (row != null) {
                     permanentPrice = row.optDouble("permanent_price_kes", 500.0)
+                    permanentEnabled = row.optBoolean("permanent_enabled", true)
+                    permanentRemaining = row.optInt("permanent_remaining", 1000)
                     monthlyPrice = row.optDouble("monthly_price_kes", 200.0)
                     monthlyEnabled = row.optBoolean("monthly_enabled", false)
                 }
@@ -417,8 +420,12 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                             } else {
                             Text("Complete the selected plan payment to activate the badge.", color = BanterMuted, fontSize = 12.sp)
                             if (selectedPlan == "permanent") {
-                                Button(enabled = !working && !hasPermanentBadge && !monthlyBlocksPermanent, onClick = { scope.launch { beginCheckout("permanent", "card") } }, modifier = Modifier.fillMaxWidth()) {
-                                    Text("Pay KSh ${permanentPrice.toLong()} once for Permanent verification")
+                                if (permanentEnabled && permanentRemaining > 0) {
+                                    Button(enabled = !working && !hasPermanentBadge && !monthlyBlocksPermanent, onClick = { scope.launch { beginCheckout("permanent", "card") } }, modifier = Modifier.fillMaxWidth()) {
+                                        Text("Pay KSh ${permanentPrice.toLong()} once for Permanent verification")
+                                    }
+                                } else {
+                                    Text(if (!permanentEnabled) "Permanent verification is currently unavailable." else "All permanent badges have been sold or reserved.", color = BanterMuted, fontSize = 12.sp)
                                 }
                             } else if (monthlyEnabled) {
                                 Button(enabled = !working && !isVerified, onClick = { scope.launch { beginCheckout("monthly", "card") } }, modifier = Modifier.fillMaxWidth()) {
@@ -444,10 +451,10 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                         Text("Choose your plan, submit your legal identity details and a JPG, PNG or PDF document (maximum 10 MB). Documents are stored privately. Administrators review identity before any payment is requested; review may take up to 1 day.", color = BanterMuted, fontSize = 12.sp)
                         Text("Choose verification plan", color = BanterMuted, fontSize = 12.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(selected = selectedPlan == "permanent", onClick = { if (!identityPending && !identityApproved) selectedPlan = "permanent" }, label = { Text("Permanent • KSh ${permanentPrice.toLong()}") }, enabled = !identityPending && !identityApproved && !hasPermanentBadge && !monthlyBlocksPermanent)
+                            FilterChip(selected = selectedPlan == "permanent", onClick = { if (!identityPending && !identityApproved) selectedPlan = "permanent" }, label = { Text("Permanent • KSh ${permanentPrice.toLong()}") }, enabled = permanentEnabled && permanentRemaining > 0 && !identityPending && !identityApproved && !hasPermanentBadge && !monthlyBlocksPermanent)
                             if (monthlyEnabled) FilterChip(selected = selectedPlan == "monthly", onClick = { if (!identityPending && !identityApproved) selectedPlan = "monthly" }, label = { Text("Monthly • KSh ${monthlyPrice.toLong()}/mo") }, enabled = !identityPending && !identityApproved && !isVerified)
                         }
-                        Text(if (selectedPlan == "permanent") "Permanent: identity protection and a 30-day content assessment before monetization consideration. Assessment completion does not automatically activate monetization." else "Monthly: a temporary badge only. Monetization uses the standard eligibility requirements.", color = BanterMuted, fontSize = 11.sp)
+                        Text(if (selectedPlan == "permanent") "Permanent: identity protection and a 30-day content assessment before monetization consideration. Assessment completion does not automatically activate monetization. Remaining inventory: $permanentRemaining." else "Monthly: a temporary badge only. Monetization uses the standard eligibility requirements.", color = BanterMuted, fontSize = 11.sp)
                         if (identityPending) Text("Your identity application is awaiting administrator review.", color = BanterMuted, fontSize = 12.sp)
                         if (identityApproved) Text("Identity approved. Your selected plan is ready for payment.", color = BanterMuted, fontSize = 12.sp)
                         OutlinedTextField(value = legalName, onValueChange = { legalName = it }, label = { Text("Full legal name exactly as on ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
