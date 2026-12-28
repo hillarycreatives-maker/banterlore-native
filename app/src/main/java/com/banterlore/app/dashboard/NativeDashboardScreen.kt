@@ -58,6 +58,7 @@ fun NativeDashboardScreen(
     var withdrawAmount by remember { mutableStateOf("") }
     var withdrawMethod by remember { mutableStateOf("mpesa") }
     var withdrawDest by remember { mutableStateOf("") }
+    var withdrawalIdempotencyKey by remember { mutableStateOf(java.util.UUID.randomUUID().toString()) }
     var submitting by remember { mutableStateOf(false) }
 
     var subPriceText by remember { mutableStateOf("0") }
@@ -108,15 +109,13 @@ fun NativeDashboardScreen(
                         color = BanterMuted,
                         fontSize = 12.sp
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("mpesa" to "M-Pesa", "bank" to "Bank", "paypal" to "PayPal").forEach { (key, label) ->
-                            FilterChip(
-                                selected = withdrawMethod == key,
-                                onClick = { withdrawMethod = key },
-                                label = { Text(label) },
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            )
-                        }
+                    Text("Currently configured payout provider: Kenya M-Pesa. Other country payout adapters remain disabled until their provider verification is configured.", color = BanterMuted, fontSize = 11.sp)
+                    if (bundle!!.earnings?.currencyCode == "KES") {
+                        FilterChip(selected = true, onClick = { withdrawMethod = "mpesa" },
+                            label = { Text("M-Pesa") }, modifier = Modifier.heightIn(min = 48.dp))
+                    } else {
+                        Text("M-Pesa withdrawals require your dashboard currency to be KES. Your earnings remain stored safely while your local payout provider is configured.",
+                            color = BanterRed, fontSize = 11.sp)
                     }
                     OutlinedTextField(
                         value = withdrawAmount,
@@ -137,16 +136,16 @@ fun NativeDashboardScreen(
             },
             confirmButton = {
                 Button(
-                    enabled = !submitting,
+                    enabled = !submitting && bundle!!.earnings?.currencyCode == "KES" && withdrawAmount.toBigDecimalOrNull() != null,
                     onClick = {
-                        val amt = withdrawAmount.toDoubleOrNull() ?: 0.0
                         scope.launch {
                             submitting = true
-                            repository.requestWithdrawal(amt, withdrawMethod, withdrawDest).fold(
+                            repository.requestWithdrawal(withdrawAmount, withdrawMethod, withdrawDest, withdrawalIdempotencyKey).fold(
                                 onSuccess = {
                                     showWithdrawDialog = false
                                     withdrawAmount = ""
-                                    snackbarHostState.showSnackbar("Withdrawal request submitted!")
+                                    withdrawalIdempotencyKey = java.util.UUID.randomUUID().toString()
+                                    snackbarHostState.showSnackbar("Payout request submitted; awaiting Paystack confirmation.")
                                     reload()
                                 },
                                 onFailure = { snackbarHostState.showSnackbar(it.message ?: "Request failed") }
