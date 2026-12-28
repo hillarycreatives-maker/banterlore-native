@@ -126,6 +126,33 @@ fun NativeFeedScreen(
     var loadError by remember { mutableStateOf<String?>(null) }
     var hasResolvedFeedAccount by remember { mutableStateOf(false) }
     var feedAccountId by remember { mutableStateOf("anonymous") }
+    val recordedViewKeys = remember(feedAccountId) { mutableSetOf<String>() }
+
+    fun recordLoadedPostView(post: FeedPost) {
+        if (post.id.isBlank()) return
+        val viewKey = "${SupabaseFeedRepository.normalizeViewPostType(post.postType)}:${post.id}"
+        if (!recordedViewKeys.add(viewKey)) return
+        coroutineScope.launch {
+            val updatedViews = repository.recordPostView(
+                postId = post.id,
+                postType = post.postType,
+                ownerId = post.userId
+            )
+            if (updatedViews == null) {
+                // A later successful load/revisit may retry after the repository's
+                // bounded transient-network retry has also failed.
+                recordedViewKeys.remove(viewKey)
+                return@launch
+            }
+            if (updatedViews > 0) {
+                posts = posts.map { current ->
+                    if (current.id == post.id && updatedViews > current.viewsCount) {
+                        current.copy(viewsCount = updatedViews)
+                    } else current
+                }
+            }
+        }
+    }
 
     var stories by remember { mutableStateOf<List<Story>>(emptyList()) }
     var activeStory by remember { mutableStateOf<Story?>(null) }
@@ -294,21 +321,19 @@ fun NativeFeedScreen(
                 if (pagerState.settledPage == 0 && initialPostId.isNullOrBlank()) {
                     FeedRotationManager.setLastFirstPostId(context, settledPost.id)
                 }
-                delay(1_500L)
-                val updatedViews = repository.recordPostView(
-                    postId = settledPost.id,
-                    postType = settledPost.postType,
-                    ownerId = settledPost.userId
-                )
-                if (updatedViews != null && updatedViews > settledPost.viewsCount) {
-                    posts = posts.map { p ->
-                        if (p.id == settledPost.id && updatedViews > p.viewsCount) {
-                            p.copy(viewsCount = updatedViews)
-                        } else p
-                    }
-                }
             }
         }
+    }
+
+    // Regular impressions do not require dwell time. Non-media items count as soon
+    // as they become the active page; images/videos count only after successful load.
+    LaunchedEffect(pagerState.currentPage, posts, isAppResumed, activeStory, activePhotoViewerPost, activeCommentsPost) {
+        val currentPost = posts.getOrNull(pagerState.currentPage)
+        val isModalOpen = activeStory != null || activePhotoViewerPost != null || activeCommentsPost != null
+        if (!isAppResumed || isModalOpen || currentPost == null) return@LaunchedEffect
+        val waitsForMediaLoad = currentPost.isPhotoPost ||
+            (currentPost.postType != "audio" && currentPost.postType != "song" && currentPost.postType != "text")
+        if (!waitsForMediaLoad) recordLoadedPostView(currentPost)
     }
 
     // Single coordinated preload pipeline (next 3 videos x 2 MB, cancels out-of-window jobs)
@@ -582,6 +607,14 @@ fun NativeFeedScreen(
                     ) { page ->
                         val post = posts.getOrNull(page)
                         if (post != null) {
+                            var photoMediaLoaded by remember(post.id) { mutableStateOf(false) }
+                            LaunchedEffect(photoMediaLoaded, page, pagerState.currentPage, isAppResumed) {
+                                if (post.isPhotoPost && photoMediaLoaded && isAppResumed &&
+                                    pagerState.currentPage == page
+                                ) {
+                                    recordLoadedPostView(post)
+                                }
+                            }
                             Box(modifier = Modifier.fillMaxSize()) {
                                 if (post.isPhotoPost) {
                                     val photos = post.allPhotos
@@ -605,7 +638,8 @@ fun NativeFeedScreen(
                                                     model = singlePhoto,
                                                     contentDescription = post.caption.ifBlank { "Photo post" },
                                                     modifier = Modifier.fillMaxWidth(),
-                                                    contentScale = ContentScale.FillWidth
+                                                    contentScale = ContentScale.FillWidth,
+                                                    onSuccess = { photoMediaLoaded = true }
                                                 )
                                             }
                                         }
@@ -616,7 +650,8 @@ fun NativeFeedScreen(
                                                 model = firstPhoto,
                                                 contentDescription = null,
                                                 modifier = Modifier.fillMaxSize(),
-                                                contentScale = ContentScale.Crop
+                                                contentScale = ContentScale.Crop,
+                                                onSuccess = { photoMediaLoaded = true }
                                             )
                                             Box(
                                                 modifier = Modifier
@@ -738,7 +773,8 @@ fun NativeFeedScreen(
                                         resumeEpoch = resumeEpoch,
                                         preloadManager = preloadManager,
                                         repository = repository,
-                                        accountScope = feedAccountId
+                                        accountScope = feedAccountId,
+                                        onContentLoaded = { recordLoadedPostView(post) }
                                     )
                                 }
 
@@ -1036,7 +1072,8 @@ private fun NativeVideoPlayerSurface(
     resumeEpoch: Int,
     preloadManager: VideoPreloadManager,
     repository: SupabaseFeedRepository,
-    accountScope: String
+    accountScope: String,
+    onContentLoaded: () -> Unit
 ) {
     val context = LocalContext.current
     val videoUrl = post.mediaUrl.trim()
@@ -1046,6 +1083,11 @@ private fun NativeVideoPlayerSurface(
     var firstFrameRendered by remember(post.id, videoUrl, resumeEpoch) { mutableStateOf(false) }
     var isBuffering by remember(post.id, videoUrl, resumeEpoch) { mutableStateOf(true) }
     val thumb = post.thumbnailUrl?.takeIf { it.isNotBlank() }
+    val currentOnContentLoaded by rememberUpdatedState(onContentLoaded)
+
+    LaunchedEffect(firstFrameRendered, isActive, isAppResumed) {
+        if (firstFrameRendered && isActive && isAppResumed) currentOnContentLoaded()
+    }
 
     LaunchedEffect(isActive) {
         if (!isActive) {
@@ -1069,7 +1111,8 @@ private fun NativeVideoPlayerSurface(
                     model = thumb,
                     contentDescription = "Post media",
                     modifier = Modifier.fillMaxSize(),
-                    contentScale = if (isLandscapeVideo) ContentScale.Fit else ContentScale.Crop
+                    contentScale = if (isLandscapeVideo) ContentScale.Fit else ContentScale.Crop,
+                    onSuccess = { if (isActive && isAppResumed) currentOnContentLoaded() }
                 )
             }
         }

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
@@ -141,6 +142,25 @@ fun NativeProfileScreen(
                 },
                 actions = {
                     val prof = bundle?.profile
+                    IconButton(
+                        onClick = onRetry,
+                        enabled = !loading,
+                        modifier = Modifier.testTag("profile_refresh_button")
+                    ) {
+                        if (loading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = BanterRed,
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                Icons.Filled.Refresh,
+                                contentDescription = "Refresh profile and view counts",
+                                tint = BanterText
+                            )
+                        }
+                    }
                     if (prof != null && prof.isOwnProfile) {
                         if (prof.isAdmin) {
                             IconButton(onClick = onOpenAdmin, modifier = Modifier.testTag("profile_admin_button")) {

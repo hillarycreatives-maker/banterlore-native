@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -39,6 +40,8 @@ class SupabaseFeedRepository(private val context: Context) {
         @Volatile private var cachedPoolAccountScope: String = ""
         @Volatile private var cachedPoolPreferenceRevision: Long = -1L
         private const val RANKED_POOL_TTL_MS = 5L * 60_000L
+        private const val VIEW_DEVICE_ID_PREF_KEY = "view_tracking_device_id"
+        private val viewDeviceIdLock = Any()
 
         @JvmStatic
         fun normalizeViewPostType(rawType: String?): String {
@@ -59,12 +62,12 @@ class SupabaseFeedRepository(private val context: Context) {
         fun parseRpcViewCount(rawBody: String?): Int? {
             val clean = rawBody?.trim().orEmpty()
             if (clean.isEmpty() || clean == "null") return null
-            clean.toIntOrNull()?.takeIf { it > 0 }?.let { return it }
+            clean.toIntOrNull()?.takeIf { it >= 0 }?.let { return it }
             return try {
                 val obj = JSONObject(clean)
-                obj.optInt("views_count", -1).takeIf { it > 0 }
-                    ?: obj.optInt("play_count", -1).takeIf { it > 0 }
-                    ?: obj.optInt("count", -1).takeIf { it > 0 }
+                obj.optInt("views_count", -1).takeIf { it >= 0 }
+                    ?: obj.optInt("play_count", -1).takeIf { it >= 0 }
+                    ?: obj.optInt("count", -1).takeIf { it >= 0 }
             } catch (_: Exception) {
                 null
             }
@@ -84,6 +87,15 @@ class SupabaseFeedRepository(private val context: Context) {
     private fun authToken(): String {
         SupabaseClient.init(context)
         return SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() } ?: anonKey
+    }
+
+    private fun anonymousViewDeviceId(): String = synchronized(viewDeviceIdLock) {
+        val prefs = context.getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
+        prefs.getString(VIEW_DEVICE_ID_PREF_KEY, null)?.takeIf { it.isNotBlank() } ?: run {
+            val generated = "native_android_${UUID.randomUUID()}"
+            prefs.edit().putString(VIEW_DEVICE_ID_PREF_KEY, generated).commit()
+            prefs.getString(VIEW_DEVICE_ID_PREF_KEY, null)?.takeIf { it.isNotBlank() } ?: generated
+        }
     }
 
     // Resolve identity at point of use. A repository can outlive an account switch;
@@ -139,7 +151,7 @@ class SupabaseFeedRepository(private val context: Context) {
             val token = authToken()
             val viewerCandidates = getAllUserIds(token)
             val primaryViewer = viewerCandidates.firstOrNull()
-            val deviceId = primaryViewer ?: "native_android_${android.os.Build.MODEL?.replace(Regex("[^a-zA-Z0-9_-]"), "_") ?: "device"}"
+            val deviceId = primaryViewer ?: anonymousViewDeviceId()
             val payload = JSONObject().apply {
                 put("p_content_id", postId)
                 put("p_content_type", if (normalizeViewPostType(postType) == "song") "song" else postType.trim().lowercase().ifBlank { "post" })
@@ -174,11 +186,13 @@ class SupabaseFeedRepository(private val context: Context) {
             val token = authToken()
             val viewerCandidates = getAllUserIds(token)
             val primaryViewer = viewerCandidates.firstOrNull()
-            val deviceId = primaryViewer ?: "native_android_${android.os.Build.MODEL?.replace(Regex("[^a-zA-Z0-9_-]"), "_") ?: "device"}"
+            val deviceId = primaryViewer ?: anonymousViewDeviceId()
             val jsonMedia = "application/json".toMediaType()
 
             // 1. Primary RPC: record_post_view with normalized post_type ("post" | "song")
             var rpcOk = false
+            var attempt = 0
+            var retryableFailure = true
             val rpcJson = JSONObject().apply {
                 put("p_post_id", postId)
                 put("p_viewer_id", primaryViewer ?: JSONObject.NULL)
@@ -194,17 +208,34 @@ class SupabaseFeedRepository(private val context: Context) {
                 .addHeader("Authorization", "Bearer $token")
                 .post(rpcJson.toString().toRequestBody(jsonMedia))
                 .build()
-            client.newCall(rpcReq).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (resp.isSuccessful) {
-                    rpcOk = true
-                    authoritativeCount = parseRpcViewCount(body)
-                    if (authoritativeCount == null) {
-                        Log.w("SupabaseFeed", "record_post_view returned no parseable count for $postId: ${body.take(200)}")
+            while (attempt < 2 && !rpcOk && retryableFailure) {
+                retryableFailure = false
+                try {
+                    client.newCall(rpcReq).execute().use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        if (resp.isSuccessful) {
+                            authoritativeCount = parseRpcViewCount(body)
+                            rpcOk = authoritativeCount != null
+                            retryableFailure = !rpcOk
+                            if (!rpcOk) {
+                                Log.w("SupabaseFeed", "record_post_view returned no parseable count for $postId: ${body.take(200)}")
+                            }
+                        } else {
+                            retryableFailure = resp.code == 429 || resp.code >= 500
+                            Log.w("SupabaseFeed", "record_post_view RPC failed (${resp.code}) for $postId: ${body.take(200)}")
+                        }
                     }
-                } else {
-                    Log.w("SupabaseFeed", "record_post_view RPC failed (${resp.code}) for $postId: ${body.take(200)}")
+                } catch (e: Exception) {
+                    retryableFailure = true
+                    Log.w("SupabaseFeed", "record_post_view attempt ${attempt + 1} warning for $postId: ${e.message}")
                 }
+                attempt++
+                if (!rpcOk && retryableFailure && attempt < 2) delay(400L)
+            }
+
+            if (rpcOk && authoritativeCount == 0) {
+                val canonicalCount = fetchAccurateViewCount(postId, normalizedType)
+                if (canonicalCount > 0) authoritativeCount = canonicalCount
             }
 
             // Never write directly to post_views: the protected recorder RPC is the
