@@ -233,6 +233,11 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
 
     suspend fun submitIdentity() {
         val uri = documentUri
+        val planAvailable = if (selectedPlan == "permanent") permanentEnabled && permanentRemaining > 0 else monthlyEnabled
+        if (!planAvailable) {
+            message = "The selected verification plan is not currently available."
+            return
+        }
         if (identityPending || identityApproved) {
             message = "Your identity application is already awaiting administrator review."
             return
@@ -420,14 +425,14 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                             } else {
                             Text("Complete the selected plan payment to activate the badge.", color = BanterMuted, fontSize = 12.sp)
                             if (selectedPlan == "permanent") {
-                                if (permanentEnabled && permanentRemaining > 0) {
+                                if (permanentRemaining > 0) {
                                     Button(enabled = !working && !hasPermanentBadge && !monthlyBlocksPermanent, onClick = { scope.launch { beginCheckout("permanent", "card") } }, modifier = Modifier.fillMaxWidth()) {
                                         Text("Pay KSh ${permanentPrice.toLong()} once for Permanent verification")
                                     }
                                 } else {
                                     Text(if (!permanentEnabled) "Permanent verification is currently unavailable." else "All permanent badges have been sold or reserved.", color = BanterMuted, fontSize = 12.sp)
                                 }
-                            } else if (monthlyEnabled) {
+                            } else if (selectedPlan == "monthly") {
                                 Button(enabled = !working && !isVerified, onClick = { scope.launch { beginCheckout("monthly", "card") } }, modifier = Modifier.fillMaxWidth()) {
                                     Text("Pay KSh ${monthlyPrice.toLong()} / month")
                                 }
@@ -470,7 +475,8 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                         OutlinedButton(enabled = !working, onClick = { picker.launch(arrayOf("image/jpeg", "image/png", "application/pdf")) }, modifier = Modifier.fillMaxWidth()) {
                             Text(if (documentName.isBlank()) "Choose identity document" else documentName)
                         }
-                        Button(enabled = !working && !identityPending && !identityApproved, onClick = { scope.launch { submitIdentity() } }, modifier = Modifier.fillMaxWidth()) {
+                        val selectedPlanAvailable = if (selectedPlan == "permanent") permanentEnabled && permanentRemaining > 0 else monthlyEnabled
+                        Button(enabled = !working && !identityPending && !identityApproved && selectedPlanAvailable, onClick = { scope.launch { submitIdentity() } }, modifier = Modifier.fillMaxWidth()) {
                             Text(if (working) "Please wait…" else "Submit documents for identity review")
                         }
                     }
