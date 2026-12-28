@@ -266,6 +266,20 @@ class SupabaseAdminRepository(context: Context) {
             .put("country_code", countryCode.trim().uppercase()).put("currency_code", currencyCode.trim().uppercase())
             .put("reason", reason.trim()).put("finance_confirmation", true))
 
+    suspend fun addSupportedCurrency(
+        currencyCode: String, currencyName: String, symbol: String, minorUnits: Int, reason: String
+    ): Result<JSONObject> = currencyAdminAction(JSONObject()
+        .put("action", "add_currency").put("currency_code", currencyCode.trim().uppercase())
+        .put("currency_name", currencyName.trim()).put("symbol", symbol.trim())
+        .put("minor_units", minorUnits).put("reason", reason.trim()).put("finance_confirmation", true))
+
+    suspend fun updateFinancialPolicy(
+        universalWithdrawalLock: Boolean, minimumWithdrawalUsd: String, reason: String
+    ): Result<JSONObject> = currencyAdminAction(JSONObject()
+        .put("action", "set_policy").put("universal_withdrawal_lock", universalWithdrawalLock)
+        .put("minimum_withdrawal_usd", minimumWithdrawalUsd.trim())
+        .put("reason", reason.trim()).put("finance_confirmation", true))
+
     fun buildAiSnapshotJson(snapshot: AdminSnapshot): String {
         val json = JSONObject()
         json.put("platform_metrics", JSONObject()
