@@ -72,9 +72,10 @@ USING (
   OR (auth.uid() IS NOT NULL AND public.is_group_admin(id::text))
 );
 
--- No direct table reads of raw view events. A narrowly scoped aggregate RPC is
--- provided below for callers that can already view the post.
-REVOKE SELECT ON TABLE public.post_views FROM PUBLIC, anon, authenticated;
+-- No direct table access to raw view events. Revoke every table-level
+-- privilege (including TRUNCATE, REFERENCES and TRIGGER, which RLS does not
+-- protect) from client roles. SECURITY DEFINER RPCs remain the supported path.
+REVOKE ALL PRIVILEGES ON TABLE public.post_views FROM PUBLIC, anon, authenticated;
 REVOKE SELECT (id, post_id, user_id, ip_hash, created_at, viewer_id, device_id, post_type, owner_id, is_boosted, boost_id)
 ON TABLE public.post_views FROM PUBLIC, anon, authenticated;
 -- Event writes must go through SECURITY DEFINER record_post_view RPCs, which
