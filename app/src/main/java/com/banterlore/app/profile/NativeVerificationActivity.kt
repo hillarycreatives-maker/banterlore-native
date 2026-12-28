@@ -69,6 +69,8 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
     var monthlyPeriodEnd by remember { mutableStateOf("") }
     var hasPaidOrder by remember { mutableStateOf(false) }
     var identityPending by remember { mutableStateOf(false) }
+    var identityApproved by remember { mutableStateOf(false) }
+    var selectedPlan by remember { mutableStateOf("permanent") }
     var loading by remember { mutableStateOf(true) }
     var working by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
@@ -130,10 +132,13 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                     (renewalChannel == "mpesa_manual" ||
                      subscriptionRow?.optBoolean("cancel_at_period_end", false) == true ||
                      subscriptionStatus == "cancelled")
-                val orders = api.get("badge_purchase_orders?select=id,status&user_id=eq.$uid&status=eq.paid_pending_identity&limit=1")
-                hasPaidOrder = orders.ok && runCatching { JSONArray(orders.body).length() > 0 }.getOrDefault(false)
-                val applications = api.get("badge_identity_applications?select=id,status&user_id=eq.$uid&status=in.(pending,under_review)&limit=1")
-                identityPending = applications.ok && runCatching { JSONArray(applications.body).length() > 0 }.getOrDefault(false)
+                val applications = api.get("badge_identity_applications?select=id,status,requested_plan,submitted_at&user_id=eq.$uid&order=submitted_at.desc&limit=1")
+                val applicationRow = if (applications.ok) runCatching { JSONArray(applications.body).optJSONObject(0) }.getOrNull() else null
+                val applicationStatus = applicationRow?.optString("status").orEmpty()
+                identityPending = applicationStatus in listOf("pending", "under_review")
+                identityApproved = applicationStatus == "approved"
+                applicationRow?.optString("requested_plan")?.takeIf { it in listOf("permanent", "monthly") }?.let { selectedPlan = it }
+                hasPaidOrder = false
                 val profile = api.rpc("get_own_private_profile", JSONObject())
                 if (profile.ok) {
                     val profileRow = runCatching { JSONObject(profile.body) }.getOrNull()
@@ -150,6 +155,10 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
     LaunchedEffect(Unit) { refresh() }
 
     suspend fun beginCheckout(plan: String, channel: String) {
+        if (!identityApproved || plan != selectedPlan) {
+            message = "Your identity documents must be approved for the selected plan before payment."
+            return
+        }
         if (channel == "mpesa_manual" && phone.isBlank()) {
             message = "Enter the M-Pesa phone number first."
             return
@@ -190,11 +199,7 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
 
     suspend fun submitIdentity() {
         val uri = documentUri
-        if (!hasPaidOrder) {
-            message = "Complete a badge payment first, then refresh this screen before submitting identity."
-            return
-        }
-        if (identityPending) {
+        if (identityPending || identityApproved) {
             message = "Your identity application is already awaiting administrator review."
             return
         }
@@ -235,7 +240,8 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                 return
             }
             val signed = api.invokeEdgeFunction("badge-identity-storage",
-                JSONObject().put("action", "sign-upload").put("content_type", mime).put("size_bytes", bytes.size))
+                JSONObject().put("action", "sign-upload").put("requested_plan", selectedPlan)
+                    .put("content_type", mime).put("size_bytes", bytes.size))
             val signedJson = runCatching { JSONObject(signed.body) }.getOrNull()
             val uploadUrl = signedJson?.optString("upload_url").orEmpty()
             val objectKey = signedJson?.optString("object_key").orEmpty()
@@ -259,7 +265,8 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                 .put("legal_name", legalName.trim())
                 .put("date_of_birth", dateOfBirth.trim())
                 .put("handle", handle.trim().removePrefix("@"))
-                .put("document_type", documentType))
+                .put("document_type", documentType)
+                .put("requested_plan", selectedPlan))
             val submittedJson = runCatching { JSONObject(submitted.body) }.getOrNull()
             if (!submitted.ok || submittedJson?.optBoolean("success", false) == false) {
                 throw IllegalStateException(submittedJson?.optString("error") ?: "Identity application could not be submitted.")
@@ -268,7 +275,8 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
             documentName = ""
             hasPaidOrder = false
             identityPending = true
-            message = "Identity application submitted securely. Your badge activates after administrator approval."
+            identityApproved = false
+            message = "Identity documents submitted securely. BanterLore aims to review applications within 1 day. Payment becomes available only after identity approval."
         } catch (e: Exception) {
             message = e.message ?: "Identity submission failed."
         } finally {
@@ -325,31 +333,45 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                                 }
                             }, modifier = Modifier.fillMaxWidth()) { Text("Cancel monthly auto-renewal") }
                         }
-                        Button(enabled = !working && !hasPermanentBadge && !monthlyBlocksPermanent, onClick = { scope.launch { beginCheckout("permanent", "card") } }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Permanent • KSh ${permanentPrice.toLong()}")
-                        }
-                        if (monthlyEnabled) {
-                            Button(enabled = !working && !isVerified, onClick = { scope.launch { beginCheckout("monthly", "card") } }, modifier = Modifier.fillMaxWidth()) {
-                                Text("Monthly • KSh ${monthlyPrice.toLong()} / month")
+                        if (identityApproved) {
+                            Text("Your identity is approved. Complete the selected plan payment to activate the badge.", color = BanterMuted, fontSize = 12.sp)
+                            if (selectedPlan == "permanent") {
+                                Button(enabled = !working && !hasPermanentBadge && !monthlyBlocksPermanent, onClick = { scope.launch { beginCheckout("permanent", "card") } }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Pay KSh ${permanentPrice.toLong()} once for Permanent verification")
+                                }
+                            } else if (monthlyEnabled) {
+                                Button(enabled = !working && !isVerified, onClick = { scope.launch { beginCheckout("monthly", "card") } }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Pay KSh ${monthlyPrice.toLong()} / month")
+                                }
                             }
-                        }
-                        Text("Paystack card checkout does not use a phone number here. Enter your regular phone number only when choosing an M-Pesa payment option.", color = BanterMuted, fontSize = 11.sp)
-                        OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("M-Pesa phone (only for M-Pesa)") }, placeholder = { Text("0712345678") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(enabled = !working && !hasPermanentBadge && !monthlyBlocksPermanent, onClick = { scope.launch { beginCheckout("permanent", "mpesa_manual") } }, modifier = Modifier.weight(1f)) { Text("Permanent M-Pesa") }
-                            if (monthlyEnabled) OutlinedButton(enabled = !working && (!isVerified || monthlyRenewalAvailable), onClick = { scope.launch { beginCheckout("monthly", "mpesa_manual") } }, modifier = Modifier.weight(1f)) { Text(if (monthlyRenewalAvailable) "Renew with M-Pesa" else "Monthly M-Pesa") }
+                            Text("Card checkout uses Paystack. For monthly M-Pesa renewal, enter your phone number below.", color = BanterMuted, fontSize = 11.sp)
+                            if (selectedPlan == "monthly") {
+                                OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("M-Pesa phone") }, placeholder = { Text("0712345678") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                OutlinedButton(enabled = !working && monthlyEnabled && (!isVerified || monthlyRenewalAvailable), onClick = { scope.launch { beginCheckout("monthly", "mpesa_manual") } }, modifier = Modifier.fillMaxWidth()) {
+                                    Text(if (monthlyRenewalAvailable) "Renew with M-Pesa" else "Pay monthly with M-Pesa")
+                                }
+                            }
+                        } else {
+                            Text(if (identityPending) "Your identity application is awaiting administrator review. We aim to complete review within 1 day." else "Payment is locked until your identity documents have been approved.", color = BanterMuted, fontSize = 11.sp)
                         }
                     }
                 }
                 Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Identity verification", color = BanterText, fontWeight = FontWeight.SemiBold)
-                        Text("Submit your legal identity details and a JPG, PNG or PDF document (maximum 10 MB). Your document is stored privately and reviewed by BanterLore administrators. Payment must be confirmed before submission.", color = BanterMuted, fontSize = 12.sp)
-                        if (!hasPaidOrder && !identityPending) Text("Complete a badge purchase and tap Refresh payment / badge status before submitting your documents.", color = BanterMuted, fontSize = 11.sp)
+                        Text("Identity verification • documents first", color = BanterText, fontWeight = FontWeight.SemiBold)
+                        Text("Choose your plan, submit your legal identity details and a JPG, PNG or PDF document (maximum 10 MB). Documents are stored privately. Administrators review identity before any payment is requested; review may take up to 1 day.", color = BanterMuted, fontSize = 12.sp)
+                        Text("Choose verification plan", color = BanterMuted, fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(selected = selectedPlan == "permanent", onClick = { if (!identityPending && !identityApproved) selectedPlan = "permanent" }, label = { Text("Permanent • KSh ${permanentPrice.toLong()}") }, enabled = !identityPending && !identityApproved && !hasPermanentBadge && !monthlyBlocksPermanent)
+                            if (monthlyEnabled) FilterChip(selected = selectedPlan == "monthly", onClick = { if (!identityPending && !identityApproved) selectedPlan = "monthly" }, label = { Text("Monthly • KSh ${monthlyPrice.toLong()}/mo") }, enabled = !identityPending && !identityApproved && !isVerified)
+                        }
+                        Text(if (selectedPlan == "permanent") "Permanent: identity protection and a 30-day content assessment before monetization consideration. Assessment completion does not automatically activate monetization." else "Monthly: a temporary badge only. Monetization uses the standard eligibility requirements.", color = BanterMuted, fontSize = 11.sp)
                         if (identityPending) Text("Your identity application is awaiting administrator review.", color = BanterMuted, fontSize = 12.sp)
-                        OutlinedTextField(value = legalName, onValueChange = { legalName = it }, label = { Text("Full legal name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        if (identityApproved) Text("Identity approved. Your selected plan is ready for payment.", color = BanterMuted, fontSize = 12.sp)
+                        OutlinedTextField(value = legalName, onValueChange = { legalName = it }, label = { Text("Full legal name exactly as on ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(value = dateOfBirth, onValueChange = { dateOfBirth = it }, label = { Text("Date of birth (YYYY-MM-DD)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(value = handle, onValueChange = { handle = it.removePrefix("@") }, label = { Text("BanterLore username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = handle, onValueChange = { handle = it.removePrefix("@") }, label = { Text("Username matching your legal name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Text("The username must match the legal name on your ID (normalized for username characters). Once permanent identity verification is approved, it cannot be changed. Your display name remains freely editable.", color = BanterMuted, fontSize = 11.sp)
                         Text("Document type", color = BanterMuted, fontSize = 12.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf("national_id" to "National ID", "passport" to "Passport", "drivers_license" to "Driving licence").forEach { (value, label) ->
@@ -359,8 +381,8 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                         OutlinedButton(enabled = !working, onClick = { picker.launch(arrayOf("image/jpeg", "image/png", "application/pdf")) }, modifier = Modifier.fillMaxWidth()) {
                             Text(if (documentName.isBlank()) "Choose identity document" else documentName)
                         }
-                        Button(enabled = !working && hasPaidOrder && !identityPending, onClick = { scope.launch { submitIdentity() } }, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (working) "Please wait…" else "Submit identity for review")
+                        Button(enabled = !working && !identityPending && !identityApproved, onClick = { scope.launch { submitIdentity() } }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (working) "Please wait…" else "Submit documents for identity review")
                         }
                     }
                 }
