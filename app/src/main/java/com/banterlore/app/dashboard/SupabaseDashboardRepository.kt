@@ -25,15 +25,19 @@ class SupabaseDashboardRepository(context: Context) {
         }.format(java.util.Date(System.currentTimeMillis() - 365L * 24L * 60L * 60L * 1000L))
 
         try {
+            // Content ownership can be stored under profiles.id rather than auth.users.id.
+            // Match the same identity aliases used by the web dashboard and other native repositories.
+            val ownerIds = (api.getMyAllIds() + uid).filter { it.isNotBlank() }.distinct()
+            val ownerFilter = "in.(${ownerIds.joinToString(",")})"
             coroutineScope {
-                val walletDef = async { api.get("wallets?select=balance&user_id=eq.$uid&limit=1") }
+                val walletDef = async { api.get("wallets?select=balance&user_id=$ownerFilter&limit=1") }
                 val profDef = async { api.get("profiles?select=user_id,username,display_name,created_at,is_verified,subscription_price_ksh,subscribers_free_all_content&user_id=eq.$uid&limit=1") }
-                val statsDef = async { api.rpc("get_creator_90day_stats", JSONObject().put("_user_id", uid)) }
+                val statsDef = async { api.rpc("get_creator_view_counts", JSONObject()) }
                 val monetizationDef = async { api.rpc("get_creator_monetizable_view_count", JSONObject()) }
                 val dailyAnalyticsDef = async { api.rpc("get_creator_daily_analytics", JSONObject().put("p_days", 365)) }
                 val allContentIdsDef = async {
-                    val posts = api.get("user_posts?select=id&user_id=eq.$uid&limit=500")
-                    val songs = api.get("posted_songs?select=id&user_id=eq.$uid&limit=500")
+                    val posts = api.get("user_posts?select=id&user_id=$ownerFilter&limit=500")
+                    val songs = api.get("posted_songs?select=id&user_id=$ownerFilter&limit=500")
                     val ids = mutableListOf<String>()
                     if (posts.ok) {
                         val rows = NativeSupabaseApi.parseJsonArray(posts.body)
@@ -45,10 +49,10 @@ class SupabaseDashboardRepository(context: Context) {
                     }
                     ids.distinct().take(200)
                 }
-                val followerEventsDef = async { api.get("follows?select=id,created_at&following_id=eq.$uid&created_at=gte.$analyticsSince&limit=10000") }
-                val subscriberEventsDef = async { api.get("subscriptions?select=id,created_at&subscribed_to_id=eq.$uid&created_at=gte.$analyticsSince&limit=10000") }
-                val giftEventsDef = async { api.get("gift_transactions?select=id,receiver_share,created_at&receiver_id=eq.$uid&created_at=gte.$analyticsSince&limit=10000") }
-                val earningEventsDef = async { api.get("coin_transactions?select=id,amount,transaction_type,created_at&user_id=eq.$uid&created_at=gte.$analyticsSince&limit=10000") }
+                val followerEventsDef = async { api.get("follows?select=id,created_at&following_id=$ownerFilter&created_at=gte.$analyticsSince&limit=10000") }
+                val subscriberEventsDef = async { api.get("subscriptions?select=id,created_at&subscribed_to_id=$ownerFilter&created_at=gte.$analyticsSince&limit=10000") }
+                val giftEventsDef = async { api.get("gift_transactions?select=id,receiver_share,created_at&receiver_id=$ownerFilter&created_at=gte.$analyticsSince&limit=10000") }
+                val earningEventsDef = async { api.get("coin_transactions?select=id,amount,transaction_type,created_at&user_id=$ownerFilter&created_at=gte.$analyticsSince&limit=10000") }
                 val reactionEventsDef = async {
                     val ids = allContentIdsDef.await()
                     if (ids.isEmpty()) null else {
@@ -66,21 +70,24 @@ class SupabaseDashboardRepository(context: Context) {
                 val criteriaDef = async { api.get("monetization_criteria?select=*&limit=1") }
                 val economyDef = async { api.get("platform_economy_settings?select=*&limit=1") }
                 val followDef = async { api.rpc("get_follow_counts", JSONObject().put("p_user_id", uid)) }
-                val subsDef = async { api.get("subscriptions?select=id&subscribed_to_id=eq.$uid") }
-                val verBadgeDef = async { api.get("verification_badges?select=id&user_id=eq.$uid&limit=1") }
-                val verReqDef = async { api.get("verification_requests?select=status&user_id=eq.$uid&order=created_at.desc&limit=1") }
+                val subsDef = async { api.get("subscriptions?select=id&subscribed_to_id=$ownerFilter&limit=10000") }
+                val verBadgeDef = async { api.get("verification_badges?select=id&user_id=$ownerFilter&limit=1") }
+                val verReqDef = async { api.get("verification_requests?select=status&user_id=$ownerFilter&order=created_at.desc&limit=1") }
                 val inviteWinDef = async { api.rpc("invite_win_get_dashboard", JSONObject()) }
-                val giftsDef = async { api.get("gift_transactions?select=receiver_share&receiver_id=eq.$uid&limit=200") }
-                val songTxDef = async { api.get("coin_transactions?select=amount&user_id=eq.$uid&transaction_type=eq.song_unlock_earning&limit=200") }
-                val boostsDef = async { api.get("post_boosts?select=id,post_id,status,goal,niche,budget_coins,spent_coins,views_gained,followers_gained,engagement_gained,created_at,completed_at&user_id=eq.$uid&order=created_at.desc&limit=100") }
+                val giftsDef = async { api.get("gift_transactions?select=receiver_share&receiver_id=$ownerFilter&limit=200") }
+                val songTxDef = async { api.get("coin_transactions?select=amount&user_id=$ownerFilter&transaction_type=eq.song_unlock_earning&limit=200") }
+                val boostsDef = async { api.get("post_boosts?select=id,post_id,status,goal,niche,budget_coins,spent_coins,views_gained,followers_gained,engagement_gained,created_at,completed_at&user_id=$ownerFilter&order=created_at.desc&limit=100") }
                 val postsDef = async {
                     api.get(
                         "user_posts?select=id,caption,post_type,views_count,created_at" +
-                            "&user_id=eq.$uid&or=(moderation_status.neq.deleted,moderation_status.is.null)&order=created_at.desc&limit=100"
+                            "&user_id=$ownerFilter&order=created_at.desc&limit=400"
                     )
                 }
+                val songsDef = async {
+                    api.get("posted_songs?select=id,title,caption,plays_count,view_count,created_at&user_id=$ownerFilter&order=created_at.desc&limit=400")
+                }
                 val withdrawDef = async {
-                    api.get("withdrawal_requests?select=id,amount_coins,payout_method,status,created_at&user_id=eq.$uid&order=created_at.desc&limit=20")
+                    api.get("withdrawal_requests?select=id,amount_coins,payout_method,status,created_at&user_id=$ownerFilter&order=created_at.desc&limit=20")
                 }
 
                 val walletResponse = walletDef.await()
@@ -159,6 +166,12 @@ class SupabaseDashboardRepository(context: Context) {
                 }
                 dailyAnalytics.clear()
                 dailyAnalytics.addAll(mergedDaily)
+                val ninetyDaySince = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {
+                    timeZone = java.util.TimeZone.getTimeZone("UTC")
+                }.format(java.util.Date(System.currentTimeMillis() - 89L * 24L * 60L * 60L * 1000L))
+                val dailyNinetyDay = dailyAnalytics.filter { it.day >= ninetyDaySince }
+                val organicViewsFromDaily = dailyNinetyDay.sumOf { it.organicViews }
+                val subscribersFromDaily = dailyNinetyDay.sumOf { it.newSubscribers }
 
                 val monetizationObj = monetizationDef.await().let { r ->
                     if (!r.ok) null else when {
@@ -209,26 +222,40 @@ class SupabaseDashboardRepository(context: Context) {
                 }
 
                 val topPosts = mutableListOf<DashboardPostMetric>()
-                var contentError: String? = null
-                postsDef.await().let { r ->
-                    if (r.ok) {
-                        val a = NativeSupabaseApi.parseJsonArray(r.body)
-                        for (i in 0 until a.length()) {
-                            val o = a.optJSONObject(i) ?: continue
-                            topPosts.add(
-                                DashboardPostMetric(
-                                    id = o.optString("id", ""),
-                                    caption = o.optString("caption", ""),
-                                    postType = o.optString("post_type", "post"),
-                                    viewsCount = o.optLong("views_count", 0L),
-                                    createdAt = o.optString("created_at", "")
-                                )
+                val postsResponse = postsDef.await()
+                val songsResponse = songsDef.await()
+                fun addContentRows(response: com.banterlore.app.network.ApiResponse, defaultType: String, titleField: String) {
+                    if (!response.ok) return
+                    val rows = NativeSupabaseApi.parseJsonArray(response.body)
+                    for (i in 0 until rows.length()) {
+                        val row = rows.optJSONObject(i) ?: continue
+                        val contentId = row.optString("id", "")
+                        if (contentId.isBlank()) continue
+                        val title = row.optString("caption", "").ifBlank { row.optString(titleField, "") }
+                        val count = listOf("views_count", "view_count", "plays_count", "play_count")
+                            .maxOfOrNull { row.optLong(it, 0L) } ?: 0L
+                        topPosts.add(
+                            DashboardPostMetric(
+                                id = contentId,
+                                caption = title,
+                                postType = defaultType,
+                                viewsCount = count,
+                                createdAt = row.optString("created_at", "")
                             )
-                        }
-                    } else {
-                        contentError = NativeSupabaseApi.extractErrorMessage(r.body, "Your content could not be loaded")
+                        )
                     }
                 }
+                addContentRows(postsResponse, "post", "caption")
+                addContentRows(songsResponse, "song", "title")
+                topPosts.sortByDescending { it.createdAt }
+                val contentError = if (topPosts.isEmpty() && !postsResponse.ok && !songsResponse.ok) {
+                    NativeSupabaseApi.extractErrorMessage(postsResponse.body, "Your content could not be loaded")
+                } else if (topPosts.isEmpty() && (!postsResponse.ok || !songsResponse.ok)) {
+                    NativeSupabaseApi.extractErrorMessage(
+                        if (!postsResponse.ok) postsResponse.body else songsResponse.body,
+                        "Your content could not be loaded"
+                    )
+                } else null
 
                 val boostCampaigns = mutableListOf<DashboardBoostCampaign>()
                 var boostsError: String? = null
@@ -310,16 +337,12 @@ class SupabaseDashboardRepository(context: Context) {
 
                 val rpcFollowers = followObj?.optLong("followers_count", 0L) ?: 0L
                 val exactFollowers = if (followObj == null || rpcFollowers == 0L) {
-                    api.countExact("follows?select=id&following_id=eq.$uid") ?: rpcFollowers
+                    api.countExact("follows?select=id&following_id=$ownerFilter") ?: rpcFollowers
                 } else {
                     rpcFollowers
                 }
                 val rpcViews = statsObj?.optLong("total_views", statsObj.optLong("views", 0L)) ?: 0L
-                val effectiveViews = if (statsObj == null || rpcViews == 0L) {
-                    topPosts.sumOf { it.viewsCount }
-                } else {
-                    rpcViews
-                }
+                val effectiveViews = maxOf(rpcViews, topPosts.sumOf { it.viewsCount })
                 val exactSubs = if (subsArr != null) {
                     subsArr.length().toLong()
                 } else {
@@ -334,8 +357,8 @@ class SupabaseDashboardRepository(context: Context) {
                         followersCount = exactFollowers,
                         subscribersCount = exactSubs,
                         views90d = effectiveViews,
-                        organicViews90d = monetizationObj?.optLong("organic_views_90d", 0L) ?: 0L,
-                        subscribers90d = monetizationObj?.optLong("subscribers_90d", 0L) ?: 0L,
+                        organicViews90d = maxOf(monetizationObj?.optLong("organic_views_90d", 0L) ?: 0L, organicViewsFromDaily),
+                        subscribers90d = maxOf(monetizationObj?.optLong("subscribers_90d", 0L) ?: 0L, subscribersFromDaily),
                         monetizableViews = if (monetizationObj?.optBoolean("is_eligible", false) == true && monetizationObj?.has("monetizable_views") == true && monetizationObj?.isNull("monetizable_views") == false) monetizationObj.optLong("monetizable_views") else null,
                         isMonetizationEligible = monetizationObj?.optBoolean("is_eligible", false) ?: false,
                         giftEarningsCoins = giftCoins,
