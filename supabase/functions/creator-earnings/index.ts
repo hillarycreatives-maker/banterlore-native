@@ -4,7 +4,7 @@ const hex=(bytes:Uint8Array)=>Array.from(bytes).map(b=>b.toString(16).padStart(2
 const constantTimeEqual=(a:string,b:string)=>{if(a.length!==b.length)return false;let d=0;for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^b.charCodeAt(i);return d===0;};
 Deno.serve(async(req:Request)=>{
   if(req.method!=="POST")return new Response("Method not allowed",{status:405});
-  const secret=Deno.env.get("CREATOR_EARNINGS_WEBHOOK_SECRET")||"";
+  const secret=Deno.env.get("CREATOR_EARNINGS_WEBHOOK_SECRET")||Deno.env.get("PAYSTACK_SECRET_KEY")||"";
   const url=Deno.env.get("SUPABASE_URL")||"";
   const serviceKey=Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")||"";
   if(!secret||!url||!serviceKey)return new Response("Earnings recorder is not configured",{status:503});
