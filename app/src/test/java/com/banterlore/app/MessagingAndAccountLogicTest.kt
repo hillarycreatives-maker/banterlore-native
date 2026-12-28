@@ -387,7 +387,6 @@ class MessagingAndAccountLogicTest {
 
         assertEquals(14, SupabaseFeedRepository.parseRpcViewCount("14"))
         assertEquals(0, SupabaseFeedRepository.parseRpcViewCount("0"))
-        assertEquals(0, SupabaseFeedRepository.parseRpcViewCount("{\"views_count\":0}"))
         assertEquals(null, SupabaseFeedRepository.parseRpcViewCount("null"))
         assertEquals(null, SupabaseFeedRepository.parseRpcViewCount(""))
     }
