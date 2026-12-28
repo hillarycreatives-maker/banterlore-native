@@ -136,7 +136,7 @@ fun NativeCurrencyAdminTab(
                     OutlinedTextField(minorUnits, { minorUnits = it.filter(Char::isDigit).take(1) }, label = { Text("Minor units (0–4)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(addCurrencyReason, { addCurrencyReason = it }, label = { Text("Mandatory reason") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
                     Button(enabled = currencyCode.length == 3 && currencyName.trim().length >= 2 && currencySymbol.isNotBlank() &&
-                        minorUnits.toIntOrNull() in 0..4 && addCurrencyReason.trim().length >= 8,
+                        minorUnits.toIntOrNull()?.let { it in 0..4 } == true && addCurrencyReason.trim().length >= 8,
                         onClick = {
                             pendingAction = { repository.addSupportedCurrency(currencyCode, currencyName, currencySymbol, minorUnits.toInt(), addCurrencyReason) }
                             confirmation = "Add or update $currencyCode in the supported currency catalog? A verified exchange rate will still be required before it can be used for payouts."
