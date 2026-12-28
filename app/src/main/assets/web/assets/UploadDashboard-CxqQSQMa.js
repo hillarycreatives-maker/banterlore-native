@@ -119,8 +119,11 @@ void main(){
         };
         specTags=[`qa:${JSON.stringify(qaPayload)}`];
       }
+      if(typeof window.__banterLoreRequestContentDeclaration!=="function")throw new Error("Content declaration form is unavailable. Please reload and retry.");
+      const contentDeclaration=await window.__banterLoreRequestContentDeclaration();
+      if(!contentDeclaration)throw new Error("Content declarations are required before publishing.");
       const uploadId="text_"+Date.now()+"_"+Math.random().toString(36).slice(2,8);
-      const submitted=await se.functions.invoke("creator-upload-submit",{body:{uploadId,postType:"text",caption:finalCaption,bgColor:S.key,tags:[],specializationTags:specTags||[]}});
+      const submitted=await se.functions.invoke("creator-upload-submit",{body:{uploadId,postType:"text",caption:finalCaption,bgColor:S.key,tags:[],specializationTags:specTags||[],contentDeclaration}});
       if(submitted.error||!submitted.data||!submitted.data.ok||!submitted.data.post)throw new Error((submitted.data&&submitted.data.error)||(submitted.error&&submitted.error.message)||"Could not submit text post for moderation.");
       const x=submitted.data.post;
       try{window.__banterLoreClearFeedCaches&&window.__banterLoreClearFeedCaches()}catch{}
