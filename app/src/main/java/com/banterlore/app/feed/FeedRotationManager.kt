@@ -177,10 +177,12 @@ object FeedRotationManager {
         if (clean.isBlank() || clean.startsWith("bl_sug_")) return
         lastFirstPostId = clean
         try {
+            // This single key determines the next session's first-post exclusion.
+            // Commit it synchronously so an immediate force-stop cannot lose rotation state.
             context.applicationContext.getSharedPreferences(activePrefsName, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_LAST_FIRST_POST_ID, clean)
-                .apply()
+                .commit()
         } catch (_: Exception) {}
     }
 

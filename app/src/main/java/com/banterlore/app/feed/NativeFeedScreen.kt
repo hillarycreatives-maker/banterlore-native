@@ -260,6 +260,14 @@ fun NativeFeedScreen(
         reloadFeed()
     }
 
+    // A foreground return starts a fresh recommendation session for the normal
+    // Explore feed. Explicit post links remain anchored to their requested post.
+    LaunchedEffect(resumeEpoch, initialPostId) {
+        if (resumeEpoch > 0 && initialPostId.isNullOrBlank()) {
+            reloadFeed()
+        }
+    }
+
     BackHandler(enabled = activeStory != null || activePhotoViewerPost != null || activeCommentsPost != null) {
         when {
             activeCommentsPost != null -> activeCommentsPost = null

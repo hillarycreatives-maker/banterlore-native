@@ -419,12 +419,13 @@ class SupabaseFeedRepository(private val context: Context) {
                 val mergedArr = JSONArray()
                 rawPool.forEach { mergedArr.put(it) }
                 val allPosts = hydratePosts(mergedArr, token)
-                val unseenPosts = allPosts.filter { post ->
-                    FeedRotationManager.getSeenEntry(context, post.postType, post.id) == null
-                }
+                // Pass the complete candidate pool to the rotation engine. It owns the
+                // unseen -> recycled -> cooldown ordering; filtering seen posts here
+                // made those buckets unreachable and caused the feed to collapse
+                // when the unseen subset was exhausted.
                 val ranked = FeedRotationManager.rankAndSpace(
                     context = context,
-                    items = unseenPosts,
+                    items = allPosts,
                     itemType = "post",
                     getId = { it.id },
                     getCreatorId = { it.userId },
@@ -462,9 +463,10 @@ class SupabaseFeedRepository(private val context: Context) {
             }
 
             val jsonArray = JSONArray(body.ifBlank { "[]" })
-            val posts = hydratePosts(jsonArray, token).filter { post ->
-                FeedRotationManager.getSeenEntry(context, post.postType, post.id) == null
-            }
+            // Keep seen posts in the candidate pool so the rotation engine can
+            // place them in its cooldown/recycling tiers instead of silently
+            // dropping them from pagination.
+            val posts = hydratePosts(jsonArray, token)
             val ranked = FeedRotationManager.rankAndSpace(
                 context = context,
                 items = posts,
