@@ -212,7 +212,7 @@ LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
 SET search_path=public,pg_temp
-AS $
+AS $$
 BEGIN
   IF p_user_id IS NULL OR (
     COALESCE(auth.role(),'')<>'service_role'
@@ -225,7 +225,7 @@ BEGIN
     WHERE m.user_id=p_user_id AND m.status='approved'
   );
 END;
-$;
+$$;
 REVOKE ALL ON FUNCTION public.creator_is_monetized(uuid) FROM PUBLIC,anon;
 GRANT EXECUTE ON FUNCTION public.creator_is_monetized(uuid) TO authenticated,service_role;
 
