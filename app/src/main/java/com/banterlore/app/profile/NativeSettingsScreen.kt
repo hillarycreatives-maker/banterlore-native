@@ -25,12 +25,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.banterlore.app.network.NativeSupabaseApi
 import com.banterlore.app.utils.*
+import org.json.JSONArray
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -48,6 +51,7 @@ fun NativeSettingsScreen(
     onSignedOut: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
 
     var subPage by remember { mutableStateOf(initialSubPage) }
@@ -66,6 +70,7 @@ fun NativeSettingsScreen(
     var showFavorites by remember { mutableStateOf(initialProfile.showFavorites) }
 
     var usernameAvailable by remember { mutableStateOf(true) }
+    var permanentUsernameLocked by remember { mutableStateOf(false) }
     var checkingUsername by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var uploadingPhoto by remember { mutableStateOf(false) }
@@ -95,6 +100,15 @@ fun NativeSettingsScreen(
         showEmail = initialProfile.showEmail
         showPhone = initialProfile.showPhone
         showFavorites = initialProfile.showFavorites
+    }
+
+    LaunchedEffect(initialProfile.userId) {
+        val api = NativeSupabaseApi(context)
+        val response = api.get("badge_identity_applications?select=id&user_id=eq.${initialProfile.userId}&requested_plan=eq.permanent&status=eq.approved&limit=1")
+        if (response.ok) {
+            permanentUsernameLocked = runCatching { JSONArray(response.body).length() > 0 }.getOrDefault(false)
+            if (permanentUsernameLocked) username = initialProfile.username
+        }
     }
 
     LaunchedEffect(username) {
@@ -384,15 +398,17 @@ fun NativeSettingsScreen(
                         onValueChange = { username = it.lowercase().replace(" ", "") },
                         label = { Text("Username (@handle)") },
                         singleLine = true,
+                        enabled = !permanentUsernameLocked,
                         isError = !usernameAvailable,
                         supportingText = {
                             Text(
                                 when {
+                                    permanentUsernameLocked -> "Permanently locked to your approved legal identity. Your display name remains editable."
                                     checkingUsername -> "Checking availability..."
                                     !usernameAvailable -> "Username unavailable or too short (min 3 chars)"
                                     else -> "Username is available"
                                 },
-                                color = if (!usernameAvailable) BanterRed else Color(0xFF16A34A)
+                                color = if (permanentUsernameLocked) BanterMuted else if (!usernameAvailable) BanterRed else Color(0xFF16A34A)
                             )
                         },
                         modifier = Modifier.fillMaxWidth().testTag("settings_username")
