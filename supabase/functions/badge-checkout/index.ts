@@ -14,6 +14,13 @@ Deno.serve(async(req)=>{
   const b=await req.json();const plan=String(b.plan||'');const renewal=String(b.renewal_channel||'card');
   if(!['permanent','monthly'].includes(plan)||!['card','mpesa_manual'].includes(renewal))return json({error:'Invalid badge plan'},400);
   if(plan==='permanent'&&renewal==='card'&&b.phone)return json({error:'Phone is only used for M-Pesa checkout'},400);
+  const {data:identityApplication,error:identityError}=await uc
+   .from('badge_identity_applications')
+   .select('id,status,requested_plan,payment_name_match')
+   .eq('user_id',user.id).eq('status','approved').eq('requested_plan',plan)
+   .order('reviewed_at',{ascending:false}).limit(1).maybeSingle();
+  if(identityError)throw identityError;
+  if(!identityApplication)return json({error:'Submit your identity documents and wait for administrator approval before purchasing a badge.'},409);
   let pricing:any=null;
   if(plan==='monthly'){
    const {data,error}=await admin.from('badge_pricing_settings').select('monthly_price_kes,monthly_enabled,paystack_plan_code').eq('id',true).maybeSingle();

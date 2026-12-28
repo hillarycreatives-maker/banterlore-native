@@ -47,16 +47,10 @@ Deno.serve(async (req: Request) => {
     };
 
     if (action === "sign-upload") {
-      const { data: paidOrder, error: paidOrderError } = await userClient
-        .from("badge_purchase_orders")
-        .select("id")
-        .eq("user_id", user.id)
-        .eq("status", "paid_pending_identity")
-        .order("paid_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (paidOrderError) throw paidOrderError;
-      if (!paidOrder) return json({ error: "A confirmed badge payment is required before uploading identity documents" }, 409);
+      const requestedPlan = String(body.requested_plan || "");
+      if (!["permanent", "monthly"].includes(requestedPlan)) {
+        return json({ error: "Choose a verification plan before submitting identity documents" }, 400);
+      }
       const { data: pendingApplication, error: pendingApplicationError } = await userClient
         .from("badge_identity_applications")
         .select("id")
@@ -118,6 +112,7 @@ Deno.serve(async (req: Request) => {
         p_document_type: String(body.document_type || ""),
         p_document_key: key,
         p_document_sha256: sha256,
+        p_requested_plan: String(body.requested_plan || ""),
       });
       if (error) {
         await s3.send(new DeleteObjectCommand({ Bucket: PRIVATE_BUCKET, Key: key }));
