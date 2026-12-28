@@ -112,6 +112,10 @@ DECLARE
   v_id uuid;
 BEGIN
   IF v_uid IS NULL THEN RAISE EXCEPTION 'Authentication required' USING ERRCODE='42501'; END IF;
+  IF EXISTS(SELECT 1 FROM public.creator_monetization_applications m
+    WHERE m.user_id=v_uid AND m.status='approved') THEN
+    RETURN jsonb_build_object('success',false,'error','Your monetization application has already been approved');
+  END IF;
   SELECT EXISTS(SELECT 1 FROM public.verification_badges b
     WHERE b.user_id=v_uid AND b.entitlement_type='permanent') INTO v_has_permanent;
   SELECT EXISTS(SELECT 1 FROM public.creator_onboarding_reviews r
@@ -169,6 +173,11 @@ BEGIN
     RAISE EXCEPTION 'Only pending monetization applications can be reviewed';
   END IF;
   IF p_decision='approved' THEN
+    IF EXISTS(SELECT 1 FROM public.verification_badges b
+      WHERE b.user_id=v_app.user_id AND b.entitlement_type='permanent')
+      AND v_app.pathway<>'permanent_assessment' THEN
+      RAISE EXCEPTION 'Permanent identity-verified creators must complete the permanent assessment pathway';
+    END IF;
     IF v_app.pathway='permanent_assessment' THEN
       IF NOT EXISTS(
         SELECT 1 FROM public.verification_badges b
@@ -196,5 +205,25 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.badge_admin_review_monetization_application(uuid,text,text) FROM PUBLIC,anon;
 GRANT EXECUTE ON FUNCTION public.badge_admin_review_monetization_application(uuid,text,text) TO authenticated;
+ 
+CREATE OR REPLACE FUNCTION public.creator_is_monetized(p_user_id uuid DEFAULT auth.uid())
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path=public,pg_temp
+AS $
+BEGIN
+  IF auth.uid() IS NULL OR (p_user_id IS DISTINCT FROM auth.uid() AND NOT public.is_platform_admin()) THEN
+    RAISE EXCEPTION 'Not authorized to inspect this creator monetization status' USING ERRCODE='42501';
+  END IF;
+  RETURN EXISTS(
+    SELECT 1 FROM public.creator_monetization_applications m
+    WHERE m.user_id=p_user_id AND m.status='approved'
+  );
+END;
+$;
+REVOKE ALL ON FUNCTION public.creator_is_monetized(uuid) FROM PUBLIC,anon;
+GRANT EXECUTE ON FUNCTION public.creator_is_monetized(uuid) TO authenticated,service_role;
 
 COMMIT;
