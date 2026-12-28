@@ -8,6 +8,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -43,6 +44,9 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
                 val response = api.rpc("badge_admin_get_sales_overview", JSONObject())
                 if (!response.ok) throw IllegalStateException(NativeSupabaseApi.extractErrorMessage(response.body, "Could not load verification management"))
                 val root = JSONObject(response.body)
+                val declarationResponse = api.rpc("badge_admin_get_recent_content_declarations", JSONObject())
+                if (!declarationResponse.ok) throw IllegalStateException(NativeSupabaseApi.extractErrorMessage(declarationResponse.body, "Could not load content declarations"))
+                root.put("content_declarations", JSONArray(declarationResponse.body))
                 data = root
                 val pricing = root.optJSONObject("pricing") ?: JSONObject()
                 permanentPrice = pricing.optDouble("permanent_price_kes", 500.0).toString()
@@ -84,6 +88,9 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
     val onboarding = data.optJSONArray("onboarding") ?: JSONArray()
     val monetization = data.optJSONArray("monetization") ?: JSONArray()
     val paymentIdentityReviews = data.optJSONArray("payment_identity_reviews") ?: JSONArray()
+    val contentDeclarations = data.optJSONArray("content_declarations") ?: JSONArray()
+    val payments = data.optJSONArray("payments") ?: JSONArray()
+    val refunds = data.optJSONArray("refunds") ?: JSONArray()
     val orders = data.optJSONArray("orders") ?: JSONArray()
     val summary = data.optJSONObject("summary") ?: JSONObject()
 
@@ -272,8 +279,22 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
                 }
             }
 
+            Text("Recent creator content declarations", color = BanterText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            if (contentDeclarations.length() == 0) Text("No creator content declarations found.", color = BanterMuted)
+            for (i in 0 until contentDeclarations.length()) {
+                val row = contentDeclarations.optJSONObject(i) ?: continue
+                Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("${row.optString("display_name", row.optString("username", "Creator"))} • ${row.optString("post_type").uppercase()} • ${row.optString("content_origin").replace('_', ' ')}", color = BanterText, fontWeight = FontWeight.SemiBold)
+                        Text("Rights: ${row.optString("rights_basis").replace('_', ' ')} • Ownership confirmed: ${row.optBoolean("ownership_confirmed")} • Watermark-free: ${row.optBoolean("watermark_free_confirmed")}\nAI details: ${row.optString("ai_details").ifBlank { "None declared" }}\nRights details: ${row.optString("rights_details").ifBlank { "Creator-owned" }}\nPost: ${row.optString("post_id")} • ${row.optString("declared_at")}", color = BanterMuted, fontSize = 11.sp)
+                        if (row.optString("caption").isNotBlank()) Text(row.optString("caption"), color = BanterMuted, fontSize = 12.sp)
+                    }
+                }
+            }
+
             OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Review notes / reason") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
-            Text("Recent badge orders: ${orders.length()} • Pending identity: ${summary.optInt("pending_identity_reviews")} • Pending monetization: ${summary.optInt("pending_monetization_reviews")}", color = BanterMuted, fontSize = 12.sp)
+            Text("Orders: ${orders.length()} • Payments: ${payments.length()} • Refunds: ${refunds.length()}", color = BanterMuted, fontSize = 12.sp)
+            Text("Pending identity: ${summary.optInt("pending_identity_reviews")} • Payment identity: ${summary.optInt("pending_payment_identity_reviews")} • Monetization: ${summary.optInt("pending_monetization_reviews")} • Refunds pending/failed: ${summary.optInt("refunds_pending")}/${summary.optInt("refunds_failed")}", color = BanterMuted, fontSize = 12.sp)
             OutlinedButton(onClick = { refresh() }, enabled = workingId.isBlank(), modifier = Modifier.fillMaxWidth()) { Text("Refresh verification management") }
         }
     }
