@@ -143,6 +143,7 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
                     Text("Permanent sold: ${summary.optInt("permanent_sold")} • Reserved: ${summary.optInt("permanent_reserved")} • Remaining: ${summary.optInt("permanent_remaining")}", color = BanterMuted, fontSize = 12.sp)
                 }
             }
+            OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Review notes / reason") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
 
             Text("Identity document review", color = BanterText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             if (applications.length() == 0) Text("No identity applications awaiting review.", color = BanterMuted)
@@ -182,14 +183,14 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
                                 modifier = Modifier.weight(1f)
                             ) { Text("Approve") }
                             OutlinedButton(
-                                enabled = workingId.isBlank(),
+                                enabled = workingId.isBlank() && row.optString("status") != "resubmission_required",
                                 onClick = { runRpc("badge_admin_review_identity", JSONObject()
                                     .put("p_application_id", id).put("p_decision", "resubmission_required").put("p_notes", notes),
                                     "Resubmission requested", id) },
                                 modifier = Modifier.weight(1f)
                             ) { Text("Request new ID") }
                             OutlinedButton(
-                                enabled = workingId.isBlank(),
+                                enabled = workingId.isBlank() && row.optString("status") != "resubmission_required",
                                 onClick = { runRpc("badge_admin_review_identity", JSONObject()
                                     .put("p_application_id", id).put("p_decision", "rejected").put("p_notes", notes),
                                     "Identity rejected", id) },
@@ -231,6 +232,29 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
                                 .put("p_application_id", applicationId).put("p_notes", notes),
                                 "Payment identity confirmed and badge activated", applicationId)
                         }, modifier = Modifier.fillMaxWidth()) { Text("Confirm payment identity") }
+                    }
+                }
+            }
+
+            Text("Recent badge payments", color = BanterText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            if (payments.length() == 0) Text("No badge payment records yet.", color = BanterMuted)
+            for (i in 0 until payments.length()) {
+                val row = payments.optJSONObject(i) ?: continue
+                Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("${row.optString("username", "Creator")} • KSh ${row.optDouble("amount_kes").toLong()} • ${row.optString("status")}", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                        Text("Paid: ${row.optString("paid_at")} • Reference: ${row.optString("paystack_reference")}", color = BanterMuted, fontSize = 11.sp)
+                    }
+                }
+            }
+            Text("Recent badge refunds", color = BanterText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            if (refunds.length() == 0) Text("No badge refund records.", color = BanterMuted)
+            for (i in 0 until refunds.length()) {
+                val row = refunds.optJSONObject(i) ?: continue
+                Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("${row.optString("username", "Creator")} • KSh ${row.optDouble("amount_kes").toLong()} • ${row.optString("status")}", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                        Text("Reason: ${row.optString("reason")} • Reference: ${row.optString("paystack_refund_reference")}", color = BanterMuted, fontSize = 11.sp)
                     }
                 }
             }
@@ -292,7 +316,6 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
                 }
             }
 
-            OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Review notes / reason") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
             Text("Orders: ${orders.length()} • Payments: ${payments.length()} • Refunds: ${refunds.length()}", color = BanterMuted, fontSize = 12.sp)
             Text("Pending identity: ${summary.optInt("pending_identity_reviews")} • Payment identity: ${summary.optInt("pending_payment_identity_reviews")} • Monetization: ${summary.optInt("pending_monetization_reviews")} • Refunds pending/failed: ${summary.optInt("refunds_pending")}/${summary.optInt("refunds_failed")}", color = BanterMuted, fontSize = 12.sp)
             OutlinedButton(onClick = { refresh() }, enabled = workingId.isBlank(), modifier = Modifier.fillMaxWidth()) { Text("Refresh verification management") }
