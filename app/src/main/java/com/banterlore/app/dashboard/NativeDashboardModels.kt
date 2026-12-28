@@ -22,6 +22,7 @@ data class DashboardBundle(
     val subscribersFreeAllContent: Boolean,
     val topPosts: List<DashboardPostMetric>,
     val withdrawals: List<WithdrawalHistoryItem>,
+    val publishedContentCount: Long = 0L,
     val inviteWin: InviteWinSummary? = null,
     val dailyAnalytics: List<CreatorDailyMetric> = emptyList(),
     val accountDisplayName: String = "",
@@ -46,7 +47,10 @@ data class DashboardPostMetric(
     val caption: String,
     val postType: String,
     val viewsCount: Long,
-    val createdAt: String
+    val createdAt: String,
+    val likesCount: Long = 0L,
+    val commentsCount: Long = 0L,
+    val sharesCount: Long = 0L
 )
 
 data class WithdrawalHistoryItem(

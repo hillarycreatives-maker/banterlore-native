@@ -79,10 +79,12 @@ class SupabaseDashboardRepository(context: Context) {
                 val boostsDef = async { api.get("post_boosts?select=id,post_id,status,goal,niche,budget_coins,spent_coins,views_gained,followers_gained,engagement_gained,created_at,completed_at&user_id=$ownerFilter&order=created_at.desc&limit=100") }
                 val postsDef = async {
                     api.get(
-                        "user_posts?select=id,caption,post_type,views_count,created_at" +
+                        "user_posts?select=id,caption,post_type,views_count,likes_count,comments_count,shares_count,created_at" +
                             "&user_id=$ownerFilter&order=created_at.desc&limit=400"
                     )
                 }
+                val postsCountDef = async { api.countExact("user_posts?select=id&user_id=$ownerFilter") }
+                val songsCountDef = async { api.countExact("posted_songs?select=id&user_id=$ownerFilter") }
                 val songsDef = async {
                     api.get("posted_songs?select=id,title,caption,plays_count,view_count,created_at&user_id=$ownerFilter&order=created_at.desc&limit=400")
                 }
@@ -240,7 +242,10 @@ class SupabaseDashboardRepository(context: Context) {
                                 caption = title,
                                 postType = defaultType,
                                 viewsCount = count,
-                                createdAt = row.optString("created_at", "")
+                                createdAt = row.optString("created_at", ""),
+                                likesCount = row.optLong("likes_count", 0L),
+                                commentsCount = row.optLong("comments_count", 0L),
+                                sharesCount = row.optLong("shares_count", 0L)
                             )
                         )
                     }
@@ -248,6 +253,8 @@ class SupabaseDashboardRepository(context: Context) {
                 addContentRows(postsResponse, "post", "caption")
                 addContentRows(songsResponse, "song", "title")
                 topPosts.sortByDescending { it.createdAt }
+                val publishedContentCount = (postsCountDef.await() ?: topPosts.count { it.postType != "song" }.toLong()) +
+                    (songsCountDef.await() ?: topPosts.count { it.postType == "song" }.toLong())
                 val contentError = if (topPosts.isEmpty() && !postsResponse.ok && !songsResponse.ok) {
                     NativeSupabaseApi.extractErrorMessage(postsResponse.body, "Your content could not be loaded")
                 } else if (topPosts.isEmpty() && (!postsResponse.ok || !songsResponse.ok)) {
@@ -371,6 +378,7 @@ class SupabaseDashboardRepository(context: Context) {
                         subscriptionPriceKsh = profRow?.optInt("subscription_price_ksh", 0) ?: 0,
                         subscribersFreeAllContent = profRow?.optBoolean("subscribers_free_all_content", false) ?: false,
                         topPosts = topPosts,
+                        publishedContentCount = publishedContentCount,
                         withdrawals = withdrawals,
                         inviteWin = inviteWin,
                         dailyAnalytics = dailyAnalytics,

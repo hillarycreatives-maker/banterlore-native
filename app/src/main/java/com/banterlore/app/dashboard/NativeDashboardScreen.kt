@@ -345,7 +345,11 @@ fun NativeDashboardScreen(
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     KpiCard("Followers", formatCompactCount(b.followersCount), Modifier.weight(1f))
                                     KpiCard("Subscribers", formatCompactCount(b.subscribersCount), Modifier.weight(1f))
-                                    KpiCard("Views", formatCompactCount(b.views90d), Modifier.weight(1f))
+                                    KpiCard("Published", formatCompactCount(b.publishedContentCount), Modifier.weight(1f))
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    KpiCard("Total views", formatCompactCount(b.views90d), Modifier.weight(1f))
+                                    Spacer(Modifier.weight(2f))
                                 }
                             }
                         }
@@ -463,22 +467,55 @@ fun NativeDashboardScreen(
                         val monthKey = java.text.SimpleDateFormat("yyyy-MM", Locale.US).format(java.util.Date())
                         val monthPoints = b.dailyAnalytics.filter { it.day.startsWith(monthKey) }
                         val monthViews = monthPoints.sumOf { it.organicViews + it.boostedViews }
+                        val monthOrganicViews = monthPoints.sumOf { it.organicViews }
+                        val monthBoostedViews = monthPoints.sumOf { it.boostedViews }
                         val monthFollowers = monthPoints.sumOf { it.newFollowers }
+                        val monthSubscribers = monthPoints.sumOf { it.newSubscribers }
                         val monthReactions = monthPoints.sumOf { it.reactions }
                         val monthComments = monthPoints.sumOf { it.comments }
                         val monthGifts = monthPoints.sumOf { it.gifts }
                         val monthEarnings = monthPoints.sumOf { it.earningsCoins }
+                        val postRecords = b.topPosts.filter { it.postType != "song" }
+                        val lifetimePostViews = postRecords.sumOf { it.viewsCount }
+                        val lifetimeLikes = postRecords.sumOf { it.likesCount }
+                        val lifetimeComments = postRecords.sumOf { it.commentsCount }
+                        val lifetimeShares = postRecords.sumOf { it.sharesCount }
+                        val engagementRate = if (lifetimePostViews > 0L) {
+                            (lifetimeLikes + lifetimeComments + lifetimeShares) * 100.0 / lifetimePostViews
+                        } else 0.0
+                        Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Content performance", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                                Text("Lifetime counters from your published posts", color = BanterMuted, fontSize = 11.sp)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    KpiCard("Published", formatCompactCount(b.publishedContentCount), Modifier.weight(1f))
+                                    KpiCard("Post views", formatCompactCount(lifetimePostViews), Modifier.weight(1f))
+                                    KpiCard("Likes", formatCompactCount(lifetimeLikes), Modifier.weight(1f))
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    KpiCard("Comments", formatCompactCount(lifetimeComments), Modifier.weight(1f))
+                                    KpiCard("Shares", formatCompactCount(lifetimeShares), Modifier.weight(1f))
+                                    KpiCard("Engagement", String.format(Locale.US, "%.1f%%", engagementRate), Modifier.weight(1f))
+                                }
+                                Text("Engagement rate = post likes + comments + shares ÷ post views. Songs are excluded where post-level counters are unavailable.", color = BanterMuted, fontSize = 10.sp)
+                            }
+                        }
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("This month", color = BanterMuted, fontSize = 12.sp)
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 KpiCard("Views", formatCompactCount(monthViews), Modifier.weight(1f), onClick = { selectedMetric = "views" })
                                 KpiCard("Followers", formatCompactCount(monthFollowers), Modifier.weight(1f), onClick = { selectedMetric = "followers" })
-                                KpiCard("Reactions", formatCompactCount(monthReactions), Modifier.weight(1f), onClick = { selectedMetric = "reactions" })
+                                KpiCard("Likes & reactions", formatCompactCount(monthReactions), Modifier.weight(1f), onClick = { selectedMetric = "reactions" })
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 KpiCard("Comments", formatCompactCount(monthComments), Modifier.weight(1f), onClick = { selectedMetric = "comments" })
                                 KpiCard("Gifts", formatCompactCount(monthGifts), Modifier.weight(1f), onClick = { selectedMetric = "gifts" })
                                 KpiCard("Earnings", String.format(Locale.US, "%.1f", monthEarnings), Modifier.weight(1f), onClick = { selectedMetric = "earnings" })
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                KpiCard("Subscribers", formatCompactCount(monthSubscribers), Modifier.weight(1f), onClick = { selectedMetric = "subscribers" })
+                                KpiCard("Organic views", formatCompactCount(monthOrganicViews), Modifier.weight(1f), onClick = { selectedMetric = "organic" })
+                                KpiCard("Boosted views", formatCompactCount(monthBoostedViews), Modifier.weight(1f), onClick = { selectedMetric = "boosted" })
                             }
                         }
                     }
@@ -486,7 +523,7 @@ fun NativeDashboardScreen(
                         Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("Creator Analytics", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
-                                Text("Tap a statistic to explore its trend. Switch between daily and one-year history.", color = BanterMuted, fontSize = 12.sp)
+                                Text("Explore daily reach and audience activity. Tap a statistic above to change the chart.", color = BanterMuted, fontSize = 12.sp)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     FilterChip(selected = analyticsRange == "30D", onClick = { analyticsRange = "30D" }, label = { Text("30 Days") })
                                     FilterChip(selected = analyticsRange == "1Y", onClick = { analyticsRange = "1Y" }, label = { Text("1 Year") })
@@ -677,46 +714,62 @@ private fun DailyAnalyticsChart(points: List<CreatorDailyMetric>, metric: String
         "earnings" -> point.earningsCoins.toFloat()
         else -> point.organicViews.toFloat()
     }
-    val maxValue = ((if (metric == "views") chartPoints.maxOfOrNull { maxOf(it.organicViews, it.boostedViews).toFloat() } else chartPoints.maxOfOrNull { metricValue(it) }) ?: 0f).coerceAtLeast(1f)
+    val maxValue = (chartPoints.maxOfOrNull {
+        if (metric == "views") (it.organicViews + it.boostedViews).toFloat() else metricValue(it)
+    } ?: 0f).coerceAtLeast(1f)
     val chartBorderColor = BanterBorder
     val chartMutedColor = BanterMuted
-    Canvas(Modifier.fillMaxWidth().height(132.dp)) {
-        val gap = 3.dp.toPx()
-        val barWidth = ((size.width - gap * (chartPoints.size - 1)) / chartPoints.size).coerceAtLeast(2.dp.toPx())
-        drawLine(chartBorderColor, Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), strokeWidth = 1.dp.toPx())
-        chartPoints.forEachIndexed { index, point ->
-            val left = index * (barWidth + gap)
-            if (metric == "views") {
-                val innerGap = 1.dp.toPx()
-                val halfWidth = ((barWidth - innerGap) / 2f).coerceAtLeast(1.dp.toPx())
-                val organicHeight = (point.organicViews.toFloat() / maxValue) * (size.height - 8.dp.toPx())
-                val boostedHeight = (point.boostedViews.toFloat() / maxValue) * (size.height - 8.dp.toPx())
-                drawRoundRect(
-                    color = BanterRed,
-                    topLeft = Offset(left, size.height - organicHeight),
-                    size = Size(halfWidth, organicHeight.coerceAtLeast(2.dp.toPx())),
-                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-                )
-                drawRoundRect(
-                    color = chartMutedColor,
-                    topLeft = Offset(left + halfWidth + innerGap, size.height - boostedHeight),
-                    size = Size(halfWidth, boostedHeight.coerceAtLeast(2.dp.toPx())),
-                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-                )
-            } else {
-                val barHeight = (metricValue(point) / maxValue) * (size.height - 8.dp.toPx())
-                drawRoundRect(
-                    color = BanterRed,
-                    topLeft = Offset(left, size.height - barHeight),
-                    size = Size(barWidth, barHeight.coerceAtLeast(2.dp.toPx())),
-                    cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
-                )
+    Canvas(Modifier.fillMaxWidth().height(156.dp)) {
+        val plotBottom = size.height - 8.dp.toPx()
+        val plotHeight = plotBottom - 8.dp.toPx()
+        val gridLines = 4
+        for (i in 0..gridLines) {
+            val y = 8.dp.toPx() + plotHeight * i / gridLines
+            drawLine(chartBorderColor.copy(alpha = 0.65f), Offset(0f, y), Offset(size.width, y), strokeWidth = 1.dp.toPx())
+        }
+        if (metric == "views") {
+            val gap = 3.dp.toPx()
+            val barWidth = ((size.width - gap * (chartPoints.size - 1)) / chartPoints.size).coerceAtLeast(2.dp.toPx())
+            chartPoints.forEachIndexed { index, point ->
+                val x = index * (barWidth + gap)
+                val organic = (point.organicViews.toFloat() / maxValue * plotHeight).coerceAtLeast(if (point.organicViews > 0) 2.dp.toPx() else 0f)
+                val boosted = (point.boostedViews.toFloat() / maxValue * plotHeight).coerceAtLeast(if (point.boostedViews > 0) 2.dp.toPx() else 0f)
+                if (organic > 0f) drawRoundRect(BanterRed, Offset(x, plotBottom - organic), Size(barWidth, organic), CornerRadius(4.dp.toPx()))
+                if (boosted > 0f) drawRoundRect(chartMutedColor, Offset(x, plotBottom - organic - boosted), Size(barWidth, boosted), CornerRadius(4.dp.toPx()))
+            }
+        } else {
+            val pointsOnChart = chartPoints.mapIndexed { index, point ->
+                val x = if (chartPoints.size == 1) size.width / 2f else index * size.width / (chartPoints.size - 1)
+                val y = plotBottom - (metricValue(point) / maxValue) * plotHeight
+                Offset(x, y)
+            }
+            if (pointsOnChart.isNotEmpty()) {
+                val linePath = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(pointsOnChart.first().x, pointsOnChart.first().y)
+                    pointsOnChart.drop(1).forEach { lineTo(it.x, it.y) }
+                }
+                val areaPath = androidx.compose.ui.graphics.Path().apply {
+                    addPath(linePath)
+                    lineTo(pointsOnChart.last().x, plotBottom)
+                    lineTo(pointsOnChart.first().x, plotBottom)
+                    close()
+                }
+                drawPath(areaPath, androidx.compose.ui.graphics.Brush.verticalGradient(listOf(BanterRed.copy(alpha = 0.30f), BanterRed.copy(alpha = 0.01f)), 0f, plotBottom))
+                drawPath(linePath, BanterRed, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx()))
+                val radius = if (pointsOnChart.size <= 31) 2.5.dp.toPx() else 1.5.dp.toPx()
+                pointsOnChart.forEach { drawCircle(BanterRed, radius, it) }
             }
         }
     }
+    if (metric == "views") {
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text("● Organic", color = BanterRed, fontSize = 10.sp)
+            Text("● Boosted", color = BanterMuted, fontSize = 10.sp)
+        }
+    }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(points.first().day, color = BanterMuted, fontSize = 10.sp)
-        Text(points.last().day, color = BanterMuted, fontSize = 10.sp)
+        Text(points.first().day.takeLast(5), color = BanterMuted, fontSize = 10.sp)
+        Text(points.last().day.takeLast(5), color = BanterMuted, fontSize = 10.sp)
     }
 }
 
