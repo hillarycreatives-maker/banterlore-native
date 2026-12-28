@@ -219,6 +219,14 @@ class UploadWorker(
         val mediaType = inputData.getString(KEY_MEDIA_TYPE) ?: "video"
         val caption = inputData.getString(KEY_CAPTION)?.trim() ?: ""
         val tagsJsonStr = inputData.getString(KEY_TAGS_JSON) ?: "[]"
+        val contentDeclarationJson = inputData.getString(KEY_CONTENT_DECLARATION_JSON) ?: ""
+        val contentDeclaration = try { JSONObject(contentDeclarationJson) } catch (_: Exception) { JSONObject() }
+        if (contentDeclaration.length() == 0) {
+            val message = "Content ownership, AI-use and watermark declarations are required before publishing."
+            broadcastProgress(uploadId, "profile", mediaType, caption, 0, "error", message)
+            notifyFailure(uploadId, message)
+            return Result.failure()
+        }
         val soundId = inputData.getString(KEY_SOUND_ID)?.trim() ?: ""
         val musicClipStart = inputData.getDouble(KEY_CLIP_START_SECONDS, 0.0).takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
         val musicClipEnd = inputData.getDouble(KEY_CLIP_END_SECONDS, 30.0).takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 30.0
@@ -494,6 +502,7 @@ class UploadWorker(
             put("caption", caption)
             put("tags", hashtagsArray)
             put("specializationTags", specTagsArray)
+            put("contentDeclaration", contentDeclaration)
             if (soundId.isNotEmpty()) {
                 put("soundId", soundId)
                 put("clipStart", musicClipStart)
@@ -1266,6 +1275,7 @@ class UploadWorker(
         const val KEY_MEDIA_TYPE = "media_type"
         const val KEY_CAPTION = "caption"
         const val KEY_TAGS_JSON = "tags_json"
+        const val KEY_CONTENT_DECLARATION_JSON = "content_declaration_json"
         const val KEY_SOUND_ID = "sound_id"
         const val KEY_CLIP_START_SECONDS = "clip_start_seconds"
         const val KEY_CLIP_END_SECONDS = "clip_end_seconds"

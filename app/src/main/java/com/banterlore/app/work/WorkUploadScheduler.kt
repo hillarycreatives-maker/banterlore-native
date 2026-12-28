@@ -277,6 +277,7 @@ object WorkUploadScheduler {
         mediaType: String,
         caption: String,
         tagsJson: String,
+        contentDeclarationJson: String,
         soundId: String?,
         trimStartMs: Long,
         trimEndMs: Long,
@@ -332,6 +333,7 @@ object WorkUploadScheduler {
                 .putString(UploadWorker.KEY_MEDIA_TYPE, mediaType)
                 .putString(UploadWorker.KEY_CAPTION, caption)
                 .putString(UploadWorker.KEY_TAGS_JSON, tagsJson)
+                .putString(UploadWorker.KEY_CONTENT_DECLARATION_JSON, contentDeclarationJson)
                 .putString(UploadWorker.KEY_SOUND_ID, soundId ?: "")
                 .putLong(UploadWorker.KEY_TRIM_START_MS, trimStartMs.coerceAtLeast(0L))
                 .putLong(UploadWorker.KEY_TRIM_END_MS, trimEndMs.coerceAtLeast(0L))
