@@ -19,6 +19,7 @@ jobs:
   build_and_publish:
     name: Build & Publish to Google Play
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     # main pushes go to internal testing; v* tags go to production.
     # Configure the production environment with a required reviewer in GitHub.
     environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'production' || 'internal' }}
@@ -36,6 +37,12 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           cache-disabled: true
+
+      - name: Run Android JVM regression tests
+        shell: bash
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon :app:testDebugUnitTest
 
       - name: Restore Android upload keystore
         shell: bash
