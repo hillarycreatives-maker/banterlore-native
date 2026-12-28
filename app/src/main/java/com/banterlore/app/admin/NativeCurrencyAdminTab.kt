@@ -248,7 +248,7 @@ fun NativeCurrencyAdminTab(
         item { Text("Historical exchange-rate versions", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 15.sp) }
         items(rateHistory(snapshot), key = { it.optString("id") }) { row ->
             Text(
-                "${row.optString("currency_code")} · ${row.optString("configured_rate")} (reference ${row.optString("reference_rate")}) · ${row.optString("effective_at")} · ${row.optString("change_reason")}",
+                "${row.optString("currency_code")} · ${row.optString("configured_rate")} (reference ${row.optString("reference_rate")}) · ${row.optString("effective_at")} · ${row.optString("change_reason")} · by ${row.optString("created_by", "system")}",
                 color = BanterMuted, fontSize = 11.sp
             )
         }
@@ -260,6 +260,11 @@ fun NativeCurrencyAdminTab(
         item { Text("Currency conversion activity", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 15.sp) }
         items(conversionRows(snapshot), key = { it.optString("currency_code") }) { row ->
             Text("${row.optString("currency_code")} · ${row.optString("transaction_count")} ledger conversions · last ${row.optString("last_conversion_at", "—")}",
+                color = BanterMuted, fontSize = 11.sp)
+        }
+        item { Text("Withdrawal activity", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 15.sp) }
+        items(withdrawalRows(snapshot), key = { it.optString("currency_code") }) { row ->
+            Text("${row.optString("currency_code")} · ${row.optString("request_count")} requests · pending ${row.optString("pending_amount")} · last ${row.optString("last_request_at", "—")}",
                 color = BanterMuted, fontSize = 11.sp)
         }
     }
@@ -279,5 +284,9 @@ private fun countryRows(snapshot: JSONObject): List<JSONObject> {
 }
 private fun conversionRows(snapshot: JSONObject): List<JSONObject> {
     val array = snapshot.optJSONArray("conversion_activity") ?: JSONArray()
+    return (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+}
+private fun withdrawalRows(snapshot: JSONObject): List<JSONObject> {
+    val array = snapshot.optJSONArray("withdrawal_activity") ?: JSONArray()
     return (0 until array.length()).mapNotNull { array.optJSONObject(it) }
 }
