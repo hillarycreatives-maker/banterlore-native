@@ -2,6 +2,7 @@ package com.banterlore.app.profile
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import com.banterlore.app.network.NativeSupabaseApi
 import com.banterlore.app.upload.SupabaseClient
 import kotlinx.coroutines.Dispatchers
@@ -230,6 +231,7 @@ class SupabaseProfileRepository(private val context: Context) {
             val raw = res.body.trim().removeSurrounding("\"")
             raw.toLongOrNull()?.let { return it }
         }
+        Log.w("SupabaseProfile", "get_user_total_views failed (${res.code}); using per-post counters where available")
         return 0L
     }
 
@@ -333,7 +335,10 @@ class SupabaseProfileRepository(private val context: Context) {
             "get_posts_view_counts",
             JSONObject().put("p_post_ids", JSONArray(postIds))
         )
-        if (!response.ok) return cards
+        if (!response.ok) {
+            Log.w("SupabaseProfile", "get_posts_view_counts failed (${response.code}); displaying stored post counters")
+            return cards
+        }
 
         val counts = HashMap<String, Long>()
         val rows = NativeSupabaseApi.parseJsonArray(response.body)

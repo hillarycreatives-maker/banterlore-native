@@ -10,6 +10,7 @@ import androidx.activity.enableEdgeToEdge
 import com.banterlore.app.WebRouteActivity
 import com.banterlore.app.chat.NativeChatActivity
 import com.banterlore.app.feed.NativeFeedActivity
+import com.banterlore.app.profile.NativeProfileActivity
 import com.banterlore.app.utils.BanterLoreTheme
 import com.banterlore.app.utils.FontScaleHelper
 
@@ -36,7 +37,7 @@ class NativeSearchActivity : ComponentActivity() {
                         finish()
                     },
                     onOpenUser = { uid ->
-                        WebRouteActivity.open(this, "/user/$uid")
+                        startActivity(NativeProfileActivity.createUserIntent(this, uid))
                     },
                     onOpenPost = { post ->
                         val rawId = post.id.substringBefore("_c")
@@ -113,7 +114,7 @@ class NativeSearchActivity : ComponentActivity() {
                         )
                     },
                     onOpenSubscribe = { uid ->
-                        WebRouteActivity.open(this, "/user/$uid")
+                        startActivity(NativeProfileActivity.createUserIntent(this, uid))
                     },
                     onOpenGroupsDirectory = {
                         WebRouteActivity.open(this, "/messages?tab=groups")

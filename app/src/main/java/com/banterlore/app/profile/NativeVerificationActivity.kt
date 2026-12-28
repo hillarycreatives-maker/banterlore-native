@@ -333,7 +333,8 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                                 Text("Monthly • KSh ${monthlyPrice.toLong()} / month")
                             }
                         }
-                        OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("M-Pesa phone number") }, placeholder = { Text("0712345678") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Text("Paystack card checkout does not use a phone number here. Enter your regular phone number only when choosing an M-Pesa payment option.", color = BanterMuted, fontSize = 11.sp)
+                        OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("M-Pesa phone (only for M-Pesa)") }, placeholder = { Text("0712345678") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(enabled = !working && !hasPermanentBadge && !monthlyBlocksPermanent, onClick = { scope.launch { beginCheckout("permanent", "mpesa_manual") } }, modifier = Modifier.weight(1f)) { Text("Permanent M-Pesa") }
                             if (monthlyEnabled) OutlinedButton(enabled = !working && (!isVerified || monthlyRenewalAvailable), onClick = { scope.launch { beginCheckout("monthly", "mpesa_manual") } }, modifier = Modifier.weight(1f)) { Text(if (monthlyRenewalAvailable) "Renew with M-Pesa" else "Monthly M-Pesa") }

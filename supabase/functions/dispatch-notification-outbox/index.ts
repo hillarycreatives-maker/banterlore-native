@@ -8,6 +8,12 @@ const supabaseAdmin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
   auth: { persistSession: false, autoRefreshToken: false },
 });
 
+const ACTOR_AVATAR_EVENT_TYPES = new Set([
+  "direct_message", "group_message", "follow", "friend_connection", "like", "comment",
+  "comment_like", "comment_reply", "repost", "banter_share", "friend_post", "friend_activity",
+  "live_started", "gift", "song_request",
+]);
+
 const json = (body: Record<string, unknown>, status = 200) =>
   new Response(JSON.stringify(body), {
     status,
@@ -161,6 +167,28 @@ serve(async (req: Request) => {
         .filter((profile: any) => profile?.user_id)
         .map((profile: any) => [String(profile.user_id), profile])
     ).values()) as Array<any>;
+    const actorIds = Array.from(new Set((alertRows || [])
+      .map((row: any) => String(row?.notifications?.sender_id || "").trim())
+      .filter((id: string) => id.length > 0)));
+    let actorProfileRows: any[] = [];
+    if (actorIds.length) {
+      const [actorsById, actorsByAuthId] = await Promise.all([
+        supabaseAdmin.from("profiles").select("id,user_id,avatar_url").in("id", actorIds),
+        supabaseAdmin.from("profiles").select("id,user_id,avatar_url").in("user_id", actorIds),
+      ]);
+      if (actorsById.error || actorsByAuthId.error) {
+        console.warn("[push-outbox] Actor avatar lookup warning:", actorsById.error?.message || actorsByAuthId.error?.message);
+      } else {
+        actorProfileRows = [...(actorsById.data || []), ...(actorsByAuthId.data || [])];
+      }
+    }
+    const actorAvatarById = new Map<string, string>();
+    for (const actorProfile of actorProfileRows) {
+      const avatar = String(actorProfile?.avatar_url || "").trim();
+      if (!avatar) continue;
+      if (actorProfile.user_id) actorAvatarById.set(String(actorProfile.user_id), avatar);
+      if (actorProfile.id) actorAvatarById.set(String(actorProfile.id), avatar);
+    }
     const authIdByNotificationUserId = new Map<string, string>();
     for (const profile of profileRows) {
       const authId = String(profile.user_id);
@@ -225,6 +253,7 @@ serve(async (req: Request) => {
     const sentOutboxIds = new Set<string>();
     const skippedAlreadySent: string[] = [];
     const skippedNoToken: string[] = [];
+    const skippedActorCap: string[] = [];
     const failedOutbox = new Map<string, string>();
     const stalePrimaryIds: string[] = [];
     const staleLegacyIds: string[] = [];
@@ -247,6 +276,25 @@ serve(async (req: Request) => {
       if (!userTokens.length) {
         skippedNoToken.push(job.outbox_id);
         continue;
+      }
+
+      let actorQuotaReserved = false;
+      const { data: actorQuotaAllowed, error: actorQuotaError } = await supabaseAdmin.rpc(
+        "reserve_notification_actor_push_slot",
+        { p_outbox_id: job.outbox_id, p_actor_limit: 3 },
+      );
+      if (actorQuotaError && actorQuotaError.code !== "PGRST202") {
+        throw new Error(`Notification actor quota check failed: ${actorQuotaError.message}`);
+      }
+      if (actorQuotaError) {
+        // Let delivery continue during an ordered rollout if the schema migration
+        // is not yet present; the outbox remains the single push-delivery path.
+        console.warn("[push-outbox] Actor quota RPC is not available yet; allowing this push");
+      } else if (actorQuotaAllowed !== true) {
+        skippedActorCap.push(job.outbox_id);
+        continue;
+      } else {
+        actorQuotaReserved = true;
       }
 
       const profile = profileByUid.get(recipientAuthId);
@@ -281,6 +329,8 @@ serve(async (req: Request) => {
         if (displayName) dataPayload.target_display_name = displayName;
         if (email) dataPayload.target_email = email;
         if (actorId) dataPayload.actor_id = actorId;
+        const actorAvatarUrl = ACTOR_AVATAR_EVENT_TYPES.has(eventType) ? actorAvatarById.get(actorId) : null;
+        if (actorAvatarUrl) dataPayload.image_url = actorAvatarUrl;
         if (eventType === "group_message" && eventId) dataPayload.group_id = eventId;
 
         try {
@@ -311,6 +361,14 @@ serve(async (req: Request) => {
           userFailed = true;
           console.warn("[push-outbox] FCM request failed:", error);
         }
+      }
+
+      if (actorQuotaReserved) {
+        const { error: quotaFinishError } = await supabaseAdmin.rpc(
+          "complete_notification_actor_push_slot",
+          { p_outbox_id: job.outbox_id, p_succeeded: userSent },
+        );
+        if (quotaFinishError) console.warn("[push-outbox] Actor quota completion warning:", quotaFinishError.message);
       }
 
       if (userSent) {
@@ -344,6 +402,11 @@ serve(async (req: Request) => {
         .update({ status: "skipped_already_sent", updated_at: new Date().toISOString() })
         .in("id", skippedAlreadySent);
     }
+    if (skippedActorCap.length) {
+      await supabaseAdmin.from("push_notification_outbox")
+        .update({ status: "skipped_actor_cap", updated_at: new Date().toISOString() })
+        .in("id", skippedActorCap);
+    }
     if (skippedNoToken.length) {
       await supabaseAdmin.from("push_notification_outbox")
         .update({ status: "skipped_no_token", updated_at: new Date().toISOString() })
@@ -366,7 +429,7 @@ serve(async (req: Request) => {
       success: true,
       claimed: jobs.length,
       sent: sentOutboxIds.size,
-      skipped: skippedAlreadySent.length + skippedNoToken.length,
+      skipped: skippedAlreadySent.length + skippedNoToken.length + skippedActorCap.length,
       failed: failedOutbox.size,
     });
   } catch (error) {

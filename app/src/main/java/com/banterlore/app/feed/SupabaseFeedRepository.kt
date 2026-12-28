@@ -184,6 +184,9 @@ class SupabaseFeedRepository(private val context: Context) {
                 put("p_viewer_id", primaryViewer ?: JSONObject.NULL)
                 put("p_device_id", deviceId)
                 put("p_post_type", normalizedType)
+                // Select the canonical text-ID overload explicitly; the UUID compatibility
+                // overload has the same first four argument names and defaults.
+                put("p_is_boosted", false)
             }
             val rpcReq = Request.Builder()
                 .url("$supabaseUrl/rest/v1/rpc/record_post_view")
@@ -196,6 +199,9 @@ class SupabaseFeedRepository(private val context: Context) {
                 if (resp.isSuccessful) {
                     rpcOk = true
                     authoritativeCount = parseRpcViewCount(body)
+                    if (authoritativeCount == null) {
+                        Log.w("SupabaseFeed", "record_post_view returned no parseable count for $postId: ${body.take(200)}")
+                    }
                 } else {
                     Log.w("SupabaseFeed", "record_post_view RPC failed (${resp.code}) for $postId: ${body.take(200)}")
                 }

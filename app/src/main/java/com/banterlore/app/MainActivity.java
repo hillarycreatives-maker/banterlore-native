@@ -1503,6 +1503,14 @@ public class MainActivity extends Activity {
         String clean = route.trim();
         if (clean.contains("force_web=1")) return false;
 
+        if (clean.startsWith("/user/")) {
+            String profileId = clean.substring("/user/".length()).split("[?#/]", 2)[0].trim();
+            if (!profileId.isEmpty()) {
+                startActivity(com.banterlore.app.profile.NativeProfileActivity.createUserIntent(this, profileId));
+                return true;
+            }
+        }
+
         if (clean.startsWith("/search")) {
             String q = "";
             try {
@@ -3851,6 +3859,22 @@ public class MainActivity extends Activity {
             if (uri != null) {
                 String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(java.util.Locale.US) : "";
                 String host = uri.getHost() != null ? uri.getHost().toLowerCase(java.util.Locale.US) : "";
+
+                if (request.isForMainFrame() && isLocalAppAssetHost(host)) {
+                    java.util.List<String> routeSegments = uri.getPathSegments();
+                    if (!routeSegments.isEmpty() && "user".equalsIgnoreCase(routeSegments.get(0))
+                            && routeSegments.size() > 1 && !routeSegments.get(1).trim().isEmpty()) {
+                        view.getContext().startActivity(
+                                com.banterlore.app.profile.NativeProfileActivity.createUserIntent(
+                                        view.getContext(), routeSegments.get(1)));
+                        return true;
+                    }
+                    if (routeSegments.size() == 1 && "profile".equalsIgnoreCase(routeSegments.get(0))) {
+                        view.getContext().startActivity(
+                                com.banterlore.app.profile.NativeProfileActivity.createOwnIntent(view.getContext()));
+                        return true;
+                    }
+                }
 
                 if (isBlockedNavigationScheme(scheme)) {
                     return true;

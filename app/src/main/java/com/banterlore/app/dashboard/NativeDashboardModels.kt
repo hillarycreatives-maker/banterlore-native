@@ -39,7 +39,20 @@ data class DashboardBundle(
 data class InviteWinSummary(
     val campaignStatus: String,
     val referralCount: Int,
-    val rank: Int?
+    val rank: Int?,
+    val prizes: List<InvitePrize> = emptyList(),
+    val leaderboard: List<InviteLeaderboardEntry> = emptyList(),
+    val campaignEndsAt: String? = null
+)
+
+data class InvitePrize(val rank: Int, val amountKsh: Long)
+
+data class InviteLeaderboardEntry(
+    val userId: String,
+    val rank: Int,
+    val displayName: String,
+    val username: String,
+    val referrals: Int
 )
 
 data class DashboardPostMetric(

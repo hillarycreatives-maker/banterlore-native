@@ -200,10 +200,32 @@ class SupabaseDashboardRepository(context: Context) {
                             NativeSupabaseApi.parseJsonArray(response.body).optJSONObject(0)
                         } else JSONObject(response.body)
                         val campaign = root?.optJSONObject("campaign")
+                        val prizeArray = campaign?.optJSONArray("prizes")
+                        val prizes = (0 until (prizeArray?.length() ?: 0)).mapNotNull { index ->
+                            val prize = prizeArray?.optJSONObject(index) ?: return@mapNotNull null
+                            InvitePrize(
+                                rank = prize.optInt("rank", 0),
+                                amountKsh = prize.optDouble("amount_kes", 0.0).toLong()
+                            ).takeIf { it.rank in 1..5 && it.amountKsh >= 0L }
+                        }.sortedBy { it.rank }
+                        val leaderboardArray = root?.optJSONArray("leaderboard")
+                        val leaderboard = (0 until (leaderboardArray?.length() ?: 0)).mapNotNull { index ->
+                            val entry = leaderboardArray?.optJSONObject(index) ?: return@mapNotNull null
+                            InviteLeaderboardEntry(
+                                userId = entry.optString("user_id", "").takeUnless { it == "null" }.orEmpty(),
+                                rank = entry.optInt("rank", index + 1),
+                                displayName = entry.optString("display_name", "").takeUnless { it == "null" }.orEmpty(),
+                                username = entry.optString("username", "").takeUnless { it == "null" }.orEmpty(),
+                                referrals = entry.optInt("referrals", 0)
+                            )
+                        }
                         InviteWinSummary(
                             campaignStatus = campaign?.optString("status", "draft") ?: "draft",
                             referralCount = root?.optInt("referral_count", 0) ?: 0,
-                            rank = if (root?.has("rank") == true && !root.isNull("rank")) root.optInt("rank") else null
+                            rank = if (root?.has("rank") == true && !root.isNull("rank")) root.optInt("rank") else null,
+                            prizes = prizes,
+                            leaderboard = leaderboard,
+                            campaignEndsAt = campaign?.optString("ends_at")?.takeUnless { it.isBlank() || it == "null" }
                         )
                     }.getOrNull()
                 }
@@ -421,6 +443,9 @@ class SupabaseDashboardRepository(context: Context) {
     }
 
     suspend fun updateSubscriptionPricing(priceKsh: Int, subscribersFreeAll: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        if (priceKsh !in setOf(50, 100, 300, 600, 1200)) {
+            return@withContext Result.failure(IllegalArgumentException("Choose one of the supported monthly prices"))
+        }
         val uid = api.currentUserId() ?: return@withContext Result.failure(IllegalStateException("Sign in required"))
         val fnRes = api.invokeEdgeFunction(
             "set-subscription-price",

@@ -437,8 +437,8 @@ class NotificationPollWorker(
             }
         }
 
-        val arr = fetchRows("id,notification_id,personalized_message,notifications(id,title,message,action_url,type,event_type,event_id,sender_id)")
-            ?: fetchRows("id,personalized_message,notifications(id,title,message,action_url,sender_id)")
+        val arr = fetchRows("id,push_dispatched_at,notification_id,personalized_message,push_notification_outbox(status),notifications(id,title,message,action_url,type,event_type,event_id,sender_id)")
+            ?: fetchRows("id,push_dispatched_at,notification_id,personalized_message,push_notification_outbox(status),notifications(id,title,message,action_url,sender_id)")
             ?: return
         run {
             for (i in 0 until arr.length()) {
@@ -449,6 +449,19 @@ class NotificationPollWorker(
                 if (NotificationHelper.wasAlreadyNotified(applicationContext, dedupKey) ||
                     NotificationHelper.wasAlreadyNotified(applicationContext, "notif_$rowId")
                 ) continue
+                val pushOutbox = row.optJSONObject("push_notification_outbox")
+                val outboxStatus = pushOutbox?.optString("status").orEmpty().ifBlank {
+                    row.optJSONArray("push_notification_outbox")?.optJSONObject(0)?.optString("status").orEmpty()
+                }
+                val sharedPushKey = "notif_$rowId"
+                val pushAlreadyHandled = row.optString("push_dispatched_at").isNotBlank() ||
+                    outboxStatus in setOf("sent", "skipped_already_sent", "skipped_actor_cap")
+                if (pushAlreadyHandled) {
+                    NotificationHelper.markAsNotified(applicationContext, dedupKey)
+                    NotificationHelper.markAsNotified(applicationContext, sharedPushKey)
+                    continue
+                }
+                if (outboxStatus in setOf("pending", "processing")) continue
 
                 val notifObj = row.optJSONObject("notifications")
                 val serverNotificationId = row.optString("notification_id", "").ifBlank { notifObj?.optString("id", "").orEmpty() }
@@ -464,6 +477,7 @@ class NotificationPollWorker(
 
                 if (NotificationHelper.isRemovedLaughNotification(notifType, "$title $message")) {
                     NotificationHelper.markAsNotified(applicationContext, dedupKey)
+                    NotificationHelper.markAsNotified(applicationContext, "notif_$rowId")
                     continue
                 }
 
@@ -472,10 +486,12 @@ class NotificationPollWorker(
                     ?: NotificationsSyncHelpers.extractActorIdFromUrl(actionUrl)
                 val postId = NotificationsSyncHelpers.extractPostIdFromUrl(actionUrl)
                 val commentId = NotificationsSyncHelpers.extractCommentIdFromUrl(actionUrl)
-                val actorIds = actorId?.let { fetchSenderProfileFull(it, token).allIds }.orEmpty()
+                val actorProfile = actorId?.let { fetchSenderProfileFull(it, token) }
+                val actorIds = actorProfile?.allIds.orEmpty()
                 val muted = isMutedForActor(category, postId, commentId, actorIds.ifEmpty { listOfNotNull(actorId) }, mutes)
                 if (muted) {
                     NotificationHelper.markAsNotified(applicationContext, dedupKey)
+                    NotificationHelper.markAsNotified(applicationContext, "notif_$rowId")
                     continue
                 }
 
@@ -488,6 +504,7 @@ class NotificationPollWorker(
                 }
 
                 NotificationHelper.markAsNotified(applicationContext, dedupKey)
+                NotificationHelper.markAsNotified(applicationContext, "notif_$rowId")
                 val notifId = abs(dedupKey.hashCode())
                 val resolvedType = when {
                     notifType.isNotBlank() -> notifType
@@ -503,7 +520,7 @@ class NotificationPollWorker(
                     notifId,
                     actionUrl,
                     resolvedType,
-                    null,
+                    actorProfile?.avatar,
                     userId,
                     null,
                     null,

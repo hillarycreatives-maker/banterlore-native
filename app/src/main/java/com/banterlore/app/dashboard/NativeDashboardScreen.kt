@@ -19,7 +19,6 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -56,7 +55,6 @@ fun NativeDashboardScreen(
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     var showWithdrawDialog by remember { mutableStateOf(false) }
-    var showPricingDialog by remember { mutableStateOf(false) }
     var withdrawAmount by remember { mutableStateOf("") }
     var withdrawMethod by remember { mutableStateOf("mpesa") }
     var withdrawDest by remember { mutableStateOf("") }
@@ -64,6 +62,7 @@ fun NativeDashboardScreen(
 
     var subPriceText by remember { mutableStateOf("0") }
     var subFreeAll by remember { mutableStateOf(false) }
+    var showInviteLeaderboard by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableStateOf("account") }
     var contentSubTab by remember { mutableStateOf("content") }
     var selectedMetric by remember { mutableStateOf("views") }
@@ -87,9 +86,14 @@ fun NativeDashboardScreen(
 
     LaunchedEffect(Unit) { reload() }
 
-    BackHandler(enabled = showWithdrawDialog || showPricingDialog) {
-        showWithdrawDialog = false
-        showPricingDialog = false
+    BackHandler(enabled = showInviteLeaderboard || showWithdrawDialog) {
+        if (showInviteLeaderboard) showInviteLeaderboard = false
+        else showWithdrawDialog = false
+    }
+
+    if (showInviteLeaderboard && bundle != null) {
+        InviteLeaderboardPage(summary = bundle!!.inviteWin, onBack = { showInviteLeaderboard = false })
+        return
     }
 
     if (showWithdrawDialog && bundle != null) {
@@ -156,60 +160,6 @@ fun NativeDashboardScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showWithdrawDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("Cancel", color = BanterMuted)
-                }
-            }
-        )
-    }
-
-    if (showPricingDialog) {
-        AlertDialog(
-            onDismissRequest = { if (!submitting) showPricingDialog = false },
-            containerColor = BanterSurface,
-            title = { Text("Subscription Pricing", color = BanterText, fontWeight = FontWeight.Medium) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = subPriceText,
-                        onValueChange = { subPriceText = it.filter { c -> c.isDigit() } },
-                        label = { Text("Monthly price (KSH)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Unlock All Paid Content", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 14.sp)
-                            Text("Subscribers access exclusive posts & music free", color = BanterMuted, fontSize = 12.sp)
-                        }
-                        Switch(checked = subFreeAll, onCheckedChange = { subFreeAll = it })
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = !submitting,
-                    onClick = {
-                        val price = subPriceText.toIntOrNull() ?: 0
-                        scope.launch {
-                            submitting = true
-                            repository.updateSubscriptionPricing(price, subFreeAll).fold(
-                                onSuccess = {
-                                    showPricingDialog = false
-                                    snackbarHostState.showSnackbar("Subscription pricing saved")
-                                    reload()
-                                },
-                                onFailure = { snackbarHostState.showSnackbar(it.message ?: "Failed to save") }
-                            )
-                            submitting = false
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) { Text("Save") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showPricingDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text("Cancel", color = BanterMuted)
                 }
             }
@@ -295,7 +245,68 @@ fun NativeDashboardScreen(
                         }
                     }
                     if (selectedTab == "monetization") {
-                    item {
+                        item {
+                            val monthlyPriceOptions = listOf(50, 100, 300, 600, 1200)
+                            Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text("Creator subscriptions", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                                    Text("Choose a fixed monthly price for people who subscribe to you.", color = BanterMuted, fontSize = 12.sp)
+                                    Text(
+                                        "Current price: KSh ${b.subscriptionPriceKsh} per month",
+                                        color = BanterText,
+                                        fontSize = 12.sp
+                                    )
+                                    if (b.subscriptionPriceKsh !in monthlyPriceOptions) {
+                                        Text("Choose one of the fixed prices below to replace your current custom price.", color = BanterMuted, fontSize = 11.sp)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        monthlyPriceOptions.take(3).forEach { price ->
+                                            FilterChip(
+                                                selected = subPriceText.toIntOrNull() == price,
+                                                onClick = { subPriceText = price.toString() },
+                                                label = { Text("KSh $price", fontSize = 11.sp) }
+                                            )
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        monthlyPriceOptions.drop(3).forEach { price ->
+                                            FilterChip(
+                                                selected = subPriceText.toIntOrNull() == price,
+                                                onClick = { subPriceText = price.toString() },
+                                                label = { Text("KSh $price", fontSize = 11.sp) }
+                                            )
+                                        }
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("Include all paid content", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                            Text("Subscribers can access your paid posts and music.", color = BanterMuted, fontSize = 11.sp)
+                                        }
+                                        Switch(checked = subFreeAll, onCheckedChange = { subFreeAll = it })
+                                    }
+                                    Button(
+                                        enabled = !submitting && subPriceText.toIntOrNull()?.let { it in monthlyPriceOptions } == true,
+                                        onClick = {
+                                            val price = subPriceText.toIntOrNull() ?: 0
+                                            scope.launch {
+                                                submitting = true
+                                                repository.updateSubscriptionPricing(price, subFreeAll).fold(
+                                                    onSuccess = {
+                                                        snackbarHostState.showSnackbar("Subscription settings saved")
+                                                        reload()
+                                                    },
+                                                    onFailure = { snackbarHostState.showSnackbar(it.message ?: "Failed to save") }
+                                                )
+                                                submitting = false
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                    ) { Text(if (submitting) "Saving…" else "Save subscription settings") }
+                                }
+                            }
+                        }
+                        item {
                         Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -311,26 +322,15 @@ fun NativeDashboardScreen(
                                 Text("${b.walletCoins} Coins", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 28.sp)
                                 Text(estKsh?.let { "Est. payout value: KES $it" } ?: "Estimated payout value unavailable", color = BanterRed, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                 Spacer(Modifier.height(14.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Button(
-                                        onClick = { showWithdrawDialog = true },
-                                        colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.weight(1f).height(48.dp).testTag("dashboard_withdraw_button")
-                                    ) {
-                                        Icon(Icons.Filled.AttachMoney, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Withdraw", color = Color.White, fontWeight = FontWeight.Medium)
-                                    }
-                                    OutlinedButton(
-                                        onClick = { showPricingDialog = true },
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.weight(1f).height(48.dp).testTag("dashboard_pricing_button")
-                                    ) {
-                                        Icon(Icons.Filled.Star, contentDescription = null, tint = BanterRed, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("KES ${b.subscriptionPriceKsh}/mo", color = BanterText, fontWeight = FontWeight.Medium)
-                                    }
+                                Button(
+                                    onClick = { showWithdrawDialog = true },
+                                    colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("dashboard_withdraw_button")
+                                ) {
+                                    Icon(Icons.Filled.AttachMoney, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Withdraw", color = Color.White, fontWeight = FontWeight.Medium)
                                 }
                             }
                         }
@@ -408,6 +408,32 @@ fun NativeDashboardScreen(
                                             fontSize = 11.sp
                                         )
                                         Text("Global competition prizes: KSh 50,000", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                                        val prizeRows = invite.prizes.ifEmpty {
+                                            listOf(InvitePrize(1, 18_000), InvitePrize(2, 13_000), InvitePrize(3, 9_000), InvitePrize(4, 5_000), InvitePrize(5, 5_000))
+                                        }
+                                        prizeRows.sortedBy { it.rank }.forEach { prize ->
+                                            Text("#${prize.rank} prize: ${String.format(Locale.US, "KSh %,d", prize.amountKsh)}", color = BanterText, fontSize = 12.sp)
+                                        }
+                                        Text(
+                                            "To qualify, get 5 valid referrals in the 60-day campaign. A referral must be a first-time Play Store install that passes Play Integrity and creates a new account on that device. Reinstalls, existing accounts, duplicate devices and self-referrals do not count; no first post is required. Tied places share the combined prizes for those ranks.",
+                                            color = BanterMuted,
+                                            fontSize = 11.sp
+                                        )
+                                        Text("Leaderboard — top 5", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                        if (invite.leaderboard.isEmpty()) {
+                                            Text("No qualified participants are listed yet. Participants need at least 5 valid referrals to enter the ranked leaderboard.", color = BanterMuted, fontSize = 11.sp)
+                                        } else {
+                                            invite.leaderboard.take(5).forEach { entry ->
+                                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                    Text("#${entry.rank}  ${entry.displayName.ifBlank { entry.username.ifBlank { "Participant" } }}", color = BanterText, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text("${entry.referrals} referrals", color = BanterMuted, fontSize = 11.sp)
+                                                }
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = { showInviteLeaderboard = true },
+                                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                        ) { Text("Show more — view ranks 1–100") }
                                         Text(referralUrl, color = BanterMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             OutlinedButton(
@@ -676,6 +702,68 @@ fun NativeDashboardScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun InviteLeaderboardPage(summary: InviteWinSummary?, onBack: () -> Unit) {
+    val entries = summary?.leaderboard.orEmpty().take(100)
+    val prizes = summary?.prizes?.ifEmpty {
+        listOf(InvitePrize(1, 18_000), InvitePrize(2, 13_000), InvitePrize(3, 9_000), InvitePrize(4, 5_000), InvitePrize(5, 5_000))
+    }.orEmpty()
+    Scaffold(
+        containerColor = BanterBg,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = BanterBg),
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = BanterText)
+                    }
+                },
+                title = { Text("Invite & Win leaderboard", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 17.sp) }
+            )
+        }
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding).navigationBarsPadding(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            item {
+                Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Ranks 1–100", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 16.sp)
+                        Text("Ranked participants must have at least five valid referrals in the 60-day campaign. Tied places share the combined prizes for the ranks they occupy.", color = BanterMuted, fontSize = 12.sp)
+                        summary?.campaignEndsAt?.takeIf { it.isNotBlank() }?.let {
+                            Text("Campaign ends: ${it.take(10)}", color = BanterMuted, fontSize = 11.sp)
+                        }
+                        prizes.sortedBy { it.rank }.forEach { prize ->
+                            Text("#${prize.rank}: ${String.format(Locale.US, "KSh %,d", prize.amountKsh)}", color = BanterText, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+            if (entries.isEmpty()) {
+                item {
+                    Text("No qualified participants are listed yet. The leaderboard will appear here as participants reach five valid referrals.", color = BanterMuted, fontSize = 13.sp)
+                }
+            } else {
+                items(entries, key = { entry -> entry.userId.ifBlank { "invite-rank-${entry.rank}-${entry.username}" } }) { entry ->
+                    Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("#${entry.rank}", color = BanterRed, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.width(48.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(entry.displayName.ifBlank { entry.username.ifBlank { "Participant" } }, color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (entry.username.isNotBlank()) Text("@${entry.username.removePrefix("@")}", color = BanterMuted, fontSize = 11.sp)
+                            }
+                            Text("${entry.referrals} referrals", color = BanterMuted, fontSize = 11.sp)
                         }
                     }
                 }

@@ -582,6 +582,15 @@ async function sendFcmBackgroundPushes(params: {
     if (p?.user_id) profileByUid.set(String(p.user_id), { username: String(p.username || ""), display_name: String(p.display_name || "") });
   }
 
+  let actorAvatarUrl = params.imageUrl?.trim() || null;
+  if (!actorAvatarUrl && params.actorId && UUID_RE.test(params.actorId)) {
+    const { data: actorProfile } = await supabaseAdmin.from("profiles")
+      .select("avatar_url")
+      .eq("user_id", params.actorId)
+      .maybeSingle();
+    actorAvatarUrl = actorProfile?.avatar_url ? String(actorProfile.avatar_url).trim() : null;
+  }
+
   let accessToken: string;
   try { accessToken = await getFcmAccessToken({ client_email: sa.client_email, private_key: sa.private_key, token_uri: sa.token_uri }); }
   catch (e) { console.warn("[send-notification] Failed obtaining FCM access token:", e); return; }
@@ -609,7 +618,7 @@ async function sendFcmBackgroundPushes(params: {
       if (email) dataPayload.target_email = email;
       if (params.notificationId) dataPayload.notification_id = String(params.notificationId);
       if (params.dedupKey) dataPayload.dedup_key = String(params.dedupKey);
-      if (params.imageUrl) dataPayload.image_url = String(params.imageUrl);
+      if (actorAvatarUrl) dataPayload.image_url = actorAvatarUrl;
       if (params.actorId) dataPayload.actor_id = String(params.actorId);
       if (params.groupId) dataPayload.group_id = String(params.groupId);
 
@@ -858,7 +867,7 @@ serve(async (req: Request) => {
         dedupKey: (effectiveEventType === "direct_message" ? "dm_" : "group_") + eventId,
         actorId: caller.callerAuthId,
         groupId: effectiveEventType === "group_message" ? eventId : null,
-        imageUrl: payload?.imageUrl ? String(payload.imageUrl) : null,
+        imageUrl: payload?.imageUrl || payload?.avatar_url ? String(payload.imageUrl || payload.avatar_url) : null,
       });
       return jsonResponse({ success: true, pushOnly: true, recipients: recipientAuthIds.length, sent: recipientAuthIds.length });
     }
@@ -890,18 +899,7 @@ serve(async (req: Request) => {
             supabaseAdmin.from("notifications").update({ title: finalTitle, message: finalMessage, original_message: finalMessage, action_url: authz.canonicalActionUrl, sender_id: caller.callerAuthId, created_at: nowIso }).eq("id", existingGroupNotif.id),
             supabaseAdmin.from("user_notifications").upsert({ user_id: recipientAuthIds[0], notification_id: existingGroupNotif.id, is_read: false, personalized_message: finalMessage, created_at: nowIso }, { onConflict: "notification_id,user_id" }),
           ]);
-          await sendFcmBackgroundPushes({
-            recipientAuthIds,
-            title: finalTitle,
-            body: finalMessage,
-            route: authz.canonicalActionUrl || "/notifications",
-            eventType: effectiveEventType,
-            notificationId: String(existingGroupNotif.id),
-            dedupKey: `group_${groupSummaryKey}`,
-            imageUrl: payload?.imageUrl ? String(payload.imageUrl) : null,
-            actorId: caller.callerAuthId,
-          });
-          return jsonResponse({ success: true, grouped: true, notificationId: existingGroupNotif.id, recipients: 1, sent: 1 });
+          return jsonResponse({ success: true, grouped: true, queuedForPush: true, notificationId: existingGroupNotif.id, recipients: 1, sent: 1 });
         }
       }
     }
@@ -910,7 +908,9 @@ serve(async (req: Request) => {
     const isSocialBumpable = isRepeatableSocial || effectiveEventType === "like" || effectiveEventType === "comment_like" || effectiveEventType === "repost";
 
     const rawDedupe =
-      groupSummaryKey && finalTitle !== rawTitle
+      effectiveEventType === "verification_granted" && recipientAuthIds.length === 1
+        ? `verified_badge_user_${recipientAuthIds[0]}`
+        : groupSummaryKey && finalTitle !== rawTitle
         ? `group:${groupSummaryKey}`.slice(0, 180)
         : effectiveEventType === "banter_share" && eventId
         ? `banter_share:${caller.callerAuthId}:${eventId}:${recipientAuthIds.join(",")}`.slice(0, 200)
@@ -935,18 +935,7 @@ serve(async (req: Request) => {
         try {
           await supabaseAdmin.from("user_notifications").upsert({ user_id: recipientAuthIds[0], notification_id: recentTrg.id, is_read: false, personalized_message: finalMessage, created_at: nowIso }, { onConflict: "notification_id,user_id" });
         } catch (_) {}
-        await sendFcmBackgroundPushes({
-          recipientAuthIds,
-          title: finalTitle,
-          body: finalMessage,
-          route: authz.canonicalActionUrl || "/notifications",
-          eventType: effectiveEventType,
-          notificationId: String(recentTrg.id),
-          dedupKey: `notif_${recentTrg.id}`,
-          imageUrl: payload?.imageUrl ? String(payload.imageUrl) : null,
-          actorId: caller.callerAuthId,
-        });
-        return jsonResponse({ success: true, deduplicated: true, notificationId: recentTrg.id, recipients: 1, sent: 1 });
+        return jsonResponse({ success: true, deduplicated: true, queuedForPush: true, notificationId: recentTrg.id, recipients: 1, sent: 1 });
       }
     }
 
@@ -964,20 +953,14 @@ serve(async (req: Request) => {
         }
         const createdMs = existingNotif.created_at ? new Date(existingNotif.created_at).getTime() : 0;
         const justCreatedByTrigger = createdMs > 0 && Date.now() - createdMs < 90 * 1000;
-        if (payload?.dispatchFcm === true || justCreatedByTrigger || isSocialBumpable) {
-          await sendFcmBackgroundPushes({
-            recipientAuthIds,
-            title: finalTitle,
-            body: finalMessage,
-            route: authz.canonicalActionUrl || "/notifications",
-            eventType: effectiveEventType,
-            notificationId: String(existingNotif.id),
-            dedupKey: `notif_${existingNotif.id}`,
-            imageUrl: payload?.imageUrl ? String(payload.imageUrl) : null,
-            actorId: caller.callerAuthId,
-          });
+        if (payload?.dispatchFcm === true && !justCreatedByTrigger && !isSocialBumpable) {
+          const nowIso = new Date().toISOString();
+          await supabaseAdmin.from("user_notifications")
+            .update({ created_at: nowIso })
+            .eq("notification_id", existingNotif.id)
+            .in("user_id", recipientAuthIds);
         }
-        return jsonResponse({ success: true, deduplicated: true, notificationId: existingNotif.id, recipients: recipientAuthIds.length, sent: recipientAuthIds.length });
+        return jsonResponse({ success: true, deduplicated: true, queuedForPush: true, notificationId: existingNotif.id, recipients: recipientAuthIds.length, sent: recipientAuthIds.length });
       }
     }
 
@@ -1006,21 +989,7 @@ serve(async (req: Request) => {
 
       const fcmNotificationId = rpcRes?.notification_id ? String(rpcRes.notification_id) : null;
       const wasDedup = Boolean(rpcRes?.deduplicated);
-      if (!wasDedup) {
-        await sendFcmBackgroundPushes({
-          recipientAuthIds,
-          title: finalTitle,
-          body: finalMessage,
-          route: authz.canonicalActionUrl || "/notifications",
-          eventType: effectiveEventType,
-          notificationId: fcmNotificationId,
-          dedupKey: effectiveEventType === "direct_message" && eventId ? `dm_${eventId}` : effectiveEventType === "friend_post" && eventId ? `friend_post_${eventId}` : fcmNotificationId ? `notif_${fcmNotificationId}` : rawDedupe,
-          imageUrl: payload?.imageUrl ? String(payload.imageUrl) : null,
-          actorId: caller.callerAuthId,
-          groupId: effectiveEventType === "group_message" ? eventId : null,
-        });
-      }
-      return jsonResponse({ success: true, deduplicated: wasDedup, notificationId: rpcRes?.notification_id, recipients: Number(rpcRes?.inserted_count || recipientAuthIds.length), sent: Number(rpcRes?.inserted_count || recipientAuthIds.length) });
+      return jsonResponse({ success: true, deduplicated: wasDedup, queuedForPush: !wasDedup, notificationId: rpcRes?.notification_id, recipients: Number(rpcRes?.inserted_count || recipientAuthIds.length), sent: Number(rpcRes?.inserted_count || recipientAuthIds.length) });
     }
 
     // Large admin_broadcast (> 1,000 users)
@@ -1038,8 +1007,7 @@ serve(async (req: Request) => {
         await insertBatchWithRetry(chunk, 3);
       }
       await supabaseAdmin.from("admin_audit_logs").insert({ actor_id: caller.callerAuthId, actor_roles: caller.roles, action: "admin_broadcast", target_type: "all", target_count: recipientAuthIds.length, notification_id: notifRow.id, title: rawTitle, action_url: authz.canonicalActionUrl, metadata: { status: "delivered", batch_size: BATCH_SIZE } });
-      await sendFcmBackgroundPushes({ recipientAuthIds, title: rawTitle, body: rawMessage, route: authz.canonicalActionUrl || "/notifications", eventType: effectiveEventType, notificationId: String(notifRow.id), dedupKey: `notif_${notifRow.id}`, imageUrl: payload?.imageUrl ? String(payload.imageUrl) : null });
-      return jsonResponse({ success: true, notificationId: notifRow.id, recipients: recipientAuthIds.length, sent: recipientAuthIds.length });
+      return jsonResponse({ success: true, queuedForPush: true, notificationId: notifRow.id, recipients: recipientAuthIds.length, sent: recipientAuthIds.length });
     } catch (batchErr: any) {
       await supabaseAdmin.from("notifications").delete().eq("id", notifRow.id);
       await supabaseAdmin.from("admin_audit_logs").insert({ actor_id: caller.callerAuthId, actor_roles: caller.roles, action: "admin_broadcast_failed", target_type: "all", target_count: recipientAuthIds.length, notification_id: null, title: rawTitle, action_url: authz.canonicalActionUrl, metadata: { status: "rolled_back", error: batchErr?.message || "Batch insert failed" } });
