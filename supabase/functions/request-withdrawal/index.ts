@@ -109,17 +109,19 @@ Deno.serve(async (req: Request) => {
   const reference="bl_"+withdrawalId.replace(/-/g,"");
   const existingStatus=String(payload.status||"pending");
 
-  if(existingStatus==="pending") {
+  if(existingStatus==="pending"||existingStatus==="processing") {
     const {error:refError}=await admin.from("withdrawal_requests").update({provider_reference:reference})
       .eq("id",withdrawalId).eq("user_id",authData.user.id);
     if(refError) return reply(req,{error:"Withdrawal was reserved but provider reference could not be stored."},500);
-    const {error:processingError}=await admin.rpc("bl_apply_payout_provider_status",{
-      p_withdrawal_id:withdrawalId,p_provider_event_id:"init_"+withdrawalId,
-      p_provider_reference:reference,p_new_status:"processing",p_event_payload:{source:"paystack_transfer_initiation"}
-    });
-    if(processingError) return reply(req,{error:"Withdrawal was reserved but could not enter provider processing."},500);
+    if(existingStatus==="pending") {
+      const {error:processingError}=await admin.rpc("bl_apply_payout_provider_status",{
+        p_withdrawal_id:withdrawalId,p_provider_event_id:"init_"+withdrawalId,
+        p_provider_reference:reference,p_new_status:"processing",p_event_payload:{source:"paystack_transfer_initiation"}
+      });
+      if(processingError) return reply(req,{error:"Withdrawal was reserved but could not enter provider processing."},500);
+    }
 
-    // Verify by the same stable reference before creating a transfer, so network retries do not pay twice.
+    // Verify by the same stable reference before creating a transfer, so retries do not pay twice.
     let transferData:any=null;
     const verify=await fetch("https://api.paystack.co/transfer/verify/"+encodeURIComponent(reference),{
       headers:{Authorization:"Bearer "+paystack}
