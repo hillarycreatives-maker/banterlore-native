@@ -4146,6 +4146,21 @@ public class MainActivity extends Activity {
                     "}catch(_){}})();",
                     null
             );
+            view.evaluateJavascript(
+                    "(function(){try{" +
+                    "if(window.__blNativeDashboardRouteHook)return;window.__blNativeDashboardRouteHook=true;" +
+                    "document.addEventListener('click',function(e){try{" +
+                    "var el=e.target&&e.target.closest&&e.target.closest('a[href],button,[role=button]');if(!el||window.__blNativeDashboardOpening)return;" +
+                    "var href=el.getAttribute('href')||'';if(href.indexOf('force_web=1')>=0)return;var path='';try{path=new URL(href,window.location.href).pathname;}catch(_){}" +
+                    "var aria=(el.getAttribute('aria-label')||'').trim().toLowerCase();var label=(el.innerText||el.textContent||'').trim().toLowerCase();" +
+                    "if(path!=='/dashboard'&&aria.indexOf('dashboard')<0&&label!=='dashboard'&&label!=='creator dashboard')return;" +
+                    "e.preventDefault();e.stopImmediatePropagation();window.__blNativeDashboardOpening=true;" +
+                    "if(window.AndroidBridge&&typeof window.AndroidBridge.openNativeDashboard==='function')window.AndroidBridge.openNativeDashboard();" +
+                    "setTimeout(function(){window.__blNativeDashboardOpening=false;},700);" +
+                    "}catch(_){}},true);" +
+                    "}catch(_){}})();",
+                    null
+            );
             view.postDelayed(activity::deliverCompletedWorkUploads, 600);
             String routeToDeliver = activity.pendingNotificationRoute;
             if (routeToDeliver == null || routeToDeliver.trim().isEmpty()) {

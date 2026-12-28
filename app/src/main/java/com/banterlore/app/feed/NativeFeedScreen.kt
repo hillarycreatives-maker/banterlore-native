@@ -209,7 +209,11 @@ fun NativeFeedScreen(
             val combined = if (pinnedTarget != null) {
                 listOf(pinnedTarget) + res.posts.filterNot { it.id == pinnedTarget.id }
             } else {
-                res.posts
+                FeedRotationManager.enforceFreshFirstItem(
+                    items = res.posts,
+                    excludedFirstId = FeedRotationManager.getLastFirstPostId(context),
+                    getId = { it.id }
+                )
             }
             if (combined.isNotEmpty() || posts.isEmpty()) {
                 posts = combined
@@ -287,6 +291,9 @@ fun NativeFeedScreen(
             val settledPost = posts.getOrNull(pagerState.settledPage)
             if (settledPost != null && settledPost.id.isNotBlank()) {
                 FeedRotationManager.markSeen(context, settledPost.postType, settledPost.id)
+                if (pagerState.settledPage == 0 && initialPostId.isNullOrBlank()) {
+                    FeedRotationManager.setLastFirstPostId(context, settledPost.id)
+                }
                 delay(1_500L)
                 val updatedViews = repository.recordPostView(
                     postId = settledPost.id,
