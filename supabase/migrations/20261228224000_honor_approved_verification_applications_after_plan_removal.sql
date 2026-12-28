@@ -126,11 +126,23 @@ BEGIN
   IF EXISTS (SELECT 1 FROM public.verification_badges WHERE user_id=v_uid AND entitlement_type='permanent') THEN
     RETURN jsonb_build_object('success',false,'error','A permanent verification badge is already active');
   END IF;
-  IF p_plan='permanent' AND EXISTS(
-    SELECT 1 FROM public.badge_subscriptions
-    WHERE user_id=v_uid AND status IN ('pending','active','past_due')
+  IF p_plan='permanent' AND (
+    EXISTS(SELECT 1 FROM public.badge_subscriptions
+      WHERE user_id=v_uid AND status IN ('pending','active','past_due'))
+    OR EXISTS(SELECT 1 FROM public.badge_purchase_orders
+      WHERE user_id=v_uid AND plan='monthly'
+        AND (status IN ('paid_pending_identity','active')
+          OR (status IN ('pending','initialized') AND reserved_until>now())))
   ) THEN
-    RETURN jsonb_build_object('success',false,'error','Cancel your active or pending monthly verification before purchasing permanent verification');
+    RETURN jsonb_build_object('success',false,'error','Finish or cancel your monthly verification checkout before purchasing permanent verification');
+  END IF;
+  IF p_plan='monthly' AND EXISTS(
+    SELECT 1 FROM public.badge_purchase_orders
+    WHERE user_id=v_uid AND plan='permanent'
+      AND (status IN ('paid_pending_identity','active')
+        OR (status IN ('pending','initialized') AND reserved_until>now()))
+  ) THEN
+    RETURN jsonb_build_object('success',false,'error','Finish or cancel your permanent verification checkout before purchasing monthly verification');
   END IF;
   IF p_plan='permanent' THEN
     SELECT permanent_price_kes,permanent_inventory_limit
