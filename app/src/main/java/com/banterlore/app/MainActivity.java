@@ -124,7 +124,8 @@ public class MainActivity extends Activity {
     private WebViewAssetLoader assetLoader;
     private String pendingAuthCallback;
     private String pendingNotificationRoute;
-    private boolean nativeExploreAutoLaunchPending = true;
+    // The main launcher stays on the Web Explore feed, which contains Explore/Music/Live/Movie/Shop.
+    private boolean nativeExploreAutoLaunchPending = false;
     private String pendingNotificationTargetUserId;
     private String pendingNotificationTargetEmail;
     private String pendingNotificationTargetHandle;
@@ -345,8 +346,15 @@ public class MainActivity extends Activity {
             ViewCompat.requestApplyInsets(insetHost);
         }
         configureWebViewInstance(webView, webBundleChanged);
+        Intent startupIntent = getIntent();
+        boolean defaultLauncherLaunch = startupIntent != null
+                && Intent.ACTION_MAIN.equals(startupIntent.getAction())
+                && startupIntent.getData() == null
+                && TextUtils.isEmpty(startupIntent.getStringExtra("notification_route"))
+                && TextUtils.isEmpty(startupIntent.getStringExtra("route"))
+                && TextUtils.isEmpty(startupIntent.getStringExtra("url"));
         boolean restoredWebViewState = false;
-        if (savedInstanceState != null && !webBundleChanged && webView != null) {
+        if (savedInstanceState != null && !webBundleChanged && webView != null && !defaultLauncherLaunch) {
             try {
                 android.webkit.WebBackForwardList restoredHistory = webView.restoreState(savedInstanceState);
                 restoredWebViewState = restoredHistory != null && restoredHistory.getSize() > 0;
@@ -411,7 +419,7 @@ public class MainActivity extends Activity {
         com.banterlore.app.player.NativeAudioManager.addStateListener(nativeAudioStateListener);
         lastSyncedNativeRotationMs = SupabaseClient.getLastNativeTokenRotationMs(this);
         if (!restoredWebViewState) {
-            String restoreUrl = savedInstanceState != null
+            String restoreUrl = !defaultLauncherLaunch && savedInstanceState != null
                     ? savedInstanceState.getString("last_active_web_url", "https://appassets.androidplatform.net/")
                     : "https://appassets.androidplatform.net/";
             if (restoreUrl == null || !restoreUrl.startsWith("https://appassets.androidplatform.net/")) {
@@ -4135,17 +4143,6 @@ public class MainActivity extends Activity {
             activity.scheduleSplashDismissalOnAppReady();
             activity.deliverPendingAuthCallback();
             activity.syncOnboardedNameWithWebClient(view);
-            view.evaluateJavascript(
-                    "(function(){try{" +
-                    "if(window.__blNativeExploreTabHook)return;window.__blNativeExploreTabHook=true;" +
-                    "document.addEventListener('click',function(e){try{" +
-                    "var b=e.target&&e.target.closest&&e.target.closest('div[data-nav-locked] button[aria-label=Explore]');" +
-                    "if(!b||window.__blNativeExploreOpening)return;window.__blNativeExploreOpening=true;" +
-                    "setTimeout(function(){try{if(window.AndroidBridge&&typeof window.AndroidBridge.openNativeFeed==='function')window.AndroidBridge.openNativeFeed();}catch(_){}window.__blNativeExploreOpening=false;},0);" +
-                    "}catch(_){}},true);" +
-                    "}catch(_){}})();",
-                    null
-            );
             view.evaluateJavascript(
                     "(function(){try{" +
                     "if(window.__blNativeDashboardRouteHook)return;window.__blNativeDashboardRouteHook=true;" +
