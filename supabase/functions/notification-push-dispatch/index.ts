@@ -49,6 +49,7 @@ Deno.serve(async (req: Request) => {
     if(error) throw error;
     let sent=0, failed=0, noTokens=0;
     for(const job of (jobs||[])) {
+      let slotReserved = false;
       try {
         const [{data:primary,error:pe},{data:legacy,error:le},{data:profile}] = await Promise.all([
           admin.from("user_fcm_tokens").select("id,fcm_token,account_handle,account_name,account_email").eq("user_id",job.user_id),
@@ -69,6 +70,19 @@ Deno.serve(async (req: Request) => {
           }).eq("id",job.id);
           continue;
         }
+        const {data:slotAllowed,error:slotError}=await admin.rpc("reserve_notification_actor_push_slot",{
+          p_queue_id:job.id,
+          p_actor_limit:3
+        });
+        if(slotError) throw slotError;
+        if(slotAllowed !== true) {
+          await admin.from("notification_push_queue").update({
+            status:"skipped_actor_cap",
+            last_error:"Push suppressed: this actor already reached the recipient's 24-hour notification limit."
+          }).eq("id",job.id);
+          continue;
+        }
+        slotReserved = true;
         let anyOk=false; const errors:string[]=[];
         for(const t of tokens.values()) {
           const payload:Record<string,string> = {
@@ -92,10 +106,24 @@ Deno.serve(async (req: Request) => {
         }
         if(anyOk) {
           sent++;
+          const {error:slotCompleteError}=await admin.rpc("complete_notification_actor_push_slot",{
+            p_queue_id:job.id,
+            p_succeeded:true
+          });
+          if(slotCompleteError) console.error("[notification-push-dispatch] reservation completion failed",slotCompleteError);
+          slotReserved = false;
           await admin.from("notification_push_queue").update({status:"sent",sent_at:new Date().toISOString(),last_error:errors.length?errors.join("\n").slice(0,2000):null}).eq("id",job.id);
         } else throw new Error(errors.join("; ")||"FCM send failed");
       } catch(e) {
         failed++;
+        if(slotReserved) {
+          const {error:releaseError}=await admin.rpc("complete_notification_actor_push_slot",{
+            p_queue_id:job.id,
+            p_succeeded:false
+          });
+          if(releaseError) console.error("[notification-push-dispatch] reservation release failed",releaseError);
+          slotReserved = false;
+        }
         await admin.from("notification_push_queue").update({
           status: Number(job.attempts||0)>=7 ? "failed" : "pending",
           available_at:new Date(Date.now()+Math.min(3600,Math.pow(2,Number(job.attempts||0))*30)*1000).toISOString(),
