@@ -230,7 +230,7 @@ fun NativeDashboardScreen(
                                         KpiCard("Pending", e?.let { if (it.rateAvailable) String.format(Locale.US, "%s %,.2f", it.currencySymbol, it.pendingWithdrawal) else "—" } ?: "—", Modifier.weight(1f))
                                         KpiCard("Paid out", e?.let { if (it.rateAvailable) String.format(Locale.US, "%s %,.2f", it.currencySymbol, it.completedWithdrawals) else "—" } ?: "—", Modifier.weight(1f))
                                     }
-                                    Text(if (e?.rateAvailable == false) "Display currency: ${e.currencyCode} · a verified exchange rate is required before amounts and payouts can be shown." else "Display currency: ${e?.currencyCode ?: "USD"} · amounts are converted from the immutable USD accounting ledger.",
+                                    Text(if (e != null && !e.rateAvailable) "Display currency: ${e.currencyCode} · a verified exchange rate is required before amounts and payouts can be shown." else "Display currency: ${e?.currencyCode ?: "USD"} · amounts are converted from the immutable USD accounting ledger.",
                                         color = BanterMuted, fontSize = 10.sp)
                                 }
                             }
@@ -246,7 +246,7 @@ fun NativeDashboardScreen(
                                     MonetizationMethodRow("Post / Video Gifts", "ACTIVE", e?.let { String.format(Locale.US, "%s %,.2f", it.currencySymbol, it.postVideoGifts) }, activeColor)
                                     MonetizationMethodRow("Livestream Gifts", "ACTIVE", e?.let { String.format(Locale.US, "%s %,.2f", it.currencySymbol, it.livestreamGifts) }, activeColor)
                                     MonetizationMethodRow("Creator Subscriptions", "ACTIVE", e?.let { String.format(Locale.US, "%s %,.2f", it.currencySymbol, it.creatorSubscriptions) }, activeColor)
-                                    if (b.hasClaimedArtistProfile && e?.artistProfileClaimed == true) {
+                                    if (b.hasClaimedArtistProfile && e != null && e.artistProfileClaimed) {
                                         MonetizationMethodRow("Song Unlock Earnings", "ACTIVE", e.songUnlocks?.let { String.format(Locale.US, "%s %,.2f", e.currencySymbol, it) }, activeColor)
                                     }
                                     MonetizationMethodRow("Comics Earnings", "NOT AVAILABLE", null, unavailableColor)
@@ -256,7 +256,7 @@ fun NativeDashboardScreen(
                                         if (e?.monetizationUnlocked == true) activeColor else lockedColor)
                                     Text("Earnings continue accumulating while monetization is locked. Withdrawals remain unavailable until monetization unlocks.",
                                         color = BanterMuted, fontSize = 11.sp)
-                                    if (e?.entitlementPathway == "permanent_verification" && e.entitlementStatus == "waiting") {
+                                    if (e != null && e.entitlementPathway == "permanent_verification" && e.entitlementStatus == "waiting") {
                                         Text("Permanent verification guarantees monetization access after the 30-day waiting period. Unlock date: ${e.unlocksAt ?: "being calculated"}",
                                             color = lockedColor, fontWeight = FontWeight.Medium, fontSize = 11.sp)
                                     }
