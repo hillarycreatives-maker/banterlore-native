@@ -40,6 +40,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun NativeAdminScreen(
     repository: SupabaseAdminRepository,
+    initialTab: AdminTab = AdminTab.OVERVIEW,
     onBack: () -> Unit,
     onOpenUser: (String) -> Unit
 ) {
@@ -48,7 +49,7 @@ fun NativeAdminScreen(
     val audioState by NativeAudioManager.state.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var activeTab by remember { mutableStateOf(AdminTab.OVERVIEW) }
+    var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
     var snapshot by remember { mutableStateOf<AdminSnapshot?>(null) }
     var loading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
