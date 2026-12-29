@@ -4172,6 +4172,7 @@ public class MainActivity extends Activity {
                     "(function(){try{" +
                     "if(window.__blNativeDashboardRouteHook)return;window.__blNativeDashboardRouteHook=true;" +
                     "document.addEventListener('click',function(e){try{" +
+                    "if((window.location.pathname||'').toLowerCase().startsWith('/admin'))return;" +
                     "var el=e.target&&e.target.closest&&e.target.closest('a[href],button,[role=button]');if(!el||window.__blNativeDashboardOpening)return;" +
                     "var href=el.getAttribute('href')||'';if(href.indexOf('force_web=1')>=0)return;var path='';try{path=new URL(href,window.location.href).pathname;}catch(_){}" +
                     "var aria=(el.getAttribute('aria-label')||'').trim().toLowerCase();var label=(el.innerText||el.textContent||'').trim().toLowerCase();" +
