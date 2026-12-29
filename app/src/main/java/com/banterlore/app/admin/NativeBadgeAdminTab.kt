@@ -148,7 +148,7 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
                     val permanentProgress = if (permanentTotal > 0) permanentCommitted.toFloat() / permanentTotal.toFloat() else 0f
                     Text("Permanent badge inventory", color = BanterText, fontWeight = FontWeight.Medium)
                     LinearProgressIndicator(
-                        progress = { permanentProgress },
+                        progress = permanentProgress,
                         modifier = Modifier.fillMaxWidth().height(9.dp),
                         color = BanterRed,
                         trackColor = BanterMuted.copy(alpha = 0.2f)
