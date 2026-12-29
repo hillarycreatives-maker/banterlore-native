@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -40,6 +41,7 @@ import java.util.concurrent.TimeUnit
 class NativeVerificationActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         val api = NativeSupabaseApi(this)
         setContent {
             BanterLoreTheme {
@@ -419,7 +421,7 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                             }, modifier = Modifier.fillMaxWidth()) { Text("Cancel monthly auto-renewal") }
                         }
                         if (isVerified) {
-                            Text(if (hasPermanentBadge) "Your permanent badge and identity verification are active." else "Your monthly badge is active. Standard monetization eligibility requirements still apply.", color = Color(0xFF2EAD68), fontSize = 12.sp)
+                            if (!hasPermanentBadge) Text("Standard monetization eligibility requirements still apply to monthly verification.", color = BanterMuted, fontSize = 11.sp)
                             if (!hasPermanentBadge && monthlyRenewalAvailable) {
                                 Text("Your monthly badge is eligible for renewal.", color = BanterMuted, fontSize = 11.sp)
                                 Button(enabled = !working && monthlyEnabled, onClick = { scope.launch { beginCheckout("monthly", "card") } }, modifier = Modifier.fillMaxWidth()) {
