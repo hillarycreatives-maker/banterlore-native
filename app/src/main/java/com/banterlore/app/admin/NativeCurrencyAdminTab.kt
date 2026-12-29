@@ -253,9 +253,36 @@ fun NativeCurrencyAdminTab(
             )
         }
         item { Text("Country currency and payout coverage", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 15.sp) }
-        items(countryRows(snapshot), key = { it.optString("country_code") }) { row ->
-            Text("${row.optString("country_code")} · ${row.optString("currency_code")} · minimum ${row.optString("minimum_withdrawal", "—")} · payouts ${if (row.optBoolean("payout_enabled")) "enabled" else "disabled"}",
-                color = BanterMuted, fontSize = 11.sp)
+        items(allCountryRows(snapshot), key = { it.optString("country_code") }) { row ->
+            val code = row.optString("country_code")
+            val currencyCode = row.optString("currency_code")
+            val currency = currencyRows(snapshot).firstOrNull { it.optString("currency_code") == currencyCode }
+            val countryName = countryName(code)
+            val currencyName = currencyName(currencyCode)
+            val configuredRate = currency?.optString("configured_rate").orEmpty().ifBlank { "Rate not configured" }
+            Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text("${countryFlag(code)}  $countryName", color = BanterText, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        Text(if (row.optBoolean("supported")) "SUPPORTED" else "NOT CONFIGURED",
+                            color = if (row.optBoolean("supported")) Color(0xFF2EAD68) else BanterMuted, fontSize = 10.sp)
+                    }
+                    Text(if (currencyCode.isBlank()) "Currency: Not configured" else "$currencyName · $currencyCode · ${currency?.optString("symbol").orEmpty().ifBlank { runCatching { java.util.Currency.getInstance(currencyCode).symbol }.getOrDefault("") }}",
+                        color = BanterMuted, fontSize = 12.sp)
+                    Text("Exchange rate: $configuredRate per USD · Payouts ${if (row.optBoolean("payout_enabled")) "enabled" else "disabled"}",
+                        color = BanterMuted, fontSize = 11.sp)
+                    TextButton(onClick = {
+                        mappingCountry = code
+                        mappingCurrency = currencyCode
+                        countryCode = code
+                        minimumCurrency = currencyCode
+                        minimumAmount = row.optString("minimum_withdrawal").takeIf { it.isNotBlank() && it != "null" } ?: "0"
+                        payoutEnabled = row.optBoolean("payout_enabled")
+                        mappingReason = ""
+                        minimumReason = ""
+                    }) { Text("Edit country") }
+                }
+            }
         }
         item { Text("Currency conversion activity", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 15.sp) }
         items(conversionRows(snapshot), key = { it.optString("currency_code") }) { row ->
@@ -282,6 +309,20 @@ private fun countryRows(snapshot: JSONObject): List<JSONObject> {
     val array = snapshot.optJSONArray("country_mappings") ?: JSONArray()
     return (0 until array.length()).mapNotNull { array.optJSONObject(it) }
 }
+private fun allCountryRows(snapshot: JSONObject): List<JSONObject> {
+    val mapped = countryRows(snapshot).associateBy { it.optString("country_code").uppercase() }
+    return Locale.getISOCountries().map { code ->
+        mapped[code] ?: JSONObject().put("country_code", code)
+            .put("currency_code", runCatching { java.util.Currency.getInstance(Locale("", code)).currencyCode }.getOrDefault(""))
+            .put("supported", false).put("payout_enabled", false)
+    }.sortedBy { countryName(it.optString("country_code")) }
+}
+private fun countryName(code: String): String = Locale("", code).getDisplayCountry(Locale.getDefault()).ifBlank { code }
+private fun currencyName(code: String): String = if (code.isBlank()) "Currency not configured" else
+    runCatching { java.util.Currency.getInstance(code).getDisplayName(Locale.getDefault()) }.getOrDefault(code)
+private fun countryFlag(code: String): String = code.uppercase().map { char ->
+    String(Character.toChars(0x1F1E6 + (char.code - 65)))
+}.joinToString("")
 private fun conversionRows(snapshot: JSONObject): List<JSONObject> {
     val array = snapshot.optJSONArray("conversion_activity") ?: JSONArray()
     return (0 until array.length()).mapNotNull { array.optJSONObject(it) }
