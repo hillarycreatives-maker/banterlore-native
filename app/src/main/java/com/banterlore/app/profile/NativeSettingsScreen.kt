@@ -117,7 +117,7 @@ fun NativeSettingsScreen(
             val expiry = runCatching { java.time.Instant.parse(badge?.optString("expires_at")).toEpochMilli() }.getOrNull()
             activeVerifiedBadge = badge != null && (type == "permanent" || (expiry != null && expiry > System.currentTimeMillis()))
         } else {
-            activeVerifiedBadge = initialProfile.isVerified
+            activeVerifiedBadge = false
         }
     }
 
