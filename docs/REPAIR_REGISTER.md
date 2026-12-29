@@ -28,3 +28,19 @@ Updated: 2026-12-26
 - The repository `delete-post` source had added `shop_campaigns.video_post_id` deletion and `content_reports` update operations to a `Promise.all` cleanup block. Because these relations are not provisioned in the inspected schema, those operations would return relation/column errors and cause the whole cleanup operation to fail before deleting content. Removed only those two unprovisioned relation operations; retained `video_view_events.content_id` cleanup because the table and column are confirmed present. Source commit: `aa9611f6547224f5eeec0e88fb472c1d7d895fa1`.
 - This is a repository-source correction only. No production writes, migrations, or Edge Function deployment were performed. The deployed function remains unchanged.
 - PR #21 workflow verification: run [52033342725](https://github.com/hillarycreatives-maker/banterlore-native/actions/runs/52033342725) succeeded on PR head `860d7c2f58f989c4b6c2da6f6adeb7a652378d34`; JVM tests and APK assembly passed, and APK upload was skipped as intended for a pull-request event. Register-only commit: `951b90f6e026fc2fecf8cb04dbff2c8f45ec7a6d`.
+
+
+## Verification update (2026-12-29 — live delete-post v12 reconciliation)
+
+- Read-only Supabase Edge Function inspection now reports `delete-post` ACTIVE **version 12**, updated 2026-12-29, with `verify_jwt: true`. The prior register's v11 reference is stale.
+- Compared the deployed v12 `index.ts` with `supabase/functions/delete-post/index.ts` at PR #8 head `98b660c7cea27517694c7a93802030f65a728430`. The previously corrected `posted_songs.video_url` reads are present in both. The unprovisioned `shop_campaigns` and `content_reports` references are absent from both. The deployed source contains an additional admin-action audit write to `public.admin_audit_logs` after admin deletion; the PR #8 repository source does not contain that audit write.
+- Read-only catalog inspection confirmed `public.admin_audit_logs` exists with columns `actor_id`, `actor_roles`, `action`, `target_type`, `target_count`, `notification_id`, `title`, `action_url`, `metadata`, and `created_at`. No migration file named for this table was found in PR #8's branch or its PR #7 base tree, and repository code search did not identify a matching creation migration. Do not add a dependency to the stale repair branch until the table's migration provenance and access policy are located; do not deploy.
+- Read-only function log query for the preceding 24 hours returned no `delete-post` function log events, so live runtime behavior was not exercised or verified.
+- PR #8 head `98b660c7cea27517694c7a93802030f65a728430` run [52193717100](https://github.com/hillarycreatives-maker/banterlore-native/actions/runs/52193717100) failed only at `Upload test APK` with the exact error `Failed to CreateArtifact: Artifact storage quota has been hit`; JVM tests and debug APK build both passed. PR #21's workflow correction is still a separate open draft; its run [52193666425](https://github.com/hillarycreatives-maker/banterlore-native/actions/runs/52193666425) passed with APK upload correctly skipped for a pull-request event. No artifacts were deleted.
+- No production database writes, migrations, Edge Function deployments, destructive tests, releases, or merges were performed. `main` and backup branches were not modified.
+
+## Current next steps
+
+1. Locate the authoritative migration/policy provenance for `public.admin_audit_logs` before reconciling the deployed v12 admin audit behavior into the repository branch.
+2. Keep PR #21's artifact-quota workflow correction separate and draft; PR #8's current CI still uses the older upload behavior until the workflow correction is integrated.
+3. Keep account deletion blocked pending the existing disposable-staging and ownership/media/retention prerequisites.
