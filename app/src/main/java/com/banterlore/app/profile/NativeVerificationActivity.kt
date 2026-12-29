@@ -467,12 +467,51 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Identity verification • documents first", color = BanterText, fontWeight = FontWeight.SemiBold)
                         Text("Choose your plan, submit your legal identity details and a JPG, PNG or PDF document (maximum 10 MB). Documents are stored privately. Administrators review identity before any payment is requested; review may take up to 1 day.", color = BanterMuted, fontSize = 12.sp)
-                        Text("Choose verification plan", color = BanterMuted, fontSize = 12.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(selected = selectedPlan == "permanent", onClick = { if (!identityPending && !identityApproved) selectedPlan = "permanent" }, label = { Text("Permanent • KSh ${permanentPrice.toLong()}") }, enabled = permanentEnabled && permanentRemaining > 0 && !identityPending && !identityApproved && !hasPermanentBadge && !monthlyBlocksPermanent)
-                            if (monthlyEnabled) FilterChip(selected = selectedPlan == "monthly", onClick = { if (!identityPending && !identityApproved) selectedPlan = "monthly" }, label = { Text("Monthly • KSh ${monthlyPrice.toLong()}/mo") }, enabled = !identityPending && !identityApproved && !isVerified)
+                        Text("Choose your verification plan", color = BanterMuted, fontSize = 12.sp)
+                        Surface(
+                            color = if (selectedPlan == "permanent") BanterSurface else BanterBg,
+                            shape = RoundedCornerShape(14.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, if (selectedPlan == "permanent") BanterRed else BanterMuted.copy(alpha = 0.25f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("Permanent Verification", color = BanterText, fontWeight = FontWeight.SemiBold)
+                                    Text("KSh ${permanentPrice.toLong()} • once", color = BanterText, fontWeight = FontWeight.Medium)
+                                }
+                                Text("Permanent identity badge, identity protection and a 30-day content assessment pathway. Administrators review your content and separately approve monetization; it is not automatic.", color = BanterMuted, fontSize = 11.sp)
+                                Text("Remaining permanent badges: $permanentRemaining", color = BanterMuted, fontSize = 11.sp)
+                                Button(
+                                    enabled = permanentEnabled && permanentRemaining > 0 && !monthlyBlocksPermanent,
+                                    onClick = { selectedPlan = "permanent" },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text(if (selectedPlan == "permanent") "Permanent selected" else "Choose Permanent") }
+                                if (!permanentEnabled || permanentRemaining <= 0) {
+                                    Text(if (!permanentEnabled) "Permanent verification is currently unavailable." else "All permanent badges have been sold or reserved.", color = BanterMuted, fontSize = 11.sp)
+                                }
+                            }
                         }
-                        Text(if (selectedPlan == "permanent") "Permanent: identity protection and a 30-day content assessment before monetization consideration. Assessment completion does not automatically activate monetization. Remaining inventory: $permanentRemaining." else "Monthly: a temporary badge only. Monetization uses the standard eligibility requirements.", color = BanterMuted, fontSize = 11.sp)
+                        Surface(
+                            color = if (selectedPlan == "monthly") BanterSurface else BanterBg,
+                            shape = RoundedCornerShape(14.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, if (selectedPlan == "monthly") BanterRed else BanterMuted.copy(alpha = 0.25f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("Monthly Verification", color = BanterText, fontWeight = FontWeight.SemiBold)
+                                    Text("KSh ${monthlyPrice.toLong()} / month", color = BanterText, fontWeight = FontWeight.Medium)
+                                }
+                                Text("Temporary verification badge with card auto-renewal or manual M-Pesa renewal. Monthly creators use the standard monetization eligibility requirements, not the permanent 30-day assessment pathway.", color = BanterMuted, fontSize = 11.sp)
+                                Button(
+                                    enabled = monthlyEnabled,
+                                    onClick = { selectedPlan = "monthly" },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text(if (selectedPlan == "monthly") "Monthly selected" else "Choose Monthly") }
+                                if (!monthlyEnabled) Text("Monthly verification is currently unavailable.", color = BanterMuted, fontSize = 11.sp)
+                            }
+                        }
+                        Text("Identity details and a private identity document are required before the administrator review. Paystack checkout becomes available only after approval.", color = BanterMuted, fontSize = 11.sp)
                         if (identityPending) Text("Your identity application is awaiting administrator review.", color = BanterMuted, fontSize = 12.sp)
                         if (identityApproved) Text("Identity approved. Your selected plan is ready for payment.", color = BanterMuted, fontSize = 12.sp)
                         OutlinedTextField(value = legalName, onValueChange = { legalName = it }, label = { Text("Full legal name exactly as on ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
