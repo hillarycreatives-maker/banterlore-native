@@ -4246,13 +4246,15 @@ BL_SUGGESTION_ENGINE=(()=>{
     return out;
   };
 
+  const _getFeedShownCount=(daily,feedType)=>{
+    const fk=_feedKey(feedType);
+    const counts=daily.feedCounts&&typeof daily.feedCounts==="object"?daily.feedCounts:null;
+    return counts?Number(counts[fk])||0:(fk==="explore"?Number(daily.count)||0:0);
+  };
   const canShowNow=(feedType="explore")=>{
     if(PREVIEW_SHOWCASE_ALL)return!0;
     const d=_getDaily();
-    const fk=_feedKey(feedType);
-    const counts=d.feedCounts&&typeof d.feedCounts==="object"?d.feedCounts:null;
-    const shown=counts?Number(counts[fk])||0:(fk==="explore"?Number(d.count)||0:0);
-    return d.count<MAX_PER_DAY&&shown<MAX_PER_FEED_PER_DAY;
+    return d.count<MAX_PER_DAY&&_getFeedShownCount(d,feedType)<MAX_PER_FEED_PER_DAY;
   };
   const markCardShown=card=>{
     if(!card||!card.id)return;
@@ -4271,6 +4273,7 @@ BL_SUGGESTION_ENGINE=(()=>{
     const ids=(card.items||[]).map(x=>x.entityKey).filter(Boolean);
     ids.forEach(k=>_sessionShownEntities.add(k));
     d.shownIds=[...new Set([...(d.shownIds||[]),...ids])].slice(-80);
+    d.shownCardIds=[...new Set([...(d.shownCardIds||[]),String(card.id)])].slice(-40);
     _saveDaily(d);
   };
 
@@ -4567,9 +4570,14 @@ BL_SUGGESTION_ENGINE=(()=>{
       _clearActiveCards();
     }
     const existing=getActiveCardsForFeed(fk);
-    if(!isEmptyShop&&!canShowNow(fk)&&existing.length===0)return[];if(_activeCards.uid===authTag&&existing.length>0&&!existing.some(c=>c&&c.mode==="end_of_feed")&&(isEmptyShop===existing.some(c=>c&&c.mode==="shop_empty"))){
-      return existing.slice(0,2);
+    const dailyNow=_getDaily();
+    const shownCards=new Set(Array.isArray(dailyNow.shownCardIds)?dailyNow.shownCardIds:[]);
+    const remainingNow=Math.max(0,MAX_PER_FEED_PER_DAY-_getFeedShownCount(dailyNow,fk));
+    const unshownExisting=existing.filter(c=>c&&!shownCards.has(String(c.id))).slice(0,remainingNow);
+    if(_activeCards.uid===authTag&&unshownExisting.length>0&&!unshownExisting.some(c=>c&&c.mode==="end_of_feed")&&(isEmptyShop===existing.some(c=>c&&c.mode==="shop_empty"))){
+      return unshownExisting;
     }
+    if(!isEmptyShop&&!canShowNow(fk))return[];
     const [pool,artistData,todayAct]=await Promise.all([
       fetchPool(myUid,!1),
       _fetchArtistSongData(myUid,profile),
@@ -4828,7 +4836,7 @@ BL_SUGGESTION_ENGINE=(()=>{
       }
     }
     if(cards.length>0){
-      const limitedCards=cards.slice(0,2);
+      const limitedCards=cards.slice(0,Math.max(0,MAX_PER_FEED_PER_DAY-_getFeedShownCount(daily,fk)));
       setActiveCardsForFeed(fk,limitedCards,authTag);
       return limitedCards;
     }
