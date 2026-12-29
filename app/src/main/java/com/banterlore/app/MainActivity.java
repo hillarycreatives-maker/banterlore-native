@@ -401,6 +401,7 @@ public class MainActivity extends Activity {
             return kotlin.Unit.INSTANCE;
         });
         SupabaseClient.init(this);
+        com.banterlore.app.feed.FeedRotationManager.init(this);
         com.banterlore.app.cache.BanterLoreMediaCache.warmUpAsync(this);
         nativeAudioStateListener = audioState -> {
             if (webView != null && !isFinishing() && !isDestroyed()) {
@@ -7008,11 +7009,13 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String getFeedSessionSeed() {
+            com.banterlore.app.feed.FeedRotationManager.init(MainActivity.this);
             return String.valueOf(com.banterlore.app.feed.FeedRotationManager.getSessionSeed());
         }
 
         @JavascriptInterface
         public String rotateFeedSessionSeed() {
+            com.banterlore.app.feed.FeedRotationManager.init(MainActivity.this);
             return String.valueOf(com.banterlore.app.feed.FeedRotationManager.rotateSessionSeed());
         }
 
