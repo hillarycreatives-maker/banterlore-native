@@ -55,3 +55,10 @@ This register tracks implementation, evidence, and remaining blockers across the
 - This verifies the PR #21 workflow change for a pull-request event. Manual `workflow_dispatch` artifact upload was not exercised in this run; no manual upload was started because artifact storage remains constrained.
 - Current open draft PRs at inspection: #7, #8, and #21. PR #21 remains a draft and targets `fix/banterlore-comprehensive-repair-20261223`; no PR was merged.
 - Live `delete-post` source inspection confirms `video_url` and `video_view_events` are present, while `shop_campaigns` and `content_reports` are absent from the deployed function source. Repository-side reconciliation remains pending; no deployment or production mutation was performed.
+
+## CI artifact-storage follow-up (2026-12-29)
+
+- Removed the remaining `actions/upload-artifact@v4` step entirely from `.github/workflows/android-branch-test.yml` on `fix/ci-artifact-quota-20261227`. Repair PR/push/manual-dispatch runs still execute JVM regression tests and build the debug APK, but no longer attempt to store it as a GitHub Actions artifact.
+- Confirmed `.github/workflows/android-release.yml` already builds the signed release AAB and passes the generated file directly to `r0adkll/upload-google-play@v1`; there is no intermediate GitHub artifact upload in that publishing workflow. Publishing remains manual `workflow_dispatch` with explicit track selection.
+- Commit: `b34eecd1af57c0a782dd61ef131255df074ee9ed`. CI verification for this exact commit is pending. No workflow was dispatched, no Play Store upload/release was started, no repository visibility was changed, and no branches/PRs were merged.
+- Confirmed counts for this focused change: 1 previously confirmed artifact-quota failure; 0 new defects; 0 proposed improvements; 1 implemented workflow change; 0 newly verified fixes pending CI.
