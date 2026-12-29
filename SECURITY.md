@@ -31,7 +31,7 @@ These controls require GitHub or cloud-console owner permissions and cannot be c
 - Removed the tracked empty `.env` file and ignored local environment files.
 - Changed the Play release workflow to read signing and Play Store credentials from GitHub Actions Secrets.
 - Restricted `agora-token` publisher tokens to the owner of an active BanterLore stream. Together guest publisher tokens are denied until guest invitations have a server-verifiable grant; client Realtime broadcasts alone are not authorization.
-- Restricted `admin-mobile-api` to `admin` and `super_admin`. A `finance_admin` role no longer grants access to the service-role-backed platform administration API.
+- Restricted `admin-mobile-api` to `admin` and `super_admin`. A `finance_admin` role receives only a read-only finance snapshot (payout records and finance totals); it cannot use platform moderation, verification, account-management, or livestream actions.
 
 ## Limitations and verification status
 
