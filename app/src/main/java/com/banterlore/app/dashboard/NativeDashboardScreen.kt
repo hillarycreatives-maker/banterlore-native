@@ -266,13 +266,20 @@ fun NativeDashboardScreen(
                             Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Text("Content Monetization Eligibility", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
-                                    GoalProgressBar("Organic views (last 90 days)", b.organicViews90d.toFloat(), b.minOrganicViews.toFloat())
-                                    GoalProgressBar("Lifetime followers", b.followersCount.toFloat(), b.minFollowers.toFloat())
-                                    GoalProgressBar("Subscribers (last 90 days)", b.subscribers90d.toFloat(), b.minSubscribers.toFloat())
-                                    if (b.isMonetizationEligible && b.monetizableViews != null) {
-                                        Text("Monetizable views: ${formatCompactCount(b.monetizableViews ?: 0L)}", color = BanterRed, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                                    if (b.earnings?.entitlementPathway == "permanent_verification") {
+                                        Text("Permanent verification follows the 30-day content assessment pathway, not the standard view, follower and subscriber thresholds. Administrators must review your content and separately approve monetization; completion does not activate it automatically.", color = BanterMuted, fontSize = 12.sp)
+                                        b.earnings?.unlocksAt?.takeIf { it.isNotBlank() }?.let {
+                                            Text("Assessment period ends: ${it.take(10)}", color = BanterMuted, fontSize = 11.sp)
+                                        }
                                     } else {
-                                        Text("Eligibility requires 100,000 organic views in 90 days, 5,000 lifetime followers, and 50 subscribers in 90 days. Boosted views do not count.", color = BanterMuted, fontSize = 12.sp)
+                                        GoalProgressBar("Organic views (last 90 days)", b.organicViews90d.toFloat(), b.minOrganicViews.toFloat())
+                                        GoalProgressBar("Lifetime followers", b.followersCount.toFloat(), b.minFollowers.toFloat())
+                                        GoalProgressBar("Subscribers (last 90 days)", b.subscribers90d.toFloat(), b.minSubscribers.toFloat())
+                                        if (b.isMonetizationEligible && b.monetizableViews != null) {
+                                            Text("Monetizable views: ${formatCompactCount(b.monetizableViews ?: 0L)}", color = BanterRed, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                                        } else {
+                                            Text("Eligibility requires 100,000 organic views in 90 days, 5,000 lifetime followers, and 50 subscribers in 90 days. Boosted views do not count.", color = BanterMuted, fontSize = 12.sp)
+                                        }
                                     }
                                 }
                             }
