@@ -20,11 +20,15 @@ class NativeAdminActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val repository = SupabaseAdminRepository(this)
+        val initialTab = intent.getStringExtra(EXTRA_INITIAL_TAB)?.let { value ->
+            runCatching { AdminTab.valueOf(value) }.getOrNull()
+        } ?: AdminTab.OVERVIEW
 
         setContent {
             BanterLoreTheme {
                 NativeAdminScreen(
                     repository = repository,
+                    initialTab = initialTab,
                     onBack = { finish() },
                     onOpenUser = { uid ->
                         startActivity(NativeProfileActivity.createUserIntent(this, uid))
@@ -35,8 +39,10 @@ class NativeAdminActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val EXTRA_INITIAL_TAB = "initial_admin_tab"
+
         @JvmStatic
-        fun createIntent(context: Context): Intent =
-            Intent(context, NativeAdminActivity::class.java)
+        fun createIntent(context: Context, initialTab: AdminTab = AdminTab.OVERVIEW): Intent =
+            Intent(context, NativeAdminActivity::class.java).putExtra(EXTRA_INITIAL_TAB, initialTab.name)
     }
 }
