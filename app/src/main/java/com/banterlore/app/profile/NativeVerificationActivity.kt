@@ -435,8 +435,17 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                         Text(if(permanent) "KSh " + permanentPrice.toLong() + " • one-time payment" else "KSh " + monthlyPrice.toLong() + " • monthly",color=BanterText,fontWeight=FontWeight.Bold,fontSize=20.sp)
                         VerificationBenefitList(benefits)
                         Button(enabled=if(permanent) permanentEnabled && permanentRemaining>0 && !monthlyBlocksPermanent else monthlyEnabled,onClick={
-                            if(legalName.isBlank() || dateOfBirth.isBlank() || handle.isBlank()) message="Complete your required profile identity details before continuing."
-                            else { screen="identity"; message="" }
+                            if(legalName.isBlank() || dateOfBirth.isBlank() || handle.isBlank()) {
+                                message="Complete your required profile identity details before continuing."
+                            } else {
+                                val expectedHandle = legalName.trim().lowercase().replace(Regex("[^a-z0-9._]+"), "")
+                                if (handle.trim().lowercase() != expectedHandle) {
+                                    message="Your profile username must match your legal name before you can continue."
+                                } else {
+                                    screen="identity"
+                                    message=""
+                                }
+                            }
                         },modifier=Modifier.fillMaxWidth()){Text("Continue")}
                     }
                     "identity" -> {
