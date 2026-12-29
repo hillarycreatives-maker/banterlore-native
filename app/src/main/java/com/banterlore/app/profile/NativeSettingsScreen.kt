@@ -110,15 +110,20 @@ fun NativeSettingsScreen(
             permanentUsernameLocked = runCatching { JSONArray(response.body).length() > 0 }.getOrDefault(false)
             if (permanentUsernameLocked) username = initialProfile.username
         }
-        val badgeResponse = api.get("verification_badges?select=id,entitlement_type,expires_at&user_id=eq." + initialProfile.userId + "&limit=1")
-        if (badgeResponse.ok) {
-            val badge = runCatching { JSONArray(badgeResponse.body).optJSONObject(0) }.getOrNull()
-            val type = badge?.optString("entitlement_type").orEmpty()
-            val expiry = runCatching { java.time.Instant.parse(badge?.optString("expires_at")).toEpochMilli() }.getOrNull()
-            activeVerifiedBadge = badge != null && (type == "permanent" || (expiry != null && expiry > System.currentTimeMillis()))
-        } else {
-            activeVerifiedBadge = false
-        }
+        val badgeResponse = api.get("verification_badges?select=id,entitlement_type,expires_at&user_id=eq." + initialProfile.userId + "&limit=20")
+        val badgeRows = if (badgeResponse.ok) runCatching { JSONArray(badgeResponse.body) }.getOrNull() else null
+        val hasActiveBadgeEntitlement = badgeRows?.let { rows ->
+            (0 until rows.length()).any { index ->
+                val badge = rows.optJSONObject(index) ?: return@any false
+                val type = badge.optString("entitlement_type").orEmpty()
+                val expiryText = badge.optString("expires_at").takeUnless { it.isBlank() || it == "null" }
+                val expiry = expiryText?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() }
+                type == "permanent" || expiryText == null || (expiry != null && expiry > System.currentTimeMillis())
+            }
+        } ?: false
+        // The profile verification flag also covers badges granted directly by an administrator.
+        // Keep the server-derived profile state if the badge table is temporarily unavailable.
+        activeVerifiedBadge = initialProfile.isVerified || hasActiveBadgeEntitlement
     }
 
     LaunchedEffect(username) {
