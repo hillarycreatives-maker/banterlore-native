@@ -514,12 +514,12 @@ fun NativeSettingsScreen(
                             }
                             if (activeVerifiedBadge) {
                                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("Verified", color = Color(0xFF2EAD68), fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                                    Text("You are already verified", color = Color(0xFF2EAD68), fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                                     VerifiedCheckIcon(size = 18.dp)
                                 }
                                 HorizontalDivider(color = BanterBorder)
                             }
-                            SettingsActionRow("Verification Badge", if (activeVerifiedBadge) "Manage your verification badge" else "Choose permanent or monthly verification", Icons.Filled.Check, onClick = onOpenVerification)
+                            SettingsActionRow("Verification Badge", if (activeVerifiedBadge) "Your account already has an active verification badge" else "Choose permanent or monthly verification", Icons.Filled.Check, onClick = onOpenVerification)
                             HorizontalDivider(color = BanterBorder)
                             SettingsActionRow("Coin Transactions", "Purchase, gift & earning history", Icons.Filled.ReceiptLong) {
                                 subPage = SettingsSubPage.TRANSACTIONS
