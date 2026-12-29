@@ -4572,7 +4572,7 @@ BL_SUGGESTION_ENGINE=(()=>{
     const existing=getActiveCardsForFeed(fk);
     const dailyNow=_getDaily();
     const shownCards=new Set(Array.isArray(dailyNow.shownCardIds)?dailyNow.shownCardIds:[]);
-    const remainingNow=Math.max(0,MAX_PER_FEED_PER_DAY-_getFeedShownCount(dailyNow,fk));
+    const remainingNow=Math.max(0,Math.min(MAX_PER_FEED_PER_DAY-_getFeedShownCount(dailyNow,fk),MAX_PER_DAY-dailyNow.count));
     const unshownExisting=existing.filter(c=>c&&!shownCards.has(String(c.id))).slice(0,remainingNow);
     if(_activeCards.uid===authTag&&unshownExisting.length>0&&!unshownExisting.some(c=>c&&c.mode==="end_of_feed")&&(isEmptyShop===existing.some(c=>c&&c.mode==="shop_empty"))){
       return unshownExisting;
@@ -4836,7 +4836,7 @@ BL_SUGGESTION_ENGINE=(()=>{
       }
     }
     if(cards.length>0){
-      const limitedCards=cards.slice(0,Math.max(0,MAX_PER_FEED_PER_DAY-_getFeedShownCount(daily,fk)));
+      const limitedCards=cards.slice(0,Math.max(0,Math.min(MAX_PER_FEED_PER_DAY-_getFeedShownCount(daily,fk),MAX_PER_DAY-daily.count)));
       setActiveCardsForFeed(fk,limitedCards,authTag);
       return limitedCards;
     }
