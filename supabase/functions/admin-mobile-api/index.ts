@@ -285,8 +285,8 @@ async function financeSnapshot(admin: Client) {
     withdrawals, appeals: [], tickets: [], blockedKeywords: [],
     metrics: {
       pendingPayouts: withdrawals.filter((w: any) => ["pending", "processing"].includes(w.status)).length,
-      paidPermanentBadgeRevenueKes: (permanentResult.data || []).reduce((sum: number, row: any) => sum + Number(row.amount_kes || 0), 0),
-      paidSubscriptionBadgeRevenueKes: (subscriptionsResult.data || []).reduce((sum: number, row: any) => sum + Number(row.amount_kes || 0), 0),
+      permanentBadgeRevenueKes: (permanentResult.data || []).reduce((sum: number, row: any) => sum + Number(row.amount_kes || 0), 0),
+      subscriptionBadgeRevenueKes: (subscriptionsResult.data || []).reduce((sum: number, row: any) => sum + Number(row.amount_kes || 0), 0),
       invitePrizesPaidKes: (prizesResult.data || []).reduce((sum: number, row: any) => sum + Number(row.prize_amount_kes || 0), 0),
     },
   };
