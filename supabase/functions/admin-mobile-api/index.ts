@@ -268,8 +268,12 @@ Deno.serve(async (req: Request) => {
     .from("user_roles").select("role").eq("user_id", authData.user.id);
   if (roleError) return json(req, { error: "Could not verify administrator role" }, 500);
   const roles = (roleRows || []).map((r: any) => String(r.role));
-  if (!roles.some((r: string) => ["admin", "super_admin", "finance_admin"].includes(r))) {
-    return json(req, { error: "Administrator privileges required" }, 403);
+  // This endpoint uses the service-role client for account suspension,
+  // moderation, verification, livestream and payout-related operations.
+  // finance_admin is deliberately excluded: a finance role must never inherit
+  // platform-wide moderation or account-management authority through this API.
+  if (!roles.some((r: string) => ["admin", "super_admin"].includes(r))) {
+    return json(req, { error: "Platform administrator privileges required" }, 403);
   }
 
   let payload: Record<string, unknown>;
