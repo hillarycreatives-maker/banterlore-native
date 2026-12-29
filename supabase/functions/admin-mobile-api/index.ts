@@ -242,6 +242,56 @@ async function snapshot(admin: Client) {
   };
 }
 
+async function financeSnapshot(admin: Client) {
+  const [withdrawalsResult, permanentResult, subscriptionsResult, prizesResult] = await Promise.all([
+    admin.from("withdrawal_requests")
+      .select("id,user_id,amount_local,currency_code,payout_account_id,status,created_at")
+      .order("created_at", { ascending: false }).limit(100),
+    admin.from("badge_purchase_orders").select("amount_kes")
+      .eq("status", "paid").eq("plan", "permanent").limit(5000),
+    admin.from("badge_subscription_payments").select("amount_kes")
+      .eq("status", "paid").limit(5000),
+    admin.from("invite_win_winners").select("prize_amount_kes")
+      .eq("payout_status", "paid").limit(1000),
+  ]);
+  const failures = [withdrawalsResult.error, permanentResult.error, subscriptionsResult.error, prizesResult.error].filter(Boolean);
+  if (failures.length) throw new Error("Finance data could not be loaded completely: " +
+    failures.map((e: any) => e.message).join("; "));
+
+  const accountIds = [...new Set((withdrawalsResult.data || [])
+    .map((p: any) => String(p.payout_account_id || "")).filter(Boolean))];
+  const accountsResult = accountIds.length
+    ? await admin.from("creator_payout_accounts")
+      .select("id,provider,masked_destination,country_code,currency_code").in("id", accountIds)
+    : { data: [], error: null };
+  if (accountsResult.error) throw accountsResult.error;
+  const accounts = new Map((accountsResult.data || []).map((a: any) => [String(a.id), a]));
+  const withdrawals = (withdrawalsResult.data || []).map((p: any) => {
+    const account: any = accounts.get(String(p.payout_account_id));
+    return {
+      id: p.id,
+      userId: p.user_id,
+      amount: Number(p.amount_local || 0),
+      currencyCode: p.currency_code || account?.currency_code || "KES",
+      payoutMethod: account?.provider || "pending",
+      destination: account?.masked_destination || "",
+      countryCode: account?.country_code || null,
+      status: p.status || "pending",
+      createdAt: p.created_at || "",
+    };
+  });
+  return {
+    users: [], reports: [], posts: [], songs: [], lives: [], verifications: [],
+    withdrawals, appeals: [], tickets: [], blockedKeywords: [],
+    metrics: {
+      pendingPayouts: withdrawals.filter((w: any) => ["pending", "processing"].includes(w.status)).length,
+      permanentBadgeRevenueKes: (permanentResult.data || []).reduce((sum: number, row: any) => sum + Number(row.amount_kes || 0), 0),
+      subscriptionBadgeRevenueKes: (subscriptionsResult.data || []).reduce((sum: number, row: any) => sum + Number(row.amount_kes || 0), 0),
+      invitePrizesPaidKes: (prizesResult.data || []).reduce((sum: number, row: any) => sum + Number(row.prize_amount_kes || 0), 0),
+    },
+  };
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: getCorsHeaders(req) });
   if (req.method !== "POST") return json(req, { error: "Method not allowed" }, 405);
@@ -268,13 +318,31 @@ Deno.serve(async (req: Request) => {
     .from("user_roles").select("role").eq("user_id", authData.user.id);
   if (roleError) return json(req, { error: "Could not verify administrator role" }, 500);
   const roles = (roleRows || []).map((r: any) => String(r.role));
-  if (!roles.some((r: string) => ["admin", "super_admin", "finance_admin"].includes(r))) {
+  const isPlatformAdmin = roles.some((r: string) => ["admin", "super_admin"].includes(r));
+  const isFinanceAdminOnly = !isPlatformAdmin && roles.includes("finance_admin");
+  if (!isPlatformAdmin && !isFinanceAdminOnly) {
     return json(req, { error: "Administrator privileges required" }, 403);
   }
 
   let payload: Record<string, unknown>;
   try { payload = await req.json(); } catch { return json(req, { error: "Invalid JSON body" }, 400); }
   const action = String(payload.action || "snapshot");
+
+  // Finance administrators receive a separate, read-only snapshot containing
+  // only payout and finance totals. They cannot call any platform moderation,
+  // verification, account, livestream, or service-role mutation action.
+  if (isFinanceAdminOnly) {
+    if (action !== "snapshot") {
+      return json(req, { error: "Finance administrators have read-only finance access." }, 403);
+    }
+    try {
+      return json(req, { success: true, data: await financeSnapshot(admin) });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Finance data could not be loaded";
+      console.error("[admin-mobile-api] finance snapshot failed:", message);
+      return json(req, { error: message }, 500);
+    }
+  }
 
   try {
     if (action === "snapshot") {

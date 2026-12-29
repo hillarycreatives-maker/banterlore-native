@@ -20,3 +20,10 @@ local.properties
 *.keystore
 /public/assets/aistudio/
 
+# Local secrets and developer-only files
+.env
+.env.*
+!.env.example
+.kotlin/
+.tmp/
+tmp/
