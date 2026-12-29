@@ -577,39 +577,12 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                         }
                     }
                 }
-                Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Creator monetization", color = BanterText, fontWeight = FontWeight.SemiBold)
-                        if (hasPermanentBadge) {
-                            Text("Permanent verification pathway: complete the 30-day content assessment and receive administrator assessment approval before monetization consideration.", color = BanterMuted, fontSize = 12.sp)
-                        } else {
-                            Text("Standard pathway for monthly badge subscribers and regular creators: 100,000 organic views in 90 days, 5,000 lifetime followers and 50 subscribers in 90 days.", color = BanterMuted, fontSize = 12.sp)
-                            Text("Your current metrics: ${monetizationMetrics.optLong("organic_views_90d")} / 100,000 organic views • ${monetizationMetrics.optLong("lifetime_followers")} / 5,000 followers • ${monetizationMetrics.optLong("subscribers_90d")} / 50 subscribers", color = BanterMuted, fontSize = 11.sp)
-                        }
-                        if (monetizationStatus.isNotBlank()) {
-                            Text("Application: ${monetizationStatus.replace('_', ' ').uppercase()} • ${monetizationPathway.replace('_', ' ')}", color = BanterText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        }
-                        if (monetizationStatus == "approved") {
-                            Text("Monetization has been approved by BanterLore administrators.", color = BanterMuted, fontSize = 12.sp)
-                        } else if (monetizationStatus in listOf("pending", "under_review")) {
-                            Text("Your monetization application is awaiting administrator review.", color = BanterMuted, fontSize = 12.sp)
-                        } else {
-                            Button(enabled = !monetizationWorking && monetizationMetrics.optBoolean("is_eligible", false), onClick = { submitMonetization() }, modifier = Modifier.fillMaxWidth()) {
-                                Text(if (monetizationWorking) "Submitting…" else "Apply for monetization consideration")
-                            }
-                            if (!monetizationMetrics.optBoolean("is_eligible", false)) {
-                                Text(if (hasPermanentBadge) "Your 30-day assessment and administrator review must be completed first." else "All three standard milestones are required before you can apply.", color = BanterMuted, fontSize = 11.sp)
-                            }
-                        }
-                    }
-                }
                 if (message.isNotBlank()) {
                     Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                         Text(message, color = BanterText, modifier = Modifier.padding(12.dp), fontSize = 13.sp)
                     }
                 }
                 if (lastOrderReference.isNotBlank()) Text("Payment reference: $lastOrderReference", color = BanterMuted, fontSize = 11.sp)
-                OutlinedButton(onClick = { refresh() }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text("Refresh payment / badge status") }
             }
         }
     }
