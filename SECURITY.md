@@ -51,5 +51,5 @@ These controls require GitHub or cloud-console owner permissions and cannot be c
 - Public application source and compiled web bundles can be copied. Keep proprietary algorithms and privileged operations on authenticated server-side services; minification/obfuscation is not access control.
 - Firebase client configuration is public by design and must be restricted at the provider level.
 - Branch protection, GitHub secret scanning/push protection, environment reviewers, provider-side key restrictions, and production RLS settings require owner-console configuration and must be verified there.
-- No production Edge Function or database migration is deployed by these source changes. Deploy the reviewed Edge Function through the controlled release process and test host/viewer/guest behavior before re-enabling Together guest publishing.
+- The reviewed Edge Functions and database security migrations listed above are deployed. Host/viewer/guest behavior still needs controlled integration testing before re-enabling Together guest publishing; guest publisher access remains fail-closed.
 - Do not treat this checklist as a security certification until the owner actions above are completed and verified.
