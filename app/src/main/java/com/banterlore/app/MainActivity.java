@@ -5347,6 +5347,16 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void openNativeAdminCurrency() {
+            runOnUiThread(() -> startActivity(
+                    com.banterlore.app.admin.NativeAdminActivity.createIntent(
+                            MainActivity.this,
+                            com.banterlore.app.admin.AdminTab.CURRENCY
+                    )
+            ));
+        }
+
+        @JavascriptInterface
         public void playNativeAudio(String url, String title, String artist, String artworkUrl, String trackId, long clipStartMs, long clipEndMs, boolean loop, boolean muted) {
             if (url == null || url.trim().isEmpty()) return;
             com.banterlore.app.player.NativeAudioManager.play(
