@@ -103,7 +103,7 @@ fun NativeSettingsScreen(
         showFavorites = initialProfile.showFavorites
     }
 
-    LaunchedEffect(initialProfile.userId) {
+    LaunchedEffect(initialProfile.userId, initialProfile.isVerified) {
         val api = NativeSupabaseApi(context)
         val response = api.get("badge_identity_applications?select=id&user_id=eq." + initialProfile.userId + "&requested_plan=eq.permanent&status=eq.approved&limit=1")
         if (response.ok) {
