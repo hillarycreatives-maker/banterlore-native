@@ -140,7 +140,25 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Save plan settings") }
-                    Text("Permanent sold: ${summary.optInt("permanent_sold")} • Reserved: ${summary.optInt("permanent_reserved")} • Remaining: ${summary.optInt("permanent_remaining")}", color = BanterMuted, fontSize = 12.sp)
+                    val permanentSold = summary.optInt("permanent_sold").coerceAtLeast(0)
+                    val permanentReserved = summary.optInt("permanent_reserved").coerceAtLeast(0)
+                    val permanentRemaining = summary.optInt("permanent_remaining").coerceAtLeast(0)
+                    val permanentTotal = inventoryLimit.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                    val permanentCommitted = (permanentSold + permanentReserved).coerceAtMost(permanentTotal)
+                    val permanentProgress = if (permanentTotal > 0) permanentCommitted.toFloat() / permanentTotal.toFloat() else 0f
+                    Text("Permanent badge inventory", color = BanterText, fontWeight = FontWeight.Medium)
+                    LinearProgressIndicator(
+                        progress = { permanentProgress },
+                        modifier = Modifier.fillMaxWidth().height(9.dp),
+                        color = BanterRed,
+                        trackColor = BanterMuted.copy(alpha = 0.2f)
+                    )
+                    Text("$permanentSold sold • $permanentReserved reserved • $permanentRemaining remaining of $permanentTotal",
+                        color = BanterMuted, fontSize = 12.sp)
+                    if (permanentRemaining == 0) {
+                        Text("Inventory exhausted — new permanent badge purchases must remain unavailable.",
+                            color = BanterRed, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
                 }
             }
             OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Review notes / reason") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
