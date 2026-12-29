@@ -42,6 +42,7 @@ class NativeAdminActivity : ComponentActivity() {
         private const val EXTRA_INITIAL_TAB = "initial_admin_tab"
 
         @JvmStatic
+        @JvmOverloads
         fun createIntent(context: Context, initialTab: AdminTab = AdminTab.OVERVIEW): Intent =
             Intent(context, NativeAdminActivity::class.java).putExtra(EXTRA_INITIAL_TAB, initialTab.name)
     }
