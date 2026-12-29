@@ -153,7 +153,7 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
                 Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("${row.optString("display_name", row.optString("username", "Creator"))} • ${row.optString("requested_plan").uppercase()}", color = BanterText, fontWeight = FontWeight.SemiBold)
-                        Text("Legal name: ${row.optString("legal_name")}\nUsername: @${row.optString("username")}\nDate of birth: ${row.optString("date_of_birth")}\nDocument: ${row.optString("id_document_type")}\nPayment identity check: ${if (row.optBoolean("payment_name_match")) "Matched" else "Pending after approval"}\nStatus: ${row.optString("status")}", color = BanterMuted, fontSize = 12.sp)
+                        Text("Legal name: ${row.optString("legal_name")}\nUsername: @${row.optString("username")}\nDate of birth: ${row.optString("date_of_birth")}\nDocument: ${row.optString("id_document_type")}\nPaystack payer: ${row.optString("payment_name").ifBlank { "Not received yet" }}\nPayment name match: ${if (row.optBoolean("payment_name_match")) "Matched" else if (row.optString("payment_name").isNotBlank()) "Mismatch — manual confirmation may be required" else "Not yet received"}\nStatus: ${row.optString("status")}", color = BanterMuted, fontSize = 12.sp)
                         OutlinedButton(
                             enabled = workingId.isBlank(),
                             onClick = {
@@ -191,11 +191,32 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
                             ) { Text("Request new ID") }
                             OutlinedButton(
                                 enabled = workingId.isBlank() && row.optString("status") != "resubmission_required",
-                                onClick = { runRpc("badge_admin_review_identity", JSONObject()
-                                    .put("p_application_id", id).put("p_decision", "rejected").put("p_notes", notes),
-                                    "Identity rejected", id) },
+                                onClick = {
+                                    scope.launch {
+                                        workingId = id
+                                        try {
+                                            val response = api.invokeEdgeFunction("paystack-badge-webhook", JSONObject()
+                                                .put("action", "admin_reject_and_refund")
+                                                .put("application_id", id)
+                                                .put("reason", notes))
+                                            val result = runCatching { JSONObject(response.body) }.getOrNull()
+                                            if (!response.ok || result?.optBoolean("success", false) != true) {
+                                                throw IllegalStateException(result?.optString("error")?.takeIf { it.isNotBlank() }
+                                                    ?: NativeSupabaseApi.extractErrorMessage(response.body, "Identity rejection and refund failed"))
+                                            }
+                                            val refundStatus = result.optString("refund_status", "not_required")
+                                            onMessage(if (refundStatus == "not_required") "Identity rejected."
+                                                else "Identity rejected. Refund status: $refundStatus.")
+                                            refresh()
+                                        } catch (e: Exception) {
+                                            onMessage(e.message ?: "Identity rejection and refund failed.")
+                                        } finally {
+                                            workingId = ""
+                                        }
+                                    }
+                                },
                                 modifier = Modifier.weight(1f)
-                            ) { Text("Reject") }
+                            ) { Text("Reject & refund") }
                         }
                     }
                 }

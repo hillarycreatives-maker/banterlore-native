@@ -17,12 +17,19 @@ Deno.serve(async(req)=>{
   const {data:identityApplication,error:identityError}=await uc
    .from('badge_identity_applications')
    .select('id,status,requested_plan,payment_name_match')
-   .eq('user_id',user.id).eq('status','approved').eq('requested_plan',plan)
-   .order('reviewed_at',{ascending:false}).limit(1).maybeSingle();
+   .eq('user_id',user.id).eq('requested_plan',plan)
+   .order('submitted_at',{ascending:false}).limit(1).maybeSingle();
   if(identityError)throw identityError;
-  if(!identityApplication)return json({error:'Submit your identity documents and wait for administrator approval before purchasing a badge.'},409);
+  if(!identityApplication||!['pending','under_review','approved'].includes(String(identityApplication.status)))
+   return json({error:'Submit your identity details and documents for the selected plan before purchasing a badge.'},409);
   let pricing:any=null;
-  if(plan==='monthly'){
+  if(plan==='permanent'){
+   const {data,error}=await admin.from('badge_pricing_settings')
+    .select('permanent_price_kes,permanent_enabled,permanent_inventory_limit').eq('id',true).maybeSingle();
+   if(error)throw error;pricing=data;
+   if(!pricing?.permanent_enabled||!pricing.permanent_price_kes)
+    return json({error:'Permanent verification is currently unavailable'},409);
+  }else{
    const {data,error}=await admin.from('badge_pricing_settings').select('monthly_price_kes,monthly_enabled,paystack_plan_code').eq('id',true).maybeSingle();
    if(error)throw error;pricing=data;
    if(!pricing?.monthly_enabled||!pricing.monthly_price_kes)return json({error:'Monthly verification pricing has not yet been configured'},409);

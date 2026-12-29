@@ -191,8 +191,12 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
     LaunchedEffect(Unit) { refresh() }
 
     suspend fun beginCheckout(plan: String, channel: String) {
-        if (!identityApproved || plan != selectedPlan) {
-            message = "Your identity documents must be approved for the selected plan before payment."
+        if (hasPaidOrder) {
+            message = "A payment is already awaiting administrator review. Do not pay again."
+            return
+        }
+        if (!(identityPending || identityApproved) || plan != selectedPlan) {
+            message = "Submit your identity details and documents for the selected plan before payment."
             return
         }
         if (channel == "mpesa_manual" && phone.isBlank()) {
@@ -314,10 +318,9 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
             }
             documentUri = null
             documentName = ""
-            hasPaidOrder = false
             identityPending = true
             identityApproved = false
-            message = "Identity documents submitted securely. BanterLore aims to review applications within 1 day. Payment becomes available only after identity approval."
+            message = "Identity documents submitted securely. Complete your selected plan payment now; administrator review follows payment, with a target of 1 day."
         } catch (e: Exception) {
             message = e.message ?: "Identity submission failed."
         } finally {
@@ -432,33 +435,43 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                                     Text("Renew with M-Pesa")
                                 }
                             }
-                        } else if (identityApproved) {
-                            Text("Your identity is approved.", color = BanterMuted, fontSize = 12.sp)
-                            if (hasPaidOrder) {
-                                Text("Your payment has been received. The badge is awaiting final payment-identity confirmation; do not pay again. Refresh this screen for the latest status.", color = BanterMuted, fontSize = 12.sp)
-                            } else {
-                                Text("Complete the selected plan payment to activate the badge.", color = BanterMuted, fontSize = 12.sp)
-                                if (selectedPlan == "permanent") {
-                                    if (permanentRemaining > 0) {
-                                        Button(enabled = !working && !monthlyBlocksPermanent, onClick = { scope.launch { beginCheckout("permanent", "card") } }, modifier = Modifier.fillMaxWidth()) {
-                                            Text("Pay KSh ${permanentPrice.toLong()} once for Permanent verification")
-                                        }
-                                    } else {
-                                        Text(if (!permanentEnabled) "Permanent verification is currently unavailable." else "All permanent badges have been sold or reserved.", color = BanterMuted, fontSize = 12.sp)
+                        } else if (hasPaidOrder) {
+                            Text(
+                                when {
+                                    identityPending -> "Your payment has been received. Your identity documents are awaiting administrator review. Do not pay again."
+                                    identityApproved -> "Your identity is approved. The payment identity check is awaiting administrator confirmation. Do not pay again."
+                                    else -> "Payment received. The administrator requested updated identity documents. Submit the requested documents below; do not pay again."
+                                },
+                                color = BanterMuted,
+                                fontSize = 12.sp
+                            )
+                        } else if (identityPending || identityApproved) {
+                            Text(
+                                if (identityPending) "Your identity documents are submitted. Complete your selected plan payment below; administrator review follows payment, with a target of 1 day."
+                                else "Your identity is approved. Complete your selected plan payment below.",
+                                color = BanterMuted,
+                                fontSize = 12.sp
+                            )
+                            if (selectedPlan == "permanent") {
+                                if (permanentEnabled && permanentRemaining > 0 && !monthlyBlocksPermanent) {
+                                    Button(enabled = !working, onClick = { scope.launch { beginCheckout("permanent", "card") } }, modifier = Modifier.fillMaxWidth()) {
+                                        Text("Buy Permanent • KSh ${permanentPrice.toLong()} once")
                                     }
-                                } else if (selectedPlan == "monthly") {
-                                    Button(enabled = !working, onClick = { scope.launch { beginCheckout("monthly", "card") } }, modifier = Modifier.fillMaxWidth()) {
-                                        Text("Pay KSh ${monthlyPrice.toLong()} / month")
-                                    }
-                                    Text("Card checkout uses Paystack. For monthly M-Pesa, enter your phone number below.", color = BanterMuted, fontSize = 11.sp)
-                                    OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("M-Pesa phone") }, placeholder = { Text("0712345678") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                                    OutlinedButton(enabled = !working && monthlyEnabled, onClick = { scope.launch { beginCheckout("monthly", "mpesa_manual") } }, modifier = Modifier.fillMaxWidth()) {
-                                        Text("Pay monthly with M-Pesa")
-                                    }
+                                } else {
+                                    Text(if (!permanentEnabled) "Permanent verification is currently unavailable." else "All permanent badges have been sold or reserved, or your monthly entitlement must end first.", color = BanterMuted, fontSize = 12.sp)
+                                }
+                            } else if (selectedPlan == "monthly") {
+                                Button(enabled = !working && monthlyEnabled, onClick = { scope.launch { beginCheckout("monthly", "card") } }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Buy Monthly • KSh ${monthlyPrice.toLong()} / month")
+                                }
+                                Text("Card checkout uses Paystack. For monthly M-Pesa, enter your phone number below.", color = BanterMuted, fontSize = 11.sp)
+                                OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("M-Pesa phone") }, placeholder = { Text("0712345678") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                OutlinedButton(enabled = !working && monthlyEnabled, onClick = { scope.launch { beginCheckout("monthly", "mpesa_manual") } }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Buy Monthly with M-Pesa")
                                 }
                             }
                         } else {
-                            Text(if (identityPending) "Your identity application is awaiting administrator review. We aim to complete review within 1 day." else "Payment is locked until your identity documents have been approved.", color = BanterMuted, fontSize = 11.sp)
+                            Text("Choose a plan and submit your identity details and private document before checkout.", color = BanterMuted, fontSize = 11.sp)
                         }
                     }
                 }
@@ -466,7 +479,7 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                 Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Identity verification • documents first", color = BanterText, fontWeight = FontWeight.SemiBold)
-                        Text("Choose your plan, submit your legal identity details and a JPG, PNG or PDF document (maximum 10 MB). Documents are stored privately. Administrators review identity before any payment is requested; review may take up to 1 day.", color = BanterMuted, fontSize = 12.sp)
+                        Text("Choose your plan, submit your legal identity details and a JPG, PNG or PDF document (maximum 10 MB). Documents are stored privately. After submission, complete Paystack; your application then enters administrator review, with a target of 1 day.", color = BanterMuted, fontSize = 12.sp)
                         Text("Choose your verification plan", color = BanterMuted, fontSize = 12.sp)
                         Surface(
                             color = if (selectedPlan == "permanent") BanterSurface else BanterBg,
