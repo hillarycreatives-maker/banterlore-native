@@ -389,10 +389,10 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                 Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Filled.Check, contentDescription = null, tint = BanterRed)
-                            Text(if (isVerified) "Your account is verified" else "Get your BanterLore verification badge", color = BanterText, fontWeight = FontWeight.SemiBold)
+                            Icon(Icons.Filled.Check, contentDescription = null, tint = if (isVerified) Color(0xFF1D9BF0) else BanterRed)
+                            Text(if (isVerified) { if (hasPermanentBadge) "Permanent verification active" else "Monthly verification active" } else "Get your BanterLore verification badge", color = if (isVerified) Color(0xFF2EAD68) else BanterText, fontWeight = FontWeight.SemiBold)
                         }
-                        Text("Permanent verification is a one-time purchase. Monthly verification renews automatically by card or manually by M-Pesa.", color = BanterMuted, fontSize = 12.sp)
+                        if (isVerified) { Text(if (hasPermanentBadge) "Your permanent verification badge is active." else "Your monthly verification badge is active until $monthlyPeriodEnd.", color = Color(0xFF2EAD68), fontSize = 12.sp) } else { Text("Permanent verification is a one-time purchase. Monthly verification renews automatically by card or manually by M-Pesa.", color = BanterMuted, fontSize = 12.sp) }
                         if (monthlyBlocksPermanent && !hasPermanentBadge) {
                             Text("Your monthly verification is still active or needs payment attention. Cancel card auto-renewal if applicable and wait until the paid period ends before buying permanent verification.", color = BanterMuted, fontSize = 11.sp)
                         }
@@ -418,38 +418,49 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                                 }
                             }, modifier = Modifier.fillMaxWidth()) { Text("Cancel monthly auto-renewal") }
                         }
-                        if (identityApproved) {
+                        if (isVerified) {
+                            Text(if (hasPermanentBadge) "Your permanent badge and identity verification are active." else "Your monthly badge is active. Standard monetization eligibility requirements still apply.", color = Color(0xFF2EAD68), fontSize = 12.sp)
+                            if (!hasPermanentBadge && monthlyRenewalAvailable) {
+                                Text("Your monthly badge is eligible for renewal.", color = BanterMuted, fontSize = 11.sp)
+                                Button(enabled = !working && monthlyEnabled, onClick = { scope.launch { beginCheckout("monthly", "card") } }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Renew with card • KSh ${monthlyPrice.toLong()}")
+                                }
+                                OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("M-Pesa phone") }, placeholder = { Text("0712345678") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                OutlinedButton(enabled = !working && monthlyEnabled, onClick = { scope.launch { beginCheckout("monthly", "mpesa_manual") } }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Renew with M-Pesa")
+                                }
+                            }
+                        } else if (identityApproved) {
                             Text("Your identity is approved.", color = BanterMuted, fontSize = 12.sp)
                             if (hasPaidOrder) {
                                 Text("Your payment has been received. The badge is awaiting final payment-identity confirmation; do not pay again. Refresh this screen for the latest status.", color = BanterMuted, fontSize = 12.sp)
                             } else {
-                            Text("Complete the selected plan payment to activate the badge.", color = BanterMuted, fontSize = 12.sp)
-                            if (selectedPlan == "permanent") {
-                                if (permanentRemaining > 0) {
-                                    Button(enabled = !working && !hasPermanentBadge && !monthlyBlocksPermanent, onClick = { scope.launch { beginCheckout("permanent", "card") } }, modifier = Modifier.fillMaxWidth()) {
-                                        Text("Pay KSh ${permanentPrice.toLong()} once for Permanent verification")
+                                Text("Complete the selected plan payment to activate the badge.", color = BanterMuted, fontSize = 12.sp)
+                                if (selectedPlan == "permanent") {
+                                    if (permanentRemaining > 0) {
+                                        Button(enabled = !working && !monthlyBlocksPermanent, onClick = { scope.launch { beginCheckout("permanent", "card") } }, modifier = Modifier.fillMaxWidth()) {
+                                            Text("Pay KSh ${permanentPrice.toLong()} once for Permanent verification")
+                                        }
+                                    } else {
+                                        Text(if (!permanentEnabled) "Permanent verification is currently unavailable." else "All permanent badges have been sold or reserved.", color = BanterMuted, fontSize = 12.sp)
                                     }
-                                } else {
-                                    Text(if (!permanentEnabled) "Permanent verification is currently unavailable." else "All permanent badges have been sold or reserved.", color = BanterMuted, fontSize = 12.sp)
+                                } else if (selectedPlan == "monthly") {
+                                    Button(enabled = !working, onClick = { scope.launch { beginCheckout("monthly", "card") } }, modifier = Modifier.fillMaxWidth()) {
+                                        Text("Pay KSh ${monthlyPrice.toLong()} / month")
+                                    }
+                                    Text("Card checkout uses Paystack. For monthly M-Pesa, enter your phone number below.", color = BanterMuted, fontSize = 11.sp)
+                                    OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("M-Pesa phone") }, placeholder = { Text("0712345678") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                    OutlinedButton(enabled = !working && monthlyEnabled, onClick = { scope.launch { beginCheckout("monthly", "mpesa_manual") } }, modifier = Modifier.fillMaxWidth()) {
+                                        Text("Pay monthly with M-Pesa")
+                                    }
                                 }
-                            } else if (selectedPlan == "monthly") {
-                                Button(enabled = !working && !isVerified, onClick = { scope.launch { beginCheckout("monthly", "card") } }, modifier = Modifier.fillMaxWidth()) {
-                                    Text("Pay KSh ${monthlyPrice.toLong()} / month")
-                                }
-                            }
-                            Text("Card checkout uses Paystack. For monthly M-Pesa renewal, enter your phone number below.", color = BanterMuted, fontSize = 11.sp)
-                            if (selectedPlan == "monthly") {
-                                OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("M-Pesa phone") }, placeholder = { Text("0712345678") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                                OutlinedButton(enabled = !working && monthlyEnabled && (!isVerified || monthlyRenewalAvailable), onClick = { scope.launch { beginCheckout("monthly", "mpesa_manual") } }, modifier = Modifier.fillMaxWidth()) {
-                                    Text(if (monthlyRenewalAvailable) "Renew with M-Pesa" else "Pay monthly with M-Pesa")
-                                }
-                            }
                             }
                         } else {
                             Text(if (identityPending) "Your identity application is awaiting administrator review. We aim to complete review within 1 day." else "Payment is locked until your identity documents have been approved.", color = BanterMuted, fontSize = 11.sp)
                         }
                     }
                 }
+                if (!isVerified && !identityPending && !identityApproved) {
                 Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Identity verification • documents first", color = BanterText, fontWeight = FontWeight.SemiBold)
@@ -480,6 +491,7 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                             Text(if (working) "Please wait…" else "Submit documents for identity review")
                         }
                     }
+                }
                 }
                 if (hasPermanentBadge && onboardingStatus.isNotBlank()) {
                     Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
