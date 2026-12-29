@@ -216,7 +216,7 @@ const We = { followers: 1e3, subscribers: 10, views: 5e3, watchHours: 100 };
 const ks = ({ open: i, onOpenChange: p, walletBalance: H, creatorIds: propCids, statsOverride }) => {
   const { user: J } = ke();
   const { toast: w } = Me();
-  const { formatLocal: re, currency: se, country: wdCountry } = Pr();
+  const { formatLocal: re, currency: se, country: wdCountry, fromKsh: convertKsh, rate: fxRate } = Pr();
   const [r, K] = o.useState(true);
   const [I, X] = o.useState(false);
   const [D, M] = o.useState({ followers: 0, subscribers: 0, organicWatchSeconds: 0, organicViews: 0 });
@@ -383,9 +383,9 @@ const ks = ({ open: i, onOpenChange: p, walletBalance: H, creatorIds: propCids, 
                         m && e.jsxDEV("div", {
                           className: "text-[10px] text-muted-foreground mt-1 space-y-0.5",
                           children: [
-                            e.jsxDEV("p", { children: ["Gross: KSh ", _.toFixed(2)] }, void 0, !0),
-                            g > 0 && e.jsxDEV("p", { className: "text-amber-500", children: ["Fee: -KSh ", g.toFixed(2), " (", W, "% + KSh ", C.flatFee, ")"] }, void 0, !0),
-                            e.jsxDEV("p", { className: "text-foreground font-medium", children: ["You receive: KSh ", ie.toFixed(2), se !== "KES" && e.jsxDEV(e.Fragment, { children: [" · ", re(ie)] }, void 0, !0)] }, void 0, !0)
+                            e.jsxDEV("p", { children: ["Gross: ", re(_)] }, void 0, !0),
+                            g > 0 && e.jsxDEV("p", { className: "text-amber-500", children: ["Fee: -", re(g), " (", W, "% + ", re(C.flatFee), ")"] }, void 0, !0),
+                            e.jsxDEV("p", { className: "text-foreground font-medium", children: ["You receive: ", re(ie)] }, void 0, !0)
                           ]
                         }, void 0, !0)
                       ]
@@ -2464,7 +2464,7 @@ const $s = () => {
                 e.jsxDEV("p", { className: "font-heading text-4xl text-foreground", children: fmtNum(totalLifetimeEarnings) }, void 0, !1),
                 e.jsxDEV("p", {
                   className: "text-xs text-muted-foreground mt-1",
-                  children: ["BanterLore Coins · KSh ", (totalLifetimeEarnings * 0.5).toFixed(2), se !== "KES" && e.jsxDEV(e.Fragment, { children: [" · ", re(totalLifetimeEarnings * 0.5)] }, void 0, !0)]
+                  children: ["BanterLore Coins · ", re(totalLifetimeEarnings * 0.5)]
                 }, void 0, !0),
                 (() => {
                   const raw = typeof localStorage < "u" ? localStorage.getItem("banterlore_withdrawal_control") : null;
@@ -2535,7 +2535,7 @@ const $s = () => {
                 }, void 0, !0),
                 [
                   { label: "Virtual Gifts", value: r?.totalGiftEarnings || 0, icon: ze, desc: `${r?.totalGiftsReceived || 0} fan gifts`, rate: "90% creator split", locked: false },
-                  { label: "Audio Song Unlocks", value: r?.totalSongEarnings || 0, icon: be, desc: `${r?.totalSongUnlocks || 0} unlocks · 1 coin (KSh 0.50)`, rate: "70% creator split", locked: false },
+                  { label: "Audio Song Unlocks", value: r?.totalSongEarnings || 0, icon: be, desc: `${r?.totalSongUnlocks || 0} unlocks · 1 coin`, rate: "70% creator split", locked: false },
                   { label: "Video Songs Unlock", value: r?.totalVideoSongEarnings || 0, icon: Ns, desc: `${r?.totalVideoSongUnlocks || 0} unlocks · 4 coins (3 creator / 1 fee)`, rate: "75% (3 coins) split", locked: false },
                   { label: "Comics Earnings", value: r?.totalComicEarnings || 0, icon: er, desc: "Chapter unlocks by readers", rate: "Locked", locked: true },
                   { label: "Movie Share Earnings", value: r?.totalMovieShareEarnings || 0, icon: BL_Film, desc: "Character & movie share pool", rate: "Locked", locked: true }
@@ -2640,9 +2640,9 @@ const $s = () => {
             e.jsxDEV("p", { className: "text-xs text-muted-foreground", children: "Set what fans pay per month to subscribe, and decide if subscribers unlock all your paid items for free." }, void 0, !1),
             e.jsxDEV("div", {
               children: [
-                e.jsxDEV(R, { className: "font-heading text-xs tracking-wider uppercase text-muted-foreground", children: "Subscription price (KSh / month)" }, void 0, !1),
-                e.jsxDEV(me, { type: "number", min: 50, step: "0.01", value: Z, onChange: (s) => G(s.target.value), className: "bg-muted border-border mt-1" }, void 0, !1),
-                e.jsxDEV("p", { className: "text-[10px] text-muted-foreground mt-1", children: ["Minimum KSh 50. Fans see this in their local currency", se !== "KES" && Number(Z) > 0 && e.jsxDEV(e.Fragment, { children: [" · ≈ ", re(Number(Z) || 0)] }, void 0, !0), "."] }, void 0, !0)
+                e.jsxDEV(R, { className: "font-heading text-xs tracking-wider uppercase text-muted-foreground", children: `Subscription price (${se} / month)` }, void 0, !1),
+                e.jsxDEV(me, { type: "number", min: fxRate > 0 ? convertKsh(50) : 0, step: "0.01", value: fxRate > 0 ? String(convertKsh(Number(Z) || 0)) : "", onChange: (s) => G(fxRate > 0 ? String((Number(s.target.value) || 0) / fxRate) : ""), className: "bg-muted border-border mt-1" }, void 0, !1),
+                e.jsxDEV("p", { className: "text-[10px] text-muted-foreground mt-1", children: ["Minimum ", re(50), ". Fans see this in their local currency."] }, void 0, !0)
               ]
             }, void 0, !0),
             e.jsxDEV("div", {
@@ -2663,7 +2663,7 @@ const $s = () => {
               onClick: async () => {
                 const s = Number(Z);
                 if (!Number.isFinite(s) || s < 50) {
-                  w({ title: "Invalid price", description: "Minimum is KSh 50", variant: "destructive" });
+                  w({ title: "Invalid price", description: `Minimum is ${re(50)}`, variant: "destructive" });
                   return;
                 }
                 Se(true);

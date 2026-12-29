@@ -1,5 +1,7 @@
 package com.banterlore.app.dashboard
 
+import com.banterlore.app.utils.AppCurrencyContext
+
 data class DashboardBundle(
     val walletCoins: Long,
     val coinRateKsh: Double,
@@ -35,7 +37,8 @@ data class DashboardBundle(
     val contentError: String? = null,
     val withdrawalsError: String? = null,
     val earnings: CreatorEarningsSummary? = null,
-    val hasClaimedArtistProfile: Boolean = false
+    val hasClaimedArtistProfile: Boolean = false,
+    val displayCurrency: AppCurrencyContext = AppCurrencyContext.unavailable()
 )
 
 data class InviteWinSummary(

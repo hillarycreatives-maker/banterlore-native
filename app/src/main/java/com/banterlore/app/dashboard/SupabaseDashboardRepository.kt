@@ -2,6 +2,7 @@ package com.banterlore.app.dashboard
 
 import android.content.Context
 import com.banterlore.app.network.NativeSupabaseApi
+import com.banterlore.app.utils.AppCurrencyContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -30,6 +31,7 @@ class SupabaseDashboardRepository(context: Context) {
             val ownerIds = (api.getMyAllIds() + uid).filter { it.isNotBlank() }.distinct()
             val ownerFilter = "in.(${ownerIds.joinToString(",")})"
             coroutineScope {
+                val displayCurrencyDef = async { AppCurrencyContext.load(api) }
                 val walletDef = async { api.get("wallets?select=balance&user_id=$ownerFilter&limit=1") }
                 val earningsDef = async { api.rpc("creator_get_earnings_summary", JSONObject()) }
                 val profDef = async { api.get("profiles?select=user_id,username,display_name,created_at,is_verified,subscription_price_ksh,subscribers_free_all_content,apple_music_artist_id&user_id=eq.$uid&limit=1") }
@@ -435,7 +437,8 @@ class SupabaseDashboardRepository(context: Context) {
                         contentError = contentError,
                         withdrawalsError = withdrawalsError,
                         earnings = earningsSummary,
-                        hasClaimedArtistProfile = profRow?.optString("apple_music_artist_id").orEmpty().isNotBlank()
+                        hasClaimedArtistProfile = profRow?.optString("apple_music_artist_id").orEmpty().isNotBlank(),
+                        displayCurrency = displayCurrencyDef.await()
                     )
                 )
             }
