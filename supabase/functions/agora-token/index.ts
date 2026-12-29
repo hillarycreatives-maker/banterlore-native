@@ -94,6 +94,66 @@ serve(async (req: Request) => {
           { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       }
+
+      // A publisher token is a capability to broadcast to the whole Agora channel.
+      // Never trust a client-supplied channel or role: derive the stream from its
+      // canonical channel name and verify the authenticated owner on the server.
+      // Together guest publishing is intentionally denied until invitations are
+      // represented by a server-verified participant grant (Realtime broadcasts
+      // alone are client-forgeable and must not authorize media publishing).
+      const channelMatch = /^bl_live_([a-zA-Z0-9_-]{1,52})$/.exec(channelName);
+      if (!channelMatch) {
+        return new Response(
+          JSON.stringify({ error: "Publisher tokens are only available for a valid BanterLore live stream." }),
+          { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      const streamId = channelMatch[1];
+      const { data: stream, error: streamError } = await supabase
+        .from("streams")
+        .select("id,user_id,is_live")
+        .eq("id", streamId)
+        .maybeSingle();
+
+      if (streamError) {
+        console.error("[agora-token] stream ownership lookup failed:", streamError.message);
+        return new Response(
+          JSON.stringify({ error: "Could not verify livestream ownership." }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      if (!stream || stream.is_live !== true) {
+        return new Response(
+          JSON.stringify({ error: "Livestream is not active." }),
+          { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      let ownsStream = String(stream.user_id) === userData.user.id;
+      if (!ownsStream) {
+        const { data: profile, error: profileError } = await supabase
+          .from("profiles")
+          .select("id")
+          .eq("user_id", userData.user.id)
+          .maybeSingle();
+        if (profileError) {
+          console.error("[agora-token] profile ownership lookup failed:", profileError.message);
+          return new Response(
+            JSON.stringify({ error: "Could not verify livestream ownership." }),
+            { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+        ownsStream = Boolean(profile?.id && String(stream.user_id) === String(profile.id));
+      }
+
+      if (!ownsStream) {
+        return new Response(
+          JSON.stringify({ error: "Only the livestream owner can receive a publisher token." }),
+          { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
     }
 
     const nowSec = Math.floor(Date.now() / 1000);
