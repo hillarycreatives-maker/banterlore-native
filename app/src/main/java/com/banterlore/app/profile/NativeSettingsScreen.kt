@@ -71,6 +71,7 @@ fun NativeSettingsScreen(
 
     var usernameAvailable by remember { mutableStateOf(true) }
     var permanentUsernameLocked by remember { mutableStateOf(false) }
+    var activeVerifiedBadge by remember { mutableStateOf(initialProfile.isVerified) }
     var checkingUsername by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var uploadingPhoto by remember { mutableStateOf(false) }
@@ -104,10 +105,19 @@ fun NativeSettingsScreen(
 
     LaunchedEffect(initialProfile.userId) {
         val api = NativeSupabaseApi(context)
-        val response = api.get("badge_identity_applications?select=id&user_id=eq.${initialProfile.userId}&requested_plan=eq.permanent&status=eq.approved&limit=1")
+        val response = api.get("badge_identity_applications?select=id&user_id=eq." + initialProfile.userId + "&requested_plan=eq.permanent&status=eq.approved&limit=1")
         if (response.ok) {
             permanentUsernameLocked = runCatching { JSONArray(response.body).length() > 0 }.getOrDefault(false)
             if (permanentUsernameLocked) username = initialProfile.username
+        }
+        val badgeResponse = api.get("verification_badges?select=id,entitlement_type,expires_at&user_id=eq." + initialProfile.userId + "&limit=1")
+        if (badgeResponse.ok) {
+            val badge = runCatching { JSONArray(badgeResponse.body).optJSONObject(0) }.getOrNull()
+            val type = badge?.optString("entitlement_type").orEmpty()
+            val expiry = runCatching { java.time.Instant.parse(badge?.optString("expires_at")).toEpochMilli() }.getOrNull()
+            activeVerifiedBadge = badge != null && (type == "permanent" || (expiry != null && expiry > System.currentTimeMillis()))
+        } else {
+            activeVerifiedBadge = initialProfile.isVerified
         }
     }
 
@@ -497,7 +507,14 @@ fun NativeSettingsScreen(
                                 SettingsActionRow("Admin Center & Gemini Co-Admin", "Moderation, reports, AI review", Icons.Filled.AdminPanelSettings, onClick = onOpenAdmin)
                                 HorizontalDivider(color = BanterBorder)
                             }
-                            SettingsActionRow("Verification Badge", "Purchase permanent or monthly verification and submit identity documents", Icons.Filled.Check, onClick = onOpenVerification)
+                            if (activeVerifiedBadge) {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Verified", color = Color(0xFF2EAD68), fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                                    VerifiedCheckIcon(size = 18.dp)
+                                }
+                                HorizontalDivider(color = BanterBorder)
+                            }
+                            SettingsActionRow("Verification Badge", if (activeVerifiedBadge) "Manage your verification badge" else "Choose permanent or monthly verification", Icons.Filled.Check, onClick = onOpenVerification)
                             HorizontalDivider(color = BanterBorder)
                             SettingsActionRow("Coin Transactions", "Purchase, gift & earning history", Icons.Filled.ReceiptLong) {
                                 subPage = SettingsSubPage.TRANSACTIONS
