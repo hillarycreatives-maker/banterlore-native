@@ -33,11 +33,23 @@ These controls require GitHub or cloud-console owner permissions and cannot be c
 - Restricted `agora-token` publisher tokens to the owner of an active BanterLore stream. Together guest publisher tokens are denied until guest invitations have a server-verifiable grant; client Realtime broadcasts alone are not authorization.
 - Restricted `admin-mobile-api` to `admin` and `super_admin`. A `finance_admin` role receives only a read-only finance snapshot (payout records and finance totals); it cannot use platform moderation, verification, account-management, or livestream actions.
 
+## Production rollout status (2026-12-29)
+
+- The repository is currently **public**. Public visibility was confirmed through the connected GitHub repository listing.
+- Security PR #24 was merged to `main` (merge commit `ebce63b50b1a099c961719f4c7e6bd045ab8d27d`).
+- Production Supabase `admin-mobile-api` is deployed as version 13 with JWT verification enabled; its deployed source matches `main`.
+- Production Supabase `agora-token` is deployed as version 5; its deployed source matches `main`. Platform JWT verification remains disabled because viewer token access is public, while publisher requests validate caller identity and active-stream ownership inside the function.
+- Production database migrations `20261229121212`, `20261229121306`, `20261229121415`, and `20261229134500` were applied and recorded. They remove client execution grants from internal trigger/event-trigger functions, restrict role probing, and close direct notification/mute-helper RPCs.
+- Database verification confirms no client EXECUTE grant remains on trigger/event-trigger functions or the internal notification/mute helpers addressed by those migrations.
+- The tracked `.env` in the inspected pre-hardening main revision was empty (one newline); it did not contain key/value entries. The current default branch no longer contains that file.
+- Added a full-history Gitleaks workflow on pushes, pull requests, manual dispatch, and a daily schedule. It checks out the full Git history. Its first successful run is still required before recording the historical secret scan as passed.
+- The Supabase Security Advisor warnings are now 30 public-callable and 106 authenticated-callable SECURITY DEFINER functions. The remaining public-callable functions are retained only where reviewed behavior intentionally supports public profile/feed/view access or RLS helper execution; authenticated warnings include app RPCs with in-function user/admin checks. They are not all vulnerabilities, but should continue to be reviewed as the API evolves.
+
 ## Limitations and verification status
 
 - Removing a file in a new commit does not erase its prior Git history. The previously tracked `.env` was empty in the inspected revisions, but the complete repository history and all historical blobs still require an independent secret scan.
 - Public application source and compiled web bundles can be copied. Keep proprietary algorithms and privileged operations on authenticated server-side services; minification/obfuscation is not access control.
 - Firebase client configuration is public by design and must be restricted at the provider level.
 - Branch protection, GitHub secret scanning/push protection, environment reviewers, provider-side key restrictions, and production RLS settings require owner-console configuration and must be verified there.
-- No production Edge Function or database migration is deployed by these source changes. Deploy the reviewed Edge Function through the controlled release process and test host/viewer/guest behavior before re-enabling Together guest publishing.
+- The reviewed Edge Functions and database security migrations listed above are deployed. Host/viewer/guest behavior still needs controlled integration testing before re-enabling Together guest publishing; guest publisher access remains fail-closed.
 - Do not treat this checklist as a security certification until the owner actions above are completed and verified.
