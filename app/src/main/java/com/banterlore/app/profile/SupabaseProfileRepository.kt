@@ -507,12 +507,7 @@ class SupabaseProfileRepository(private val context: Context) {
         val cleanUsername = username.trim().lowercase().removePrefix("@").replace(Regex("[^a-z0-9._]"), "")
         if (cleanUsername.length < 3) return@withContext Result.failure(IllegalStateException("Username must be at least 3 characters."))
 
-        val countryCode = java.util.Locale.getISOCountries().firstOrNull { code ->
-            code.equals(country.trim(), ignoreCase = true) ||
-                java.util.Locale("", code).getDisplayCountry(java.util.Locale.ENGLISH).equals(country.trim(), ignoreCase = true)
-        }
         val payload = JSONObject().apply {
-            countryCode?.let { put("country_code", it) }
             put("display_name", displayName.trim().ifBlank { cleanUsername })
             put("username", cleanUsername)
             put("bio", bio.trim())

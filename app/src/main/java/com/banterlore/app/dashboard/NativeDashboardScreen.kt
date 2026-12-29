@@ -93,7 +93,7 @@ fun NativeDashboardScreen(
     }
 
     if (showInviteLeaderboard && bundle != null) {
-        InviteLeaderboardPage(summary = bundle!!.inviteWin, currency = bundle!!.displayCurrency, onBack = { showInviteLeaderboard = false })
+        InviteLeaderboardPage(summary = bundle!!.inviteWin, onBack = { showInviteLeaderboard = false })
         return
     }
 
@@ -110,11 +110,11 @@ fun NativeDashboardScreen(
                         fontSize = 12.sp
                     )
                     Text("Currently configured payout provider: Kenya M-Pesa. Other country payout adapters remain disabled until their provider verification is configured.", color = BanterMuted, fontSize = 11.sp)
-                    if (bundle!!.displayCurrency.countryCode == "KE") {
+                    if (bundle!!.earnings?.currencyCode == "KES") {
                         FilterChip(selected = true, onClick = { withdrawMethod = "mpesa" },
                             label = { Text("M-Pesa") }, modifier = Modifier.heightIn(min = 48.dp))
                     } else {
-                        Text("M-Pesa payouts are currently available only when Kenya is selected. Your earnings display follows your selected country; other payout adapters are not enabled yet.",
+                        Text("M-Pesa withdrawals require your dashboard currency to be KES. Your earnings remain stored safely while your local payout provider is configured.",
                             color = BanterRed, fontSize = 11.sp)
                     }
                     OutlinedTextField(
@@ -136,7 +136,7 @@ fun NativeDashboardScreen(
             },
             confirmButton = {
                 Button(
-                    enabled = !submitting && bundle!!.displayCurrency.countryCode == "KE" && withdrawAmount.toBigDecimalOrNull() != null,
+                    enabled = !submitting && bundle!!.earnings?.currencyCode == "KES" && withdrawAmount.toBigDecimalOrNull() != null,
                     onClick = {
                         scope.launch {
                             submitting = true
@@ -198,6 +198,7 @@ fun NativeDashboardScreen(
             }
             else -> {
                 val b = bundle!!
+                val estKsh = if (b.coinRateKsh > 0.0) String.format(Locale.US, "%.0f", b.walletCoins * b.coinRateKsh) else null
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize().padding(padding).navigationBarsPadding(),
@@ -292,7 +293,7 @@ fun NativeDashboardScreen(
                                     Text("Creator subscriptions", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
                                     Text("Choose a fixed monthly price for people who subscribe to you.", color = BanterMuted, fontSize = 12.sp)
                                     Text(
-                                        "Current price: ${b.displayCurrency.formatKes(b.subscriptionPriceKsh.toDouble())} per month",
+                                        "Current price: KSh ${b.subscriptionPriceKsh} per month",
                                         color = BanterText,
                                         fontSize = 12.sp
                                     )
@@ -304,7 +305,7 @@ fun NativeDashboardScreen(
                                             FilterChip(
                                                 selected = subPriceText.toIntOrNull() == price,
                                                 onClick = { subPriceText = price.toString() },
-                                                label = { Text(b.displayCurrency.formatKes(price.toDouble()), fontSize = 11.sp) }
+                                                label = { Text("KSh $price", fontSize = 11.sp) }
                                             )
                                         }
                                     }
@@ -313,7 +314,7 @@ fun NativeDashboardScreen(
                                             FilterChip(
                                                 selected = subPriceText.toIntOrNull() == price,
                                                 onClick = { subPriceText = price.toString() },
-                                                label = { Text(b.displayCurrency.formatKes(price.toDouble()), fontSize = 11.sp) }
+                                                label = { Text("KSh $price", fontSize = 11.sp) }
                                             )
                                         }
                                     }
@@ -449,12 +450,12 @@ fun NativeDashboardScreen(
                                             color = BanterMuted,
                                             fontSize = 11.sp
                                         )
-                                        Text("Global competition prizes: ${b.displayCurrency.formatKes(50_000.0)}", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                                        Text("Global competition prizes: KSh 50,000", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 12.sp)
                                         val prizeRows = invite.prizes.ifEmpty {
                                             listOf(InvitePrize(1, 18_000), InvitePrize(2, 13_000), InvitePrize(3, 9_000), InvitePrize(4, 5_000), InvitePrize(5, 5_000))
                                         }
                                         prizeRows.sortedBy { it.rank }.forEach { prize ->
-                                            Text("#${prize.rank} prize: ${b.displayCurrency.formatKes(prize.amountKsh.toDouble())}", color = BanterText, fontSize = 12.sp)
+                                            Text("#${prize.rank} prize: ${String.format(Locale.US, "KSh %,d", prize.amountKsh)}", color = BanterText, fontSize = 12.sp)
                                         }
                                         Text(
                                             "To qualify, get 5 valid referrals in the 60-day campaign. A referral must be a first-time Play Store install that passes Play Integrity and creates a new account on that device. Reinstalls, existing accounts, duplicate devices and self-referrals do not count; no first post is required. Tied places share the combined prizes for those ranks.",
@@ -754,7 +755,7 @@ fun NativeDashboardScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun InviteLeaderboardPage(summary: InviteWinSummary?, currency: com.banterlore.app.utils.AppCurrencyContext, onBack: () -> Unit) {
+private fun InviteLeaderboardPage(summary: InviteWinSummary?, onBack: () -> Unit) {
     val entries = summary?.leaderboard.orEmpty().take(100)
     val prizes = summary?.prizes?.ifEmpty {
         listOf(InvitePrize(1, 18_000), InvitePrize(2, 13_000), InvitePrize(3, 9_000), InvitePrize(4, 5_000), InvitePrize(5, 5_000))
@@ -787,7 +788,7 @@ private fun InviteLeaderboardPage(summary: InviteWinSummary?, currency: com.bant
                             Text("Campaign ends: ${it.take(10)}", color = BanterMuted, fontSize = 11.sp)
                         }
                         prizes.sortedBy { it.rank }.forEach { prize ->
-                            Text("#${prize.rank}: ${currency.formatKes(prize.amountKsh.toDouble())}", color = BanterText, fontSize = 12.sp)
+                            Text("#${prize.rank}: ${String.format(Locale.US, "KSh %,d", prize.amountKsh)}", color = BanterText, fontSize = 12.sp)
                         }
                     }
                 }

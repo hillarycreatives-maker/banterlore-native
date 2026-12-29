@@ -65,7 +65,6 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
     var permanentEnabled by remember { mutableStateOf(true) }
     var permanentRemaining by remember { mutableStateOf(1000) }
     var monthlyPrice by remember { mutableStateOf(200.0) }
-    var displayCurrency by remember { mutableStateOf(AppCurrencyContext.unavailable()) }
     var monthlyEnabled by remember { mutableStateOf(true) }
     var isVerified by remember { mutableStateOf(false) }
     var hasPermanentBadge by remember { mutableStateOf(false) }
@@ -109,7 +108,6 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
         scope.launch {
             loading = true
             val uid = api.currentUserId()
-            displayCurrency = AppCurrencyContext.load(api)
             val pricing = api.rpc("badge_get_public_plan_settings", JSONObject())
             if (pricing.ok) {
                 val row = runCatching { JSONObject(pricing.body) }.getOrNull()
@@ -392,7 +390,7 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                                 }
                             }, modifier = Modifier.fillMaxWidth()) { Text("Cancel monthly auto-renewal") }
                             if(monthlyRenewalAvailable) {
-                                Button(enabled = !working && monthlyEnabled, onClick = { scope.launch { beginCheckout("monthly","card") } }, modifier = Modifier.fillMaxWidth()) { Text("Renew with card • " + displayCurrency.formatKes(monthlyPrice)) }
+                                Button(enabled = !working && monthlyEnabled, onClick = { scope.launch { beginCheckout("monthly","card") } }, modifier = Modifier.fillMaxWidth()) { Text("Renew with card • KSh " + monthlyPrice.toLong()) }
                                 OutlinedTextField(value=phone,onValueChange={phone=it},label={Text("M-Pesa phone")},singleLine=true,modifier=Modifier.fillMaxWidth())
                                 OutlinedButton(enabled=!working && monthlyEnabled,onClick={scope.launch{beginCheckout("monthly","mpesa_manual")}},modifier=Modifier.fillMaxWidth()){Text("Renew with M-Pesa")}
                             }
@@ -403,7 +401,7 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                 when(screen) {
                     "plans" -> {
                         Text("Choose your verification tier",color=BanterText,fontWeight=FontWeight.SemiBold,fontSize=18.sp)
-                        VerificationTierCard("Permanent Verification",displayCurrency.formatKes(permanentPrice) + " once",listOf(
+                        VerificationTierCard("Permanent Verification","KSh " + permanentPrice.toLong() + " once",listOf(
                             "Permanent blue verification badge",
                             "Identity verified and linked to your account",
                             "Legal-name username protection and permanent username lock",
@@ -412,7 +410,7 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                             "30-day content assessment pathway for monetization consideration",
                             "Ownership transfer through new identity review and re-verification"
                         ),"View permanent benefits",permanentEnabled && permanentRemaining > 0 && !monthlyBlocksPermanent) { selectedPlan="permanent"; screen="details" }
-                        VerificationTierCard("Monthly Verification",displayCurrency.formatKes(monthlyPrice) + " / month",listOf(
+                        VerificationTierCard("Monthly Verification","KSh " + monthlyPrice.toLong() + " / month",listOf(
                             "Blue verification badge while subscription is active",
                             "Identity verified and linked to your account",
                             "Verified username protection while subscription is active",
@@ -434,7 +432,7 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                             "Verified username protection while subscription is active",
                             "Monthly renewal by card or M-Pesa","Verified-account status while payment remains active"
                         )
-                        Text(if(permanent) displayCurrency.formatKes(permanentPrice) + " • one-time payment" else displayCurrency.formatKes(monthlyPrice) + " • monthly",color=BanterText,fontWeight=FontWeight.Bold,fontSize=20.sp)
+                        Text(if(permanent) "KSh " + permanentPrice.toLong() + " • one-time payment" else "KSh " + monthlyPrice.toLong() + " • monthly",color=BanterText,fontWeight=FontWeight.Bold,fontSize=20.sp)
                         VerificationBenefitList(benefits)
                         Button(enabled=if(permanent) permanentEnabled && permanentRemaining>0 && !monthlyBlocksPermanent else monthlyEnabled,onClick={
                             if(legalName.isBlank() || dateOfBirth.isBlank() || handle.isBlank()) {
@@ -474,8 +472,7 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                     }
                     "payment" -> {
                         Text(if(selectedPlan=="permanent") "Permanent Verification" else "Monthly Verification",color=BanterText,fontWeight=FontWeight.SemiBold,fontSize=18.sp)
-                        Text(if(selectedPlan=="permanent") displayCurrency.formatKes(permanentPrice) + " • one-time payment" else displayCurrency.formatKes(monthlyPrice) + " / month",color=BanterText,fontWeight=FontWeight.Bold,fontSize=20.sp)
-                        if(screen=="payment") Text("Displayed in your selected country currency. Paystack currently settles badge payments in KES.",color=BanterMuted,fontSize=11.sp)
+                        Text(if(selectedPlan=="permanent") "KSh " + permanentPrice.toLong() + " • one-time payment" else "KSh " + monthlyPrice.toLong() + " / month",color=BanterText,fontWeight=FontWeight.Bold,fontSize=20.sp)
                         if(hasPaidOrder) Text("Payment received. Your identity application is awaiting administrator review. Do not pay again.",color=BanterMuted,fontSize=13.sp)
                         else if(identityPending || identityApproved) {
                             Text("Identity document submitted",color=Color(0xFF2EAD68),fontWeight=FontWeight.SemiBold)
