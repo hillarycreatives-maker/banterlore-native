@@ -1,6 +1,6 @@
 name: Android branch test APK
 # Run JVM regression tests and build the debug APK on every repair PR.
-# Upload APK artifacts only on manual dispatch to avoid exhausting repository storage.
+# Build-only validation: never upload APK artifacts from this repair workflow.
 
 on:
   pull_request:
