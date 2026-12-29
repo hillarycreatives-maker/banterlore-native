@@ -256,7 +256,7 @@ fun NativeDashboardScreen(
                                     Text("Earnings continue accumulating while monetization is locked. Withdrawals remain unavailable until monetization unlocks.",
                                         color = BanterMuted, fontSize = 11.sp)
                                     if (e != null && e.entitlementPathway == "permanent_verification" && e.entitlementStatus == "waiting") {
-                                        Text("Permanent verification guarantees monetization access after the 30-day waiting period. Unlock date: ${e.unlocksAt ?: "being calculated"}",
+                                        Text("Permanent verification provides a 30-day content assessment pathway. After the assessment, administrators must review your content and separately approve monetization; the waiting period does not activate it automatically. Review target: ${e.unlocksAt ?: "being calculated"}.",
                                             color = lockedColor, fontWeight = FontWeight.Medium, fontSize = 11.sp)
                                     }
                                 }
