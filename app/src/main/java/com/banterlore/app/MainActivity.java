@@ -1504,13 +1504,8 @@ public class MainActivity extends Activity {
         String clean = route.trim();
         if (clean.contains("force_web=1")) return false;
 
-        if (clean.startsWith("/user/")) {
-            String profileId = clean.substring("/user/".length()).split("[?#/]", 2)[0].trim();
-            if (!profileId.isEmpty()) {
-                startActivity(com.banterlore.app.profile.NativeProfileActivity.createUserIntent(this, profileId));
-                return true;
-            }
-        }
+        // User-profile deep links stay in the web app so notification, search and feed
+        // entry points all open the same profile implementation.
 
         if (clean.startsWith("/search")) {
             String q = "";
