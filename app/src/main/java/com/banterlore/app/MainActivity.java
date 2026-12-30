@@ -1504,13 +1504,8 @@ public class MainActivity extends Activity {
         String clean = route.trim();
         if (clean.contains("force_web=1")) return false;
 
-        if (clean.startsWith("/user/")) {
-            String profileId = clean.substring("/user/".length()).split("[?#/]", 2)[0].trim();
-            if (!profileId.isEmpty()) {
-                startActivity(com.banterlore.app.profile.NativeProfileActivity.createUserIntent(this, profileId));
-                return true;
-            }
-        }
+        // User-profile deep links stay in the web app so notification, search and feed
+        // entry points all open the same profile implementation.
 
         if (clean.startsWith("/search")) {
             String q = "";
@@ -1544,23 +1539,9 @@ public class MainActivity extends Activity {
             startActivity(com.banterlore.app.notifications.NativeNotificationsActivity.createIntent(this, clean));
             return true;
         }
-        // Normal dashboard/profile routes use the already-implemented native surfaces. Explicit
-        // force_web routes remain available as a safe fallback for web-only inspection/debugging.
-        if ((clean.equals("/dashboard") || clean.startsWith("/dashboard?"))
-                && !clean.contains("force_web=1")) {
-            startActivity(com.banterlore.app.dashboard.NativeDashboardActivity.createIntent(this));
-            return true;
-        }
-        if ((clean.equals("/profile") || clean.startsWith("/profile?"))
-                && !clean.contains("force_web=1")) {
-            startActivity(com.banterlore.app.profile.NativeProfileActivity.createOwnIntent(this));
-            return true;
-        }
-        if (clean.equals("/admin") || clean.startsWith("/admin?")) {
-            if (!isAuthed) return false;
-            startActivity(com.banterlore.app.admin.NativeAdminActivity.createIntent(this));
-            return true;
-        }
+        // Keep Admin Center, profiles and dashboards on their established web routes. The
+        // former native activities duplicated these screens and produced inconsistent layouts
+        // and role-specific landing behaviour. Their routed screens and APIs enforce access.
         if (clean.equals("/messages")) {
             if (!isAuthed) return false;
             startActivity(com.banterlore.app.chat.NativeChatActivity.createInboxIntent(this));
@@ -3863,18 +3844,8 @@ public class MainActivity extends Activity {
 
                 if (request.isForMainFrame() && isLocalAppAssetHost(host)) {
                     java.util.List<String> routeSegments = uri.getPathSegments();
-                    if (!routeSegments.isEmpty() && "user".equalsIgnoreCase(routeSegments.get(0))
-                            && routeSegments.size() > 1 && !routeSegments.get(1).trim().isEmpty()) {
-                        view.getContext().startActivity(
-                                com.banterlore.app.profile.NativeProfileActivity.createUserIntent(
-                                        view.getContext(), routeSegments.get(1)));
-                        return true;
-                    }
-                    if (routeSegments.size() == 1 && "profile".equalsIgnoreCase(routeSegments.get(0))) {
-                        view.getContext().startActivity(
-                                com.banterlore.app.profile.NativeProfileActivity.createOwnIntent(view.getContext()));
-                        return true;
-                    }
+                    // Profile routes stay inside the web app so all profile entry points share
+                    // one consistent profile design.
                 }
 
                 if (isBlockedNavigationScheme(scheme)) {
@@ -5307,19 +5278,14 @@ public class MainActivity extends Activity {
         public void openNativeProfile(String userIdOrUsername) {
             runOnUiThread(() -> {
                 String clean = userIdOrUsername != null ? userIdOrUsername.trim() : "";
-                if (clean.isEmpty()) {
-                    startActivity(com.banterlore.app.profile.NativeProfileActivity.createOwnIntent(MainActivity.this));
-                } else {
-                    startActivity(com.banterlore.app.profile.NativeProfileActivity.createUserIntent(MainActivity.this, clean));
-                }
+                String route = clean.isEmpty() ? "/profile" : "/user/" + Uri.encode(clean);
+                if (webView != null) webView.loadUrl("https://appassets.androidplatform.net" + route);
             });
         }
 
         @JavascriptInterface
         public void openNativeSettings() {
-            runOnUiThread(() -> startActivity(
-                    com.banterlore.app.profile.NativeProfileActivity.createSettingsIntent(MainActivity.this)
-            ));
+            runOnUiThread(() -> executeRouteNavigation("/settings"));
         }
 
         @JavascriptInterface
@@ -5334,16 +5300,12 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void openNativeDashboard() {
-            runOnUiThread(() -> startActivity(
-                    com.banterlore.app.dashboard.NativeDashboardActivity.createIntent(MainActivity.this)
-            ));
+            runOnUiThread(() -> executeRouteNavigation("/dashboard"));
         }
 
         @JavascriptInterface
         public void openNativeAdmin() {
-            runOnUiThread(() -> startActivity(
-                    com.banterlore.app.admin.NativeAdminActivity.createIntent(MainActivity.this)
-            ));
+            runOnUiThread(() -> executeRouteNavigation("/admin"));
         }
 
         @JavascriptInterface
@@ -5352,6 +5314,16 @@ public class MainActivity extends Activity {
                     com.banterlore.app.admin.NativeAdminActivity.createIntent(
                             MainActivity.this,
                             com.banterlore.app.admin.AdminTab.CURRENCY
+                    )
+            ));
+        }
+
+        @JavascriptInterface
+        public void openNativeAdminBadges() {
+            runOnUiThread(() -> startActivity(
+                    com.banterlore.app.admin.NativeAdminActivity.createIntent(
+                            MainActivity.this,
+                            com.banterlore.app.admin.AdminTab.BADGES
                     )
             ));
         }
