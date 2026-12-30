@@ -49,6 +49,7 @@ fun NativeAdminScreen(
     val audioState by NativeAudioManager.state.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
+    val embeddedAdminSection = initialTab == AdminTab.BADGES || initialTab == AdminTab.CURRENCY
     var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
     var snapshot by remember { mutableStateOf<AdminSnapshot?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -150,7 +151,12 @@ fun NativeAdminScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, tint = BanterRed, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Admin Center", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 18.sp)
+                        Text(
+                            if (embeddedAdminSection) activeTab.label else "Admin Center",
+                            color = BanterText,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 18.sp
+                        )
                     }
                 },
                 actions = {
@@ -168,24 +174,26 @@ fun NativeAdminScreen(
                 .navigationBarsPadding()
                 .imePadding()
         ) {
-            LazyRow(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(AdminTab.entries) { tab ->
-                    FilterChip(
-                        selected = tab == activeTab,
-                        onClick = { activeTab = tab },
-                        label = { Text(tab.label, fontWeight = FontWeight.Medium) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = BanterRed,
-                            selectedLabelColor = Color.White,
-                            containerColor = BanterSurface,
-                            labelColor = BanterMuted
-                        ),
-                        border = null,
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("admin_tab_${tab.name.lowercase()}")
-                    )
+            if (!embeddedAdminSection) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(AdminTab.entries) { tab ->
+                        FilterChip(
+                            selected = tab == activeTab,
+                            onClick = { activeTab = tab },
+                            label = { Text(tab.label, fontWeight = FontWeight.Medium) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = BanterRed,
+                                selectedLabelColor = Color.White,
+                                containerColor = BanterSurface,
+                                labelColor = BanterMuted
+                            ),
+                            border = null,
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("admin_tab_${tab.name.lowercase()}")
+                        )
+                    }
                 }
             }
 
