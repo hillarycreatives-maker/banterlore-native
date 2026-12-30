@@ -1,5 +1,22 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.38.4";
+import {
+  CoinPaymentError,
+  validateVerifiedCoinPayment,
+} from "./coin_payment.ts";
+
+// Stop 1 (money foundation): server-authoritative coin crediting.
+// - Caller must be authenticated; Paystack must confirm success.
+// - Charged currency allowlist is KES/USD; checkout creation remains KES-only
+//   until a USD domiciliary account is confirmed by Paystack.
+// - metadata.user_id is required and must equal the caller, and
+//   metadata.type must be "coin_purchase".
+// - Body/metadata amount_ksh, coins and rates are ignored entirely. The
+//   credit_verified_coin_payment_v2 RPC derives base KES and coins from the
+//   verified amount, the active server exchange rate and
+//   platform_economy_settings.coin_to_ksh, snapshots the money event, and is
+//   idempotent per Paystack reference.
+// Deployment order: apply the Stop 1 migration BEFORE deploying this function.
 
 const PAYSTACK_SECRET_KEY = Deno.env.get("PAYSTACK_SECRET_KEY") || "";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
@@ -26,7 +43,7 @@ serve(async (req: Request) => {
 
   try {
     if (!PAYSTACK_SECRET_KEY) {
-      return json({ error: "PAYSTACK_SECRET_KEY is not configured in Supabase Secrets." }, 500);
+      return json({ error: "Payment verification is not configured." }, 500);
     }
 
     const authHeader = req.headers.get("Authorization") || "";
@@ -35,59 +52,63 @@ serve(async (req: Request) => {
 
     const { data: authData, error: authErr } = await supabaseAdmin.auth.getUser(token);
     if (authErr || !authData?.user) return json({ error: "Invalid session" }, 401);
+    const callerId = authData.user.id;
 
-    const body = await req.json();
+    const body = await req.json().catch(() => null);
     const reference = String(body?.reference || "").trim();
-    const userId = String(body?.user_id || authData.user.id).trim();
     if (!reference) return json({ error: "Missing Paystack reference" }, 400);
-    if (userId !== authData.user.id) return json({ error: "Caller does not match target user" }, 403);
+    // A body user_id may only restate the caller; it never selects the
+    // account to credit. amount_ksh/coins in the body are ignored.
+    if (body?.user_id && String(body.user_id).trim() !== callerId) {
+      return json({ error: "Caller does not match target user" }, 403);
+    }
 
     const verifyResp = await fetch(
       `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
-      { headers: { Authorization: `Bearer ${PAYSTACK_SECRET_KEY}` } }
+      { headers: { Authorization: `Bearer ${PAYSTACK_SECRET_KEY}` } },
     );
-    const verifyJson = await verifyResp.json();
-    const tx = verifyJson?.data;
-
-    if (!verifyResp.ok || !verifyJson?.status || tx?.status !== "success") {
+    const verifyJson = await verifyResp.json().catch(() => null);
+    if (!verifyResp.ok || !verifyJson?.status) {
       return json({ error: "Paystack did not confirm this payment as successful." }, 400);
     }
 
-    const meta = tx?.metadata || {};
-    if (meta.user_id && String(meta.user_id) !== userId) {
-      return json({ error: "Transaction belongs to a different account." }, 403);
-    }
+    const payment = validateVerifiedCoinPayment(verifyJson.data, reference, callerId);
 
-    // Derive coins strictly from the verified paid amount (1 KES = 2 BanterLore Coins)
-    const currency = String(tx?.currency || "KES").toUpperCase();
-    const amountKsh = currency === "KES"
-      ? Number(tx?.amount || 0) / 100
-      : Number(meta.amount_ksh || body?.amount_ksh || 0);
-    const coinsToCredit = Math.round(amountKsh * 2 * 100) / 100;
-
-    if (!Number.isFinite(amountKsh) || amountKsh <= 0 || coinsToCredit <= 0) {
-      return json({ error: "Invalid verified payment amount." }, 400);
-    }
-
-    const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc("credit_verified_coins", {
-      p_user_id: userId,
-      p_coins: coinsToCredit,
-      p_amount_ksh: amountKsh,
-      p_paystack_reference: reference,
-    });
+    const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc(
+      "credit_verified_coin_payment_v2",
+      {
+        p_user_id: callerId,
+        p_paystack_reference: payment.reference,
+        p_charged_currency: payment.currency,
+        p_charged_amount_minor: payment.amountMinor,
+      },
+    );
 
     if (rpcErr) {
-      return json({ error: rpcErr.message || "Could not credit wallet." }, 500);
+      const status = rpcErr.code === "23505"
+        ? 409
+        : rpcErr.code === "42501"
+        ? 403
+        : rpcErr.code === "22023"
+        ? 400
+        : 500;
+      return json({ error: rpcErr.message || "Could not credit wallet." }, status);
     }
 
     return json({
       success: true,
-      coins: Number(rpcRes?.coins ?? coinsToCredit),
+      coins: Number(rpcRes?.coins ?? 0),
       balance: Number(rpcRes?.balance ?? 0),
       deduplicated: Boolean(rpcRes?.deduplicated),
-      reference,
+      reference: payment.reference,
+      charged_currency: payment.currency,
+      charged_amount_minor: payment.amountMinor,
+      base_amount_kes: Number(rpcRes?.base_amount_kes ?? 0),
     });
-  } catch (err: any) {
-    return json({ error: err?.message || "Internal server error" }, 500);
+  } catch (err) {
+    if (err instanceof CoinPaymentError) {
+      return json({ error: err.message }, err.status);
+    }
+    return json({ error: "Internal server error" }, 500);
   }
 });
