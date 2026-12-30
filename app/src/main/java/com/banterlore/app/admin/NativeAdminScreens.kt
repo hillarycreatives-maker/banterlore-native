@@ -63,6 +63,11 @@ fun NativeAdminScreen(
         scope.launch {
             loading = true
             errorMsg = null
+            if (embeddedAdminSection) {
+                snapshot = AdminSnapshot()
+                loading = false
+                return@launch
+            }
             repository.loadSnapshot().fold(
                 onSuccess = { snapshot = it },
                 onFailure = { errorMsg = it.message ?: "Admin access required" }
