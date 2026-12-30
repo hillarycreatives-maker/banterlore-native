@@ -5315,7 +5315,22 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void openNativeAdminCurrency() {
-            runOnUiThread(() -> executeRouteNavigation("/admin?tab=currency"));
+            runOnUiThread(() -> startActivity(
+                    com.banterlore.app.admin.NativeAdminActivity.createIntent(
+                            MainActivity.this,
+                            com.banterlore.app.admin.AdminTab.CURRENCY
+                    )
+            ));
+        }
+
+        @JavascriptInterface
+        public void openNativeAdminBadges() {
+            runOnUiThread(() -> startActivity(
+                    com.banterlore.app.admin.NativeAdminActivity.createIntent(
+                            MainActivity.this,
+                            com.banterlore.app.admin.AdminTab.BADGES
+                    )
+            ));
         }
 
         @JavascriptInterface
