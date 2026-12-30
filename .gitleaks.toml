@@ -1,0 +1,17 @@
+title = "Banterlore secret scanning configuration"
+
+[extend]
+useDefault = true
+
+# Paystack public keys are intended for frontend use. Keep the exception
+# narrow: only the exact public-key prefixes and lengths, and only the
+# generated bundled web asset where the current false positive was found.
+[[rules]]
+id = "generic-api-key"
+
+  [[rules.allowlists]]
+  description = "Paystack public keys in the generated web bundle are public credentials, not secret API keys"
+  condition = "AND"
+  regexTarget = "secret"
+  regexes = ['''^pk_(test|live)_[A-Za-z0-9]{40}$''']
+  paths = ['''^app/src/main/assets/web/assets/index-[A-Za-z0-9_-]+\.js$''']
