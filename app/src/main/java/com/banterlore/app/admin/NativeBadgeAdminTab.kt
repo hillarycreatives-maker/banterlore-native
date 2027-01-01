@@ -35,6 +35,13 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
     var monthlyEnabled by remember { mutableStateOf(true) }
     var notes by remember { mutableStateOf("") }
     var workingId by remember { mutableStateOf("") }
+    // Holder awaiting remove-confirmation (null = no dialog).
+    var pendingRemove by remember { mutableStateOf<JSONObject?>(null) }
+    // Manual grant: profile search (same card style as the rest of the tab).
+    var grantQuery by remember { mutableStateOf("") }
+    var grantResults by remember { mutableStateOf(JSONArray()) }
+    var grantSearching by remember { mutableStateOf(false) }
+    var grantError by remember { mutableStateOf("") }
 
     fun refresh() {
         scope.launch {
@@ -62,7 +69,7 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
         }
     }
 
-    fun runRpc(name: String, args: JSONObject, success: String, id: String = "") {
+    fun runRpc(name: String, args: JSONObject, success: String, id: String = "", afterSuccess: () -> Unit = {}) {
         scope.launch {
             workingId = id.ifBlank { name }
             try {
@@ -73,6 +80,7 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
                         ?: NativeSupabaseApi.extractErrorMessage(response.body, "$success failed"))
                 }
                 onMessage(success)
+                afterSuccess()
                 refresh()
             } catch (e: Exception) {
                 onMessage(e.message ?: "$success failed")
@@ -80,6 +88,63 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
                 workingId = ""
             }
         }
+    }
+
+    fun searchProfiles(query: String) {
+        val q = query.trim().replace(Regex("[,()*%\\\\]"), "")
+        if (q.length < 2) {
+            grantResults = JSONArray()
+            grantError = if (q.isEmpty()) "" else "Type at least 2 characters to search."
+            return
+        }
+        scope.launch {
+            grantSearching = true
+            grantError = ""
+            try {
+                val encoded = api.enc("*$q*")
+                val response = api.get(
+                    "profiles?select=user_id,display_name,username,avatar_url,is_verified" +
+                        "&or=(display_name.ilike.$encoded,username.ilike.$encoded)" +
+                        "&order=display_name.asc&limit=20"
+                )
+                if (!response.ok) throw IllegalStateException(
+                    NativeSupabaseApi.extractErrorMessage(response.body, "Profile search failed"))
+                grantResults = NativeSupabaseApi.parseJsonArray(response.body)
+            } catch (e: Exception) {
+                grantResults = JSONArray()
+                grantError = e.message ?: "Profile search failed"
+            } finally {
+                grantSearching = false
+            }
+        }
+    }
+
+    // Manual grant/remove go through the super-admin RPC (audited server-side;
+    // a non-super-admin never gets past badge_admin_get_sales_overview, so
+    // this tab renders only its error for them). p_badge_type "verified"
+    // grants the standard (legacy) badge, matching web AdminVerification;
+    // monthly/permanent are purchase tiers and are not granted from here.
+    // Removing a purchased badge sends p_confirm_paid_revoke=true only after
+    // the confirm dialog (which warns: no automatic refund).
+    fun setVerificationBadge(userId: String, grant: Boolean, label: String) {
+        if (userId.isBlank()) {
+            onMessage("Missing user id — cannot ${if (grant) "grant" else "remove"} verification.")
+            return
+        }
+        runRpc(
+            "admin_set_verification_badge",
+            JSONObject()
+                .put("p_target_user_id", userId)
+                .put("p_grant", grant)
+                .put("p_badge_type", if (grant) "verified" else "none")
+                .put("p_confirm_paid_revoke", !grant),
+            if (grant) "Verification granted to $label" else "Verification removed from $label",
+            id = (if (grant) "grant:" else "remove:") + userId,
+            // Refresh profile state in the grant search too, so a granted
+            // user flips to "Verified" (and a removed one back to "Grant")
+            // without leaving the tab. refresh() reloads the holders list.
+            afterSuccess = { if (grantQuery.trim().length >= 2) searchProfiles(grantQuery) }
+        )
     }
 
     LaunchedEffect(Unit) { refresh() }
@@ -97,6 +162,57 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
     val holders = data.optJSONArray("holders") ?: JSONArray()
     val buyers = data.optJSONArray("buyers") ?: JSONArray()
     val summary = data.optJSONObject("summary") ?: JSONObject()
+    val holderUserIds = remember(holders) {
+        (0 until holders.length()).mapNotNull {
+            holders.optJSONObject(it)?.optString("user_id")?.takeIf(String::isNotBlank)
+        }.toSet()
+    }
+
+    pendingRemove?.let { row ->
+        val holderId = row.optString("user_id")
+        val holderName = row.optString("display_name").ifBlank { row.optString("username", "Creator") }
+        val entitlement = row.optString("entitlement_type", "legacy").lowercase()
+        val purchased = row.optString("source") == "purchased" ||
+            row.optString("purchase_order_id").isNotBlank()
+        val paidTier = entitlement == "monthly" || entitlement == "permanent"
+        AlertDialog(
+            onDismissRequest = { pendingRemove = null },
+            containerColor = BanterSurface,
+            title = { Text("Remove verification?", color = BanterText, fontWeight = FontWeight.Medium) },
+            text = {
+                Text(
+                    buildString {
+                        append("Remove the verification badge from $holderName (@${row.optString("username")})?")
+                        append(" Their profile will no longer show as verified.")
+                        if (purchased || paidTier) {
+                            append("\n\nWarning: this is a ${if (purchased) "purchased " else ""}$entitlement badge.")
+                            append(" Removing it does not refund any payment, and the user loses the")
+                            append(" $entitlement verification benefits immediately.")
+                        }
+                        if (holderId.isNotBlank() && holderId == api.currentUserId()) {
+                            append("\n\nThis is your own account.")
+                        }
+                    },
+                    color = BanterMuted
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingRemove = null
+                        setVerificationBadge(holderId, grant = false, label = "@${row.optString("username")}")
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Remove verification") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemove = null }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Cancel", color = BanterMuted)
+                }
+            }
+        )
+    }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp),
@@ -284,6 +400,7 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
             if (holders.length() == 0) Text("No badge holders yet.", color = BanterMuted)
             for (i in 0 until holders.length()) {
                 val row = holders.optJSONObject(i) ?: continue
+                val holderId = row.optString("user_id")
                 val sourceLabel = when (row.optString("source")) {
                     "purchased" -> "Purchased"
                     "admin_granted" -> "Admin-granted"
@@ -293,6 +410,68 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text("${row.optString("display_name", row.optString("username", "Creator"))} • ${row.optString("entitlement_type").uppercase()}", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
                         Text("@${row.optString("username")} • $sourceLabel • Since ${row.optString("granted_at").take(10)}${if (row.optBoolean("is_active", true)) "" else " • Expired"}", color = BanterMuted, fontSize = 11.sp)
+                        OutlinedButton(
+                            enabled = workingId.isBlank() && holderId.isNotBlank(),
+                            onClick = { pendingRemove = row },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        ) {
+                            Text(
+                                if (workingId == "remove:$holderId") "Removing…" else "Remove verification",
+                                color = BanterRed, fontSize = 12.sp, fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text("Manually grant verification", color = BanterText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Search by name or username and grant the standard verified badge. Monthly and permanent badges are purchase tiers and are not granted here.", color = BanterMuted, fontSize = 12.sp)
+                    OutlinedTextField(
+                        value = grantQuery,
+                        onValueChange = { grantQuery = it },
+                        label = { Text("Search users") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        enabled = !grantSearching && workingId.isBlank(),
+                        onClick = { searchProfiles(grantQuery) },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    ) { Text(if (grantSearching) "Searching…" else "Search") }
+                    if (grantError.isNotBlank()) Text(grantError, color = BanterRed, fontSize = 12.sp)
+                    if (!grantSearching && grantQuery.trim().length >= 2 && grantResults.length() == 0 && grantError.isBlank()) {
+                        Text("No users match that search.", color = BanterMuted, fontSize = 12.sp)
+                    }
+                    for (i in 0 until grantResults.length()) {
+                        val row = grantResults.optJSONObject(i) ?: continue
+                        val userId = row.optString("user_id")
+                        val alreadyVerified = userId in holderUserIds || row.optBoolean("is_verified")
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(row.optString("display_name").ifBlank { row.optString("username", "Creator") }, color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                Text("@${row.optString("username")}${if (alreadyVerified) " • Verified" else ""}", color = BanterMuted, fontSize = 11.sp)
+                            }
+                            OutlinedButton(
+                                enabled = workingId.isBlank() && userId.isNotBlank() && !alreadyVerified,
+                                onClick = { setVerificationBadge(userId, grant = true, label = "@${row.optString("username")}") },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text(
+                                    when {
+                                        workingId == "grant:$userId" -> "Granting…"
+                                        alreadyVerified -> "Verified"
+                                        else -> "Grant"
+                                    },
+                                    color = BanterText, fontSize = 12.sp, fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
                     }
                 }
             }
