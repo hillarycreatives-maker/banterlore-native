@@ -177,7 +177,7 @@ dependencies {
     // Agora RTC Core SDK + Video Encoder/Decoder modules for low-latency HD livestreaming (Solo, Rooms, Together)
     implementation("io.agora.rtc:full-rtc-basic:4.5.1")
     implementation("io.agora.rtc:full-video-codec-enc:4.5.1")
-    implementation("io.agora.rtc:full-video-codec-dec:4.5.1")
+    implementation("io.agora.rtc:full-video-codec-dec:4.6.1.1")
     // Google Play In-App Updates & Install Referrer (Deferred Deep Linking)
     implementation("com.google.android.play:app-update-ktx:2.1.0")
     implementation("com.android.installreferrer:installreferrer:2.2")
