@@ -617,6 +617,13 @@ fun NativeAdminScreen(
                             }
                         }
 
+                        AdminTab.ALGORITHM -> {
+                            NativeAlgorithmAdminTab(
+                                repository = repository,
+                                onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+                            )
+                        }
+
                         AdminTab.CURRENCY -> {
                             NativeCurrencyAdminTab(
                                 repository = repository,

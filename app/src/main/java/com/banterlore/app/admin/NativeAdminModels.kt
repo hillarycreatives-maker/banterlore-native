@@ -8,7 +8,8 @@ enum class AdminTab(val label: String) {
     PAYOUTS("Payouts"),
     CONTENT("Content"),
     BADGES("Verification & Monetization"),
-    CURRENCY("Currency & Exchange Rates")
+    CURRENCY("Currency & Exchange Rates"),
+    ALGORITHM("Algorithm")
 }
 
 data class AdminReportRow(

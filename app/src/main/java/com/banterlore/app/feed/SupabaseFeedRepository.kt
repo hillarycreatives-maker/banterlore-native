@@ -497,6 +497,263 @@ class SupabaseFeedRepository(private val context: Context) {
         }
     }
 
+
+    // =====================================================================
+    // Algorithm feed: server ranking (get_ranked_feed) with local fallback,
+    // engagement signals (record_feed_signal) and saves (toggle_save).
+    // Every call is tolerant of the backend not being deployed yet: a
+    // missing RPC falls back to the existing local ranking / favorites
+    // table instead of breaking the feed.
+    // =====================================================================
+
+    /** POST an RPC; returns (httpCode, body). Code -1 means network failure. */
+    private fun executeRpc(name: String, payload: JSONObject): Pair<Int, String> {
+        return try {
+            val request = Request.Builder()
+                .url("$supabaseUrl/rest/v1/rpc/$name")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer ${authToken()}")
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            client.newCall(request).execute().use { response ->
+                response.code to (response.body?.string() ?: "")
+            }
+        } catch (e: Exception) {
+            Log.w("SupabaseFeed", "RPC $name warning: ${e.message}")
+            -1 to ""
+        }
+    }
+
+    private fun isRpcUnavailable(code: Int, body: String): Boolean =
+        code == 404 || code == 400 ||
+            body.contains("PGRST202") || body.contains("PGRST204") ||
+            body.contains("Could not find the function")
+
+    /**
+     * One page for [tab]. Tries the server-ranked feed first; when the RPC
+     * is unavailable (not deployed yet, kill switch, or an error) it falls
+     * back to the existing local ranking so the feed never breaks. Following
+     * fallback filters the local pool to followed creators.
+     */
+    suspend fun getFeedPage(
+        tab: FeedTab,
+        limit: Int = 15,
+        cursorScore: Double? = null,
+        cursorId: String? = null,
+        sessionSeed: Long = FeedRotationManager.getSessionSeed(),
+        fallbackOffset: Int = 0,
+        existingIds: Set<String> = emptySet(),
+        recentCreatorIds: List<String> = emptyList()
+    ): FeedLoadResult = withContext(Dispatchers.IO) {
+        val ranked = getRankedFeedPage(tab, limit, cursorScore, cursorId, sessionSeed, existingIds, recentCreatorIds)
+        if (ranked != null) return@withContext ranked
+        // Local fallback ranking (existing behaviour).
+        if (tab == FeedTab.FOR_YOU) {
+            return@withContext getFeedPostsResult(limit = limit, offset = fallbackOffset)
+        }
+        val pool = getFeedPostsResult(limit = 60, offset = 0)
+        val following = pool.posts.filter { it.isFollowing && it.id !in existingIds }
+        val page = RankedFeedLogic.spaceCreators(
+            items = following.drop(fallbackOffset).take(limit),
+            recentCreatorIds = recentCreatorIds,
+            isPinned = { it.isPinned },
+            creatorId = { it.userId }
+        )
+        FeedLoadResult(
+            posts = page,
+            hasMore = following.size > fallbackOffset + page.size,
+            errorMessage = if (page.isEmpty() && fallbackOffset == 0) pool.errorMessage else null
+        )
+    }
+
+    /** Null means "server ranking unavailable, use local fallback". */
+    private suspend fun getRankedFeedPage(
+        tab: FeedTab,
+        limit: Int,
+        cursorScore: Double?,
+        cursorId: String?,
+        sessionSeed: Long,
+        existingIds: Set<String>,
+        recentCreatorIds: List<String>
+    ): FeedLoadResult? {
+        val safeLimit = limit.coerceIn(1, 50)
+        fun payload(seedAsNumber: Boolean) = JSONObject().apply {
+            put("p_tab", tab.rpcValue)
+            put("p_limit", safeLimit)
+            if (cursorScore != null) put("p_cursor_score", cursorScore) else put("p_cursor_score", JSONObject.NULL)
+            if (!cursorId.isNullOrBlank()) put("p_cursor_id", cursorId) else put("p_cursor_id", JSONObject.NULL)
+            if (seedAsNumber) put("p_session_seed", sessionSeed) else put("p_session_seed", sessionSeed.toString())
+        }
+        var (code, body) = executeRpc("get_ranked_feed", payload(seedAsNumber = false))
+        if (code !in 200..299 && isRpcUnavailable(code, body)) {
+            // Seed column type is backend-defined; retry once as a number.
+            val retry = executeRpc("get_ranked_feed", payload(seedAsNumber = true))
+            if (retry.first in 200..299) {
+                code = retry.first; body = retry.second
+            }
+        }
+        if (code !in 200..299) {
+            Log.w("SupabaseFeed", "get_ranked_feed unavailable ($code); local ranking fallback")
+            return null
+        }
+        val rows = try {
+            val arr = JSONArray(body.ifBlank { "[]" })
+            (0 until arr.length()).mapNotNull { i ->
+                val row = arr.optJSONObject(i) ?: return@mapNotNull null
+                val postId = row.optString("post_id").ifBlank { row.optString("id") }.trim()
+                if (postId.isBlank() || postId in PURGED_POST_IDS) return@mapNotNull null
+                val reasons = mutableListOf<String>()
+                val reasonsArr = row.optJSONArray("rank_reasons")
+                if (reasonsArr != null) {
+                    for (r in 0 until reasonsArr.length()) {
+                        reasonsArr.optString(r).takeIf { it.isNotBlank() }?.let { reasons.add(it) }
+                    }
+                } else {
+                    row.optString("rank_reasons").takeIf { it.isNotBlank() && it != "null" }
+                        ?.split(",")?.forEach { part -> part.trim().takeIf { it.isNotEmpty() }?.let { reasons.add(it) } }
+                }
+                RankedFeedRow(
+                    postId = postId,
+                    score = row.optDouble("score", 0.0),
+                    rankReasons = reasons,
+                    isBoosted = row.optBoolean("is_boosted", false),
+                    isPinned = row.optBoolean("is_pinned", false)
+                )
+            }
+        } catch (e: Exception) {
+            Log.w("SupabaseFeed", "get_ranked_feed parse warning: ${e.message}")
+            return null
+        }
+        val cursor = RankedFeedLogic.cursorFrom(rows)
+        val hasMore = RankedFeedLogic.hasMore(rows, safeLimit)
+        val uniqueRows = RankedFeedLogic.dedupeRows(rows, existingIds)
+        if (uniqueRows.isEmpty()) {
+            return FeedLoadResult(
+                posts = emptyList(),
+                hasMore = hasMore,
+                nextCursorScore = cursor?.score,
+                nextCursorId = cursor?.postId,
+                usedServerRanking = true
+            )
+        }
+        val idsFilter = uniqueRows.joinToString(",") { it.postId }
+        val (ok, postsBody) = executeGet(
+            "$supabaseUrl/rest/v1/user_posts?id=in.($idsFilter)&select=$FEED_POST_SELECT"
+        )
+        if (!ok) return null
+        val hydrated = hydratePosts(JSONArray(postsBody.ifBlank { "[]" }), authToken())
+            .associateBy { it.id }
+        val ordered = uniqueRows.mapNotNull { row ->
+            hydrated[row.postId]?.copy(
+                isBoosted = row.isBoosted,
+                isPinned = row.isPinned,
+                rankScore = row.score,
+                rankReasons = row.rankReasons
+            )
+        }
+        val spaced = RankedFeedLogic.spaceCreators(
+            items = ordered,
+            recentCreatorIds = recentCreatorIds,
+            isPinned = { it.isPinned },
+            creatorId = { it.userId }
+        )
+        return FeedLoadResult(
+            posts = spaced,
+            hasMore = hasMore,
+            nextCursorScore = cursor?.score,
+            nextCursorId = cursor?.postId,
+            usedServerRanking = true
+        )
+    }
+
+    /**
+     * Fire-and-forget engagement signal for the ranking backend. Never
+     * blocks or breaks the UI; a missing RPC is simply dropped (local
+     * preference scoring still records the same actions on-device).
+     */
+    fun recordFeedSignalAsync(
+        postId: String,
+        signal: String,
+        watchMs: Long? = null,
+        durationMs: Long? = null
+    ) {
+        if (postId.isBlank() || signal.isBlank()) return
+        pushScope.launch { recordFeedSignal(postId, signal, watchMs, durationMs) }
+    }
+
+    suspend fun recordFeedSignal(
+        postId: String,
+        signal: String,
+        watchMs: Long? = null,
+        durationMs: Long? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (postId.isBlank() || signal.isBlank()) return@withContext false
+        val variants = mutableListOf<JSONObject>()
+        if (watchMs != null || durationMs != null) {
+            variants.add(JSONObject().apply {
+                put("post_id", postId)
+                put("signal", signal)
+                watchMs?.let { put("watch_ms", it) }
+                durationMs?.let { put("duration_ms", it) }
+            })
+        }
+        variants.add(JSONObject().put("post_id", postId).put("signal", signal))
+        variants.add(JSONObject().put("p_post_id", postId).put("p_signal", signal))
+        for (payload in variants) {
+            val (code, body) = executeRpc("record_feed_signal", payload)
+            if (code in 200..299) return@withContext true
+            if (!isRpcUnavailable(code, body)) return@withContext false
+        }
+        false
+    }
+
+    /**
+     * Toggles a save through `toggle_save`, falling back to the existing
+     * favorites table when the RPC is not deployed yet. Returns the new
+     * saved state, or null when the save could not be persisted.
+     */
+    suspend fun toggleSave(postId: String, currentlySaved: Boolean): Boolean? = withContext(Dispatchers.IO) {
+        if (postId.isBlank()) return@withContext null
+        val payloads = listOf(
+            JSONObject().put("post_id", postId),
+            JSONObject().put("p_post_id", postId)
+        )
+        for (payload in payloads) {
+            val (code, body) = executeRpc("toggle_save", payload)
+            if (code in 200..299) {
+                val saved = parseToggleSaveResult(body) ?: !currentlySaved
+                if (saved) recordFeedSignalAsync(postId, RankedFeedLogic.SIGNAL_SAVE)
+                return@withContext saved
+            }
+            if (!isRpcUnavailable(code, body)) break
+        }
+        val fallbackOk = toggleFavorite(postId, !currentlySaved)
+        if (!fallbackOk) return@withContext null
+        if (!currentlySaved) recordFeedSignalAsync(postId, RankedFeedLogic.SIGNAL_SAVE)
+        !currentlySaved
+    }
+
+    private fun parseToggleSaveResult(body: String): Boolean? {
+        val clean = body.trim()
+        if (clean == "true") return true
+        if (clean == "false") return false
+        return try {
+            val obj = when {
+                clean.startsWith("{") -> JSONObject(clean)
+                clean.startsWith("[") -> JSONArray(clean).optJSONObject(0)
+                else -> null
+            } ?: return null
+            when {
+                obj.has("saved") -> obj.optBoolean("saved")
+                obj.has("is_saved") -> obj.optBoolean("is_saved")
+                obj.has("isSaved") -> obj.optBoolean("isSaved")
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private suspend fun hydratePosts(jsonArray: JSONArray, token: String): List<FeedPost> = coroutineScope {
         val posts = mutableListOf<FeedPost>()
         val userIds = mutableSetOf<String>()
@@ -690,6 +947,29 @@ class SupabaseFeedRepository(private val context: Context) {
             map
         }
 
+        val savedDeferred = async {
+            val mine = mutableSetOf<String>()
+            val counts = mutableMapOf<String, Int>()
+            if (fetchedPostIds.isNotEmpty()) {
+                try {
+                    val (sOk, sBody) = executeGet("$supabaseUrl/rest/v1/post_favorites?post_id=in.($postIdsFilter)&select=post_id,user_id&limit=1000")
+                    if (sOk) {
+                        val arr = JSONArray(sBody.ifBlank { "[]" })
+                        for (r in 0 until arr.length()) {
+                            val row = arr.optJSONObject(r) ?: continue
+                            val pid = row.optString("post_id", "")
+                            if (pid.isEmpty()) continue
+                            counts[pid] = (counts[pid] ?: 0) + 1
+                            if (row.optString("user_id", "") in myIds) mine.add(pid)
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w("SupabaseFeed", "Save hydration warning: ${e.message}")
+                }
+            }
+            mine to counts
+        }
+
         val postViewCountsDeferred = async {
             val map = mutableMapOf<String, Int>()
             if (fetchedPostIds.isEmpty()) return@async map
@@ -723,6 +1003,7 @@ class SupabaseFeedRepository(private val context: Context) {
         val likedIds = likesDeferred.await()
         val repostedIds = repostsDeferred.await() + repostReactionsDeferred.await()
         val repostCountsMap = repostCountsDeferred.await()
+        val (savedIds, saveCountsMap) = savedDeferred.await()
         val postViewCountsMap = postViewCountsDeferred.await()
         val profilesMap = profilesDeferred.await()
         val publicProfilesMap = publicProfilesDeferred.await()
@@ -834,7 +1115,10 @@ class SupabaseFeedRepository(private val context: Context) {
                     isReposted = repostedIds.contains(id),
                     isFollowing = followingIds.contains(userId),
                     isSubscribed = subscribedIds.contains(userId),
-                    createdAt = createdAt
+                    createdAt = createdAt,
+                    sharesCount = item.optInt("shares_count", 0).coerceAtLeast(0),
+                    savesCount = saveCountsMap[id] ?: 0,
+                    isSaved = savedIds.contains(id)
                 )
             )
         }

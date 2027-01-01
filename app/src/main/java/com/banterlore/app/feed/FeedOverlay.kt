@@ -20,6 +20,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -142,6 +143,7 @@ fun FeedOverlay(
             val isSongPost = post.postType == "song" || post.postType == "song_clip"
             val persisted = repository.toggleLike(post.id, nextLiked, isSong = isSongPost, ownerId = post.userId)
             if (persisted) {
+                if (nextLiked) repository.recordFeedSignalAsync(post.id, RankedFeedLogic.SIGNAL_LIKE)
                 FeedRotationManager.recordPreferenceSignal(
                     context = context,
                     postId = post.id,
@@ -193,6 +195,44 @@ fun FeedOverlay(
                 repository.toggleRepost(post.id, nextReposted, isSong = isSongPost, ownerId = post.userId)
             }
         }
+    }
+
+    var isSaveBusy by remember(post.id) { mutableStateOf(false) }
+
+    // Save toggle: optimistic, reconciled with toggle_save / favorites fallback.
+    val triggerSave: () -> Unit = {
+        if (com.banterlore.app.upload.SupabaseClient.currentUserToken.isNullOrBlank()) {
+            com.banterlore.app.utils.openWebRouteFallback(context, "/auth")
+        } else if (!isSaveBusy) {
+            val wasSaved = post.isSaved
+            isSaveBusy = true
+            onPostUpdated(post.copy(
+                isSaved = !wasSaved,
+                savesCount = (post.savesCount + if (!wasSaved) 1 else -1).coerceAtLeast(0)
+            ))
+            coroutineScope.launch {
+                val saved = repository.toggleSave(post.id, wasSaved)
+                if (saved == null) {
+                    onPostUpdated(post.copy(isSaved = wasSaved, savesCount = post.savesCount))
+                    Toast.makeText(context, "Could not update save. Please try again.", Toast.LENGTH_SHORT).show()
+                } else {
+                    if (saved) {
+                        FeedRotationManager.recordPreferenceSignal(
+                            context, post.id, post.userId, post.caption,
+                            FeedPreferenceSignal.FAVORITED, expectedAccountId = preferenceAccountId
+                        )
+                    }
+                    Toast.makeText(context, if (saved) "Saved" else "Removed from saved", Toast.LENGTH_SHORT).show()
+                }
+                isSaveBusy = false
+            }
+        }
+    }
+
+    // A completed share action: count it and record the ranking signal.
+    val recordShare: () -> Unit = {
+        onPostUpdated(post.copy(sharesCount = post.sharesCount + 1))
+        repository.recordFeedSignalAsync(post.id, RankedFeedLogic.SIGNAL_SHARE)
     }
 
     var isFollowBusy by remember(post.id) { mutableStateOf(false) }
@@ -436,6 +476,35 @@ fun FeedOverlay(
                 .testTag("post_caption_container"),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (post.isBoosted || post.isPinned) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .border(0.6.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                        .testTag(if (post.isBoosted) "boosted_label" else "pinned_label")
+                ) {
+                    Icon(
+                        imageVector = if (post.isBoosted) Icons.Default.TrendingUp else Icons.Default.PushPin,
+                        contentDescription = null,
+                        tint = Color(0xFFF4AE53),
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = when {
+                            post.isBoosted && post.isPinned -> "Boosted · Pinned"
+                            post.isBoosted -> "Boosted · Paid promotion"
+                            else -> "Pinned by BanterLore"
+                        },
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
             if (post.caption.isNotBlank() && post.postType != "text") {
                 val isLongCaption = post.caption.length > 55 || post.caption.contains("\n")
                 Row(
@@ -469,7 +538,9 @@ fun FeedOverlay(
             }
 
             Row(
-                modifier = Modifier.testTag("horizontal_action_bar"),
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .testTag("horizontal_action_bar"),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -578,6 +649,69 @@ fun FeedOverlay(
                         Text(
                             text = "${post.repostsCount}",
                             color = if (post.isReposted) Color(0xFFEF3154) else Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+                // d) SAVE PILL
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { triggerSave() }
+                        .testTag("save_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.50f))
+                            .border(0.6.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (post.isSaved) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            contentDescription = if (post.isSaved) "Saved" else "Save",
+                            tint = if (post.isSaved) Color(0xFFF4AE53) else Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "${post.savesCount}",
+                            color = if (post.isSaved) Color(0xFFF4AE53) else Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+
+                // e) SHARE PILL (opens the existing share sheet)
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { isMoreMenuOpen = true }
+                        .testTag("share_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.50f))
+                            .border(0.6.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = "Share",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "${post.sharesCount}",
+                            color = Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
                         )
@@ -718,6 +852,18 @@ fun FeedOverlay(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                if (post.rankReasons.isNotEmpty() || post.isBoosted || post.isPinned) {
+                    Text(
+                        text = "Why you're seeing this: " + (
+                            post.rankReasons.map { RankedFeedLogic.reasonLabel(it) }
+                                .ifEmpty { listOf(if (post.isBoosted) "Boosted by the creator" else "Pinned by BanterLore") }
+                                .joinToString(" · ")
+                        ),
+                        color = palette.muted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.testTag("rank_reasons_text")
+                    )
+                }
                 Text(
                     text = "Share to Apps",
                     color = palette.muted,
@@ -759,6 +905,7 @@ fun FeedOverlay(
                                     } else {
                                         openNativeSocialDestination(context, key, shareCaption, shareUrl)
                                     }
+                                    recordShare()
                                     isMoreMenuOpen = false
                                 }
                                 .padding(vertical = 6.dp, horizontal = 4.dp)
@@ -891,18 +1038,11 @@ fun FeedOverlay(
                                 fontWeight = FontWeight.Medium
                             )
                             OverlaySheetActionTile(
-                                icon = Icons.Default.BookmarkBorder,
-                                label = "Save Favorite",
+                                icon = if (post.isSaved) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                label = if (post.isSaved) "Saved — tap to remove" else "Save",
                                 tint = palette.text,
                                 onClick = {
-                                    coroutineScope.launch {
-                                        val ok = repository.toggleFavorite(post.id, true)
-                                        if (ok) FeedRotationManager.recordPreferenceSignal(
-                                            context, post.id, post.userId, post.caption,
-                                            FeedPreferenceSignal.FAVORITED, expectedAccountId = preferenceAccountId
-                                        )
-                                        Toast.makeText(context, if (ok) "Added to Favorites" else "Could not save favorite", Toast.LENGTH_SHORT).show()
-                                    }
+                                    triggerSave()
                                     isMoreMenuOpen = false
                                 }
                             )
@@ -912,6 +1052,7 @@ fun FeedOverlay(
                                 tint = palette.text,
                                 onClick = {
                                     clipboardManager.setText(AnnotatedString(shareUrl))
+                                    recordShare()
                                     Toast.makeText(context, "Link copied to clipboard", Toast.LENGTH_SHORT).show()
                                     isMoreMenuOpen = false
                                 }
@@ -927,18 +1068,11 @@ fun FeedOverlay(
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OverlaySheetActionTile(
-                            icon = Icons.Default.BookmarkBorder,
-                            label = "Save to Favorites",
+                            icon = if (post.isSaved) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            label = if (post.isSaved) "Saved — tap to remove" else "Save",
                             tint = palette.text,
                             onClick = {
-                                coroutineScope.launch {
-                                    val ok = repository.toggleFavorite(post.id, true)
-                                    if (ok) FeedRotationManager.recordPreferenceSignal(
-                                        context, post.id, post.userId, post.caption,
-                                        FeedPreferenceSignal.FAVORITED, expectedAccountId = preferenceAccountId
-                                    )
-                                    Toast.makeText(context, if (ok) "Added to Favorites" else "Could not save favorite", Toast.LENGTH_SHORT).show()
-                                }
+                                triggerSave()
                                 isMoreMenuOpen = false
                             }
                         )
@@ -947,18 +1081,26 @@ fun FeedOverlay(
                             label = "Not Interested",
                             tint = palette.text,
                             onClick = {
-                                coroutineScope.launch {
-                                    val ok = repository.setContentInterest(post.id, "not_interested")
-                                    if (ok) FeedRotationManager.recordPreferenceSignal(
-                                        context, post.id, post.userId, post.caption,
-                                        FeedPreferenceSignal.NOT_INTERESTED, expectedAccountId = preferenceAccountId
-                                    )
-                                    Toast.makeText(
-                                        context,
-                                        if (ok) "We will show fewer posts like this." else "Could not save this preference.",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
+                                repository.recordFeedSignalAsync(post.id, RankedFeedLogic.SIGNAL_NOT_INTERESTED)
+                                FeedRotationManager.recordPreferenceSignal(
+                                    context, post.id, post.userId, post.caption,
+                                    FeedPreferenceSignal.NOT_INTERESTED, expectedAccountId = preferenceAccountId
+                                )
+                                coroutineScope.launch { repository.setContentInterest(post.id, "not_interested") }
+                                onPostDeleted(post.id)
+                                Toast.makeText(context, "We will show fewer posts like this.", Toast.LENGTH_SHORT).show()
+                                isMoreMenuOpen = false
+                            }
+                        )
+                        OverlaySheetActionTile(
+                            icon = Icons.Default.HideSource,
+                            label = "Hide this post",
+                            tint = palette.text,
+                            onClick = {
+                                repository.recordFeedSignalAsync(post.id, RankedFeedLogic.SIGNAL_HIDE)
+                                coroutineScope.launch { repository.setContentInterest(post.id, "hidden") }
+                                onPostDeleted(post.id)
+                                Toast.makeText(context, "Post hidden. You won't see it in your feed.", Toast.LENGTH_SHORT).show()
                                 isMoreMenuOpen = false
                             }
                         )

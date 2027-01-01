@@ -173,6 +173,7 @@ fun PostCommentHubSheet(
         coroutineScope.launch {
             try {
                 val saved = repository.addComment(post.id, text, isSong = isSongPost, ownerId = post.userId)
+                repository.recordFeedSignalAsync(post.id, RankedFeedLogic.SIGNAL_COMMENT)
                 comments = comments.map { if (it.id == optimisticId) saved else it }
                 FeedRotationManager.recordPreferenceSignal(
                     context, post.id, post.userId, post.caption,
@@ -201,6 +202,7 @@ fun PostCommentHubSheet(
         }
         try {
             context.startActivity(Intent.createChooser(shareIntent, "Share post"))
+            repository.recordFeedSignalAsync(post.id, RankedFeedLogic.SIGNAL_SHARE)
         } catch (_: Exception) {}
     }
 

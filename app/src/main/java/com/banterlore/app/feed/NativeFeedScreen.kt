@@ -124,6 +124,11 @@ fun NativeFeedScreen(
     var isLoadingMore by remember { mutableStateOf(false) }
     var hasMore by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
+    var feedTab by remember { mutableStateOf(FeedTab.FOR_YOU) }
+    var feedSessionSeed by remember { mutableLongStateOf(FeedRotationManager.getSessionSeed()) }
+    var nextCursorScore by remember { mutableStateOf<Double?>(null) }
+    var nextCursorId by remember { mutableStateOf<String?>(null) }
+    var usedServerRanking by remember { mutableStateOf(false) }
     var hasResolvedFeedAccount by remember { mutableStateOf(false) }
     var feedAccountId by remember { mutableStateOf("anonymous") }
     val recordedViewKeys = remember(feedAccountId) { mutableSetOf<String>() }
@@ -168,6 +173,12 @@ fun NativeFeedScreen(
 
     val reloadFeed: () -> Unit = {
         coroutineScope.launch {
+            val activeTab = feedTab
+            // Every refresh / tab load re-ranks with a fresh session seed;
+            // pagination below reuses this seed so pages stay consistent.
+            feedSessionSeed = FeedRotationManager.rotateSessionSeed()
+            nextCursorScore = null
+            nextCursorId = null
             FeedRotationManager.init(context)
             val activeAccountId = SupabaseClient.currentUserId?.takeIf { it.isNotBlank() } ?: "anonymous"
             val accountChanged = hasResolvedFeedAccount && feedAccountId != activeAccountId
@@ -188,7 +199,16 @@ fun NativeFeedScreen(
             } else {
                 null
             }
-            val feedDeferred = async { repository.getFeedPostsResult(limit = 15, offset = 0) }
+            val feedDeferred = async {
+                repository.getFeedPage(
+                    tab = activeTab,
+                    limit = 15,
+                    cursorScore = null,
+                    cursorId = null,
+                    sessionSeed = feedSessionSeed,
+                    fallbackOffset = 0
+                )
+            }
             launch {
                 val loadedStories = repository.getStories()
                 if (feedAccountId == activeAccountId) stories = loadedStories
@@ -249,6 +269,9 @@ fun NativeFeedScreen(
                 }
             }
             hasMore = res.hasMore
+            nextCursorScore = res.nextCursorScore
+            nextCursorId = res.nextCursorId
+            usedServerRanking = res.usedServerRanking
             if (posts.isEmpty()) {
                 loadError = res.errorMessage
             }
@@ -258,6 +281,18 @@ fun NativeFeedScreen(
 
     LaunchedEffect(initialPostId) {
         reloadFeed()
+    }
+
+    var tabSwitchCount by remember { mutableIntStateOf(0) }
+    LaunchedEffect(feedTab) {
+        if (tabSwitchCount > 0) {
+            posts = emptyList()
+            isLoading = true
+            hasMore = true
+            pagerState.scrollToPage(0)
+            reloadFeed()
+        }
+        tabSwitchCount++
     }
 
     // A foreground return starts a fresh recommendation session for the normal
@@ -354,17 +389,58 @@ fun NativeFeedScreen(
             preloadManager.preloadUpcomingVideos(pagerState.currentPage, videoUrlByIndex)
             if (hasMore && !isLoadingMore && pagerState.currentPage >= posts.size - 3) {
                 isLoadingMore = true
-                val next = repository.getFeedPostsResult(limit = 20, offset = posts.size)
-                if (next.posts.isNotEmpty()) {
+                // Ranked keyset pagination; local fallback uses offset. A page
+                // that dedupes to nothing still advances the cursor, so keep
+                // fetching (bounded) instead of stalling at the end.
+                var attempts = 0
+                while (attempts < 3) {
+                    attempts++
                     val existingIds = posts.mapTo(HashSet()) { it.id }
+                    val next = repository.getFeedPage(
+                        tab = feedTab,
+                        limit = 20,
+                        cursorScore = nextCursorScore,
+                        cursorId = nextCursorId,
+                        sessionSeed = feedSessionSeed,
+                        fallbackOffset = posts.size,
+                        existingIds = existingIds,
+                        recentCreatorIds = posts.takeLast(2).map { it.userId }
+                    )
+                    nextCursorScore = next.nextCursorScore
+                    nextCursorId = next.nextCursorId
+                    usedServerRanking = next.usedServerRanking
+                    hasMore = next.hasMore
                     val unique = next.posts.filter { it.id !in existingIds }
                     if (unique.isNotEmpty()) {
                         posts = posts + unique
+                        break
                     }
+                    if (!next.hasMore || next.nextCursorId == null) break
                 }
-                hasMore = next.hasMore
                 isLoadingMore = false
             }
+        }
+    }
+
+    var dwellPostId by remember { mutableStateOf<String?>(null) }
+    var dwellStartedAtMs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(pagerState.settledPage, posts, isAppResumed) {
+        val settled = posts.getOrNull(pagerState.settledPage)
+        val previousId = dwellPostId
+        if (previousId != null && previousId != settled?.id && dwellStartedAtMs > 0L) {
+            val dwellMs = SystemClock.elapsedRealtime() - dwellStartedAtMs
+            val previous = posts.firstOrNull { it.id == previousId }
+            val wasVideo = previous != null && !previous.isPhotoPost &&
+                previous.postType != "audio" && previous.postType != "song" && previous.postType != "text"
+            if (!wasVideo) {
+                RankedFeedLogic.watchSignals(dwellMs, 0L, completed = false).forEach { signal ->
+                    repository.recordFeedSignalAsync(previousId, signal, watchMs = dwellMs, durationMs = 0L)
+                }
+            }
+        }
+        if (settled != null && isAppResumed) {
+            dwellPostId = settled.id
+            dwellStartedAtMs = SystemClock.elapsedRealtime()
         }
     }
 
@@ -492,6 +568,29 @@ fun NativeFeedScreen(
                         }
 
                         IconButton(
+                            onClick = reloadFeed,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("native_feed_refresh_button")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.surface)
+                                    .border(0.6.dp, palette.border, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "Refresh feed",
+                                    tint = palette.text,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        IconButton(
                             onClick = onBack,
                             modifier = Modifier
                                 .size(48.dp)
@@ -516,6 +615,37 @@ fun NativeFeedScreen(
                     }
                 }
                 HorizontalDivider(color = palette.border, thickness = 0.5.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .testTag("feed_tabs_row"),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FeedTab.entries.forEach { tab ->
+                        val selected = feedTab == tab
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .background(if (selected) BanterRed else palette.surface)
+                                .border(0.6.dp, if (selected) BanterRed else palette.border, CircleShape)
+                                .clickable { if (feedTab != tab) feedTab = tab }
+                                .padding(horizontal = 18.dp, vertical = 7.dp)
+                                .testTag("feed_tab_${tab.rpcValue}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = tab.label,
+                                color = if (selected) Color.White else palette.text,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                }
             }
 
             // =================================================================
@@ -583,7 +713,11 @@ fun NativeFeedScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "You're all caught up. No unseen posts are available right now.",
+                            text = if (feedTab == FeedTab.FOLLOWING) {
+                                "Posts from people you follow will appear here. Follow creators to fill this feed."
+                            } else {
+                                "You're all caught up. No unseen posts are available right now."
+                            },
                             color = palette.text,
                             fontWeight = FontWeight.Medium,
                             fontSize = 16.sp,
@@ -597,7 +731,7 @@ fun NativeFeedScreen(
                                 .heightIn(min = 48.dp)
                                 .testTag("native_feed_empty_refresh_button")
                         ) {
-                            Text("Check for new posts", color = palette.text)
+                            Text(if (feedTab == FeedTab.FOLLOWING) "Check again" else "Check for new posts", color = palette.text)
                         }
                     }
                 } else {
@@ -864,6 +998,38 @@ fun NativeFeedScreen(
             }
         }
 
+        // End-of-feed state: last ranked page reached.
+        if (posts.isNotEmpty() && !hasMore && !isLoadingMore &&
+            pagerState.currentPage >= posts.size - 1
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 118.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .border(0.6.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                    .clickable { reloadFeed() }
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .testTag("feed_end_state")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "You're all caught up · Tap to refresh",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+
         // Story Fullscreen Viewer Dialog
         activeStory?.let { story ->
             Box(
@@ -1012,6 +1178,7 @@ fun NativeFeedScreen(
                     val isSongPost = commentPost.postType == "song" || commentPost.postType == "song_clip"
                     coroutineScope.launch {
                         val saved = repository.toggleLike(commentPost.id, willLike, isSong = isSongPost, ownerId = commentPost.userId)
+                        if (saved && willLike) repository.recordFeedSignalAsync(commentPost.id, RankedFeedLogic.SIGNAL_LIKE)
                         if (!saved) {
                             posts = posts.map { post ->
                                 if (post.id == commentPost.id) post.copy(
@@ -1151,6 +1318,17 @@ private fun NativeVideoPlayerSurface(
 
     DisposableEffect(post.id, videoUrl, accountScope) {
         onDispose {
+            RankedFeedLogic.watchSignals(
+                watchedMs = feedbackWatchedMs,
+                durationMs = feedbackDurationMs,
+                completed = feedbackCompleted
+            ).forEach { signal ->
+                repository.recordFeedSignalAsync(
+                    post.id, signal,
+                    watchMs = feedbackWatchedMs,
+                    durationMs = feedbackDurationMs
+                )
+            }
             FeedRotationManager.recordPlaybackFeedback(
                 context = context,
                 postId = post.id,

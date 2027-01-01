@@ -348,6 +348,150 @@ class SupabaseAdminRepository(context: Context) {
         return json.toString()
     }
 
+// =====================================================================
+    // Algorithm settings (weights / cold-start / boost / kill switch / pin).
+    // RPC names are tried in order and only a "function not found" style
+    // failure moves to the next candidate, so the tab works against the
+    // backend contract without hard-failing before it is deployed.
+    // =====================================================================
+
+    private fun isRpcMissing(code: Int, body: String): Boolean =
+        code == 404 || code == 400 ||
+            body.contains("PGRST202") || body.contains("PGRST204") ||
+            body.contains("Could not find the function")
+
+    suspend fun loadAlgorithmSettings(): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) {
+            return@withContext Result.failure(IllegalAccessException("Administrator privileges required."))
+        }
+        val candidates = listOf(
+            "get_algorithm_settings",
+            "admin_get_algorithm_settings",
+            "get_admin_algorithm_settings",
+            "algorithm_settings"
+        )
+        var lastError = "Algorithm settings are not available yet."
+        for (name in candidates) {
+            val response = api.rpc(name, JSONObject())
+            if (response.ok) {
+                val parsed = parseAlgorithmSettings(response.body)
+                if (parsed != null) return@withContext Result.success(parsed)
+                lastError = "Algorithm settings returned an unexpected shape."
+                continue
+            }
+            if (!isRpcMissing(response.code, response.body)) {
+                lastError = NativeSupabaseApi.extractErrorMessage(
+                    response.body, "Could not load algorithm settings (HTTP ${response.code})"
+                )
+                return@withContext Result.failure(IllegalStateException(lastError))
+            }
+        }
+        // Last resort: a settings table readable by admins.
+        val table = api.get("algorithm_settings?select=*&limit=1")
+        if (table.ok) {
+            parseAlgorithmSettings(table.body)?.let { return@withContext Result.success(it) }
+        }
+        Result.failure(IllegalStateException(lastError))
+    }
+
+    private fun parseAlgorithmSettings(body: String): JSONObject? {
+        val clean = body.trim()
+        if (clean.isEmpty() || clean == "null") return null
+        return try {
+            when {
+                clean.startsWith("{") -> {
+                    val obj = JSONObject(clean)
+                    obj.optJSONObject("settings")
+                        ?: obj.optJSONObject("data")
+                        ?: obj
+                }
+                clean.startsWith("[") -> JSONArray(clean).optJSONObject(0)
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun updateAlgorithmSettings(settings: JSONObject): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!verifyAdminAccess()) {
+            return@withContext Result.failure(IllegalAccessException("Administrator privileges required."))
+        }
+        val names = listOf(
+            "update_algorithm_settings",
+            "admin_update_algorithm_settings",
+            "set_algorithm_settings",
+            "admin_set_algorithm_settings"
+        )
+        var lastError = "Algorithm settings update is not available yet."
+        for (name in names) {
+            val payloads = listOf(
+                JSONObject().put("p_settings", settings),
+                JSONObject().put("settings", settings),
+                settings
+            )
+            for (payload in payloads) {
+                val response = api.rpc(name, payload)
+                if (response.ok) return@withContext Result.success(Unit)
+                if (!isRpcMissing(response.code, response.body)) {
+                    lastError = NativeSupabaseApi.extractErrorMessage(
+                        response.body, "Could not save algorithm settings (HTTP ${response.code})"
+                    )
+                    return@withContext Result.failure(IllegalStateException(lastError))
+                }
+            }
+        }
+        Result.failure(IllegalStateException(lastError))
+    }
+
+    suspend fun setPostPinned(postId: String, pinned: Boolean): Result<Unit> =
+        algorithmPostAction(
+            names = listOf("admin_pin_post", "pin_post", "admin_set_post_pinned", "set_post_pinned"),
+            postId = postId,
+            flagKeys = listOf("p_pinned", "pinned"),
+            flagValue = pinned,
+            fallbackMessage = "Pin is not available yet."
+        )
+
+    suspend fun setPostBoosted(postId: String, boosted: Boolean): Result<Unit> =
+        algorithmPostAction(
+            names = listOf("admin_boost_post", "boost_post", "admin_set_post_boosted", "set_post_boosted"),
+            postId = postId,
+            flagKeys = listOf("p_boosted", "boosted"),
+            flagValue = boosted,
+            fallbackMessage = "Boost is not available yet."
+        )
+
+    private suspend fun algorithmPostAction(
+        names: List<String>,
+        postId: String,
+        flagKeys: List<String>,
+        flagValue: Boolean,
+        fallbackMessage: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (postId.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Enter a post ID first."))
+        }
+        if (!verifyAdminAccess()) {
+            return@withContext Result.failure(IllegalAccessException("Administrator privileges required."))
+        }
+        var lastError = fallbackMessage
+        for (name in names) {
+            for (flagKey in flagKeys) {
+                val idKey = if (flagKey.startsWith("p_")) "p_post_id" else "post_id"
+                val response = api.rpc(name, JSONObject().put(idKey, postId).put(flagKey, flagValue))
+                if (response.ok) return@withContext Result.success(Unit)
+                if (!isRpcMissing(response.code, response.body)) {
+                    lastError = NativeSupabaseApi.extractErrorMessage(
+                        response.body, "Admin action failed (HTTP ${response.code})"
+                    )
+                    return@withContext Result.failure(IllegalStateException(lastError))
+                }
+            }
+        }
+        Result.failure(IllegalStateException(lastError))
+    }
+
     suspend fun moderatePost(postId: String, action: String): Result<Unit> {
         if (action == "delete") return deleteContent(postId, "post")
         if (action == "restore") return clearSafetyFlag(postId)

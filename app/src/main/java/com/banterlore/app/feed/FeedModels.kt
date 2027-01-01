@@ -29,7 +29,15 @@ data class FeedPost(
     val isSubscribed: Boolean = false,
     val downloadsLocked: Boolean = false,
     val commentsDisabled: Boolean = false,
-    val createdAt: String = ""
+    val createdAt: String = "",
+    // Algorithm feed fields (server-ranked feed; defaults keep local ranking unchanged)
+    val sharesCount: Int = 0,
+    val savesCount: Int = 0,
+    val isSaved: Boolean = false,
+    val isBoosted: Boolean = false,
+    val isPinned: Boolean = false,
+    val rankScore: Double = 0.0,
+    val rankReasons: List<String> = emptyList()
 ) {
     val isVideoPost: Boolean
         get() {
@@ -139,5 +147,9 @@ data class PublishedSong(
 data class FeedLoadResult(
     val posts: List<FeedPost>,
     val hasMore: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    // Ranked pagination cursor (null when local fallback ranking served the page)
+    val nextCursorScore: Double? = null,
+    val nextCursorId: String? = null,
+    val usedServerRanking: Boolean = false
 )

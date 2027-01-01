@@ -98,6 +98,14 @@ fun NativeDashboardScreen(
 
     var reloading by remember { mutableStateOf(false) }
 
+    // Creator supply prompt: gentle, dismissible for 7 days, no push.
+    val supplyPrefs = remember(context) {
+        context.getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
+    }
+    var supplyPromptDismissedAt by remember {
+        mutableLongStateOf(supplyPrefs.getLong("creator_supply_prompt_dismissed_at", 0L))
+    }
+
     fun reload(silent: Boolean = false) {
         if (reloading) return
         reloading = true
@@ -305,6 +313,66 @@ fun NativeDashboardScreen(
                         TabRow(selectedTabIndex = listOf("account", "content", "analytics", "monetization").indexOf(selectedTab).coerceAtLeast(0), containerColor = BanterBg, contentColor = BanterRed) {
                             listOf("account" to "Account", "content" to "Content", "analytics" to "Analytics", "monetization" to "Monetization").forEach { (key, label) ->
                                 Tab(selected = selectedTab == key, onClick = { selectedTab = key }, text = { Text(label, maxLines = 1, fontSize = 10.sp) })
+                            }
+                        }
+                    }
+                    // Creator supply prompt: shown when the creator has not
+                    // posted yet or their latest known post is over a week
+                    // old. Dismissing hides it for 7 days.
+                    val latestPostAtMs = b.topPosts.mapNotNull { post ->
+                        runCatching { java.time.Instant.parse(post.createdAt).toEpochMilli() }.getOrNull()
+                    }.maxOrNull()
+                    val supplyPromptDue = b.publishedContentCount == 0L ||
+                        (latestPostAtMs != null &&
+                            System.currentTimeMillis() - latestPostAtMs > 7L * 24 * 60 * 60 * 1000)
+                    val supplyPromptVisible = supplyPromptDue &&
+                        System.currentTimeMillis() - supplyPromptDismissedAt > 7L * 24 * 60 * 60 * 1000
+                    if (supplyPromptVisible) {
+                        item {
+                            Surface(
+                                color = BanterSurface,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth().testTag("creator_supply_prompt")
+                            ) {
+                                Column(Modifier.padding(14.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            if (b.publishedContentCount == 0L) "Share your first post" else "Your audience is waiting",
+                                            color = BanterText,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 15.sp,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(
+                                            onClick = {
+                                                supplyPromptDismissedAt = System.currentTimeMillis()
+                                                supplyPrefs.edit()
+                                                    .putLong("creator_supply_prompt_dismissed_at", supplyPromptDismissedAt)
+                                                    .apply()
+                                            },
+                                            modifier = Modifier.size(48.dp).testTag("creator_supply_prompt_dismiss")
+                                        ) {
+                                            Icon(Icons.Filled.Close, contentDescription = "Dismiss", tint = BanterMuted)
+                                        }
+                                    }
+                                    Text(
+                                        if (b.publishedContentCount == 0L) {
+                                            "New creators get a cold-start boost in For You, so your first post can reach people beyond your followers."
+                                        } else {
+                                            "It has been a while since your last post. A fresh post keeps you in your followers' Following feed and can pick up new viewers in For You."
+                                        },
+                                        color = BanterMuted,
+                                        fontSize = 13.sp
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    Button(
+                                        onClick = { openWebRouteFallback(context, "/upload") },
+                                        colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("creator_supply_prompt_create")
+                                    ) {
+                                        Text("Create a post", color = Color.White)
+                                    }
+                                }
                             }
                         }
                     }
