@@ -70,10 +70,13 @@ Deno.serve(async (req: Request) => {
           }).eq("id",job.id);
           continue;
         }
-        const {data:slotAllowed,error:slotError}=await admin.rpc("reserve_notification_actor_push_slot",{
-          p_queue_id:job.id,
-          p_actor_limit:3
-        });
+        const isGroupJob = Boolean(job.group_id) || job.event_type==="group_message";
+        const {data:slotAllowed,error:slotError}= isGroupJob
+          ? {data:true,error:null}
+          : await admin.rpc("reserve_notification_actor_push_slot",{
+              p_queue_id:job.id,
+              p_actor_limit:3
+            });
         if(slotError) throw slotError;
         if(slotAllowed !== true) {
           await admin.from("notification_push_queue").update({
@@ -82,7 +85,7 @@ Deno.serve(async (req: Request) => {
           }).eq("id",job.id);
           continue;
         }
-        slotReserved = true;
+        slotReserved = !isGroupJob;
         let anyOk=false; const errors:string[]=[];
         for(const t of tokens.values()) {
           const payload:Record<string,string> = {
@@ -95,6 +98,9 @@ Deno.serve(async (req: Request) => {
             ...(job.actor_avatar_url?{actor_avatar_url:String(job.actor_avatar_url),image_url:String(job.actor_avatar_url)}:{}),
             ...(job.post_thumbnail_url?{post_thumbnail_url:String(job.post_thumbnail_url),thumbnail_url:String(job.post_thumbnail_url)}:{}),
             ...(job.group_key?{group_key:String(job.group_key)}:{}),
+            // Group deep link: clients open route, or group_id + message_id.
+            ...(job.group_id?{group_id:String(job.group_id)}:{}),
+            ...((job.message_id||job.group_message_id)?{message_id:String(job.message_id||job.group_message_id),group_message_id:String(job.group_message_id||job.message_id)}:{}),
             ...(job.actor_count?{actor_count:String(job.actor_count)}:{}),
             ...(job.collapse_key?{collapse_key:String(job.collapse_key),dedup_key:String(job.collapse_key)}:{}),
           };

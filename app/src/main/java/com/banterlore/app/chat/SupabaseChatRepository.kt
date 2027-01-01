@@ -625,8 +625,8 @@ class SupabaseChatRepository(private val context: Context) {
         val createdBy = cleanStr(o, "created_by")
         val membersArr = o.optJSONArray("group_members")
         var memberCount = o.optInt("member_count", 0)
-        var isMember = createdBy in myIds
-        var isAdmin = createdBy in myIds
+        var isMember = createdBy in myIds || o.optBoolean("is_member", false)
+        var isAdmin = createdBy in myIds || o.optBoolean("is_admin", false)
         if (membersArr != null) {
             if (membersArr.length() > memberCount) memberCount = membersArr.length()
             for (j in 0 until membersArr.length()) {
@@ -649,7 +649,9 @@ class SupabaseChatRepository(private val context: Context) {
         val whoEdit = cleanStr(o, "who_can_edit_group_info").ifBlank { "all" }
         val whoAdd = cleanStr(o, "who_can_add_members").ifBlank { "all" }
         val slowMode = o.optInt("slow_mode_seconds", 0).coerceAtLeast(0)
-        val inviteCode = cleanStr(o, "invite_code").ifBlank { localStore.getGroupInviteCode(id) }
+        // Backend never returns invite_code (hash-only invites); only a code
+        // this admin device created via create_group_invite is kept locally.
+        val inviteCode = localStore.getGroupInviteCode(id).ifBlank { null }
         val hasPending = !isMember && (id in pendingGroupIds)
         if (isMember && id in pendingGroupIds) {
             localStore.setPendingJoinRequest(id, false)
@@ -672,48 +674,249 @@ class SupabaseChatRepository(private val context: Context) {
             slowModeSeconds = slowMode,
             inviteCode = inviteCode,
             hasPendingJoinRequest = hasPending,
-            isAdmin = isAdmin
+            isAdmin = isAdmin,
+            isCreator = createdBy.isNotBlank() && createdBy in myIds
         )
     }
 
+    /** POST a backend-contract RPC; returns (ok, (httpCode, body)). */
+    private fun postGroupRpc(name: String, body: JSONObject): Pair<Boolean, Pair<Int, String>> =
+        executeWithAuthRetry { tok ->
+            Request.Builder()
+                .url("$supabaseUrl/rest/v1/rpc/$name")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $tok")
+                .addHeader("Content-Type", "application/json")
+                .post(body.toString().toRequestBody(jsonMediaType))
+                .build()
+        }
+
+    private fun rpcObject(body: String): JSONObject? {
+        val trimmed = body.trim()
+        return try {
+            when {
+                trimmed.startsWith("{") -> JSONObject(trimmed)
+                trimmed.startsWith("[") -> JSONArray(trimmed).optJSONObject(0)
+                else -> null
+            }
+        } catch (_: Exception) { null }
+    }
+
+    private fun fetchGroupsByQuery(
+        query: String,
+        myIds: Set<String>,
+        pendingGroupIds: Set<String>
+    ): List<GroupItem>? {
+        var (ok, res) = executeWithAuthRetry { tok ->
+            Request.Builder()
+                .url("$supabaseUrl/rest/v1/groups?select=*,group_members(user_id,role)&$query")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $tok")
+                .build()
+        }
+        if (!ok) {
+            val fb = executeWithAuthRetry { tok ->
+                Request.Builder()
+                    .url("$supabaseUrl/rest/v1/groups?select=*&$query")
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $tok")
+                    .build()
+            }
+            ok = fb.first
+            res = fb.second
+        }
+        if (!ok) return null
+        val arr = JSONArray(res.second.ifBlank { "[]" })
+        val out = mutableListOf<GroupItem>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            parseGroupObject(o, myIds, pendingGroupIds)?.let { out.add(it) }
+        }
+        return out
+    }
+
+    /**
+     * Discover + My Groups in one list.
+     *
+     * Discover is public groups only. My Groups is fetched separately by
+     * membership (and by creator) so a user's own groups never fall off the
+     * end of the newest-first discover page — that truncation is what made
+     * joined groups "disappear". Private groups are included ONLY when the
+     * user is a member: a private group must never appear in discover, the
+     * Private Groups page, or search for a non-member. A non-member reaches
+     * one only through an exact invite link/code (loadGroupByInviteCode).
+     */
     suspend fun loadGroups(): List<GroupItem> = withContext(Dispatchers.IO) {
         try {
             val myIds = getMyAllIds().toSet()
             val pendingGroupIds = fetchMyPendingJoinRequestGroupIds()
             val deletedIds = localStore.getDeletedGroupIds()
-            var url = "$supabaseUrl/rest/v1/groups?select=*,group_members(user_id,role)&order=created_at.desc&limit=80"
-            var (ok, res) = executeWithAuthRetry { tok ->
-                Request.Builder()
-                    .url(url)
-                    .addHeader("apikey", anonKey)
-                    .addHeader("Authorization", "Bearer $tok")
-                    .build()
+
+            // Backend contract: search_groups = discover (public + private
+            // groups I belong to); list_my_private_groups = my private page.
+            val rpcDiscover = mutableListOf<GroupItem>()
+            var rpcOk = false
+            val (searchOk, searchRes) = postGroupRpc(
+                "search_groups",
+                JSONObject().put("p_query", "").put("p_limit", 100)
+            )
+            if (searchOk) {
+                rpcOk = true
+                val arr = try { JSONArray(searchRes.second.ifBlank { "[]" }) } catch (_: Exception) { JSONArray() }
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { o ->
+                        parseGroupObject(o, myIds, pendingGroupIds)?.let { rpcDiscover.add(it) }
+                    }
+                }
             }
-            if (!ok) {
-                url = "$supabaseUrl/rest/v1/groups?select=*&order=created_at.desc&limit=80"
-                val fb = executeWithAuthRetry { tok ->
+            val (privOk, privRes) = postGroupRpc(
+                "list_my_private_groups",
+                JSONObject().put("p_limit", 200)
+            )
+            if (privOk) {
+                rpcOk = true
+                val privArr = rpcObject(privRes.second)?.optJSONArray("groups")
+                if (privArr != null) {
+                    for (i in 0 until privArr.length()) {
+                        privArr.optJSONObject(i)?.let { o ->
+                            parseGroupObject(o, myIds, pendingGroupIds)?.let { rpcDiscover.add(it) }
+                        }
+                    }
+                }
+            }
+            val discover = if (rpcOk) rpcDiscover else fetchGroupsByQuery(
+                "is_private=eq.false&order=created_at.desc&limit=80",
+                myIds, pendingGroupIds
+            )
+
+            // My memberships, regardless of how old the group is.
+            val myGroupIds = LinkedHashSet<String>()
+            if (myIds.isNotEmpty()) {
+                val inClause = myIds.joinToString(",") { encode(it) }
+                val (memOk, memRes) = executeWithAuthRetry { tok ->
                     Request.Builder()
-                        .url(url)
+                        .url("$supabaseUrl/rest/v1/group_members?select=group_id&user_id=in.($inClause)&limit=500")
                         .addHeader("apikey", anonKey)
                         .addHeader("Authorization", "Bearer $tok")
                         .build()
                 }
-                ok = fb.first
-                res = fb.second
+                if (memOk) {
+                    val arr = JSONArray(memRes.second.ifBlank { "[]" })
+                    for (i in 0 until arr.length()) {
+                        val gid = arr.optJSONObject(i)?.let { cleanStr(it, "group_id") }.orEmpty()
+                        if (gid.isNotBlank()) myGroupIds.add(gid)
+                    }
+                }
             }
-            if (!ok) return@withContext localStore.getCachedInboxSnapshot()?.groups.orEmpty()
+            val mine = if (myGroupIds.isEmpty()) {
+                emptyList()
+            } else {
+                // Chunk the id list so the URL stays bounded.
+                myGroupIds.chunked(50).flatMap { chunk ->
+                    fetchGroupsByQuery(
+                        "id=in.(${chunk.joinToString(",") { encode(it) }})&limit=50",
+                        myIds, pendingGroupIds
+                    ).orEmpty()
+                }
+            }
+            // Groups I created, even if my member row is missing.
+            val created = if (myIds.isEmpty()) {
+                emptyList()
+            } else {
+                val inClause = myIds.joinToString(",") { encode(it) }
+                fetchGroupsByQuery(
+                    "created_by=in.($inClause)&order=created_at.desc&limit=200",
+                    myIds, pendingGroupIds
+                ).orEmpty()
+            }
 
-            val arr = JSONArray(res.second.ifBlank { "[]" })
-            val out = mutableListOf<GroupItem>()
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val g = parseGroupObject(o, myIds, pendingGroupIds) ?: continue
-                if (g.id !in deletedIds) out.add(g)
+            if (discover == null && mine.isEmpty() && created.isEmpty()) {
+                return@withContext localStore.getCachedInboxSnapshot()?.groups
+                    .orEmpty()
+                    .filter { GroupChatUiState.isVisibleInList(it.isPrivate, it.isMember) }
             }
-            out
+
+            val merged = LinkedHashMap<String, GroupItem>()
+            // Mine/created first so membership state wins over discover rows.
+            (mine + created + discover.orEmpty()).forEach { g ->
+                val existing = merged[g.id]
+                merged[g.id] = when {
+                    existing == null -> g
+                    // Keep the row that knows I am a member/admin.
+                    g.isMember && !existing.isMember -> g
+                    existing.isMember && !g.isMember -> existing
+                    else -> existing
+                }
+            }
+            merged.values
+                .filter { it.id !in deletedIds }
+                .filter { GroupChatUiState.isVisibleInList(it.isPrivate, it.isMember) }
+                .sortedWith(
+                    compareByDescending<GroupItem> { it.isMember }
+                        .thenByDescending { parseIsoInstant(it.updatedAt) }
+                )
         } catch (e: Exception) {
             Log.w(TAG, "loadGroups error: ${e.message}")
-            localStore.getCachedInboxSnapshot()?.groups.orEmpty()
+            localStore.getCachedInboxSnapshot()?.groups
+                .orEmpty()
+                .filter { GroupChatUiState.isVisibleInList(it.isPrivate, it.isMember) }
+        }
+    }
+
+    /**
+     * Resolve an exact invite code/link to its group. This is the ONLY way a
+     * non-member can find a private group, so the lookup is exact-match only
+     * (never name/description search).
+     *
+     * Backend contract: rpc/preview_group_invite(p_invite_code text) ->
+     * {success, status, group_id, name, description, avatar_url, is_private,
+     * member_count, is_member, expires_at}. Joining is redeem_group_invite.
+     */
+    suspend fun loadGroupByInviteCode(code: String): GroupItem? = withContext(Dispatchers.IO) {
+        val clean = code.trim()
+        if (clean.isBlank()) return@withContext null
+        try {
+            val myIds = getMyAllIds().toSet()
+            val pendingGroupIds = fetchMyPendingJoinRequestGroupIds()
+            val (ok, res) = postGroupRpc(
+                "preview_group_invite",
+                JSONObject().put("p_invite_code", clean)
+            )
+            if (ok) {
+                val obj = rpcObject(res.second)
+                if (obj != null && obj.optBoolean("success", false)) {
+                    val gid = cleanStr(obj, "group_id")
+                    // Full row when readable (public group or already member).
+                    if (gid.isNotBlank()) {
+                        loadGroupById(gid)?.let { return@withContext it.copy(inviteCode = clean) }
+                    }
+                    // Private non-member: preview metadata only, join UI only.
+                    val synthetic = JSONObject().apply {
+                        put("id", gid)
+                        put("name", cleanStr(obj, "name"))
+                        put("description", cleanStr(obj, "description"))
+                        put("avatar_url", cleanStr(obj, "avatar_url"))
+                        put("is_private", obj.optBoolean("is_private", true))
+                        put("is_public", !obj.optBoolean("is_private", true))
+                        put("member_count", obj.optInt("member_count", 1))
+                        put("is_member", obj.optBoolean("is_member", false))
+                    }
+                    parseGroupObject(synthetic, myIds, pendingGroupIds)
+                        ?.let { return@withContext it.copy(inviteCode = clean) }
+                }
+                // Invalid/expired/revoked invite: no table fallback (the
+                // plaintext invite_code column is nulled server-side).
+                return@withContext null
+            }
+            // Legacy group_invite=<groupId> links: get_group only ever
+            // returns public groups or groups I belong to.
+            if (clean.matches(Regex("[0-9a-fA-F-]{36}"))) {
+                return@withContext loadGroupById(clean)
+            }
+            null
+        } catch (e: Exception) {
+            Log.w(TAG, "loadGroupByInviteCode error: ${e.message}")
+            null
         }
     }
 
@@ -723,6 +926,18 @@ class SupabaseChatRepository(private val context: Context) {
         try {
             val myIds = getMyAllIds().toSet()
             val pendingGroupIds = fetchMyPendingJoinRequestGroupIds()
+            // Backend contract: get_group(p_group_id) -> group JSON or null
+            // (null for a private group I do not belong to: no leak).
+            val (rpcOk, rpcRes) = postGroupRpc(
+                "get_group",
+                JSONObject().put("p_group_id", cleanId)
+            )
+            if (rpcOk) {
+                if (rpcRes.second.trim() == "null") return@withContext null
+                rpcObject(rpcRes.second)?.let { obj ->
+                    parseGroupObject(obj, myIds, pendingGroupIds)?.let { return@withContext it }
+                }
+            }
             val encodedId = URLEncoder.encode(cleanId, "UTF-8")
             var url = "$supabaseUrl/rest/v1/groups?select=*,group_members(user_id,role)&id=eq.$encodedId&limit=1"
             var (ok, res) = executeWithAuthRetry { tok ->
@@ -849,7 +1064,7 @@ class SupabaseChatRepository(private val context: Context) {
                 isHot = true,
                 updatedAt = cleanStr(obj, "created_at").ifBlank { Instant.now().toString() },
                 requireAdminApproval = isPrivate,
-                inviteCode = localStore.getGroupInviteCode(gid),
+                inviteCode = localStore.getGroupInviteCode(gid).ifBlank { null },
                 isAdmin = true
             )
         )
@@ -996,34 +1211,37 @@ class SupabaseChatRepository(private val context: Context) {
 
     suspend fun loadGroupMessages(groupId: String): Result<List<ChatMessage>> = withContext(Dispatchers.IO) {
         val myIds = getMyAllIds().toSet()
-        val (ok, res) = executeWithAuthRetry { tok ->
-            Request.Builder()
-                .url("$supabaseUrl/rest/v1/group_messages?select=id,group_id,sender_id,content,message,media_url,media_type,reply_to_id,created_at&group_id=eq.$groupId&order=created_at.asc&limit=200")
-                .addHeader("apikey", anonKey)
-                .addHeader("Authorization", "Bearer $tok")
-                .build()
-        }
-        val body = if (ok) {
-            res.second
+        // Backend contract: get_group_messages(p_group_id, p_limit) returns
+        // newest-first; public history is readable by non-members, private
+        // history is members-only (empty for outsiders). Reverse for UI.
+        val (rpcOk, rpcRes) = postGroupRpc(
+            "get_group_messages",
+            JSONObject().put("p_group_id", groupId).put("p_limit", 200)
+        )
+        val body = if (rpcOk) {
+            val newestFirst = try {
+                JSONArray(rpcRes.second.ifBlank { "[]" })
+            } catch (_: Exception) { JSONArray() }
+            JSONArray().apply {
+                for (i in newestFirst.length() - 1 downTo 0) {
+                    newestFirst.optJSONObject(i)?.let { put(it) }
+                }
+            }.toString()
         } else {
-            if (isMissingGroupMessagesTable(res.first, res.second)) {
-                return@withContext Result.success(localStore.getLocalGroupMessages(groupId))
-            }
-            // Fallback column set
-            val fb = executeWithAuthRetry { tok ->
+            // Direct table select under the same RLS as a fallback.
+            val (ok, res) = executeWithAuthRetry { tok ->
                 Request.Builder()
-                    .url("$supabaseUrl/rest/v1/group_messages?select=*&group_id=eq.$groupId&order=created_at.asc&limit=200")
+                    .url("$supabaseUrl/rest/v1/group_messages?select=id,group_id,sender_id,content,message,media_url,media_type,reply_to_id,created_at&group_id=eq.$groupId&order=created_at.asc&limit=200")
                     .addHeader("apikey", anonKey)
                     .addHeader("Authorization", "Bearer $tok")
                     .build()
             }
-            if (!fb.first) {
-                if (isMissingGroupMessagesTable(fb.second.first, fb.second.second)) {
-                    return@withContext Result.success(localStore.getLocalGroupMessages(groupId))
-                }
-                return@withContext Result.failure(IllegalStateException("Couldn't load group messages (${fb.second.first})."))
+            if (!ok) {
+                return@withContext Result.failure(
+                    IllegalStateException("Couldn't load group messages (${res.first}).")
+                )
             }
-            fb.second.second
+            res.second
         }
         val arr = JSONArray(body.ifBlank { "[]" })
         val senderIds = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let { o -> cleanStr(o, "sender_id") }?.takeIf { s -> s.isNotBlank() } }.distinct()
@@ -1086,7 +1304,7 @@ class SupabaseChatRepository(private val context: Context) {
                 else -> "New message"
             }
         }
-        val tries = listOf("content", "message")
+        val tries = listOf("content")
         var lastErr = "Couldn't send group message."
         for (col in tries) {
             val payload = JSONObject().apply {
@@ -1121,7 +1339,7 @@ class SupabaseChatRepository(private val context: Context) {
                 val id = obj?.let { cleanStr(it, "id") }?.ifBlank { null } ?: "sent-${UUID.randomUUID()}"
                 val at = obj?.let { cleanStr(it, "created_at") }?.ifBlank { null } ?: Instant.now().toString()
                 localStore.recordOptimisticGroupBump(groupId, preview, at)
-                pushScope.launch { dispatchGroupPush(uid, groupId, preview) }
+                pushScope.launch { ackGroupMessage(groupId, id) }
                 return@withContext Result.success(
                     ChatMessage(
                         id = id,
@@ -1138,27 +1356,8 @@ class SupabaseChatRepository(private val context: Context) {
                         deliveryState = MessageDeliveryState.SENT
                     )
                 )
-            } else if (isMissingGroupMessagesTable(res.first, res.second)) {
-                val localMsg = ChatMessage(
-                    id = "local-grp-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(6)}",
-                    senderId = uid,
-                    senderName = getMyDisplayName(),
-                    senderAvatarUrl = getMyAvatarUrl(),
-                    receiverId = groupId,
-                    text = cleanText,
-                    createdAt = Instant.now().toString(),
-                    isMine = true,
-                    mediaUrl = mediaUrl,
-                    mediaType = mediaType,
-                    replyToId = replyToId,
-                    deliveryState = MessageDeliveryState.SENT
-                )
-                localStore.appendLocalGroupMessage(groupId, localMsg)
-                localStore.recordOptimisticGroupBump(groupId, preview, localMsg.createdAt)
-                dispatchGroupPush(uid, groupId, preview)
-                return@withContext Result.success(localMsg)
             } else {
-                lastErr = "Send failed (${res.first})."
+                lastErr = "Send failed (${res.first}). ${res.second.take(140)}"
             }
         }
         Result.failure(IllegalStateException(lastErr))
@@ -1273,6 +1472,40 @@ class SupabaseChatRepository(private val context: Context) {
         )
     }
 
+    /**
+     * Join via an exact invite code sent by a group admin.
+     * Backend contract: rpc/redeem_group_invite(p_invite_code text) ->
+     * {success, status: joined|already_member|invalid_invite, group_id, group}.
+     * Private groups join ONLY this way (no join-request fallback).
+     */
+    suspend fun joinGroupWithInvite(code: String, groupId: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val clean = code.trim()
+            if (clean.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Invalid invite."))
+            }
+            val (ok, res) = postGroupRpc(
+                "redeem_group_invite",
+                JSONObject().put("p_invite_code", clean)
+            )
+            if (!ok) {
+                Log.w(TAG, "redeem_group_invite HTTP ${res.first}: ${res.second.take(200)}")
+                return@withContext Result.failure(
+                    IllegalStateException("Could not join with this invite (${res.first}).")
+                )
+            }
+            val obj = rpcObject(res.second)
+            when (obj?.optString("status").orEmpty()) {
+                "joined", "already_member" -> Result.success(Unit)
+                else -> Result.failure(
+                    IllegalStateException(
+                        obj?.optString("error")?.ifBlank { null }
+                            ?: "This invite link is invalid, expired, or revoked."
+                    )
+                )
+            }
+        }
+
     suspend fun loadGroupJoinRequests(groupId: String): List<GroupJoinRequest> = withContext(Dispatchers.IO) {
         try {
             val (ok, res) = executeWithAuthRetry { tok ->
@@ -1371,7 +1604,9 @@ class SupabaseChatRepository(private val context: Context) {
         whoCanAddMembers: String,
         slowModeSeconds: Int
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val fullPayload = JSONObject().apply {
+        // Backend contract: update_group_settings(p_group_id, p_patch).
+        // Governance keys are admin-only server-side.
+        val patch = JSONObject().apply {
             put("is_private", isPrivate)
             put("is_public", !isPrivate)
             put("require_admin_approval", requireAdminApproval)
@@ -1380,77 +1615,366 @@ class SupabaseChatRepository(private val context: Context) {
             put("who_can_add_members", whoCanAddMembers)
             put("slow_mode_seconds", slowModeSeconds)
         }
+        val (ok, res) = postGroupRpc(
+            "update_group_settings",
+            JSONObject().put("p_group_id", groupId).put("p_patch", patch)
+        )
+        if (ok) Result.success(Unit)
+        else Result.failure(
+            IllegalStateException("Could not save group settings (${res.first}). ${res.second.take(140)}")
+        )
+    }
+
+    /** Admin-only invite metadata (no codes/hashes): list_group_invites. */
+    suspend fun listGroupInvites(groupId: String): JSONArray = withContext(Dispatchers.IO) {
+        val (ok, res) = postGroupRpc(
+            "list_group_invites",
+            JSONObject().put("p_group_id", groupId)
+        )
+        if (!ok) JSONArray()
+        else try { JSONArray(res.second.ifBlank { "[]" }) } catch (_: Exception) { JSONArray() }
+    }
+
+    /** Admin-only: revoke one invite by id (revoke_group_invite). */
+    suspend fun revokeGroupInvite(inviteId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val (ok, res) = postGroupRpc(
+            "revoke_group_invite",
+            JSONObject().put("p_invite_id", inviteId)
+        )
+        if (ok) Result.success(Unit)
+        else Result.failure(IllegalStateException("Could not revoke invite (${res.first})."))
+    }
+
+    /**
+     * Admin-only: create a fresh invite (create_group_invite). The plaintext
+     * code is returned once and kept only in this device's local store so
+     * Copy can reuse it; the server stores only its hash.
+     */
+    suspend fun createGroupInviteCode(groupId: String): String = withContext(Dispatchers.IO) {
+        val (ok, res) = postGroupRpc(
+            "create_group_invite",
+            JSONObject().put("p_group_id", groupId)
+        )
+        val code = if (ok) rpcObject(res.second)?.let { cleanStr(it, "invite_code") }.orEmpty() else ""
+        if (code.isNotBlank()) localStore.saveGroupInviteCode(groupId, code)
+        code
+    }
+
+    /**
+     * Reset = revoke every existing invite (revoke_all_group_invites), then
+     * create a fresh one (create_group_invite). Returns the new code, or ""
+     * when the caller is not a group admin / the call failed.
+     */
+    suspend fun resetGroupInviteCode(groupId: String): String = withContext(Dispatchers.IO) {
+        val (ok, res) = postGroupRpc(
+            "revoke_all_group_invites",
+            JSONObject().put("p_group_id", groupId)
+        )
+        if (!ok) {
+            Log.w(TAG, "revoke_all_group_invites HTTP ${res.first}: ${res.second.take(200)}")
+            return@withContext ""
+        }
+        createGroupInviteCode(groupId)
+    }
+
+    /**
+     * Delete a group (creator/admin). Membership removal is leaveGroup();
+     * the two must not be conflated, or a member tapping "Leave" would try
+     * to delete the whole group and a creator's failed delete would silently
+     * degrade into leaving.
+     */
+    suspend fun deleteGroup(groupId: String): Result<Unit> = withContext(Dispatchers.IO) {
         val (ok, res) = executeWithAuthRetry { tok ->
             Request.Builder()
-                .url("$supabaseUrl/rest/v1/groups?id=eq.$groupId")
-                .addHeader("apikey", anonKey)
-                .addHeader("Authorization", "Bearer $tok")
-                .addHeader("Content-Type", "application/json")
-                .addHeader("Prefer", "return=minimal")
-                .patch(fullPayload.toString().toRequestBody(jsonMediaType))
-                .build()
-        }
-        if (ok) return@withContext Result.success(Unit)
-        // Fallback for deployments without new governance columns yet
-        val basicPayload = JSONObject().apply {
-            put("is_private", isPrivate)
-            put("is_public", !isPrivate)
-        }
-        val (bOk, _) = executeWithAuthRetry { tok ->
-            Request.Builder()
-                .url("$supabaseUrl/rest/v1/groups?id=eq.$groupId")
-                .addHeader("apikey", anonKey)
-                .addHeader("Authorization", "Bearer $tok")
-                .addHeader("Content-Type", "application/json")
-                .addHeader("Prefer", "return=minimal")
-                .patch(basicPayload.toString().toRequestBody(jsonMediaType))
-                .build()
-        }
-        if (bOk) Result.success(Unit) else Result.failure(IllegalStateException("Could not save group settings (${res.first})."))
-    }
-
-    suspend fun resetGroupInviteCode(groupId: String): String = withContext(Dispatchers.IO) {
-        val newCode = UUID.randomUUID().toString().replace("-", "").take(12)
-        localStore.saveGroupInviteCode(groupId, newCode)
-        val payload = JSONObject().put("invite_code", newCode)
-        executeWithAuthRetry { tok ->
-            Request.Builder()
-                .url("$supabaseUrl/rest/v1/groups?id=eq.$groupId")
-                .addHeader("apikey", anonKey)
-                .addHeader("Authorization", "Bearer $tok")
-                .addHeader("Content-Type", "application/json")
-                .addHeader("Prefer", "return=minimal")
-                .patch(payload.toString().toRequestBody(jsonMediaType))
-                .build()
-        }
-        newCode
-    }
-
-    suspend fun deleteGroup(groupId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        localStore.markGroupDeleted(groupId)
-        val (ok, _) = executeWithAuthRetry { tok ->
-            Request.Builder()
-                .url("$supabaseUrl/rest/v1/groups?id=eq.$groupId")
+                .url("$supabaseUrl/rest/v1/groups?id=eq.${encode(groupId)}")
                 .addHeader("apikey", anonKey)
                 .addHeader("Authorization", "Bearer $tok")
                 .delete()
                 .build()
         }
         if (!ok) {
-            val uid = getCurrentUserId()
-            if (!uid.isNullOrBlank()) {
-                executeWithAuthRetry { tok ->
-                    Request.Builder()
-                        .url("$supabaseUrl/rest/v1/group_members?group_id=eq.$groupId&user_id=eq.$uid")
-                        .addHeader("apikey", anonKey)
-                        .addHeader("Authorization", "Bearer $tok")
-                        .delete()
-                        .build()
-                }
-            }
+            return@withContext Result.failure(
+                IllegalStateException("Could not delete group (${res.first}). Only the group creator/admin can delete it.")
+            )
         }
+        localStore.markGroupDeleted(groupId)
+        localStore.clearGroupThreadCache(groupId)
         Result.success(Unit)
     }
+
+    /** Leave a group: remove only my membership row(s). */
+    suspend fun leaveGroup(groupId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val myIds = getMyAllIds()
+        if (myIds.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("Please sign in first."))
+        }
+        var lastCode = 0
+        for (uid in myIds) {
+            val (ok, res) = executeWithAuthRetry { tok ->
+                Request.Builder()
+                    .url("$supabaseUrl/rest/v1/group_members?group_id=eq.${encode(groupId)}&user_id=eq.${encode(uid)}")
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $tok")
+                    .delete()
+                    .build()
+            }
+            if (ok) {
+                localStore.clearGroupThreadCache(groupId)
+                return@withContext Result.success(Unit)
+            }
+            lastCode = res.first
+        }
+        Result.failure(IllegalStateException("Could not leave group ($lastCode)."))
+    }
+
+    suspend fun loadGroupMembers(group: GroupItem): List<GroupMemberItem> =
+        withContext(Dispatchers.IO) {
+            try {
+                val myIds = getMyAllIds().toSet()
+                val (ok, res) = executeWithAuthRetry { tok ->
+                    Request.Builder()
+                        .url("$supabaseUrl/rest/v1/group_members?select=user_id,role&group_id=eq.${encode(group.id)}&limit=500")
+                        .addHeader("apikey", anonKey)
+                        .addHeader("Authorization", "Bearer $tok")
+                        .build()
+                }
+                if (!ok) return@withContext emptyList()
+                val arr = JSONArray(res.second.ifBlank { "[]" })
+                val rows = mutableListOf<Pair<String, String>>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val uid = cleanStr(o, "user_id")
+                    if (uid.isNotBlank()) rows.add(uid to cleanStr(o, "role").ifBlank { "member" })
+                }
+                // Creator may have no member row on legacy groups.
+                if (group.createdBy.isNotBlank() && rows.none { it.first == group.createdBy }) {
+                    rows.add(0, group.createdBy to "creator")
+                }
+                val profs = fetchProfilesMap(rows.map { it.first }.distinct())
+                rows.distinctBy { it.first }.map { (uid, role) ->
+                    val p = profs[uid]
+                    GroupMemberItem(
+                        userId = uid,
+                        displayName = p?.displayName?.ifBlank { p.username } ?: "Member",
+                        username = p?.username.orEmpty(),
+                        avatarUrl = p?.avatarUrl,
+                        role = role,
+                        isCreator = uid == group.createdBy,
+                        isMe = uid in myIds
+                    )
+                }.sortedWith(
+                    compareByDescending<GroupMemberItem> { it.isCreator }
+                        .thenByDescending { it.role == "admin" || it.role == "owner" }
+                        .thenBy { it.displayName.lowercase(Locale.ROOT) }
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "loadGroupMembers error: ${e.message}")
+                emptyList()
+            }
+        }
+
+    /** Edit group name/description via update_group_settings (creator/admin,
+     *  or plain member when who_can_edit_group_info='all', enforced server-side). */
+    suspend fun updateGroupInfo(
+        groupId: String,
+        name: String,
+        description: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Enter a group name."))
+        }
+        val patch = JSONObject()
+            .put("name", cleanName)
+            .put("description", description.trim())
+        val (ok, res) = postGroupRpc(
+            "update_group_settings",
+            JSONObject().put("p_group_id", groupId).put("p_patch", patch)
+        )
+        if (ok) Result.success(Unit)
+        else Result.failure(
+            IllegalStateException("Could not save group info (${res.first}). ${res.second.take(140)}")
+        )
+    }
+
+    // region Group settings sync (account + per-group member settings)
+    //
+    // Backend contract (authoritative):
+    //   rpc/get_my_group_notification_settings() -> account settings JSON
+    //   rpc/update_my_group_notification_settings(p_patch jsonb)
+    //   rpc/get_group_settings(p_group_id) -> {group, my_member_settings,
+    //                                          account_settings} or null
+    //   rpc/get_my_group_member_settings(p_group_id)
+    //   rpc/update_my_group_member_settings(p_group_id, p_patch jsonb)
+    // Account group push defaults OFF; per-group push_enabled is tri-state
+    // server-side (null = inherit account) and the toggle renders
+    // effective.push_enabled. Local store stays the offline cache.
+
+    private fun callSettingsRpc(name: String, body: JSONObject): JSONObject? {
+        val (ok, res) = postGroupRpc(name, body)
+        if (!ok) return null
+        if (res.second.trim() == "null") return null
+        return rpcObject(res.second)
+    }
+
+    private fun accountSettingsFromRemote(remote: JSONObject, local: GroupSettings): GroupSettings =
+        GroupSettings(
+            groupPushEnabled = remote.optBoolean("group_push_enabled", local.groupPushEnabled),
+            whoCanAdd = when (cleanStr(remote, "who_can_add_to_groups")) {
+                "everyone" -> "Everyone"; "following" -> "Following"
+                "followers" -> "Followers"; "no_one_except" -> "No one except..."
+                "friends" -> "Friends"; else -> local.whoCanAdd
+            },
+            alertFrequency = when (cleanStr(remote, "alert_frequency")) {
+                "mentions_only" -> "Mentions Only"; "mute" -> "Mute All"
+                "all" -> "All"; else -> local.alertFrequency
+            },
+            highPriorityAlerts = remote.optBoolean("high_priority_alerts", local.highPriorityAlerts),
+            whoCanTag = when (cleanStr(remote, "who_can_tag")) {
+                "friends" -> "Friends Only"; "admins" -> "Group Admins Only"
+                "nobody" -> "Nobody"; "everyone" -> "Everyone"
+                else -> local.whoCanTag
+            },
+            readReceiptsInGroups = remote.optBoolean("read_receipts_in_groups", local.readReceiptsInGroups),
+            typingIndicators = remote.optBoolean("typing_indicators", local.typingIndicators),
+            disappearingDefault = when (cleanStr(remote, "disappearing_default")) {
+                "24h" -> "24 Hours"; "7d" -> "7 Days"; "30d" -> "30 Days"
+                "90d" -> "90 Days"; "off" -> "Off"; else -> local.disappearingDefault
+            },
+            autoCleanMedia = remote.optBoolean("auto_clean_media", local.autoCleanMedia),
+            lowDataUsage = remote.optBoolean("low_data_usage", local.lowDataUsage)
+        )
+
+    suspend fun loadAccountGroupSettings(): GroupSettings = withContext(Dispatchers.IO) {
+        val local = localStore.getGroupSettings()
+        val remote = try {
+            callSettingsRpc("get_my_group_notification_settings", JSONObject())
+        } catch (_: Exception) { null } ?: return@withContext local
+        val merged = accountSettingsFromRemote(remote, local)
+        localStore.saveGroupSettings(merged)
+        merged
+    }
+
+    suspend fun saveAccountGroupSettings(settings: GroupSettings) = withContext(Dispatchers.IO) {
+        localStore.saveGroupSettings(settings)
+        try {
+            val patch = JSONObject().apply {
+                put("group_push_enabled", settings.groupPushEnabled)
+                put("who_can_add_to_groups", when (settings.whoCanAdd) {
+                    "Everyone" -> "everyone"; "Following" -> "following"
+                    "Followers" -> "followers"; "No one except..." -> "no_one_except"
+                    else -> "friends"
+                })
+                put("alert_frequency", when (settings.alertFrequency) {
+                    "Mentions Only" -> "mentions_only"; "Mute All" -> "mute"; else -> "all"
+                })
+                put("high_priority_alerts", settings.highPriorityAlerts)
+                put("who_can_tag", when (settings.whoCanTag) {
+                    "Friends Only" -> "friends"; "Group Admins Only" -> "admins"
+                    "Nobody" -> "nobody"; else -> "everyone"
+                })
+                put("read_receipts_in_groups", settings.readReceiptsInGroups)
+                put("typing_indicators", settings.typingIndicators)
+                put("disappearing_default", when (settings.disappearingDefault) {
+                    "24 Hours" -> "24h"; "7 Days" -> "7d"; "30 Days" -> "30d"
+                    "90 Days" -> "90d"; else -> "off"
+                })
+                put("auto_clean_media", settings.autoCleanMedia)
+                put("low_data_usage", settings.lowDataUsage)
+            }
+            callSettingsRpc(
+                "update_my_group_notification_settings",
+                JSONObject().put("p_patch", patch)
+            )
+        } catch (_: Exception) {}
+        Unit
+    }
+
+    private fun memberSettingsFromRemote(
+        remote: JSONObject,
+        local: IndividualGroupSettings
+    ): IndividualGroupSettings {
+        val effective = remote.optJSONObject("effective")
+        val push = when {
+            remote.has("push_enabled") && !remote.isNull("push_enabled") ->
+                remote.optBoolean("push_enabled", local.pushEnabled)
+            effective != null -> effective.optBoolean("push_enabled", false)
+            else -> local.pushEnabled
+        }
+        val mutedUntilMs = when {
+            !remote.has("muted_until") || remote.isNull("muted_until") -> 0L
+            else -> try {
+                Instant.parse(cleanStr(remote, "muted_until")).toEpochMilli()
+            } catch (_: Exception) { local.mutedUntilMs }
+        }
+        val extra = remote.optJSONObject("extra")
+        return IndividualGroupSettings(
+            pushEnabled = push,
+            muteMode = extra?.let { cleanStr(it, "mute_mode") }?.ifBlank { null }
+                ?: if (mutedUntilMs > System.currentTimeMillis()) "Always" else "Unmuted",
+            mutedUntilMs = mutedUntilMs,
+            customTone = cleanStr(remote, "custom_tone").ifBlank { local.customTone },
+            alertOnlyOnMentions = cleanStr(remote, "alert_mode") == "mentions_only",
+            disappearingDuration = cleanStr(remote, "disappearing_duration")
+                .ifBlank { local.disappearingDuration }
+        )
+    }
+
+    suspend fun loadMemberGroupSettings(groupId: String): IndividualGroupSettings =
+        withContext(Dispatchers.IO) {
+            val local = localStore.getIndividualGroupSettings(groupId)
+            // get_group_settings bundles group + my member settings + account
+            // settings (null for a private group I do not belong to).
+            val bundle = try {
+                callSettingsRpc("get_group_settings", JSONObject().put("p_group_id", groupId))
+            } catch (_: Exception) { null }
+            val remote = bundle?.optJSONObject("my_member_settings") ?: try {
+                callSettingsRpc(
+                    "get_my_group_member_settings",
+                    JSONObject().put("p_group_id", groupId)
+                )
+            } catch (_: Exception) { null } ?: return@withContext local
+            bundle?.optJSONObject("account_settings")?.let { account ->
+                localStore.saveGroupSettings(
+                    accountSettingsFromRemote(account, localStore.getGroupSettings())
+                )
+            }
+            val merged = memberSettingsFromRemote(remote, local)
+            localStore.saveIndividualGroupSettings(groupId, merged)
+            merged
+        }
+
+    suspend fun saveMemberGroupSettings(groupId: String, settings: IndividualGroupSettings) =
+        withContext(Dispatchers.IO) {
+            localStore.saveIndividualGroupSettings(groupId, settings)
+            try {
+                val muted = settings.mutedUntilMs > System.currentTimeMillis()
+                val patch = JSONObject().apply {
+                    put("push_enabled", settings.pushEnabled)
+                    put("alert_mode", when {
+                        muted -> "mute"
+                        settings.alertOnlyOnMentions -> "mentions_only"
+                        else -> "all"
+                    })
+                    if (settings.mutedUntilMs == Long.MAX_VALUE) {
+                        put("muted_until", "9999-12-31T00:00:00Z")
+                    } else if (settings.mutedUntilMs > 0L) {
+                        put("muted_until", Instant.ofEpochMilli(settings.mutedUntilMs).toString())
+                    } else {
+                        put("muted_until", JSONObject.NULL)
+                    }
+                    put("custom_tone", settings.customTone)
+                    put("disappearing_duration", settings.disappearingDuration)
+                    put("extra", JSONObject().put("mute_mode", settings.muteMode))
+                }
+                callSettingsRpc(
+                    "update_my_group_member_settings",
+                    JSONObject().put("p_group_id", groupId).put("p_patch", patch)
+                )
+            } catch (_: Exception) {}
+            Unit
+        }
+    // endregion
 
     suspend fun reportConversation(partnerId: String, reason: String = "Inappropriate conversation"): Result<Unit> = withContext(Dispatchers.IO) {
         val uid = getCurrentUserId() ?: return@withContext Result.failure(IllegalStateException("Please sign in first."))
@@ -2127,38 +2651,22 @@ class SupabaseChatRepository(private val context: Context) {
         }
     }
 
-    private suspend fun dispatchGroupPush(senderId: String, groupId: String, preview: String) {
+    /**
+     * Optional ack after inserting into group_messages. The DB trigger owns
+     * in-app rows + opt-in-only push (default OFF); clients must NOT fan out
+     * pushes themselves. send-notification verifies membership + the real
+     * message and acks; route is /messages/groups/<id>?message=<id>.
+     */
+    private suspend fun ackGroupMessage(groupId: String, messageId: String) {
+        if (messageId.isBlank() || messageId.startsWith("sent-") ||
+            messageId.startsWith("temp-") || messageId.startsWith("local-")
+        ) return
         try {
-            val (okMem, resMem) = executeWithAuthRetry { tok ->
-                Request.Builder()
-                    .url("$supabaseUrl/rest/v1/group_members?select=user_id&group_id=eq.${encode(groupId)}")
-                    .addHeader("apikey", anonKey)
-                    .addHeader("Authorization", "Bearer $tok")
-                    .build()
-            }
-            if (!okMem) {
-                Log.w(TAG, "dispatchGroupPush members fetch HTTP ${resMem.first}: ${resMem.second.take(180)}")
-                return
-            }
-            val memArr = JSONArray(resMem.second.ifBlank { "[]" })
-            val targets = JSONArray()
-            for (i in 0 until memArr.length()) {
-                val uid = memArr.optJSONObject(i)?.let { cleanStr(it, "user_id") }.orEmpty()
-                if (uid.isNotBlank() && uid != senderId && targets.length() < 49) {
-                    targets.put(uid)
-                }
-            }
-            if (targets.length() == 0) return
-
             val body = JSONObject().apply {
-                put("title", "Group message • ${getMyDisplayName()}")
-                put("message", preview.take(180))
-                put("targetType", "specific")
-                put("targetUserIds", targets)
-                put("actionUrl", "/messages/groups/$groupId")
                 put("eventType", "group_message")
-                put("eventId", groupId)
-                put("dispatchFcm", true)
+                put("groupId", groupId)
+                put("messageId", messageId)
+                put("actionUrl", "/messages/groups/$groupId?message=$messageId")
             }.toString()
             val (ok, res) = executeWithAuthRetry { tok ->
                 Request.Builder()
@@ -2170,10 +2678,10 @@ class SupabaseChatRepository(private val context: Context) {
                     .build()
             }
             if (!ok) {
-                Log.w(TAG, "dispatchGroupPush HTTP ${res.first}: ${res.second.take(240)}")
+                Log.w(TAG, "ackGroupMessage HTTP ${res.first}: ${res.second.take(240)}")
             }
         } catch (e: Exception) {
-            Log.w(TAG, "dispatchGroupPush error: ${e.message}")
+            Log.w(TAG, "ackGroupMessage error: ${e.message}")
         }
     }
 

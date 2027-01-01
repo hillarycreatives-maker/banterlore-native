@@ -186,7 +186,19 @@ data class GroupItem(
     val slowModeSeconds: Int = 0,
     val inviteCode: String? = null,
     val hasPendingJoinRequest: Boolean = false,
-    val isAdmin: Boolean = false
+    val isAdmin: Boolean = false,
+    val isCreator: Boolean = false
+)
+
+@Immutable
+data class GroupMemberItem(
+    val userId: String,
+    val displayName: String,
+    val username: String = "",
+    val avatarUrl: String? = null,
+    val role: String = "member",
+    val isCreator: Boolean = false,
+    val isMe: Boolean = false
 )
 
 @Immutable
@@ -198,6 +210,8 @@ data class DmConversationSettings(
 
 @Immutable
 data class IndividualGroupSettings(
+    // Group push is opt-in and OFF by default, per group.
+    val pushEnabled: Boolean = false,
     val muteMode: String = "Unmuted",
     val mutedUntilMs: Long = 0L,
     val customTone: String = "default",
@@ -239,6 +253,9 @@ data class StorySettings(
 
 @Immutable
 data class GroupSettings(
+    // Account-level group push opt-in. OFF by default; a group push is shown
+    // only when this AND the per-group toggle are both on.
+    val groupPushEnabled: Boolean = false,
     val whoCanAdd: String = "Friends",
     val alertFrequency: String = "All",
     val highPriorityAlerts: Boolean = true,
@@ -286,7 +303,15 @@ sealed interface ChatRoute {
     data object Inbox : ChatRoute
     data class DmThread(val partner: ChatPartner) : ChatRoute
     data class DmSettings(val partner: ChatPartner) : ChatRoute
-    data class GroupThread(val group: GroupItem) : ChatRoute
+    data class GroupThread(
+        val group: GroupItem,
+        val focusMessageId: String? = null,
+        // False when the group came from a push/deep link and its privacy /
+        // membership has not been verified against the server yet. Cached
+        // history must not render until verification completes.
+        val verified: Boolean = true,
+        val inviteCode: String? = null
+    ) : ChatRoute
     data class GroupSettingsDetail(val group: GroupItem) : ChatRoute
     data object NewGroup : ChatRoute
     data object MessagingSettings : ChatRoute

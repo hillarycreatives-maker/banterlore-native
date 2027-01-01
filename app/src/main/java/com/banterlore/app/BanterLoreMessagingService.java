@@ -367,6 +367,27 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
                 route = "/notifications";
             }
         }
+        // Group pushes must open the exact group (and message), even when
+        // the payload also carries a generic route such as /messages or
+        // /notifications. The ids in the data payload win.
+        String groupMessageId = firstNonEmpty(data, "message_id", "group_message_id", "messageId");
+        String groupIdFromData = firstNonEmpty(data, "group_id", "groupId");
+        String eventTypeRaw = firstNonEmpty(data, "type", "event_type", "eventType");
+        boolean isGroupPush = (eventTypeRaw != null
+                && eventTypeRaw.toLowerCase(Locale.ROOT).contains("group"))
+                || !TextUtils.isEmpty(groupIdFromData);
+        if (isGroupPush && !TextUtils.isEmpty(groupIdFromData)) {
+            route = "/messages/groups/" + android.net.Uri.encode(groupIdFromData.trim())
+                    + (!TextUtils.isEmpty(groupMessageId)
+                            ? "?message=" + android.net.Uri.encode(groupMessageId.trim())
+                            : "");
+        } else if (isGroupPush && !TextUtils.isEmpty(route)
+                && route.startsWith("/messages/groups/")
+                && !TextUtils.isEmpty(groupMessageId)
+                && !route.contains("message=")) {
+            route = route + (route.contains("?") ? "&" : "?")
+                    + "message=" + android.net.Uri.encode(groupMessageId.trim());
+        }
         if (!TextUtils.isEmpty(route) && route.startsWith("/live") && !route.contains("from=")) {
             route = route + (route.contains("?") ? "&" : "?") + "from=push";
         }

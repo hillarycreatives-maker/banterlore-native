@@ -161,7 +161,9 @@ async function verifyEventAuthorization(params: {
   actionUrl: string | null;
   caller: Awaited<ReturnType<typeof resolveCallerContext>>;
   recipients: ResolvedRecipient[];
-}): Promise<{ ok: true; canonicalActionUrl: string | null; auditAction: string | null } | { ok: false; status: number; error: string }> {
+  groupId?: string | null;
+  messageId?: string | null;
+}): Promise<{ ok: true; canonicalActionUrl: string | null; auditAction: string | null; groupId?: string | null; messageId?: string | null } | { ok: false; status: number; error: string }> {
   const { eventType, eventId, actionUrl, caller, recipients } = params;
 
   switch (eventType) {
@@ -263,26 +265,39 @@ async function verifyEventAuthorization(params: {
     }
 
     case "group_message": {
-      if (!eventId || !UUID_RE.test(eventId)) return { ok: false, status: 400, error: "Group message notification requires a valid group eventId" };
-      if (!recipients.length) return { ok: false, status: 400, error: "At least one group recipient is required" };
-      const { data: memberRow } = await supabaseAdmin
-        .from("group_members")
-        .select("id")
-        .eq("group_id", eventId)
-        .in("user_id", caller.callerIds)
-        .limit(1)
-        .maybeSingle();
-      if (!memberRow) {
-        const { data: msgRow } = await supabaseAdmin
-          .from("group_messages")
-          .select("id")
-          .eq("group_id", eventId)
-          .in("sender_id", caller.callerIds)
-          .limit(1)
-          .maybeSingle();
-        if (!msgRow) return { ok: false, status: 403, error: "Verified group membership or message not found" };
+      const groupId = params.groupId && UUID_RE.test(params.groupId) ? params.groupId : eventId;
+      if (!groupId || !UUID_RE.test(groupId)) return { ok: false, status: 400, error: "Group message notification requires a valid groupId (or group eventId)" };
+      const [{ data: memberRow }, { data: groupRow }] = await Promise.all([
+        supabaseAdmin.from("group_members").select("id")
+          .eq("group_id", groupId).in("user_id", caller.callerIds).limit(1).maybeSingle(),
+        supabaseAdmin.from("groups").select("id, created_by").eq("id", groupId).maybeSingle(),
+      ]);
+      if (!groupRow) return { ok: false, status: 403, error: "Group not found" };
+      if (!memberRow && !caller.callerIds.includes(String(groupRow.created_by || ""))) {
+        return { ok: false, status: 403, error: "Only group members can send group message notifications" };
       }
-      return { ok: true, canonicalActionUrl: actionUrl || `/messages/groups/${eventId}`, auditAction: null };
+      // A real, recent message by the caller must exist. The DB trigger on
+      // group_messages already created the in-app rows and queued push only
+      // for opted-in members; this endpoint must not push directly.
+      const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+      const msgQuery = params.messageId && UUID_RE.test(params.messageId)
+        ? supabaseAdmin.from("group_messages").select("id")
+            .eq("id", params.messageId).eq("group_id", groupId)
+            .in("sender_id", caller.callerIds).limit(1)
+        : supabaseAdmin.from("group_messages").select("id")
+            .eq("group_id", groupId).in("sender_id", caller.callerIds)
+            .gte("created_at", fiveMinAgo)
+            .order("created_at", { ascending: false }).limit(1);
+      const { data: msgRows, error: msgErr } = await msgQuery;
+      if (msgErr || !msgRows?.length) {
+        return { ok: false, status: 403, error: "Verified group message not found" };
+      }
+      const messageId = String(msgRows[0].id);
+      return {
+        ok: true,
+        canonicalActionUrl: `/messages/groups/${groupId}?message=${messageId}`,
+        auditAction: null, groupId, messageId,
+      };
     }
 
     case "live_started": {
@@ -547,6 +562,7 @@ async function sendFcmBackgroundPushes(params: {
   imageUrl?: string | null;
   actorId?: string | null;
   groupId?: string | null;
+  messageId?: string | null;
 }): Promise<void> {
   const rawSa = Deno.env.get("FCM_SERVICE_ACCOUNT_JSON");
   if (!rawSa?.trim() || !params.recipientAuthIds.length) return;
@@ -622,6 +638,10 @@ async function sendFcmBackgroundPushes(params: {
       if (params.dedupKey) dataPayload.collapse_key = String(params.dedupKey);
       if (params.actorId) dataPayload.actor_id = String(params.actorId);
       if (params.groupId) dataPayload.group_id = String(params.groupId);
+      if (params.messageId) {
+        dataPayload.message_id = String(params.messageId);
+        dataPayload.group_message_id = String(params.messageId);
+      }
 
       const androidTtl = params.eventType === "live_started" ? "300s" : "86400s";
 
@@ -811,9 +831,15 @@ serve(async (req: Request) => {
     const requestedTargetType = String(payload?.targetType || "specific").trim().toLowerCase();
     const rawEventType = String(payload?.eventType || "").trim().toLowerCase();
     const eventId = payload?.eventId ? String(payload.eventId).trim() : null;
+    const payloadGroupId = payload?.groupId || payload?.group_id
+      ? String(payload.groupId || payload.group_id).trim() : null;
+    const payloadMessageId = payload?.messageId || payload?.message_id
+      ? String(payload.messageId || payload.message_id).trim() : null;
     const rawActionUrl = payload?.actionUrl ?? payload?.action_url ?? null;
 
-    if (!rawTitle || !rawMessage) return jsonResponse({ error: "Notification title and message are required" }, 400);
+    if ((!rawTitle || !rawMessage) && rawEventType !== "group_message") {
+      return jsonResponse({ error: "Notification title and message are required" }, 400);
+    }
     const urlCheck = normalizeActionUrl(rawActionUrl);
     if (!urlCheck.ok) return jsonResponse({ error: urlCheck.error }, 400);
 
@@ -831,17 +857,34 @@ serve(async (req: Request) => {
     }
 
     const resolvedRecipients = effectiveEventType === "admin_broadcast" ? [] : await resolveAndValidateRecipients(targetUserIdsInput);
-    if (effectiveEventType !== "admin_broadcast" && !resolvedRecipients.length) {
+    if (effectiveEventType !== "admin_broadcast"
+        && effectiveEventType !== "group_message" && !resolvedRecipients.length) {
       return jsonResponse({ error: "No valid recipient accounts found" }, 400);
     }
 
-    const authz = await verifyEventAuthorization({ eventType: effectiveEventType, eventId, actionUrl: urlCheck.value, caller, recipients: resolvedRecipients });
+    const authz = await verifyEventAuthorization({ eventType: effectiveEventType, eventId, actionUrl: urlCheck.value, caller, recipients: resolvedRecipients, groupId: payloadGroupId, messageId: payloadMessageId });
     if (!authz.ok) return jsonResponse({ error: authz.error }, authz.status);
 
     const rateKey = RATE_LIMITS[effectiveEventType] ? effectiveEventType : "staff_event";
     if (!(await checkRateLimit(caller.callerAuthId, rateKey))) {
       return jsonResponse({ error: "Rate limit exceeded for notifications. Please wait before trying again." }, 429);
     }
+
+    // Group messages: the group_messages DB trigger already created the
+    // in-app Notification Center rows for every other member and queued
+    // push ONLY for members who opted in (per-group or account; default
+    // OFF). Never send direct FCM here, or opted-out members would get push
+    // and opted-in members would get it twice.
+    if (effectiveEventType === "group_message") {
+      return jsonResponse({
+        success: true, handledBy: "db_trigger", inApp: true,
+        pushOptInOnly: true,
+        group_id: authz.groupId || payloadGroupId || eventId,
+        message_id: authz.messageId || payloadMessageId,
+        route: authz.canonicalActionUrl,
+      });
+    }
+
 
     const initialRecipientIds = effectiveEventType === "admin_broadcast"
       ? await fetchAllBroadcastRecipientIds()
@@ -856,8 +899,8 @@ serve(async (req: Request) => {
     });
     if (!recipientAuthIds.length) return jsonResponse({ success: true, muted: true, recipients: 0, sent: 0 });
 
-    // DMs and group messages are push-only: never create Notification Center rows.
-    if (effectiveEventType === "direct_message" || effectiveEventType === "group_message") {
+    // DMs are push-only: never create Notification Center rows.
+    if (effectiveEventType === "direct_message") {
       if (!eventId) return jsonResponse({ error: "Message notifications require an eventId" }, 400);
       await sendFcmBackgroundPushes({
         recipientAuthIds,
@@ -865,9 +908,10 @@ serve(async (req: Request) => {
         body: rawMessage,
         route: authz.canonicalActionUrl || (effectiveEventType === "direct_message" ? "/messages" : "/groups"),
         eventType: effectiveEventType,
-        dedupKey: (effectiveEventType === "direct_message" ? "dm_" : "group_") + eventId,
+        dedupKey: "dm_" + eventId,
         actorId: caller.callerAuthId,
-        groupId: effectiveEventType === "group_message" ? eventId : null,
+        groupId: null,
+        messageId: payloadMessageId,
         imageUrl: payload?.imageUrl || payload?.avatar_url ? String(payload.imageUrl || payload.avatar_url) : null,
       });
       return jsonResponse({ success: true, pushOnly: true, recipients: recipientAuthIds.length, sent: recipientAuthIds.length });

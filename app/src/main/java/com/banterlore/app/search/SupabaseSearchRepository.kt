@@ -2,6 +2,7 @@ package com.banterlore.app.search
 
 import android.content.Context
 import android.util.Log
+import com.banterlore.app.chat.GroupChatUiState
 import com.banterlore.app.network.NativeSupabaseApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -734,7 +735,13 @@ class SupabaseSearchRepository(private val context: Context) {
                 val songsDef = async { fetchSongs(encPattern, cleanQuery) }
                 val hashtagsDef = async { fetchHashtags(encPattern) }
                 val soundsDef = async { fetchSounds(encPattern) }
-                val groupsDef = async { fetchGroups(encPattern) }
+                // Exact invite link/code search is the only way a non-member
+                // can find a private group; ordinary search is public-only.
+                val inviteCode = GroupChatUiState.extractInviteCode(q)
+                val groupsDef = async {
+                    if (inviteCode != null) fetchGroupByExactInvite(inviteCode)
+                    else fetchGroups(cleanQuery)
+                }
                 val catalogDef = async { fetchCatalogSongs(cleanQuery) }
 
                 val peopleOutcome = peopleDef.await()
@@ -1742,36 +1749,52 @@ class SupabaseSearchRepository(private val context: Context) {
         }
     }
 
-    private suspend fun fetchGroups(encPattern: String): List<SearchGroupItem> {
-        // Search discovery must follow the same public-only rule as trending groups.
-        // Keep both privacy predicates on every schema-compatibility fallback; dropping
-        // selected columns must never broaden the result set to private/unknown groups.
-        val publicFilters = "&is_private=eq.false&is_public=eq.true"
-        val searchFilter = "&or=(name.ilike.$encPattern,description.ilike.$encPattern)&limit=15"
-        var res = api.get(
-            "groups?select=id,name,description,avatar_url,image_url,is_private,is_public,created_by,group_members(user_id)" +
-                publicFilters + searchFilter
+    private suspend fun fetchGroups(query: String): List<SearchGroupItem> {
+        // Backend contract: search_groups(p_query, p_limit) returns public
+        // groups plus private groups the caller belongs to; a private group
+        // is never revealed to a non-member by name/id search.
+        val rpc = api.post(
+            "rpc/search_groups",
+            JSONObject().put("p_query", query).put("p_limit", 15)
         )
-        if (!res.ok) {
-            res = api.get(
-                "groups?select=id,name,description,avatar_url,is_private,created_by" +
-                    publicFilters + searchFilter
-            )
+        if (rpc.ok) {
+            return parseGroupsWithState(NativeSupabaseApi.parseJsonArray(rpc.body))
         }
-        if (!res.ok) {
-            res = api.get(
-                "groups?select=id,name,description,avatar_url" +
-                    publicFilters + searchFilter
-            )
-        }
-        if (!res.ok) {
-            Log.w(TAG, "fetchGroups failed (${res.code}): ${res.body.take(180)}")
-            return emptyList()
-        }
-        return parseGroupsWithState(NativeSupabaseApi.parseJsonArray(res.body))
+        Log.w(TAG, "search_groups failed (${rpc.code}): ${rpc.body.take(180)}")
+        return emptyList()
     }
 
-    private suspend fun parseGroupsWithState(arr: JSONArray): List<SearchGroupItem> {
+    /**
+     * Exact invite lookup (code or full invite link). Returns at most the
+     * one group the code belongs to, private included, so the join UI can
+     * open. Never a name/description search.
+     * Backend contract: rpc/preview_group_invite(p_invite_code text).
+     */
+    private suspend fun fetchGroupByExactInvite(code: String): List<SearchGroupItem> {
+        val rpc = api.post(
+            "rpc/preview_group_invite",
+            JSONObject().put("p_invite_code", code)
+        )
+        if (!rpc.ok) return emptyList()
+        val obj = try { JSONObject(rpc.body.trim()) } catch (_: Exception) { null }
+            ?: return emptyList()
+        if (!obj.optBoolean("success", false)) return emptyList()
+        val synthetic = JSONObject().apply {
+            put("id", cleanJsonStr(obj, "group_id"))
+            put("name", cleanJsonStr(obj, "name"))
+            put("description", cleanJsonStr(obj, "description"))
+            put("avatar_url", cleanJsonStr(obj, "avatar_url"))
+            put("is_private", obj.optBoolean("is_private", true))
+            put("member_count", obj.optInt("member_count", 1))
+            put("is_member", obj.optBoolean("is_member", false))
+        }
+        return parseGroupsWithState(JSONArray().put(synthetic), exactInviteMatch = true)
+    }
+
+    private suspend fun parseGroupsWithState(
+        arr: JSONArray,
+        exactInviteMatch: Boolean = false
+    ): List<SearchGroupItem> {
         val myIds = try { api.getMyAllIds().toSet() } catch (_: Exception) { emptySet() }
         val localStore = com.banterlore.app.chat.ChatLocalStore(context)
         val pendingIds = localStore.getPendingJoinRequestGroupIds().toMutableSet()
@@ -1800,7 +1823,7 @@ class SupabaseSearchRepository(private val context: Context) {
             val createdBy = cleanJsonStr(o, "created_by")
             val membersArr = o.optJSONArray("group_members")
             var memberCount = o.optInt("member_count", 0)
-            var isMember = createdBy.isNotBlank() && createdBy in myIds
+            var isMember = (createdBy.isNotBlank() && createdBy in myIds) || o.optBoolean("is_member", false)
             if (membersArr != null) {
                 if (membersArr.length() > memberCount) memberCount = membersArr.length()
                 for (j in 0 until membersArr.length()) {
@@ -1810,6 +1833,11 @@ class SupabaseSearchRepository(private val context: Context) {
             }
             if (memberCount < 1) memberCount = 1
             val isPrivate = o.optBoolean("is_private", false)
+            // Defence in depth: even if a query returns a private group, it
+            // never lists for a non-member outside an exact invite match.
+            if (!GroupChatUiState.isVisibleInList(isPrivate, isMember, exactInviteMatch)) {
+                continue
+            }
             out.add(
                 SearchGroupItem(
                     id = id,

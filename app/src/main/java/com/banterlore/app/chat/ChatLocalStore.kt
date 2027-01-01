@@ -229,6 +229,8 @@ class ChatLocalStore(context: Context, private val explicitUserId: String? = nul
     }
 
     fun getGroupSettings(): GroupSettings = GroupSettings(
+        // Default OFF: group push is opt-in.
+        groupPushEnabled = prefs.getBoolean(KEY_GRP_PUSH_ENABLED, false),
         whoCanAdd = prefs.getString("grp_who_can_add", "Friends") ?: "Friends",
         alertFrequency = prefs.getString("grp_alert_freq", "All") ?: "All",
         highPriorityAlerts = prefs.getBoolean("grp_high_priority", true),
@@ -242,6 +244,7 @@ class ChatLocalStore(context: Context, private val explicitUserId: String? = nul
 
     fun saveGroupSettings(s: GroupSettings) {
         prefs.edit()
+            .putBoolean(KEY_GRP_PUSH_ENABLED, s.groupPushEnabled)
             .putString("grp_who_can_add", s.whoCanAdd)
             .putString("grp_alert_freq", s.alertFrequency)
             .putBoolean("grp_high_priority", s.highPriorityAlerts)
@@ -453,6 +456,17 @@ class ChatLocalStore(context: Context, private val explicitUserId: String? = nul
         prefs.edit().putString("$KEY_MSG_CACHE_PREFIX$threadKey", encodeMessagesJson(toStore)).apply()
     }
 
+    /** Drop cached group history (e.g. membership lost / group turned private). */
+    fun clearGroupThreadCache(groupId: String) {
+        ensureSessionOwner(activeUserId())
+        val key = "grp_$groupId"
+        sessionMessageCache.remove(key)
+        prefs.edit()
+            .remove("$KEY_MSG_CACHE_PREFIX$key")
+            .remove("$KEY_LOCAL_GROUP_MSGS_PREFIX$groupId")
+            .apply()
+    }
+
     fun clearDmThreadCache(partnerId: String) {
         ensureSessionOwner(activeUserId())
         val key = "dm_$partnerId"
@@ -481,6 +495,8 @@ class ChatLocalStore(context: Context, private val explicitUserId: String? = nul
     }
 
     fun getIndividualGroupSettings(groupId: String): IndividualGroupSettings = IndividualGroupSettings(
+        // Default OFF: group push is opt-in, per group.
+        pushEnabled = prefs.getBoolean("$KEY_IGRP_PUSH_PREFIX$groupId", false),
         muteMode = prefs.getString("igrp_mute_mode_$groupId", "Unmuted") ?: "Unmuted",
         mutedUntilMs = prefs.getLong("igrp_mute_until_$groupId", 0L),
         customTone = prefs.getString("igrp_tone_$groupId", "default") ?: "default",
@@ -490,6 +506,7 @@ class ChatLocalStore(context: Context, private val explicitUserId: String? = nul
 
     fun saveIndividualGroupSettings(groupId: String, s: IndividualGroupSettings) {
         prefs.edit()
+            .putBoolean("$KEY_IGRP_PUSH_PREFIX$groupId", s.pushEnabled)
             .putString("igrp_mute_mode_$groupId", s.muteMode)
             .putLong("igrp_mute_until_$groupId", s.mutedUntilMs)
             .putString("igrp_tone_$groupId", s.customTone)
@@ -498,13 +515,13 @@ class ChatLocalStore(context: Context, private val explicitUserId: String? = nul
             .apply()
     }
 
-    fun getGroupInviteCode(groupId: String): String {
-        val existing = prefs.getString("grp_invite_$groupId", null)
-        if (!existing.isNullOrBlank()) return existing
-        val generated = groupId.replace("-", "").take(10).ifBlank { "invite" }
-        prefs.edit().putString("grp_invite_$groupId", generated).apply()
-        return generated
-    }
+    /**
+     * Only a real code returned once by create_group_invite is stored here.
+     * Never invent one from the group id: the server keeps only the hash,
+     * so a locally fabricated code would be a dead invite.
+     */
+    fun getGroupInviteCode(groupId: String): String =
+        prefs.getString("grp_invite_$groupId", null)?.takeIf { it.isNotBlank() } ?: ""
 
     fun saveGroupInviteCode(groupId: String, code: String) {
         prefs.edit().putString("grp_invite_$groupId", code).apply()
@@ -548,6 +565,12 @@ class ChatLocalStore(context: Context, private val explicitUserId: String? = nul
         private const val KEY_LOCAL_GROUP_MSGS_PREFIX = "local_grp_msgs_"
         private const val KEY_PENDING_JOIN_REQS = "pending_join_request_group_ids"
         private const val KEY_DELETED_GROUPS = "deleted_group_ids"
+        // Read directly by NotificationHelper (Java) to enforce the group
+        // push opt-in on this device; keep these names stable.
+        const val KEY_GRP_PUSH_ENABLED = "grp_push_enabled"
+        const val KEY_IGRP_PUSH_PREFIX = "igrp_push_enabled_"
+        const val KEY_IGRP_MUTE_UNTIL_PREFIX = "igrp_mute_until_"
+        const val KEY_IGRP_MENTIONS_ONLY_PREFIX = "igrp_mentions_only_"
 
         private val sessionLock = Any()
 

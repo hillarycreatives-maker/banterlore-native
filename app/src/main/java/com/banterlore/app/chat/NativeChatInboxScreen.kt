@@ -209,16 +209,24 @@ fun NativeChatInboxScreen(
     }
 
     val myGroupsCount = remember(snapshot.groups) { snapshot.groups.count { it.isMember } }
+    // Exact invite link/code search: the only way a non-member can find a
+    // private group. Ordinary text search never matches private groups.
+    var inviteMatch by remember { mutableStateOf<GroupItem?>(null) }
+    LaunchedEffect(searchQuery, activeTab) {
+        inviteMatch = null
+        if (activeTab != ChatInboxTab.GROUPS) return@LaunchedEffect
+        val code = GroupChatUiState.extractInviteCode(searchQuery) ?: return@LaunchedEffect
+        delay(280L)
+        inviteMatch = repository.loadGroupByInviteCode(code)
+    }
     val filteredGroups = remember(snapshot.groups, groupSubTab, searchQuery) {
         val q = searchQuery.trim()
         snapshot.groups.filter { g ->
-            val matchSub = when (groupSubTab) {
-                GroupSubTab.PUBLIC -> !g.isPrivate
-                GroupSubTab.PRIVATE -> g.isPrivate
-                GroupSubTab.MINE -> g.isMember
-            }
-            val matchQ = q.isEmpty() || g.name.contains(q, true) || g.description.contains(q, true)
-            matchSub && matchQ
+            // Private groups never list for non-members (discover, Private
+            // Groups page, or text search).
+            GroupChatUiState.isVisibleInList(g.isPrivate, g.isMember) &&
+                GroupChatUiState.matchesSubTab(groupSubTab, g.isPrivate, g.isMember) &&
+                (q.isEmpty() || g.name.contains(q, true) || g.description.contains(q, true))
         }
     }
 
@@ -601,7 +609,25 @@ fun NativeChatInboxScreen(
                             }
                         }
 
-                        if (isLoading) {
+                        val exactInvite = inviteMatch
+                        if (exactInvite != null) {
+                            // Exact invite match: show that one group (join UI
+                            // opens on tap), even if it is private.
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(2),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                item(key = "invite_${exactInvite.id}") {
+                                    BorderedGroupGridCard(
+                                        group = exactInvite,
+                                        onClick = { onOpenGroupThread(exactInvite) }
+                                    )
+                                }
+                            }
+                        } else if (isLoading) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator(color = ChatPalette.Emerald)
                             }
@@ -618,11 +644,12 @@ fun NativeChatInboxScreen(
                                 Text(
                                     text = when (groupSubTab) {
                                         GroupSubTab.PUBLIC -> "No public groups found"
-                                        GroupSubTab.PRIVATE -> "No private groups yet"
+                                        GroupSubTab.PRIVATE -> GroupChatUiState.PRIVATE_GROUPS_EMPTY_MESSAGE
                                         GroupSubTab.MINE -> "You haven't joined any groups yet"
                                     },
                                     fontWeight = FontWeight.Medium,
-                                    color = ChatPalette.TextPrimary
+                                    color = ChatPalette.TextPrimary,
+                                    textAlign = TextAlign.Center
                                 )
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Button(

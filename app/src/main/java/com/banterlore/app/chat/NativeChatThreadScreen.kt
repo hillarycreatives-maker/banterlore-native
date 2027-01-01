@@ -947,7 +947,8 @@ fun RichChatBubble(
     showSenderName: Boolean,
     onLongPress: () -> Unit,
     onImageClick: (String) -> Unit,
-    onReactionTap: (String) -> Unit
+    onReactionTap: (String) -> Unit,
+    highlighted: Boolean = false
 ) {
     val isMine = message.isMine
     val isSticker = message.mediaType == "sticker"
@@ -956,11 +957,30 @@ fun RichChatBubble(
     val isVideo = message.mediaType?.startsWith("video") == true
     val isImage = message.mediaType?.startsWith("image") == true && !isGif
 
-    Column(
-        horizontalAlignment = if (isMine) Alignment.End else Alignment.Start,
-        modifier = Modifier.fillMaxWidth()
+    // My messages align right; other people's align left with their
+    // avatar and name (group threads).
+    val showIdentity = GroupChatUiState.showSenderIdentity(isMine, showSenderName)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (GroupChatUiState.alignRight(isMine)) {
+            Arrangement.End
+        } else {
+            Arrangement.Start
+        },
+        verticalAlignment = Alignment.Bottom
     ) {
-        if (showSenderName && !isMine && message.senderName.isNotBlank()) {
+        if (showIdentity) {
+            ChatUserAvatar(
+                displayName = message.senderName.ifBlank { "Member" },
+                avatarUrl = message.senderAvatarUrl,
+                size = 28.dp
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+        }
+        Column(
+            horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
+        ) {
+        if (showIdentity && message.senderName.isNotBlank()) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(start = 6.dp, bottom = 2.dp)
@@ -995,7 +1015,11 @@ fun RichChatBubble(
                     }
                 )
                 .then(
-                    if (!isMine && !isSticker) Modifier.border(0.6.dp, ChatPalette.Divider, bubbleShape) else Modifier
+                    when {
+                        highlighted -> Modifier.border(1.5.dp, ChatPalette.Emerald, bubbleShape)
+                        !isMine && !isSticker -> Modifier.border(0.6.dp, ChatPalette.Divider, bubbleShape)
+                        else -> Modifier
+                    }
                 )
                 .combinedClickable(
                     onClick = {
@@ -1195,6 +1219,7 @@ fun RichChatBubble(
                     }
                 }
             }
+        }
         }
     }
 }

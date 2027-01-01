@@ -87,9 +87,82 @@ public class WebRouteActivity extends AppCompatActivity {
         if (context == null || route == null || route.trim().isEmpty()) return;
         String clean = route.trim();
         if (!clean.startsWith("/")) clean = "/" + clean;
+        // Groups are native. Routing them into the bundled web screen is
+        // where discover/my-groups got lost, so intercept every group
+        // route shape here as well as in MainActivity.
+        Intent nativeIntent = nativeGroupIntent(context, clean);
+        if (nativeIntent != null) {
+            context.startActivity(nativeIntent);
+            return;
+        }
         Intent intent = new Intent(context, WebRouteActivity.class);
         intent.putExtra(EXTRA_ROUTE, clean);
         context.startActivity(intent);
+    }
+
+    private static Intent nativeGroupIntent(Context context, String clean) {
+        try {
+            if (clean.contains("force_web=1")) return null;
+            Uri u = Uri.parse("https://banterlore.app" + clean);
+            String path = u.getPath() != null ? u.getPath() : "";
+            if ("/messages/settings/groups".equals(path) || "/settings/groups".equals(path)) {
+                return NativeChatActivity.createGroupSettingsIntent(context);
+            }
+            if (path.startsWith("/groups/invite/") || path.startsWith("/groups/join/")) {
+                String prefix = path.startsWith("/groups/invite/") ? "/groups/invite/" : "/groups/join/";
+                String code = path.substring(prefix.length()).split("/")[0].trim();
+                return code.isEmpty() ? null
+                        : NativeChatActivity.createGroupInviteIntent(context, code);
+            }
+            if ("/messages".equals(path)) {
+                String gid = u.getQueryParameter("group_id");
+                String invite = u.getQueryParameter("group_invite");
+                String code = u.getQueryParameter("code");
+                String messageId = u.getQueryParameter("message");
+                if (messageId == null) messageId = u.getQueryParameter("message_id");
+                if (gid != null && !gid.trim().isEmpty()) {
+                    return NativeChatActivity.createGroupThreadIntent(
+                            context, gid.trim(), "", "", "", false, false, false, 1,
+                            messageId != null ? messageId.trim() : "",
+                            code != null ? code.trim() : "");
+                }
+                if (invite != null && !invite.trim().isEmpty()) {
+                    if (code != null && !code.trim().isEmpty()) {
+                        return NativeChatActivity.createGroupThreadIntent(
+                                context, invite.trim(), "", "", "", false, false, false, 1,
+                                "", code.trim());
+                    }
+                    return NativeChatActivity.createGroupInviteIntent(context, invite.trim());
+                }
+                if ("groups".equalsIgnoreCase(u.getQueryParameter("tab"))) {
+                    String sub = u.getQueryParameter("subtab");
+                    com.banterlore.app.chat.GroupSubTab subTab =
+                            "private".equalsIgnoreCase(sub)
+                                    ? com.banterlore.app.chat.GroupSubTab.PRIVATE
+                                    : ("mine".equalsIgnoreCase(sub)
+                                            ? com.banterlore.app.chat.GroupSubTab.MINE
+                                            : com.banterlore.app.chat.GroupSubTab.PUBLIC);
+                    return NativeChatActivity.createGroupsIntent(context, subTab);
+                }
+                return null;
+            }
+            if (path.equals("/messages/groups") || path.equals("/messages/group")) {
+                return NativeChatActivity.createGroupsIntent(context);
+            }
+            if (path.startsWith("/messages/groups/") || path.startsWith("/messages/group/")) {
+                String[] segs = path.split("/");
+                String gid = segs.length >= 4 ? segs[3].trim() : "";
+                if (gid.isEmpty()) return NativeChatActivity.createGroupsIntent(context);
+                String messageId = u.getQueryParameter("message");
+                if (messageId == null) messageId = u.getQueryParameter("message_id");
+                String code = u.getQueryParameter("code");
+                return NativeChatActivity.createGroupThreadIntent(
+                        context, gid, "", "", "", false, false, false, 1,
+                        messageId != null ? messageId.trim() : "",
+                        code != null ? code.trim() : "");
+            }
+        } catch (Exception ignored) {}
+        return null;
     }
 
     @Override

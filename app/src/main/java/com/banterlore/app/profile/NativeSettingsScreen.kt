@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -520,6 +521,18 @@ fun NativeSettingsScreen(
                                 HorizontalDivider(color = BanterBorder)
                             }
                             SettingsActionRow("Verification Badge", if (activeVerifiedBadge) "Your account already has an active verification badge" else "Choose permanent or monthly verification", Icons.Filled.Check, onClick = onOpenVerification)
+                            HorizontalDivider(color = BanterBorder)
+                            SettingsActionRow("Groups", "Discover groups and see your groups", Icons.Filled.Groups) {
+                                context.startActivity(
+                                    com.banterlore.app.chat.NativeChatActivity.createGroupsIntent(context)
+                                )
+                            }
+                            HorizontalDivider(color = BanterBorder)
+                            SettingsActionRow("Group Settings", "Group push, invitations & alerts", Icons.Filled.Groups) {
+                                context.startActivity(
+                                    com.banterlore.app.chat.NativeChatActivity.createGroupSettingsIntent(context)
+                                )
+                            }
                             HorizontalDivider(color = BanterBorder)
                             SettingsActionRow("Coin Transactions", "Purchase, gift & earning history", Icons.Filled.ReceiptLong) {
                                 subPage = SettingsSubPage.TRANSACTIONS

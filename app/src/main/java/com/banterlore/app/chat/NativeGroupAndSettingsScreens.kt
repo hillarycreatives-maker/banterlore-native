@@ -304,7 +304,10 @@ fun NativeGroupThreadScreen(
     repository: SupabaseChatRepository,
     initialGroup: GroupItem,
     onBack: () -> Unit,
-    onOpenGroupSettings: (GroupItem) -> Unit
+    onOpenGroupSettings: (GroupItem) -> Unit,
+    focusMessageId: String? = null,
+    verified: Boolean = true,
+    inviteCode: String? = null
 ) {
     BackHandler { onBack() }
     val context = LocalContext.current
@@ -312,9 +315,19 @@ fun NativeGroupThreadScreen(
     val listState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val initialCached = remember(initialGroup.id) {
-        repository.localStore.getCachedMessages("grp_${initialGroup.id}")
+    // Cached history renders only for a verified group. A push/deep-link
+    // entry starts unverified: showing the cache before the server confirms
+    // privacy/membership could leak a private group's history.
+    val initialCached = remember(initialGroup.id, verified) {
+        if (verified && initialGroup.id.isNotBlank()) {
+            repository.localStore.getCachedMessages("grp_${initialGroup.id}")
+        } else {
+            emptyList()
+        }
     }
+    var isVerified by remember(initialGroup.id) { mutableStateOf(verified) }
+    var loadFailed by remember(initialGroup.id) { mutableStateOf(false) }
+    var reloadTick by remember(initialGroup.id) { mutableIntStateOf(0) }
     var group by remember(initialGroup.id) {
         val pendingLocally = initialGroup.id in repository.localStore.getPendingJoinRequestGroupIds()
         mutableStateOf(
@@ -334,7 +347,7 @@ fun NativeGroupThreadScreen(
     var recordSeconds by remember { mutableIntStateOf(0) }
     var pendingCamUri by remember { mutableStateOf<Uri?>(null) }
 
-    val isPrivateLocked = group.isPrivate && !group.isMember
+    val isPrivateLocked = isVerified && group.isPrivate && !group.isMember
 
     fun sendGroupPayload(url: String?, mediaType: String?, text: String = "") {
         val tempId = "temp-${UUID.randomUUID()}"
@@ -418,28 +431,60 @@ fun NativeGroupThreadScreen(
         }
     }
 
-    LaunchedEffect(initialGroup.id) {
+    LaunchedEffect(initialGroup.id, reloadTick) {
         launch {
             delay(1_800L)
-            isLoading = false
+            if (isVerified) isLoading = false
         }
-        val refreshed = repository.loadGroupById(initialGroup.id)
+        // Resolve the group first. An invite-code entry has no group id yet;
+        // a push/deep-link entry must verify privacy + membership before any
+        // history (cached or fresh) is shown.
+        val refreshed = when {
+            initialGroup.id.isNotBlank() -> repository.loadGroupById(initialGroup.id)
+            !inviteCode.isNullOrBlank() -> repository.loadGroupByInviteCode(inviteCode)
+            else -> null
+        }
         if (refreshed != null) {
             group = refreshed
+            isVerified = true
+            loadFailed = false
+            if (refreshed.isPrivate && !refreshed.isMember) {
+                // Private + non-member: no history, and drop any stale cache.
+                messages = emptyList()
+                repository.localStore.clearGroupThreadCache(refreshed.id)
+            }
+        } else if (!isVerified) {
+            loadFailed = true
+            isLoading = false
         }
-        if (!(group.isPrivate && !group.isMember)) {
+        if (isVerified && GroupChatUiState.canReadHistory(group.isPrivate, group.isMember)) {
             val res = repository.loadGroupMessages(group.id)
             if (res.isSuccess) {
                 messages = repository.mergeMessages(res.getOrThrow(), messages)
-                if (messages.isNotEmpty()) listState.scrollToItem(messages.lastIndex)
+                val focusIdx = focusMessageId?.let { fid ->
+                    messages.indexOfFirst { it.id == fid }
+                } ?: -1
+                if (focusIdx >= 0) {
+                    listState.scrollToItem(focusIdx)
+                } else if (messages.isNotEmpty()) {
+                    listState.scrollToItem(messages.lastIndex)
+                }
             }
         }
         isLoading = false
         while (true) {
             delay(6_000L)
+            if (!isVerified) continue
             val freshGroup = repository.loadGroupById(group.id)
-            if (freshGroup != null) group = freshGroup
-            if (!(group.isPrivate && !group.isMember)) {
+            if (freshGroup != null) {
+                group = freshGroup
+                if (freshGroup.isPrivate && !freshGroup.isMember) {
+                    messages = emptyList()
+                    repository.localStore.clearGroupThreadCache(freshGroup.id)
+                    continue
+                }
+            }
+            if (GroupChatUiState.canReadHistory(group.isPrivate, group.isMember)) {
                 val poll = repository.loadGroupMessages(group.id)
                 if (poll.isSuccess) {
                     val merged = repository.mergeMessages(poll.getOrThrow(), messages)
@@ -521,6 +566,38 @@ fun NativeGroupThreadScreen(
                     .background(Color(0xFFFAFAFA))
             ) {
                 when {
+                    !isVerified && loadFailed -> {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(horizontal = 32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "Couldn't load this group. Check your connection and try again.",
+                                fontSize = 14.sp,
+                                color = ChatPalette.TextSecondary,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Button(
+                                onClick = {
+                                    loadFailed = false
+                                    isLoading = true
+                                    reloadTick++
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = ChatPalette.Emerald),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.height(48.dp).testTag("group_thread_retry_button")
+                            ) {
+                                Text("Retry", color = Color.White, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    !isVerified -> CircularProgressIndicator(
+                        color = ChatPalette.Emerald,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
                     isPrivateLocked -> {
                         // Private group lock gate: hide history & composer until admin approves
                         Column(
@@ -555,7 +632,7 @@ fun NativeGroupThreadScreen(
                                 text = if (group.hasPendingJoinRequest) {
                                     "Your join request has been sent. You will see messages once an admin approves your request."
                                 } else {
-                                    "Messages in ${group.name} are only visible to approved members. Send a request to join."
+                                    GroupChatUiState.PRIVATE_LOCKED_MESSAGE
                                 },
                                 fontSize = 13.5.sp,
                                 color = ChatPalette.TextSecondary,
@@ -590,9 +667,27 @@ fun NativeGroupThreadScreen(
                                     onClick = {
                                         joiningBusy = true
                                         scope.launch {
-                                            val res = repository.requestToJoinGroup(group.id)
+                                            // An admin-sent invite link/code joins
+                                            // directly; without one, private groups
+                                            // take a join request for admin approval.
+                                            val code = inviteCode?.takeIf { it.isNotBlank() }
+                                            val res = if (code != null) {
+                                                repository.joinGroupWithInvite(code, group.id)
+                                            } else {
+                                                repository.requestToJoinGroup(group.id)
+                                            }
                                             joiningBusy = false
-                                            if (res.isSuccess) {
+                                            if (res.isSuccess && code != null) {
+                                                val fresh = repository.loadGroupById(group.id)
+                                                if (fresh != null && fresh.isMember) {
+                                                    group = fresh
+                                                    snackbarHostState.showSnackbar("Joined ${group.name}")
+                                                    reloadTick++
+                                                } else {
+                                                    group = group.copy(hasPendingJoinRequest = true)
+                                                    snackbarHostState.showSnackbar("Request sent")
+                                                }
+                                            } else if (res.isSuccess) {
                                                 group = group.copy(hasPendingJoinRequest = true)
                                                 snackbarHostState.showSnackbar("Request sent")
                                             } else {
@@ -605,7 +700,11 @@ fun NativeGroupThreadScreen(
                                     modifier = Modifier.height(48.dp).testTag("request_to_join_group_button")
                                 ) {
                                     Text(
-                                        text = if (joiningBusy) "Sending..." else "Request to Join",
+                                        text = when {
+                                            joiningBusy -> "Please wait..."
+                                            !inviteCode.isNullOrBlank() -> "Join Group"
+                                            else -> "Request to Join"
+                                        },
                                         color = Color.White,
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 14.5.sp
@@ -632,13 +731,21 @@ fun NativeGroupThreadScreen(
                             modifier = Modifier.fillMaxSize()
                         ) {
                             items(SupabaseChatRepository.dedupeMessagesById(messages), key = { it.id }) { msg ->
+                                // Trust the repository's isMine (it checks all
+                                // of my ids, auth + legacy profile). Recomputing
+                                // against a single id put my own messages on
+                                // the left when sender_id used the other id.
                                 RichChatBubble(
-                                    message = msg.copy(isMine = msg.senderId == repository.getCurrentUserId()),
+                                    message = msg,
                                     showSenderName = true,
+                                    highlighted = focusMessageId != null && msg.id == focusMessageId,
                                     onLongPress = {},
                                     onImageClick = {},
                                     onReactionTap = { em ->
-                                        scope.launch { repository.toggleReaction(msg.id, em) }
+                                        // Public history is read-only for non-members.
+                                        if (group.isMember) {
+                                            scope.launch { repository.toggleReaction(msg.id, em) }
+                                        }
                                     }
                                 )
                             }
@@ -647,8 +754,10 @@ fun NativeGroupThreadScreen(
                 }
             }
 
-            if (isPrivateLocked) {
-                // Composer intentionally hidden for private non-members
+            if (!isVerified || isPrivateLocked) {
+                // Composer intentionally hidden until verified, and for
+                // private non-members. Public non-members below get
+                // read-only history plus a Join button, no composer.
             } else if (!group.isMember) {
                 Surface(color = Color.White, shadowElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
                     Button(
@@ -1040,11 +1149,18 @@ fun NativeGroupSettingsScreen(
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
+    val scope = rememberCoroutineScope()
     var settings by remember { mutableStateOf(repository.localStore.getGroupSettings()) }
+
+    // Account group settings are server-backed (local store is the offline
+    // cache and the on-device push opt-in enforcement point).
+    LaunchedEffect(Unit) {
+        settings = repository.loadAccountGroupSettings()
+    }
 
     fun update(next: GroupSettings) {
         settings = next
-        repository.localStore.saveGroupSettings(next)
+        scope.launch { repository.saveAccountGroupSettings(next) }
     }
 
     Scaffold(
@@ -1072,6 +1188,17 @@ fun NativeGroupSettingsScreen(
                 )
             }
             item { SettingsSectionHeader("NOTIFICATIONS & ALERTS") }
+            item {
+                // Group push is opt-in and OFF by default. This account-level
+                // toggle AND the per-group toggle must both be on.
+                SettingsSwitchCard(
+                    Icons.Outlined.NotificationsActive,
+                    "Group Push Notifications",
+                    settings.groupPushEnabled
+                ) {
+                    update(settings.copy(groupPushEnabled = it))
+                }
+            }
             item {
                 ExpandableRadioCard(
                     icon = Icons.Outlined.Notifications,

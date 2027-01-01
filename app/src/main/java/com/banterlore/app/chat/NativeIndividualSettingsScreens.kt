@@ -352,25 +352,36 @@ fun NativeIndividualGroupSettingsScreen(
         mutableStateOf(repository.localStore.getIndividualGroupSettings(initialGroup.id))
     }
     var joinRequests by remember(initialGroup.id) { mutableStateOf<List<GroupJoinRequest>>(emptyList()) }
+    var members by remember(initialGroup.id) { mutableStateOf<List<GroupMemberItem>>(emptyList()) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var isSavingGov by remember { mutableStateOf(false) }
+    var editName by remember(initialGroup.id) { mutableStateOf(initialGroup.name) }
+    var editDescription by remember(initialGroup.id) { mutableStateOf(initialGroup.description) }
 
     LaunchedEffect(initialGroup.id) {
-        repository.loadGroupById(initialGroup.id)?.let { fresh ->
+        val fresh = repository.loadGroupById(initialGroup.id)
+        if (fresh != null) {
             group = fresh
+            editName = fresh.name
+            editDescription = fresh.description
             onGroupUpdated(fresh)
         }
-        if (group.isAdmin || group.createdBy == repository.getCurrentUserId()) {
+        localSettings = repository.loadMemberGroupSettings(group.id)
+        if (group.isMember) {
+            members = repository.loadGroupMembers(group)
+        }
+        if (group.isAdmin || group.isCreator) {
             joinRequests = repository.loadGroupJoinRequests(group.id)
         }
     }
 
     fun updateLocal(next: IndividualGroupSettings) {
         localSettings = next
-        repository.localStore.saveIndividualGroupSettings(group.id, next)
+        scope.launch { repository.saveMemberGroupSettings(group.id, next) }
     }
 
     fun saveGovernance(next: GroupItem) {
+        val previous = group
         group = next
         onGroupUpdated(next)
         isSavingGov = true
@@ -386,12 +397,20 @@ fun NativeIndividualGroupSettingsScreen(
             )
             isSavingGov = false
             if (res.isFailure) {
+                // Roll back the optimistic change so the screen never shows
+                // governance the server rejected.
+                group = previous
+                onGroupUpdated(previous)
                 snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: "Could not save group settings")
             }
         }
     }
 
-    val isAdmin = group.isAdmin || (group.createdBy.isNotBlank() && group.createdBy == repository.getCurrentUserId())
+    // Creator/admin state comes from the repository, which checks all of my
+    // ids (auth + legacy profile); a single-id compare here lost creator
+    // controls when created_by held the other id form.
+    val isAdmin = group.isAdmin || group.isCreator
+    val canEditInfo = isAdmin || (group.isMember && group.whoCanEditGroupInfo != "admins")
 
     val toneOptions = listOf("default", "chime", "chord", "echo", "pop", "silent")
     val disappearingLabels = mapOf(
@@ -468,6 +487,19 @@ fun NativeIndividualGroupSettingsScreen(
         ) {
             // Section 1: Notifications & Alerts
             item { IndividualSectionLabel("NOTIFICATIONS & ALERTS") }
+            if (group.isMember) {
+                item {
+                    // Per-group push opt-in, OFF by default. The account-level
+                    // Group Push toggle must also be on.
+                    IndividualToggleCard(
+                        icon = Icons.Outlined.NotificationsActive,
+                        title = "Group Push Notifications",
+                        subtitle = "Off by default. Turn on to get push alerts for this group",
+                        checked = localSettings.pushEnabled,
+                        onCheckedChange = { updateLocal(localSettings.copy(pushEnabled = it)) }
+                    )
+                }
+            }
             item {
                 IndividualDropdownCard(
                     icon = if (localSettings.muteMode == "Unmuted") Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff,
@@ -717,10 +749,150 @@ fun NativeIndividualGroupSettingsScreen(
                 }
             }
 
+            // Members (members only; private membership stays hidden otherwise)
+            if (group.isMember && members.isNotEmpty()) {
+                item { IndividualSectionLabel("MEMBERS (${members.size})") }
+                item {
+                    Surface(
+                        color = Color.White,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(0.8.dp, ChatPalette.Divider),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                members.forEach { member ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        ChatUserAvatar(member.displayName, member.avatarUrl, size = 38.dp)
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                if (member.isMe) "${member.displayName} (You)" else member.displayName,
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = ChatPalette.TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (member.username.isNotBlank()) {
+                                                Text("@${member.username}", fontSize = 11.5.sp, color = ChatPalette.TextSecondary)
+                                            }
+                                        }
+                                        val roleLabel = when {
+                                            member.isCreator -> "Creator"
+                                            member.role == "admin" || member.role == "owner" -> "Admin"
+                                            else -> ""
+                                        }
+                                        if (roleLabel.isNotEmpty()) {
+                                            Text(roleLabel, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = ChatPalette.Emerald)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Edit group info (creator/admin, or members when allowed)
+            if (canEditInfo) {
+                item { IndividualSectionLabel("GROUP INFO") }
+                item {
+                    Surface(
+                        color = Color.White,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(0.8.dp, ChatPalette.Divider),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = editName,
+                                onValueChange = { editName = it },
+                                label = { Text("Group name") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("group_edit_name")
+                            )
+                            OutlinedTextField(
+                                value = editDescription,
+                                onValueChange = { editDescription = it },
+                                label = { Text("Description") },
+                                modifier = Modifier.fillMaxWidth().testTag("group_edit_description")
+                            )
+                            Button(
+                                enabled = editName.isNotBlank() &&
+                                    (editName.trim() != group.name || editDescription.trim() != group.description),
+                                onClick = {
+                                    scope.launch {
+                                        val res = repository.updateGroupInfo(
+                                            group.id, editName, editDescription
+                                        )
+                                        if (res.isSuccess) {
+                                            val updated = group.copy(
+                                                name = editName.trim(),
+                                                description = editDescription.trim()
+                                            )
+                                            group = updated
+                                            onGroupUpdated(updated)
+                                            snackbarHostState.showSnackbar("Group info saved")
+                                        } else {
+                                            snackbarHostState.showSnackbar(
+                                                res.exceptionOrNull()?.message ?: "Could not save group info"
+                                            )
+                                        }
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = ChatPalette.Emerald),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().height(48.dp)
+                            ) {
+                                Text("Save Group Info", color = Color.White, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
+                }
+            }
+
             // Section 4: Group Management & Chat
             item { IndividualSectionLabel("GROUP MANAGEMENT & CHAT") }
 
-            if (isAdmin) {
+            // Only a group admin may send/share the invite. Members never see
+            // the invite link, so a private group stays findable only through
+            // an admin-sent exact link/code.
+            if (GroupChatUiState.canSendInvite(isAdmin, group.isCreator)) {
+                item {
+                    IndividualActionCard(
+                        icon = Icons.Outlined.PersonAdd,
+                        title = "Copy Group Invite Link",
+                        subtitle = "Only admins can send this invite",
+                        tint = ChatPalette.Emerald,
+                        onClick = {
+                            scope.launch {
+                                // Reuse this device's created code, or create
+                                // one (create_group_invite, admin-only). Copy
+                                // must not revoke other admins' invites.
+                                val code = group.inviteCode?.takeIf { it.isNotBlank() }
+                                    ?: repository.createGroupInviteCode(group.id)
+                                if (code.isBlank()) {
+                                    snackbarHostState.showSnackbar("Only a group admin can create an invite")
+                                } else {
+                                    val updated = group.copy(inviteCode = code)
+                                    group = updated
+                                    onGroupUpdated(updated)
+                                    val link = "https://banterlore.app/groups/invite/$code"
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("Group invite link", link))
+                                    snackbarHostState.showSnackbar("Invite link copied")
+                                }
+                            }
+                        }
+                    )
+                }
                 item {
                     IndividualActionCard(
                         icon = Icons.Outlined.Link,
@@ -729,29 +901,48 @@ fun NativeIndividualGroupSettingsScreen(
                         tint = ChatPalette.Emerald,
                         onClick = {
                             scope.launch {
+                                // Reset revokes all invites, then creates one.
                                 val code = repository.resetGroupInviteCode(group.id)
-                                val updated = group.copy(inviteCode = code)
-                                group = updated
-                                onGroupUpdated(updated)
-                                val link = "https://banterlore.app/groups/join/$code"
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText("Group invite link", link))
-                                snackbarHostState.showSnackbar("Invite link reset & copied")
+                                if (code.isBlank()) {
+                                    snackbarHostState.showSnackbar("Only a group admin can reset the invite")
+                                } else {
+                                    val updated = group.copy(inviteCode = code)
+                                    group = updated
+                                    onGroupUpdated(updated)
+                                    val link = "https://banterlore.app/groups/invite/$code"
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("Group invite link", link))
+                                    snackbarHostState.showSnackbar("Invite link reset & copied")
+                                }
                             }
                         }
                     )
                 }
             }
 
-            item {
-                IndividualActionCard(
-                    icon = Icons.Outlined.DeleteOutline,
-                    title = if (isAdmin) "Delete Group" else "Leave Group",
-                    subtitle = if (isAdmin) "Remove this group from your messages" else "Leave this group conversation",
-                    tint = ChatPalette.Crimson,
-                    onClick = { showDeleteDialog = true }
-                )
+            if (group.isCreator) {
+                item {
+                    IndividualActionCard(
+                        icon = Icons.Outlined.DeleteOutline,
+                        title = "Delete Group",
+                        subtitle = "Delete this group for everyone",
+                        tint = ChatPalette.Crimson,
+                        onClick = { showDeleteDialog = true }
+                    )
+                }
+            } else if (group.isMember) {
+                item {
+                    IndividualActionCard(
+                        icon = Icons.Outlined.ExitToApp,
+                        title = "Leave Group",
+                        subtitle = "Leave this group conversation",
+                        tint = ChatPalette.Crimson,
+                        onClick = { showDeleteDialog = true }
+                    )
+                }
             }
+            // Non-members get no leave/delete action; joining happens from
+            // the group thread (public) or an admin invite (private).
 
             item { Spacer(modifier = Modifier.height(16.dp)) }
         }
@@ -763,14 +954,14 @@ fun NativeIndividualGroupSettingsScreen(
             containerColor = Color.White,
             title = {
                 Text(
-                    if (isAdmin) "Delete Group?" else "Leave Group?",
+                    if (group.isCreator) "Delete Group?" else "Leave Group?",
                     fontWeight = FontWeight.SemiBold,
                     color = ChatPalette.TextPrimary
                 )
             },
             text = {
                 Text(
-                    if (isAdmin) "Are you sure you want to delete ${group.name}?"
+                    if (group.isCreator) "Are you sure you want to delete ${group.name} for everyone?"
                     else "Are you sure you want to leave ${group.name}?",
                     color = ChatPalette.TextSecondary
                 )
@@ -784,12 +975,22 @@ fun NativeIndividualGroupSettingsScreen(
                 TextButton(onClick = {
                     showDeleteDialog = false
                     scope.launch {
-                        repository.deleteGroup(group.id)
-                        onGroupDeleted()
+                        val res = if (group.isCreator) {
+                            repository.deleteGroup(group.id)
+                        } else {
+                            repository.leaveGroup(group.id)
+                        }
+                        if (res.isSuccess) {
+                            onGroupDeleted()
+                        } else {
+                            snackbarHostState.showSnackbar(
+                                res.exceptionOrNull()?.message ?: "Could not complete that action"
+                            )
+                        }
                     }
                 }) {
                     Text(
-                        if (isAdmin) "Delete Group" else "Leave Group",
+                        if (group.isCreator) "Delete Group" else "Leave Group",
                         color = ChatPalette.Crimson,
                         fontWeight = FontWeight.SemiBold
                     )

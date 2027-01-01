@@ -31,6 +31,7 @@ import androidx.core.app.NotificationManagerCompat;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -532,9 +533,53 @@ public class NotificationHelper {
         return partnerId;
     }
 
+    private static boolean isGroupPushOptedIn(
+            Context context, String targetUserId, String targetHandle,
+            String groupId, String title, String message
+    ) {
+        try {
+            String uid = !TextUtils.isEmpty(targetUserId)
+                    ? targetUserId.trim() : getCurrentAccountId(context);
+            String prefsName = com.banterlore.app.chat.ChatLocalStore
+                    .resolveAccountPrefsName(uid != null ? uid : "");
+            android.content.SharedPreferences prefs =
+                    context.getSharedPreferences(prefsName, Context.MODE_PRIVATE);
+            // Keys mirror ChatLocalStore; both default to OFF (opt-in).
+            boolean accountOn = prefs.getBoolean("grp_push_enabled", false);
+            boolean groupOn = prefs.getBoolean("igrp_push_enabled_" + groupId, false);
+            if (!accountOn || !groupOn) return false;
+            long mutedUntil = prefs.getLong("igrp_mute_until_" + groupId, 0L);
+            if (mutedUntil > System.currentTimeMillis()) return false;
+            if (prefs.getBoolean("igrp_mentions_only_" + groupId, false)) {
+                String handle = targetHandle != null
+                        ? targetHandle.trim().replace("@", "") : "";
+                String text = ((title != null ? title : "") + " "
+                        + (message != null ? message : "")).toLowerCase(Locale.ROOT);
+                return !handle.isEmpty()
+                        && text.contains("@" + handle.toLowerCase(Locale.ROOT));
+            }
+            return true;
+        } catch (Exception e) {
+            // Fail closed: group push is opt-in.
+            return false;
+        }
+    }
+
     private static String extractGroupIdFromRoute(String route) {
-        if (TextUtils.isEmpty(route) || !route.startsWith("/messages/groups/")) return "";
-        String rest = route.substring("/messages/groups/".length());
+        if (TextUtils.isEmpty(route)) return "";
+        if (route.contains("group_id=")) {
+            try {
+                String gid = Uri.parse("https://banterlore.app" + route)
+                        .getQueryParameter("group_id");
+                if (!TextUtils.isEmpty(gid)) return gid.trim();
+            } catch (Exception ignored) {}
+        }
+        if (!route.startsWith("/messages/groups/") && !route.startsWith("/messages/group/")) {
+            return "";
+        }
+        String rest = route.startsWith("/messages/groups/")
+                ? route.substring("/messages/groups/".length())
+                : route.substring("/messages/group/".length());
         int qIdx = rest.indexOf('?');
         if (qIdx >= 0) rest = rest.substring(0, qIdx);
         int hIdx = rest.indexOf('#');
@@ -1293,6 +1338,20 @@ public class NotificationHelper {
 
         if (isNotificationMuted(context, type, finalRoute, finalTitle, baseMessage)) {
             Log.d(TAG, "Skipping muted notification: " + finalTitle + " (" + finalRoute + ")");
+            return;
+        }
+
+        // Group push is opt-in and OFF by default: show a group-message push
+        // only when the account-level toggle AND the per-group toggle are
+        // both on for the recipient account, and the group is not muted.
+        // (The backend must filter recipients the same way; this is the
+        // on-device enforcement for payloads that still arrive.)
+        String groupPushId = extractGroupIdFromRoute(finalRoute);
+        boolean isGroupMessagePush = !TextUtils.isEmpty(groupPushId)
+                || (type != null && type.toLowerCase(Locale.ROOT).contains("group_message"));
+        if (isGroupMessagePush && !TextUtils.isEmpty(groupPushId)
+                && !isGroupPushOptedIn(context, targetUserId, targetHandle, groupPushId, finalTitle, baseMessage)) {
+            Log.d(TAG, "Skipping group push (opt-in off): " + groupPushId);
             return;
         }
 

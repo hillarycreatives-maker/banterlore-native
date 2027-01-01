@@ -1632,9 +1632,69 @@
               bridge.openNativeAdmin();
               return true;
             }
-            if (p === "/messages" && qs.indexOf("tab=groups") === -1 && qs.indexOf("group_invite=") === -1 && qs.indexOf("group_id=") === -1 && qs.indexOf("story_id=") === -1) {
-              if (typeof bridge.openNativeMessages === "function") {
+            // Groups are native: discover/my-groups, a group thread, an
+            // exact invite link/code, and account group settings all open
+            // native screens. (Previously tab=groups was excluded here and
+            // fell through to the web messages screen, losing groups.)
+            if ((p === "/messages/settings/groups" || p === "/settings/groups") &&
+                typeof bridge.openNativeGroupSettings === "function") {
+              bridge.openNativeGroupSettings();
+              return true;
+            }
+            if ((p.indexOf("/groups/invite/") === 0 || p.indexOf("/groups/join/") === 0) &&
+                typeof bridge.openNativeGroupInvite === "function") {
+              var invitePrefix = p.indexOf("/groups/invite/") === 0 ? 15 : 13;
+              var joinCode = decodeURIComponent(p.slice(invitePrefix).split("/")[0] || "");
+              if (joinCode) {
+                bridge.openNativeGroupInvite(joinCode);
+                return true;
+              }
+            }
+            if (p === "/messages") {
+              var gidParam = u.searchParams.get("group_id");
+              var inviteParam = u.searchParams.get("group_invite");
+              var codeParam = u.searchParams.get("code");
+              var messageParam = u.searchParams.get("message") || u.searchParams.get("message_id") || "";
+              if (gidParam && typeof bridge.openNativeGroup === "function") {
+                bridge.openNativeGroup(gidParam, messageParam);
+                return true;
+              }
+              if (inviteParam && codeParam && typeof bridge.openNativeGroup === "function") {
+                bridge.openNativeGroup(inviteParam, messageParam, codeParam);
+                return true;
+              }
+              if (inviteParam && typeof bridge.openNativeGroupInvite === "function") {
+                bridge.openNativeGroupInvite(inviteParam);
+                return true;
+              }
+              if (u.searchParams.get("tab") === "groups" &&
+                  typeof bridge.openNativeGroups === "function") {
+                bridge.openNativeGroups(u.searchParams.get("subtab") || "");
+                return true;
+              }
+              if (qs.indexOf("story_id=") === -1 &&
+                  typeof bridge.openNativeMessages === "function") {
                 bridge.openNativeMessages();
+                return true;
+              }
+            }
+            if (p === "/messages/groups" || p === "/messages/group") {
+              if (typeof bridge.openNativeGroups === "function") {
+                bridge.openNativeGroups(u.searchParams.get("subtab") || "");
+                return true;
+              }
+            }
+            if (p.indexOf("/messages/groups/") === 0 || p.indexOf("/messages/group/") === 0) {
+              var groupId = decodeURIComponent(p.split("/")[3] || "");
+              if (groupId && typeof bridge.openNativeGroup === "function") {
+                bridge.openNativeGroup(
+                  groupId,
+                  u.searchParams.get("message") || u.searchParams.get("message_id") || ""
+                );
+                return true;
+              }
+              if (typeof bridge.openNativeGroups === "function") {
+                bridge.openNativeGroups("");
                 return true;
               }
             }
@@ -1661,8 +1721,12 @@
                 var cqs = checkUrl.search || "";
                 var isNativeDirect =
                   cp === "/search" ||
-                  (cp === "/messages" && cqs.indexOf("tab=groups") === -1 && cqs.indexOf("group_invite=") === -1 && cqs.indexOf("group_id=") === -1 && cqs.indexOf("story_id=") === -1) ||
-                  (cp.indexOf("/messages/") === 0 && cqs.indexOf("group_invite=") === -1 && cqs.indexOf("group_id=") === -1);
+                  cp === "/messages/settings/groups" ||
+                  cp === "/settings/groups" ||
+                  cp.indexOf("/groups/invite/") === 0 ||
+                  cp.indexOf("/groups/join/") === 0 ||
+                  (cp === "/messages" && cqs.indexOf("story_id=") === -1) ||
+                  cp.indexOf("/messages/") === 0;
                 if (isNativeDirect && url.indexOf("force_web=1") === -1 && tryOpenNativeScreenForUrl(url)) {
                   return;
                 }

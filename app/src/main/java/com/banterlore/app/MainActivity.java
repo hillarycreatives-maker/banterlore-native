@@ -1583,37 +1583,99 @@ public class MainActivity extends Activity {
         }
         // Admin Center stays on its established web route (openNativeAdminBadges /
         // Currency subpanels unchanged); dashboard/profile restored to native above.
-        if (clean.equals("/messages")) {
+        // Groups are native. Every group route shape lands on the native
+        // Groups tab / group thread / account group settings; previously
+        // /messages?tab=groups and /messages/groups fell through to the
+        // bundled web screen, which is where groups got lost.
+        if (clean.equals("/messages/settings/groups") || clean.equals("/settings/groups")) {
             if (!isAuthed) return false;
-            startActivity(com.banterlore.app.chat.NativeChatActivity.createInboxIntent(this));
+            startActivity(com.banterlore.app.chat.NativeChatActivity.createGroupSettingsIntent(this));
             return true;
         }
-        if (clean.startsWith("/messages?") && (clean.contains("group_id=") || clean.contains("group_invite="))) {
+        if (clean.equals("/messages") || clean.startsWith("/messages?")
+                || clean.startsWith("/messages#")) {
+            if (!isAuthed) return false;
             try {
                 Uri u = Uri.parse("https://banterlore.app" + clean);
+                // Story deep links keep their existing web handling.
+                if (u.getQueryParameter("story_id") != null) return false;
                 String gid = u.getQueryParameter("group_id");
-                if (gid == null || gid.trim().isEmpty()) gid = u.getQueryParameter("group_invite");
+                String invite = u.getQueryParameter("group_invite");
+                String code = u.getQueryParameter("code");
+                String messageId = u.getQueryParameter("message");
+                if (messageId == null) messageId = u.getQueryParameter("message_id");
                 if (gid != null && !gid.trim().isEmpty()) {
-                    startActivity(com.banterlore.app.chat.NativeChatActivity.createGroupThreadIntent(this, gid.trim()));
+                    startActivity(com.banterlore.app.chat.NativeChatActivity.createGroupThreadIntent(
+                            this, gid.trim(), "", "", "", false, false, false, 1,
+                            messageId != null ? messageId.trim() : "",
+                            code != null ? code.trim() : ""));
+                    return true;
+                }
+                if (invite != null && !invite.trim().isEmpty()) {
+                    if (code != null && !code.trim().isEmpty()) {
+                        // Legacy invite link: group id + invite code.
+                        startActivity(com.banterlore.app.chat.NativeChatActivity.createGroupThreadIntent(
+                                this, invite.trim(), "", "", "", false, false, false, 1,
+                                "", code.trim()));
+                    } else {
+                        startActivity(com.banterlore.app.chat.NativeChatActivity
+                                .createGroupInviteIntent(this, invite.trim()));
+                    }
+                    return true;
+                }
+                if ("groups".equalsIgnoreCase(u.getQueryParameter("tab"))) {
+                    String sub = u.getQueryParameter("subtab");
+                    com.banterlore.app.chat.GroupSubTab subTab =
+                            "private".equalsIgnoreCase(sub)
+                                    ? com.banterlore.app.chat.GroupSubTab.PRIVATE
+                                    : ("mine".equalsIgnoreCase(sub) || "my".equalsIgnoreCase(sub)
+                                            ? com.banterlore.app.chat.GroupSubTab.MINE
+                                            : com.banterlore.app.chat.GroupSubTab.PUBLIC);
+                    startActivity(com.banterlore.app.chat.NativeChatActivity.createGroupsIntent(this, subTab));
                     return true;
                 }
             } catch (Exception ignored) {}
+            startActivity(com.banterlore.app.chat.NativeChatActivity.createInboxIntent(this));
+            return true;
+        }
+        if (clean.startsWith("/groups/invite/") || clean.startsWith("/groups/join/")) {
+            if (!isAuthed) return false;
+            String prefix = clean.startsWith("/groups/invite/") ? "/groups/invite/" : "/groups/join/";
+            String code = clean.substring(prefix.length()).split("[?#/]")[0].trim();
+            if (!code.isEmpty()) {
+                startActivity(com.banterlore.app.chat.NativeChatActivity
+                        .createGroupInviteIntent(this, Uri.decode(code)));
+                return true;
+            }
+            return false;
         }
 
         if (!clean.startsWith("/messages/")) return false;
         String rest = clean.substring("/messages/".length());
         String partnerId = rest.split("[?#/]")[0].trim();
         if ("groups".equalsIgnoreCase(partnerId) || "group".equalsIgnoreCase(partnerId)) {
+            if (!isAuthed) return false;
             String[] segs = rest.split("[?#]")[0].split("/");
             if (segs.length >= 2 && segs[1] != null && !segs[1].trim().isEmpty()) {
-                startActivity(com.banterlore.app.chat.NativeChatActivity.createGroupThreadIntent(this, segs[1].trim()));
+                String messageId = "";
+                String code = "";
+                try {
+                    Uri u = Uri.parse("https://banterlore.app" + clean);
+                    String m = u.getQueryParameter("message");
+                    if (m == null) m = u.getQueryParameter("message_id");
+                    if (m != null) messageId = m.trim();
+                    String c = u.getQueryParameter("code");
+                    if (c != null) code = c.trim();
+                } catch (Exception ignored) {}
+                startActivity(com.banterlore.app.chat.NativeChatActivity.createGroupThreadIntent(
+                        this, Uri.decode(segs[1].trim()), "", "", "", false, false, false, 1,
+                        messageId, code));
                 return true;
             }
-            return false;
+            startActivity(com.banterlore.app.chat.NativeChatActivity.createGroupsIntent(this));
+            return true;
         }
-        if (partnerId.isEmpty()
-                || "settings".equalsIgnoreCase(partnerId)
-                || clean.contains("tab=groups")) {
+        if (partnerId.isEmpty() || "settings".equalsIgnoreCase(partnerId)) {
             return false;
         }
         if (!isAuthed) {
@@ -5339,6 +5401,62 @@ public class MainActivity extends Activity {
                 Intent intent = com.banterlore.app.chat.NativeChatActivity.createInboxIntent(MainActivity.this);
                 startActivity(intent);
             });
+        }
+
+        @JavascriptInterface
+        public void openNativeGroups() {
+            openNativeGroups("");
+        }
+
+        @JavascriptInterface
+        public void openNativeGroups(String subTab) {
+            runOnUiThread(() -> {
+                com.banterlore.app.chat.GroupSubTab tab =
+                        "private".equalsIgnoreCase(subTab != null ? subTab.trim() : "")
+                                ? com.banterlore.app.chat.GroupSubTab.PRIVATE
+                                : ("mine".equalsIgnoreCase(subTab != null ? subTab.trim() : "")
+                                        ? com.banterlore.app.chat.GroupSubTab.MINE
+                                        : com.banterlore.app.chat.GroupSubTab.PUBLIC);
+                startActivity(com.banterlore.app.chat.NativeChatActivity.createGroupsIntent(
+                        MainActivity.this, tab));
+            });
+        }
+
+        @JavascriptInterface
+        public void openNativeGroup(String groupId, String messageId) {
+            openNativeGroup(groupId, messageId, "");
+        }
+
+        @JavascriptInterface
+        public void openNativeGroup(String groupId, String messageId, String inviteCode) {
+            if (groupId == null || groupId.trim().isEmpty()) {
+                openNativeGroups("");
+                return;
+            }
+            runOnUiThread(() -> startActivity(
+                    com.banterlore.app.chat.NativeChatActivity.createGroupThreadIntent(
+                            MainActivity.this, groupId.trim(), "", "", "",
+                            false, false, false, 1,
+                            messageId != null ? messageId.trim() : "",
+                            inviteCode != null ? inviteCode.trim() : "")));
+        }
+
+        @JavascriptInterface
+        public void openNativeGroupInvite(String inviteCode) {
+            if (inviteCode == null || inviteCode.trim().isEmpty()) {
+                openNativeGroups("");
+                return;
+            }
+            runOnUiThread(() -> startActivity(
+                    com.banterlore.app.chat.NativeChatActivity.createGroupInviteIntent(
+                            MainActivity.this, inviteCode.trim())));
+        }
+
+        @JavascriptInterface
+        public void openNativeGroupSettings() {
+            runOnUiThread(() -> startActivity(
+                    com.banterlore.app.chat.NativeChatActivity.createGroupSettingsIntent(
+                            MainActivity.this)));
         }
 
         @JavascriptInterface

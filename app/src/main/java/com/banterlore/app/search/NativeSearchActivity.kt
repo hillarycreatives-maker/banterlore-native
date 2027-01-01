@@ -117,7 +117,8 @@ class NativeSearchActivity : ComponentActivity() {
                         startActivity(NativeProfileActivity.createUserIntent(this, uid))
                     },
                     onOpenGroupsDirectory = {
-                        WebRouteActivity.open(this, "/messages?tab=groups")
+                        // Groups live natively; the bundled web route lost them.
+                        startActivity(NativeChatActivity.createGroupsIntent(this))
                     },
                     onOpenLiveStream = { _ ->
                         WebRouteActivity.open(this, "/live")

@@ -45,13 +45,17 @@ class NativeChatActivity : ComponentActivity() {
         val initialGroupIsPrivate = intent.getBooleanExtra(EXTRA_GROUP_IS_PRIVATE, false)
         val initialGroupPending = intent.getBooleanExtra(EXTRA_GROUP_PENDING_REQUEST, false)
         val initialGroupMemberCount = intent.getIntExtra(EXTRA_GROUP_MEMBER_COUNT, 1).coerceAtLeast(1)
+        val initialFocusMessageId = intent.getStringExtra(EXTRA_FOCUS_MESSAGE_ID)?.takeIf { it.isNotBlank() }
+        val initialInviteCode = intent.getStringExtra(EXTRA_GROUP_INVITE_CODE)?.takeIf { it.isNotBlank() }
+        val openGroupSettings = intent.getBooleanExtra(EXTRA_OPEN_GROUP_SETTINGS, false)
         val startedWithThread = initialPartnerId != null
-        val startedWithGroup = initialGroupId != null
+        val startedWithGroup = initialGroupId != null || initialInviteCode != null
 
         val initialRoute: ChatRoute = when {
-            initialGroupId != null -> ChatRoute.GroupThread(
-                GroupItem(
-                    id = initialGroupId,
+            openGroupSettings -> ChatRoute.GroupSettings
+            initialGroupId != null || initialInviteCode != null -> ChatRoute.GroupThread(
+                group = GroupItem(
+                    id = initialGroupId.orEmpty(),
                     name = initialGroupName,
                     description = initialGroupDesc,
                     avatarUrl = initialGroupAvatar,
@@ -59,7 +63,12 @@ class NativeChatActivity : ComponentActivity() {
                     memberCount = initialGroupMemberCount,
                     isMember = initialGroupIsMember,
                     hasPendingJoinRequest = initialGroupPending
-                )
+                ),
+                focusMessageId = initialFocusMessageId,
+                // Push/deep-link entry: privacy + membership are verified
+                // against the server before any history renders.
+                verified = false,
+                inviteCode = initialInviteCode
             )
             initialPartnerId != null -> ChatRoute.DmThread(
                 ChatPartner(
@@ -74,8 +83,24 @@ class NativeChatActivity : ComponentActivity() {
         setContent {
             BanterLoreTheme {
                 var backStack by remember { mutableStateOf(listOf(initialRoute)) }
-                var activeInboxTab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(ChatInboxTab.CHATS) }
-                var activeGroupSubTab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(GroupSubTab.PUBLIC) }
+                var activeInboxTab by androidx.compose.runtime.saveable.rememberSaveable {
+                    mutableStateOf(
+                        when (intent.getStringExtra(EXTRA_INBOX_TAB)?.uppercase()) {
+                            ChatInboxTab.GROUPS.name -> ChatInboxTab.GROUPS
+                            ChatInboxTab.COMICS.name -> ChatInboxTab.COMICS
+                            else -> ChatInboxTab.CHATS
+                        }
+                    )
+                }
+                var activeGroupSubTab by androidx.compose.runtime.saveable.rememberSaveable {
+                    mutableStateOf(
+                        when (intent.getStringExtra(EXTRA_GROUP_SUB_TAB)?.uppercase()) {
+                            GroupSubTab.PRIVATE.name -> GroupSubTab.PRIVATE
+                            GroupSubTab.MINE.name -> GroupSubTab.MINE
+                            else -> GroupSubTab.PUBLIC
+                        }
+                    )
+                }
                 var showLinkedDevicesDialog by remember { mutableStateOf(false) }
 
                 val currentRoute = backStack.last()
@@ -163,6 +188,9 @@ class NativeChatActivity : ComponentActivity() {
                         NativeGroupThreadScreen(
                             repository = repository,
                             initialGroup = route.group,
+                            focusMessageId = route.focusMessageId,
+                            verified = route.verified,
+                            inviteCode = route.inviteCode,
                             onBack = {
                                 if (startedWithGroup && backStack.size == 1) finish() else pop()
                             },
@@ -178,7 +206,7 @@ class NativeChatActivity : ComponentActivity() {
                                 // Sync updated group back into previous GroupThread entry so back return shows fresh state immediately
                                 backStack = backStack.map { entry ->
                                     if (entry is ChatRoute.GroupThread && entry.group.id == updated.id) {
-                                        ChatRoute.GroupThread(updated)
+                                        entry.copy(group = updated, verified = true)
                                     } else entry
                                 }
                             },
@@ -291,10 +319,40 @@ class NativeChatActivity : ComponentActivity() {
         const val EXTRA_GROUP_IS_PRIVATE = "group_is_private"
         const val EXTRA_GROUP_PENDING_REQUEST = "group_pending_request"
         const val EXTRA_GROUP_MEMBER_COUNT = "group_member_count"
+        const val EXTRA_FOCUS_MESSAGE_ID = "focus_message_id"
+        const val EXTRA_GROUP_INVITE_CODE = "group_invite_code"
+        const val EXTRA_INBOX_TAB = "inbox_tab"
+        const val EXTRA_GROUP_SUB_TAB = "group_sub_tab"
+        const val EXTRA_OPEN_GROUP_SETTINGS = "open_group_settings"
 
         @JvmStatic
         fun createInboxIntent(context: Context): Intent =
             Intent(context, NativeChatActivity::class.java)
+
+        /** Open Messages directly on the Groups tab (discover / private / mine). */
+        @JvmStatic
+        @JvmOverloads
+        fun createGroupsIntent(
+            context: Context,
+            subTab: GroupSubTab = GroupSubTab.PUBLIC
+        ): Intent = Intent(context, NativeChatActivity::class.java).apply {
+            putExtra(EXTRA_INBOX_TAB, ChatInboxTab.GROUPS.name)
+            putExtra(EXTRA_GROUP_SUB_TAB, subTab.name)
+        }
+
+        /** Open the account-level Group Settings screen. */
+        @JvmStatic
+        fun createGroupSettingsIntent(context: Context): Intent =
+            Intent(context, NativeChatActivity::class.java).apply {
+                putExtra(EXTRA_OPEN_GROUP_SETTINGS, true)
+            }
+
+        /** Open a group from an exact invite code/link (join UI if needed). */
+        @JvmStatic
+        fun createGroupInviteIntent(context: Context, inviteCode: String): Intent =
+            Intent(context, NativeChatActivity::class.java).apply {
+                putExtra(EXTRA_GROUP_INVITE_CODE, inviteCode)
+            }
 
         @JvmStatic
         fun createThreadIntent(
@@ -319,7 +377,9 @@ class NativeChatActivity : ComponentActivity() {
             isMember: Boolean = false,
             isPrivate: Boolean = false,
             hasPendingJoinRequest: Boolean = false,
-            memberCount: Int = 1
+            memberCount: Int = 1,
+            focusMessageId: String = "",
+            inviteCode: String = ""
         ): Intent = Intent(context, NativeChatActivity::class.java).apply {
             putExtra(EXTRA_GROUP_ID, groupId)
             putExtra(EXTRA_GROUP_NAME, groupName)
@@ -329,6 +389,8 @@ class NativeChatActivity : ComponentActivity() {
             putExtra(EXTRA_GROUP_IS_PRIVATE, isPrivate)
             putExtra(EXTRA_GROUP_PENDING_REQUEST, hasPendingJoinRequest)
             putExtra(EXTRA_GROUP_MEMBER_COUNT, memberCount)
+            if (focusMessageId.isNotBlank()) putExtra(EXTRA_FOCUS_MESSAGE_ID, focusMessageId)
+            if (inviteCode.isNotBlank()) putExtra(EXTRA_GROUP_INVITE_CODE, inviteCode)
         }
     }
 }
