@@ -35,6 +35,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.banterlore.app.utils.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -69,23 +72,52 @@ fun NativeDashboardScreen(
     var selectedMetric by remember { mutableStateOf("views") }
     var analyticsRange by remember { mutableStateOf("30D") }
 
-    fun reload() {
+    var reloading by remember { mutableStateOf(false) }
+
+    fun reload(silent: Boolean = false) {
+        if (reloading) return
+        reloading = true
         scope.launch {
-            loading = true
-            errorMsg = null
+            // A silent refresh (returning to the dashboard) keeps the current
+            // content on screen and only swaps in fresh state, so a badge
+            // granted/removed/expired elsewhere is reflected without a
+            // loading flicker or losing the user's place.
+            if (!silent || bundle == null) loading = true
+            if (!silent) errorMsg = null
             repository.loadDashboard().fold(
                 onSuccess = {
                     bundle = it
                     subPriceText = it.subscriptionPriceKsh.toString()
                     subFreeAll = it.subscribersFreeAllContent
+                    errorMsg = null
                 },
-                onFailure = { errorMsg = it.message ?: "Unable to load Creator Dashboard" }
+                onFailure = {
+                    if (bundle == null) errorMsg = it.message ?: "Unable to load Creator Dashboard"
+                }
             )
             loading = false
+            reloading = false
         }
     }
 
     LaunchedEffect(Unit) { reload() }
+
+    // Refresh whenever the creator returns to the dashboard (e.g. back from
+    // the verification screen after buying, or after an admin grants/removes
+    // a badge while the app was in the background). The first ON_RESUME is
+    // the initial load above, so it is skipped. Same lifecycle pattern as
+    // the Admin Center screens.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var resumedOnce by remember { mutableStateOf(false) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (resumedOnce) reload(silent = true) else resumedOnce = true
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     BackHandler(enabled = showInviteLeaderboard || showWithdrawDialog) {
         if (showInviteLeaderboard) showInviteLeaderboard = false
@@ -402,7 +434,13 @@ fun NativeDashboardScreen(
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("Verification Badge", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
                                 Text(
-                                    if (b.isVerified) "Your creator profile has an active verification badge."
+                                    // Holders (legacy, admin-granted, purchased
+                                    // monthly/permanent) see the existing
+                                    // already-have-a-badge message and Manage;
+                                    // the purchase prompt only shows when no
+                                    // active badge is held.
+                                    if (b.isVerified) VerificationBadgeState.alreadyHaveMessage(b.badgeEntitlementType) +
+                                        " Your creator profile has an active verification badge."
                                     else "Build trust with a verification badge on your creator profile.",
                                     color = BanterMuted,
                                     fontSize = 12.sp

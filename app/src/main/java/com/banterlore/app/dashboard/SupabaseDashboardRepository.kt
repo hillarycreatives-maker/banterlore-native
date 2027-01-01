@@ -2,6 +2,7 @@ package com.banterlore.app.dashboard
 
 import android.content.Context
 import com.banterlore.app.network.NativeSupabaseApi
+import com.banterlore.app.utils.VerificationBadgeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -72,7 +73,17 @@ class SupabaseDashboardRepository(context: Context) {
                 val economyDef = async { api.get("platform_economy_settings?select=*&limit=1") }
                 val followDef = async { api.rpc("get_follow_counts", JSONObject().put("p_user_id", uid)) }
                 val subsDef = async { api.get("subscriptions?select=id&subscribed_to_id=$ownerFilter&limit=10000") }
-                val verBadgeDef = async { api.get("verification_badges?select=id&user_id=$ownerFilter&limit=1") }
+                // Held-badge state: fetch the badge row(s) with the fields that
+                // decide whether a badge is currently held. Identity aliases
+                // (profiles.id vs auth id) can return more than one row, so
+                // take a few and let VerificationBadgeState pick an active one.
+                // The fallback without `status` keeps older backends (before
+                // the status column landed) working: expiry alone decides.
+                val verBadgeDef = async {
+                    val withStatus = api.get("verification_badges?select=id,entitlement_type,status,expires_at&user_id=$ownerFilter&limit=10")
+                    if (withStatus.ok) withStatus
+                    else api.get("verification_badges?select=id,entitlement_type,expires_at&user_id=$ownerFilter&limit=10")
+                }
                 val verReqDef = async { api.get("verification_requests?select=status&user_id=$ownerFilter&order=created_at.desc&limit=1") }
                 val inviteWinDef = async { api.rpc("invite_win_get_dashboard", JSONObject()) }
                 val giftsDef = async { api.get("gift_transactions?select=receiver_share&receiver_id=$ownerFilter&limit=200") }
@@ -193,7 +204,27 @@ class SupabaseDashboardRepository(context: Context) {
                     }
                 }
                 val subsArr = subsDef.await().let { if (it.ok) NativeSupabaseApi.parseJsonArray(it.body) else null }
-                val hasBadge = verBadgeDef.await().let { it.ok && NativeSupabaseApi.parseJsonArray(it.body).length() > 0 }
+                // An active, unexpired badge row is the truth: it covers the
+                // legacy holders, admin-granted badges and purchased
+                // monthly/permanent badges alike, and it stops counting the
+                // moment the badge is removed (status 'revoked') or a monthly
+                // badge expires, so the purchase prompt returns. The profile
+                // flag is only a fallback when the badge read itself failed,
+                // so a stale flag can neither hide the purchase prompt after
+                // removal nor offer a duplicate purchase on a read error.
+                val badgeResponse = verBadgeDef.await()
+                val activeBadgeRow = if (!badgeResponse.ok) null else {
+                    val rows = NativeSupabaseApi.parseJsonArray(badgeResponse.body)
+                    val nowMs = System.currentTimeMillis()
+                    (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }.firstOrNull { row ->
+                        VerificationBadgeState.isActive(
+                            status = row.optString("status").takeIf { it.isNotBlank() && it != "null" },
+                            expiresAtMs = VerificationBadgeState.parseExpiresAtMs(row.optString("expires_at")),
+                            nowMs = nowMs
+                        )
+                    }
+                }
+                val hasActiveBadge = activeBadgeRow != null
                 val verReqRow = verReqDef.await().let { if (it.ok) NativeSupabaseApi.parseJsonArray(it.body).optJSONObject(0) else null }
                 val earningsSummary = earningsDef.await().let { response ->
                     if (!response.ok) null else runCatching {
@@ -416,7 +447,12 @@ class SupabaseDashboardRepository(context: Context) {
                         minOrganicViews = 100_000L,
                         minFollowers = 5_000L,
                         minSubscribers = 50L,
-                        isVerified = hasBadge || (profRow?.optBoolean("is_verified", false) ?: false),
+                        isVerified = if (badgeResponse.ok) hasActiveBadge
+                            else (profRow?.optBoolean("is_verified", false) ?: false),
+                        badgeEntitlementType = activeBadgeRow?.optString("entitlement_type")
+                            ?.takeIf { it.isNotBlank() && it != "null" },
+                        badgeExpiresAt = activeBadgeRow?.optString("expires_at")
+                            ?.takeIf { it.isNotBlank() && it != "null" },
                         verificationStatus = verReqRow?.optString("status", "none")?.takeIf { it.isNotBlank() && it != "null" } ?: "none",
                         subscriptionPriceKsh = profRow?.optInt("subscription_price_ksh", 0) ?: 0,
                         subscribersFreeAllContent = profRow?.optBoolean("subscribers_free_all_content", false) ?: false,

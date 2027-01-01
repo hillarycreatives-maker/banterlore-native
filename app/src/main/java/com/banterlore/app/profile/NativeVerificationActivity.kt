@@ -26,6 +26,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.Color
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.banterlore.app.network.NativeSupabaseApi
 import com.banterlore.app.utils.*
 import kotlinx.coroutines.Dispatchers
@@ -67,6 +70,8 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
     var monthlyPrice by remember { mutableStateOf(200.0) }
     var monthlyEnabled by remember { mutableStateOf(true) }
     var isVerified by remember { mutableStateOf(false) }
+    var badgeEntitlementType by remember { mutableStateOf("") }
+    var badgeExpiresAt by remember { mutableStateOf("") }
     var hasPermanentBadge by remember { mutableStateOf(false) }
     var monthlyRenewalAvailable by remember { mutableStateOf(false) }
     var monthlyBlocksPermanent by remember { mutableStateOf(false) }
@@ -104,9 +109,13 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
         }
     }
 
-    fun refresh() {
+    var refreshing by remember { mutableStateOf(false) }
+
+    fun refresh(silent: Boolean = false) {
+        if (refreshing) return
+        refreshing = true
         scope.launch {
-            loading = true
+            if (!silent) loading = true
             val uid = api.currentUserId()
             val pricing = api.rpc("badge_get_public_plan_settings", JSONObject())
             if (pricing.ok) {
@@ -120,13 +129,34 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                 }
             }
             if (!uid.isNullOrBlank()) {
-                val badge = api.get("verification_badges?select=id,entitlement_type,expires_at&user_id=eq.$uid&limit=1")
-                val badgeRow = if (badge.ok) runCatching { JSONArray(badge.body).optJSONObject(0) }.getOrNull() else null
+                // Held-badge truth, shared with the dashboard: an active,
+                // unexpired row counts whatever its entitlement — the legacy
+                // holders and admin-granted badges (entitlement 'legacy', no
+                // expiry) included, not just purchased monthly/permanent.
+                // Removed (status 'revoked') or expired badges stop counting,
+                // so the purchase tiers return. The fallback query without
+                // `status` keeps older backends working.
+                // Same identity aliases as the dashboard (profiles.id vs auth id).
+                val ownerFilter = "in.(${(api.getMyAllIds() + uid).filter { it.isNotBlank() }.distinct().joinToString(",")})"
+                val badgeWithStatus = api.get("verification_badges?select=id,entitlement_type,status,expires_at&user_id=$ownerFilter&limit=10")
+                val badge = if (badgeWithStatus.ok) badgeWithStatus
+                    else api.get("verification_badges?select=id,entitlement_type,expires_at&user_id=$ownerFilter&limit=10")
+                val badgeRows = if (badge.ok) runCatching { JSONArray(badge.body) }.getOrNull() else null
+                val nowMs = System.currentTimeMillis()
+                val badgeRow = badgeRows?.let { rows ->
+                    (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }.firstOrNull { row ->
+                        VerificationBadgeState.isActive(
+                            status = row.optString("status").takeIf { it.isNotBlank() && it != "null" },
+                            expiresAtMs = VerificationBadgeState.parseExpiresAtMs(row.optString("expires_at")),
+                            nowMs = nowMs
+                        )
+                    }
+                }
                 val badgeType = badgeRow?.optString("entitlement_type").orEmpty()
-                val badgeExpiry = runCatching { java.time.Instant.parse(badgeRow?.optString("expires_at")).toEpochMilli() }.getOrNull()
-                val badgeCurrentlyActive = badgeRow != null &&
-                    (badgeType == "permanent" || (badgeExpiry != null && badgeExpiry > System.currentTimeMillis()))
+                val badgeCurrentlyActive = badgeRow != null
                 isVerified = badgeCurrentlyActive
+                badgeEntitlementType = badgeType
+                badgeExpiresAt = badgeRow?.optString("expires_at").orEmpty().takeUnless { it == "null" }.orEmpty()
                 hasPermanentBadge = badgeCurrentlyActive && badgeType == "permanent"
                 val subscription = api.get("badge_subscriptions?select=status,renewal_channel,current_period_end,cancel_at_period_end&user_id=eq.$uid&order=created_at.desc&limit=1")
                 val subscriptionRow = if (subscription.ok) runCatching { JSONArray(subscription.body).optJSONObject(0) }.getOrNull() else null
@@ -179,12 +209,39 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
 
             }
             loading = false
+            refreshing = false
         }
     }
 
     LaunchedEffect(Unit) { refresh() }
 
+    // Re-check held-badge state when returning to this screen (e.g. after
+    // paying in the external browser, or an admin grants/removes a badge
+    // while the app was backgrounded), so holders stop seeing purchase
+    // tiers and removed/expired holders see them again. Form screens are
+    // left alone so an in-progress identity submission is never reset.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val currentScreen by rememberUpdatedState(screen)
+    var resumedOnce by remember { mutableStateOf(false) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (!resumedOnce) resumedOnce = true
+                else if (currentScreen == "plans" || currentScreen == "payment") refresh(silent = true)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     suspend fun beginCheckout(plan: String, channel: String) {
+        if (isVerified && !monthlyRenewalAvailable) {
+            // Already holding a badge (legacy, admin-granted or purchased):
+            // never start a second purchase. Monthly renewal inside its
+            // renewal window is the one exception.
+            message = VerificationBadgeState.alreadyHaveMessage(badgeEntitlementType)
+            return
+        }
         if (hasPaidOrder) {
             message = "A payment is already awaiting administrator review. Do not pay again."
             return
@@ -374,9 +431,11 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                             Text("Verified", color = Color(0xFF2EAD68), fontWeight = FontWeight.Bold, fontSize = 18.sp)
                             Icon(Icons.Filled.Check, contentDescription = "Verified", tint = Color(0xFF1D9BF0))
                         }
-                        Text(if(hasPermanentBadge) "Permanent verification" else "Monthly verification", color = BanterText, fontWeight = FontWeight.SemiBold)
+                        Text(VerificationBadgeState.heldBadgeLabel(badgeEntitlementType), color = BanterText, fontWeight = FontWeight.SemiBold)
+                        Text(VerificationBadgeState.alreadyHaveMessage(badgeEntitlementType), color = BanterMuted, fontSize = 12.sp)
                         if (!hasPermanentBadge) {
-                            Text("Active until $monthlyPeriodEnd", color = BanterMuted, fontSize = 12.sp)
+                            val activeUntil = monthlyPeriodEnd.ifBlank { badgeExpiresAt }
+                            if (activeUntil.isNotBlank()) Text("Active until $activeUntil", color = BanterMuted, fontSize = 12.sp)
                             if(monthlyAutoRenew) OutlinedButton(enabled = !working, onClick = {
                                 working = true
                                 scope.launch {

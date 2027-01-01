@@ -35,7 +35,12 @@ data class DashboardBundle(
     val contentError: String? = null,
     val withdrawalsError: String? = null,
     val earnings: CreatorEarningsSummary? = null,
-    val hasClaimedArtistProfile: Boolean = false
+    val hasClaimedArtistProfile: Boolean = false,
+    // Entitlement of the currently held badge (legacy | monthly | permanent),
+    // null when no active badge is held. Drives the already-have-a-badge
+    // message instead of the purchase prompt.
+    val badgeEntitlementType: String? = null,
+    val badgeExpiresAt: String? = null
 )
 
 data class InviteWinSummary(
