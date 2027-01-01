@@ -249,6 +249,14 @@ class SupabaseAdminRepository(context: Context) {
         .put("source", source.trim()).put("effective_at", effectiveAt.trim())
         .put("reason", reason.trim()).put("finance_confirmation", true))
 
+    /** Super-admin only server-side (admin_adjust_exchange_rate via currency-admin). */
+    suspend fun adjustExchangeRate(
+        currencyCode: String, adjustmentPercent: String, reason: String
+    ): Result<JSONObject> = currencyAdminAction(JSONObject()
+        .put("action", "adjust_exchange_rate").put("currency_code", currencyCode.trim().uppercase())
+        .put("adjustment_percent", adjustmentPercent.toBigDecimalOrNull() ?: adjustmentPercent.trim())
+        .put("reason", reason.trim()).put("finance_confirmation", true))
+
     suspend fun updateWithdrawalMinimum(
         countryCode: String, currencyCode: String, minimum: String, payoutEnabled: Boolean, reason: String
     ): Result<JSONObject> = currencyAdminAction(JSONObject()

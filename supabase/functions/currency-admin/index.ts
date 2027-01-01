@@ -20,6 +20,9 @@ Deno.serve(async(req:Request)=>{
     update_rate:{name:"admin_upsert_exchange_rate",args:{
       p_currency_code:body.currency_code,p_reference_rate:body.reference_rate,p_configured_rate:body.configured_rate,
       p_source:body.source,p_effective_at:body.effective_at,p_reason:body.reason,p_finance_confirmation:body.finance_confirmation===true}},
+    adjust_exchange_rate:{name:"admin_adjust_exchange_rate",args:{
+      p_currency_code:body.currency_code,p_adjustment_percent:body.adjustment_percent,
+      p_reason:body.reason,p_finance_confirmation:body.finance_confirmation===true}},
     set_minimum:{name:"admin_set_withdrawal_minimum",args:{
       p_country_code:body.country_code,p_currency_code:body.currency_code,p_minimum:body.minimum,
       p_payout_enabled:body.payout_enabled===true,p_reason:body.reason,p_finance_confirmation:body.finance_confirmation===true}},

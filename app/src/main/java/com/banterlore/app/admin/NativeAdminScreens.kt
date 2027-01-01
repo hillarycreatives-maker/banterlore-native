@@ -61,13 +61,16 @@ fun NativeAdminScreen(
 
     fun reload() {
         scope.launch {
-            loading = true
-            errorMsg = null
             if (embeddedAdminSection) {
+                // Do not flip loading: the spinner branch unmounts the embedded
+                // tab and wipes its editor/search state. It reloads itself.
                 snapshot = AdminSnapshot()
+                errorMsg = null
                 loading = false
                 return@launch
             }
+            loading = true
+            errorMsg = null
             repository.loadSnapshot().fold(
                 onSuccess = { snapshot = it },
                 onFailure = { errorMsg = it.message ?: "Admin access required" }
@@ -617,7 +620,9 @@ fun NativeAdminScreen(
                         AdminTab.CURRENCY -> {
                             NativeCurrencyAdminTab(
                                 repository = repository,
-                                onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg); reload() } }
+                                // Snackbar only: reload() here unmounted the currency tab
+                                // and wiped the loaded editor. The tab reloads itself.
+                                onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
                             )
                         }
                     }
