@@ -111,6 +111,16 @@ android {
             useLegacyPackaging = true
         }
     }
+    // Approved reference screenshots/recordings must never ship in the AAB,
+    // even while tracked copies remain in repository history/source.
+    sourceSets {
+        getByName("main") {
+            assets {
+                exclude("web/assets/aistudio/**")
+                exclude("web/media/**/*.tmp.webp")
+            }
+        }
+    }
 }
 
 dependencies {
