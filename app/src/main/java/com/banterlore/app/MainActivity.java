@@ -6234,6 +6234,21 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String getMatchedContacts() {
             try {
+                // Privacy gate: never hand the address book to the WebView
+                // unless the active account gave in-app contact-sync consent
+                // AND the OS READ_CONTACTS permission is granted (same rule
+                // ContactRecommendationManager.shouldScanContacts enforces).
+                com.banterlore.app.recommendations.ContactRecommendationManager mgr =
+                        com.banterlore.app.recommendations.ContactRecommendationManager.INSTANCE;
+                String uid = SupabaseClient.getCurrentUserId();
+                if (uid == null || uid.trim().isEmpty()) {
+                    uid = NotificationHelper.getCurrentAccountId(MainActivity.this);
+                }
+                if (!mgr.shouldScanContacts(
+                        mgr.hasContactsPermission(MainActivity.this),
+                        mgr.getContactSyncConsent(MainActivity.this, uid))) {
+                    return "[]";
+                }
                 return ContactsHelper.INSTANCE.contactsToJsonArray(
                         ContactsHelper.INSTANCE.getAddressBookContacts(MainActivity.this)
                 ).toString();
@@ -7734,3 +7749,4 @@ public class MainActivity extends Activity {
         return null;
     }
 }
+
