@@ -457,24 +457,22 @@ public class WebRouteActivity extends AppCompatActivity {
         super.onResume();
         if (webView != null) {
             webView.onResume();
-            try {
-                webView.evaluateJavascript(
-                        "(function(){try{if(typeof window.__banterLoreAppForegrounded==='function'){window.__banterLoreAppForegrounded();}if(typeof window.__banterLoreOptimizeMediaMemory==='function'){window.__banterLoreOptimizeMediaMemory(false);}}catch(e){}})()",
-                        null
-                );
-            } catch (Exception ignored) {}
+            // Foreground hook + restore of the pre-background mute/volume
+            // snapshot (see WebViewMediaPause), then the existing
+            // optimize-media-memory(false) call this activity always made.
+            WebViewMediaPause.resumeFromBackground(webView, true);
         }
     }
 
     @Override
     protected void onPause() {
         if (webView != null) {
-            try {
-                webView.evaluateJavascript(
-                        "(function(){try{if(typeof window.__banterLoreAppBackgrounded==='function'){window.__banterLoreAppBackgrounded();}else{document.querySelectorAll('video,audio').forEach(function(el){try{el.pause();}catch(e){}});}if(typeof window.__banterLoreOptimizeMediaMemory==='function'){window.__banterLoreOptimizeMediaMemory(true);}}catch(e){}})()",
-                        null
-                );
-            } catch (Exception ignored) {}
+            // Snapshot was-playing + muted/volume before the background
+            // pause, so returning from a native screen / Paystack Custom
+            // Tab restores the prior audio state instead of playing muted.
+            // Must run while the WebView is still resumed (before onPause
+            // below), same ordering as before. See WebViewMediaPause.
+            WebViewMediaPause.pauseForBackground(webView);
             webView.onPause();
         }
         try {

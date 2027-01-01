@@ -3530,55 +3530,18 @@ public class MainActivity extends Activity {
     }
 
     private void pauseWebViewMediaForBackground() {
-        if (webView == null) return;
-        try {
-            webView.evaluateJavascript(
-                    "(function(){try{" +
-                            "document.querySelectorAll('video').forEach(function(el){try{" +
-                            "if(!el.paused&&!el.ended&&el.currentTime>0){el.dataset.blResumeTime=String(el.currentTime);el.dataset.blWasPlaying='1';}" +
-                            "else if(el.currentTime>0&&el.dataset.blWasPlaying==='1'){el.dataset.blResumeTime=String(el.currentTime);}" +
-                            "}catch(e){}});" +
-                            "if(typeof window.__banterLoreAppBackgrounded==='function'){window.__banterLoreAppBackgrounded();}" +
-                            "else{" +
-                            "window.__banterLoreAppInBackground=true;" +
-                            "document.querySelectorAll('video, audio').forEach(function(el){try{el.pause();}catch(e){}});" +
-                            "window.dispatchEvent(new CustomEvent('banterlore-pause-all'));" +
-                            "window.dispatchEvent(new CustomEvent('banterlore-pause-all-media'));" +
-                            "window.dispatchEvent(new CustomEvent('banterlore-stop-all-media'));" +
-                            "}" +
-                            "if(typeof window.__banterLoreOptimizeMediaMemory==='function'){window.__banterLoreOptimizeMediaMemory(true);}" +
-                            "}catch(e){}})()",
-                    null
-            );
-        } catch (Exception ignored) {}
+        // Snapshot was-playing + muted/volume, then background-pause. Shared
+        // with WebRouteActivity so a native screen (notifications/search/
+        // chat/profile) or Paystack Custom Tab over the feed cannot leave
+        // the returning video muted. See WebViewMediaPause.
+        WebViewMediaPause.pauseForBackground(webView);
     }
 
     private void notifyWebViewAppForegrounded() {
-        if (webView == null) return;
-        try {
-            webView.evaluateJavascript(
-                    "(function(){try{" +
-                            "window.__banterLoreAppInBackground=false;" +
-                            "if(typeof window.__banterLoreAppForegrounded==='function'){window.__banterLoreAppForegrounded();}" +
-                            "var blocked=!!document.querySelector('[role=\"dialog\"][data-state=\"open\"], .bl-modal-open, [data-bl-modal=\"open\"], iframe[src*=\"paystack\"]');" +
-                            "if(!blocked){" +
-                            "window.dispatchEvent(new CustomEvent('banterlore-resume-all'));" +
-                            "setTimeout(function(){try{" +
-                            "document.querySelectorAll('video[data-bl-was-playing=\"1\"]').forEach(function(el){try{" +
-                            "var r=el.getBoundingClientRect();" +
-                            "var vis=r.width>40&&r.height>40&&r.bottom>0&&r.right>0&&r.top<window.innerHeight&&r.left<window.innerWidth;" +
-                            "if(!vis)return;" +
-                            "var saved=parseFloat(el.dataset.blResumeTime||'0');" +
-                            "if(isFinite(saved)&&saved>0.2&&el.currentTime<0.15){try{el.currentTime=saved;}catch(e){}}" +
-                            "delete el.dataset.blWasPlaying;" +
-                            "var p=el.play();if(p&&typeof p.catch==='function'){p.catch(function(){});}" +
-                            "}catch(e){}});" +
-                            "}catch(e){}},120);" +
-                            "}" +
-                            "}catch(e){}})()",
-                    null
-            );
-        } catch (Exception ignored) {}
+        // Restores the pre-background mute/volume state before play(); a
+        // user-muted video stays muted and a user-paused video (no
+        // snapshot) is never restarted.
+        WebViewMediaPause.resumeFromBackground(webView, false);
     }
 
     @Override

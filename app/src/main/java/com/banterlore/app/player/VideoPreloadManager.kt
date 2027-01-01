@@ -188,7 +188,11 @@ class VideoPreloadManager(private val context: Context) {
         if (clean.isEmpty() || activeUrl != clean) {
             try {
                 pooledPlayer?.let {
-                    it.volume = 0f
+                    // Pause only: never write volume here. Volume is the
+                    // user's mute state, owned by the feed surface. Zeroing
+                    // it on the shared pooled player left the next/returning
+                    // video playing muted whenever the surface's volume
+                    // effect did not re-run for the same player instance.
                     it.playWhenReady = false
                     it.pause()
                 }

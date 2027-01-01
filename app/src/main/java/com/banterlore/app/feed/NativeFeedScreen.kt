@@ -162,6 +162,13 @@ fun NativeFeedScreen(
     var stories by remember { mutableStateOf<List<Story>>(emptyList()) }
     var activeStory by remember { mutableStateOf<Story?>(null) }
 
+    // User mute/pause choices survive navigating to a native screen
+    // (notifications/search/chat/profile) and back: the resume reload can
+    // dispose and recreate a post's surface, which used to reset
+    // remember(post.id) state. Keyed by post id for this feed session.
+    val userMutedByPostId = remember { mutableStateMapOf<String, Boolean>() }
+    val userPausedByPostId = remember { mutableStateMapOf<String, Boolean>() }
+
     var activePhotoViewerPost by remember { mutableStateOf<FeedPost?>(null) }
     var activePhotoIndex by remember { mutableIntStateOf(0) }
     var activeCommentsPost by remember { mutableStateOf<FeedPost?>(null) }
@@ -916,6 +923,8 @@ fun NativeFeedScreen(
                                         preloadManager = preloadManager,
                                         repository = repository,
                                         accountScope = feedAccountId,
+                                        userMutedByPostId = userMutedByPostId,
+                                        userPausedByPostId = userPausedByPostId,
                                         onContentLoaded = { recordLoadedPostView(post) }
                                     )
                                 }
@@ -1248,12 +1257,14 @@ private fun NativeVideoPlayerSurface(
     preloadManager: VideoPreloadManager,
     repository: SupabaseFeedRepository,
     accountScope: String,
+    userMutedByPostId: MutableMap<String, Boolean>,
+    userPausedByPostId: MutableMap<String, Boolean>,
     onContentLoaded: () -> Unit
 ) {
     val context = LocalContext.current
     val videoUrl = post.mediaUrl.trim()
-    var isUserPaused by remember(post.id) { mutableStateOf(false) }
-    var isMuted by remember(post.id) { mutableStateOf(false) }
+    var isUserPaused by remember(post.id) { mutableStateOf(userPausedByPostId[post.id] ?: false) }
+    var isMuted by remember(post.id) { mutableStateOf(userMutedByPostId[post.id] ?: false) }
     var isLandscapeVideo by remember(post.id, videoUrl) { mutableStateOf(false) }
     var firstFrameRendered by remember(post.id, videoUrl, resumeEpoch) { mutableStateOf(false) }
     var isBuffering by remember(post.id, videoUrl, resumeEpoch) { mutableStateOf(true) }
@@ -1267,6 +1278,7 @@ private fun NativeVideoPlayerSurface(
     LaunchedEffect(isActive) {
         if (!isActive) {
             isUserPaused = false
+            userPausedByPostId[post.id] = false
         }
     }
 
@@ -1301,6 +1313,7 @@ private fun NativeVideoPlayerSurface(
     var retryEpoch by remember(post.id, videoUrl, resumeEpoch) { mutableIntStateOf(0) }
     val currentIsActive by rememberUpdatedState(isActive)
     val currentIsUserPaused by rememberUpdatedState(isUserPaused)
+    val currentIsMuted by rememberUpdatedState(isMuted)
     val currentIsAppResumed by rememberUpdatedState(isAppResumed)
 
     val exoPlayer = remember(videoUrl, resumeEpoch, retryEpoch) {
@@ -1441,6 +1454,7 @@ private fun NativeVideoPlayerSurface(
                             isLandscapeVideo = exoPlayer.videoSize.width > exoPlayer.videoSize.height
                         }
                         if (currentIsActive && !currentIsUserPaused && !exoPlayer.isPlaying) {
+                            exoPlayer.volume = if (currentIsMuted) 0f else 1f
                             exoPlayer.playWhenReady = true
                             exoPlayer.play()
                         }
@@ -1451,7 +1465,10 @@ private fun NativeVideoPlayerSurface(
                             exoPlayer.currentPosition >= (actualDuration - maxOf(1_000L, actualDuration / 20L))
                         if (currentWatchedMs >= 1_000L && reachedNaturalEnd) completedPlayback = true
                         exoPlayer.seekTo(0L)
-                        if (currentIsActive && !currentIsUserPaused) exoPlayer.play()
+                        if (currentIsActive && !currentIsUserPaused) {
+                            exoPlayer.volume = if (currentIsMuted) 0f else 1f
+                            exoPlayer.play()
+                        }
                     }
                     else -> Unit
                 }
@@ -1504,16 +1521,26 @@ private fun NativeVideoPlayerSurface(
         }
     }
 
-    LaunchedEffect(isMuted, exoPlayer) {
-        exoPlayer.volume = if (isMuted) 0f else 1f
+    // Keyed on resumeEpoch/isActive/videoUrl as well as isMuted/player:
+    // returning from a native screen reloads the feed and can hand this
+    // surface the same pooled player instance with an unchanged isMuted,
+    // which previously skipped the volume write entirely and left the
+    // video playing at whatever volume backgrounding had set (0).
+    LaunchedEffect(isMuted, exoPlayer, videoUrl, resumeEpoch, isActive, isAppResumed) {
+        if (isActive && isAppResumed) {
+            exoPlayer.volume = if (isMuted) 0f else 1f
+        }
     }
 
-    LaunchedEffect(isActive, isUserPaused, exoPlayer, videoUrl) {
-        if (isActive && !isUserPaused) {
+    LaunchedEffect(isActive, isUserPaused, exoPlayer, videoUrl, resumeEpoch, isAppResumed) {
+        if (isActive && isAppResumed && !isUserPaused) {
             if (exoPlayer.playbackState == Player.STATE_IDLE) {
                 exoPlayer.prepare()
             }
             exoPlayer.playbackParameters = androidx.media3.common.PlaybackParameters.DEFAULT
+            // Restore the user's mute state (audible unless they muted)
+            // before play() re-requests audio focus on return.
+            exoPlayer.volume = if (isMuted) 0f else 1f
             exoPlayer.playWhenReady = true
             exoPlayer.play()
         } else if (preloadManager.getPlayerOrNull(videoUrl) === exoPlayer) {
@@ -1545,6 +1572,7 @@ private fun NativeVideoPlayerSurface(
                     retryEpoch++
                 } else {
                     isUserPaused = !isUserPaused
+                    userPausedByPostId[post.id] = isUserPaused
                 }
             }
     ) {
@@ -1655,7 +1683,10 @@ private fun NativeVideoPlayerSurface(
         }
 
         IconButton(
-            onClick = { isMuted = !isMuted },
+            onClick = {
+                isMuted = !isMuted
+                userMutedByPostId[post.id] = isMuted
+            },
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(top = 64.dp, end = 8.dp)
