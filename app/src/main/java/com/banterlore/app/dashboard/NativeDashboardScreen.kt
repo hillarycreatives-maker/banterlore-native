@@ -19,6 +19,14 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -67,6 +75,8 @@ fun NativeDashboardScreen(
     var subPriceText by remember { mutableStateOf("0") }
     var subFreeAll by remember { mutableStateOf(false) }
     var showInviteLeaderboard by remember { mutableStateOf(false) }
+    var showBadgeRead by remember { mutableStateOf(false) }
+    var showInviteRead by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableStateOf("account") }
     var contentSubTab by remember { mutableStateOf("content") }
     var selectedMetric by remember { mutableStateOf("views") }
@@ -117,6 +127,21 @@ fun NativeDashboardScreen(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    if (showBadgeRead) {
+        DashboardReadDialog(
+            title = "Verification Badge",
+            paragraphs = BadgeInviteUiState.badgeReadInfo,
+            onDismiss = { showBadgeRead = false }
+        )
+    }
+    if (showInviteRead) {
+        DashboardReadDialog(
+            title = "Invite & Win",
+            paragraphs = BadgeInviteUiState.inviteReadInfo(bundle?.inviteWin?.targetInvites ?: BadgeInviteUiState.FALLBACK_TARGET_INVITES),
+            onDismiss = { showInviteRead = false }
+        )
     }
 
     BackHandler(enabled = showInviteLeaderboard || showWithdrawDialog) {
@@ -430,92 +455,312 @@ fun NativeDashboardScreen(
                         }
                     }
                     item {
-                        Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Verification Badge", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
-                                Text(
-                                    // Holders (legacy, admin-granted, purchased
-                                    // monthly/permanent) see the existing
-                                    // already-have-a-badge message and Manage;
-                                    // the purchase prompt only shows when no
-                                    // active badge is held.
-                                    if (b.isVerified) VerificationBadgeState.alreadyHaveMessage(b.badgeEntitlementType) +
-                                        " Your creator profile has an active verification badge."
-                                    else "Build trust with a verification badge on your creator profile.",
-                                    color = BanterMuted,
-                                    fontSize = 12.sp
-                                )
-                                OutlinedButton(
-                                    onClick = onOpenVerification,
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                ) {
-                                    Text(if (b.isVerified) "Manage Verification Badge" else "Purchase Verification Badge")
+                        // Verification Badge: red/white brand card. Long
+                        // information lives behind Read; the card itself
+                        // shows only the creator's current state and the
+                        // one next action (Purchase / Manage / Upload a
+                        // new ID / Under review with no second payment).
+                        Surface(
+                            color = BanterSurface,
+                            shape = RoundedCornerShape(20.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, BanterBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        Modifier.size(44.dp).background(BanterRed, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) { VerifiedCheckIcon(size = 24.dp) }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text("Verification Badge", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                                        Text(
+                                            when {
+                                                b.isVerified -> VerificationBadgeState.heldBadgeLabel(b.badgeEntitlementType)
+                                                b.badgeReviewState == "under_review" -> "Application under review"
+                                                b.badgeReviewState == "needs_new_id" -> "A new ID is needed"
+                                                b.badgeReviewState == "rejected" -> "Application not approved"
+                                                b.badgeReviewState == "identity_approved" -> "Identity approved"
+                                                b.badgeReviewState == "awaiting_payment" -> "Complete your payment"
+                                                else -> "Monthly or permanent"
+                                            },
+                                            color = BanterRed, fontWeight = FontWeight.SemiBold, fontSize = 12.sp
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { showBadgeRead = true },
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier.heightIn(min = 40.dp).testTag("dashboard_badge_read")
+                                    ) {
+                                        Icon(Icons.Filled.MenuBook, contentDescription = null, tint = BanterRed, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Read", color = BanterRed, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                                when {
+                                    b.isVerified -> {
+                                        // Approved: already-have message, no
+                                        // purchase path offered again.
+                                        Text(
+                                            VerificationBadgeState.alreadyHaveMessage(b.badgeEntitlementType) +
+                                                " Your creator profile has an active verification badge.",
+                                            color = BanterMuted, fontSize = 13.sp, lineHeight = 18.sp
+                                        )
+                                        b.badgeExpiresAt?.takeIf { it.isNotBlank() }?.let {
+                                            Text("Active until ${it.take(10)}", color = BanterMuted, fontSize = 12.sp)
+                                        }
+                                        Button(
+                                            onClick = onOpenVerification,
+                                            colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth().height(50.dp).testTag("dashboard_badge_manage")
+                                        ) { Text("Manage Verification Badge", color = Color.White, fontWeight = FontWeight.SemiBold) }
+                                    }
+                                    b.badgeReviewState == "under_review" -> {
+                                        Surface(color = LocalBanterPalette.current.primarySoft, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text("Under review", color = BanterRed, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                                Text(
+                                                    BadgeInviteUiState.badgeReviewMessage(b.badgeReviewState, b.badgeReviewPlan, b.badgeReviewNote),
+                                                    color = BanterText, fontSize = 13.sp, lineHeight = 18.sp
+                                                )
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = onOpenVerification,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth().height(50.dp).testTag("dashboard_badge_review_status")
+                                        ) { Text("View application status", color = BanterRed, fontWeight = FontWeight.SemiBold) }
+                                    }
+                                    b.badgeReviewState == "needs_new_id" || b.badgeReviewState == "rejected" -> {
+                                        Surface(color = LocalBanterPalette.current.primarySoft, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text(BadgeInviteUiState.badgeReviewTitle(b.badgeReviewState), color = BanterRed, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                                Text(
+                                                    BadgeInviteUiState.badgeReviewMessage(b.badgeReviewState, b.badgeReviewPlan, b.badgeReviewNote),
+                                                    color = BanterText, fontSize = 13.sp, lineHeight = 18.sp
+                                                )
+                                            }
+                                        }
+                                        Button(
+                                            onClick = onOpenVerification,
+                                            colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth().height(50.dp).testTag("dashboard_badge_upload_new_id")
+                                        ) {
+                                            Text(
+                                                if (b.badgeReviewState == "needs_new_id") "Upload a new ID" else "Apply again",
+                                                color = Color.White, fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                    b.badgeReviewState == "identity_approved" || b.badgeReviewState == "awaiting_payment" -> {
+                                        Text(
+                                            BadgeInviteUiState.badgeReviewMessage(b.badgeReviewState, b.badgeReviewPlan, b.badgeReviewNote),
+                                            color = BanterMuted, fontSize = 13.sp, lineHeight = 18.sp
+                                        )
+                                        Button(
+                                            onClick = onOpenVerification,
+                                            colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth().height(50.dp).testTag("dashboard_badge_complete_payment")
+                                        ) { Text("Complete payment", color = Color.White, fontWeight = FontWeight.SemiBold) }
+                                    }
+                                    else -> {
+                                        Text(
+                                            "Build trust with a verification badge on your creator profile. " +
+                                                "Choose monthly or permanent, upload your details, and pay securely with Paystack.",
+                                            color = BanterMuted, fontSize = 13.sp, lineHeight = 18.sp
+                                        )
+                                        Button(
+                                            onClick = onOpenVerification,
+                                            colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth().height(50.dp).testTag("dashboard_badge_purchase")
+                                        ) { Text("Purchase Verification Badge", color = Color.White, fontWeight = FontWeight.SemiBold) }
+                                    }
                                 }
                             }
                         }
                     }
 
                     item {
-                        Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Invite & Win", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                        // Invite & Win: same red/white brand card. Rules
+                        // live behind Read; the card shows progress
+                        // ("5 invites to join the draw"), the top-5 paid
+                        // prizes, the top-5 qualifiers and a Top 100
+                        // button. Prizes credit the monetization balance
+                        // (display only) — there is no Invite & Win
+                        // withdrawal.
+                        Surface(
+                            color = BanterSurface,
+                            shape = RoundedCornerShape(20.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, BanterBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        Modifier.size(44.dp).background(BanterRed, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Filled.EmojiEvents, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text("Invite & Win", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                                        Text(
+                                            b.inviteWin?.totalPrizeKsh?.let { "Top 5 share ${BadgeInviteUiState.formatKes(it.toDouble())}" }
+                                                ?: "Invite friends, join the draw",
+                                            color = BanterRed, fontWeight = FontWeight.SemiBold, fontSize = 12.sp
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { showInviteRead = true },
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier.heightIn(min = 40.dp).testTag("dashboard_invite_read")
+                                    ) {
+                                        Icon(Icons.Filled.MenuBook, contentDescription = null, tint = BanterRed, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Read", color = BanterRed, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
                                 val invite = b.inviteWin
                                 val referralUrl = "https://banterlore.app/join?ref=${b.accountUserId}"
                                 when {
                                     invite == null -> {
-                                        Text("Invite & Win details are temporarily unavailable. Try refreshing the dashboard.", color = BanterMuted, fontSize = 12.sp)
+                                        Text("Invite & Win details are temporarily unavailable. Try refreshing the dashboard.", color = BanterMuted, fontSize = 13.sp)
                                     }
                                     else -> {
                                         val campaignStatus = invite.campaignStatus.lowercase()
-                                        Text(
-                                            "${invite.referralCount}/5 genuine referrals${invite.rank?.let { " • Rank #$it" } ?: ""}",
-                                            color = BanterText,
-                                            fontSize = 13.sp
-                                        )
+                                        val target = BadgeInviteUiState.inviteTarget(invite.targetInvites)
+                                        val qualified = BadgeInviteUiState.inviteQualified(invite.referralCount, target)
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                BadgeInviteUiState.inviteProgressText(invite.referralCount, target),
+                                                color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            invite.rank?.let {
+                                                Surface(color = BanterRed, shape = RoundedCornerShape(999.dp)) {
+                                                    Text(
+                                                        "Rank #$it", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
                                         LinearProgressIndicator(
-                                            progress = { (invite.referralCount / 5f).coerceIn(0f, 1f) },
+                                            progress = { BadgeInviteUiState.inviteProgressFraction(invite.referralCount, target) },
                                             color = BanterRed,
                                             trackColor = BanterSurfaceVariant,
-                                            modifier = Modifier.fillMaxWidth().height(7.dp)
+                                            modifier = Modifier.fillMaxWidth().height(8.dp)
                                         )
                                         Text(
-                                            when (campaignStatus) {
-                                                "published" -> "Invite eligible new users. Five genuine referrals are required to qualify for the competition."
-                                                "paused" -> "The competition is paused. Your referral progress is saved."
-                                                "completed" -> "The competition has ended."
-                                                else -> "The competition has not started yet. Your referral link will become active when it is published."
+                                            when {
+                                                qualified -> "You have qualified for this campaign. More invites can move you up the ranking."
+                                                campaignStatus == "published" -> "Share your invite link — ${target - invite.referralCount} more invite${if (target - invite.referralCount == 1) "" else "s"} to join the draw."
+                                                campaignStatus == "paused" -> "The campaign is paused. Your invites are saved."
+                                                campaignStatus == "completed" -> "This campaign has ended. Winners are credited to their monetization balance."
+                                                else -> "The campaign has not started yet. Your invite link becomes active when it is published."
                                             },
-                                            color = BanterMuted,
-                                            fontSize = 11.sp
+                                            color = BanterMuted, fontSize = 12.sp, lineHeight = 17.sp
                                         )
-                                        Text("Global competition prizes: KSh 50,000", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                                        invite.campaignEndsAt?.takeIf { it.isNotBlank() }?.let {
+                                            Text("Campaign ends ${it.take(10)}", color = BanterMuted, fontSize = 11.sp)
+                                        }
+                                        invite.myPrizeKsh?.let { prize ->
+                                            Surface(color = LocalBanterPalette.current.primarySoft, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    Text("You won ${BadgeInviteUiState.formatKes(prize.toDouble())}", color = BanterRed, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                                    Text(
+                                                        "Your prize is credited to your monetization balance" +
+                                                            (invite.myPrizeStatus?.let { " (status: ${it.replace('_', ' ')})" } ?: "") +
+                                                            ". It is shown in Monetization — there is no separate Invite & Win withdrawal.",
+                                                        color = BanterText, fontSize = 12.sp, lineHeight = 17.sp
+                                                    )
+                                                }
+                                            }
+                                        }
                                         val prizeRows = invite.prizes.ifEmpty {
                                             listOf(InvitePrize(1, 18_000), InvitePrize(2, 13_000), InvitePrize(3, 9_000), InvitePrize(4, 5_000), InvitePrize(5, 5_000))
-                                        }
-                                        prizeRows.sortedBy { it.rank }.forEach { prize ->
-                                            Text("#${prize.rank} prize: ${String.format(Locale.US, "KSh %,d", prize.amountKsh)}", color = BanterText, fontSize = 12.sp)
+                                        }.sortedBy { it.rank }.take(5)
+                                        Text("Top 5 prizes — paid at the end of the campaign", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                        prizeRows.forEach { prize ->
+                                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                                Surface(color = LocalBanterPalette.current.primarySoft, shape = CircleShape) {
+                                                    Text(
+                                                        "#${prize.rank}", color = BanterRed, fontWeight = FontWeight.Bold, fontSize = 11.sp,
+                                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                                    )
+                                                }
+                                                Spacer(Modifier.width(10.dp))
+                                                Text("Rank ${prize.rank}", color = BanterMuted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                                Text(BadgeInviteUiState.formatKes(prize.amountKsh.toDouble()), color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                            }
                                         }
                                         Text(
-                                            "To qualify, get 5 valid referrals in the 60-day campaign. A referral must be a first-time Play Store install that passes Play Integrity and creates a new account on that device. Reinstalls, existing accounts, duplicate devices and self-referrals do not count; no first post is required. Tied places share the combined prizes for those ranks.",
-                                            color = BanterMuted,
-                                            fontSize = 11.sp
+                                            "Prizes are credited to each winner's monetization balance and shown there. There is no separate Invite & Win withdrawal.",
+                                            color = BanterMuted, fontSize = 11.sp, lineHeight = 16.sp
                                         )
-                                        Text("Leaderboard — top 5", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                                        if (invite.leaderboard.isEmpty()) {
-                                            Text("No qualified participants are listed yet. Participants need at least 5 valid referrals to enter the ranked leaderboard.", color = BanterMuted, fontSize = 11.sp)
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                            Text("Top 5 qualifiers", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                            invite.qualifiedCount?.let {
+                                                Text("$it qualified", color = BanterMuted, fontSize = 11.sp)
+                                            }
+                                        }
+                                        val top5Qualifiers = invite.top5Qualifiers.ifEmpty {
+                                            invite.leaderboard.filter { it.rank <= 5 }
+                                        }
+                                        if (top5Qualifiers.isEmpty()) {
+                                            Text(
+                                                "No qualifiers yet. The first creators to reach $target invites will appear here.",
+                                                color = BanterMuted, fontSize = 12.sp, lineHeight = 17.sp
+                                            )
                                         } else {
-                                            invite.leaderboard.take(5).forEach { entry ->
-                                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                                    Text("#${entry.rank}  ${entry.displayName.ifBlank { entry.username.ifBlank { "Participant" } }}", color = BanterText, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                    Text("${entry.referrals} referrals", color = BanterMuted, fontSize = 11.sp)
+                                            top5Qualifiers.forEach { entry ->
+                                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                                    Text("#${entry.rank}", color = BanterRed, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.width(40.dp))
+                                                    Column(Modifier.weight(1f)) {
+                                                        Text(
+                                                            entry.displayName.ifBlank { entry.username.ifBlank { "Participant" } },
+                                                            color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp,
+                                                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        if (entry.username.isNotBlank()) {
+                                                            Text("@${entry.username.removePrefix("@")}", color = BanterMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                        }
+                                                    }
+                                                    Text("${entry.referrals} invites", color = BanterMuted, fontSize = 11.sp)
+                                                }
+                                            }
+                                        }
+                                        if (invite.winners.isNotEmpty()) {
+                                            Text("Winners", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                            invite.winners.take(5).forEach { winner ->
+                                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                                    Text("#${winner.rank}", color = BanterRed, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.width(40.dp))
+                                                    Text(
+                                                        winner.displayName.ifBlank { winner.username.ifBlank { "Winner" } },
+                                                        color = BanterText, fontSize = 13.sp, modifier = Modifier.weight(1f),
+                                                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(BadgeInviteUiState.formatKes(winner.amountKsh.toDouble()), color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                                                 }
                                             }
                                         }
                                         OutlinedButton(
                                             onClick = { showInviteLeaderboard = true },
-                                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                        ) { Text("Show more — view ranks 1–100") }
-                                        Text(referralUrl, color = BanterMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("dashboard_invite_top100")
+                                        ) { Text("Top 100 qualifiers", color = BanterRed, fontWeight = FontWeight.SemiBold) }
+                                        Surface(color = BanterSurfaceVariant, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                                            Text(
+                                                referralUrl, color = BanterMuted, fontSize = 11.sp, maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(12.dp)
+                                            )
+                                        }
                                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             OutlinedButton(
                                                 enabled = campaignStatus == "published" && b.accountUserId.isNotBlank(),
@@ -524,26 +769,32 @@ fun NativeDashboardScreen(
                                                     clipboard.setPrimaryClip(ClipData.newPlainText("BanterLore invite link", referralUrl))
                                                     scope.launch { snackbarHostState.showSnackbar("Invite link copied") }
                                                 },
-                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier.weight(1f).height(50.dp).testTag("dashboard_invite_copy")
                                             ) {
                                                 Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(6.dp))
-                                                Text("Copy invite link", maxLines = 1)
+                                                Text("Copy link", maxLines = 1)
                                             }
-                                            OutlinedButton(
+                                            Button(
                                                 enabled = campaignStatus == "published" && b.accountUserId.isNotBlank(),
                                                 onClick = {
                                                     val share = Intent(Intent.ACTION_SEND).apply {
                                                         type = "text/plain"
-                                                        putExtra(Intent.EXTRA_TEXT, "Join me on BanterLore: $referralUrl")
+                                                        putExtra(
+                                                            Intent.EXTRA_TEXT,
+                                                            "Join me on BanterLore — $target invites join the Invite & Win draw: $referralUrl"
+                                                        )
                                                     }
                                                     context.startActivity(Intent.createChooser(share, "Share your invite link"))
                                                 },
-                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                                colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier.weight(1f).height(50.dp).testTag("dashboard_invite_share")
                                             ) {
-                                                Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Icon(Icons.Filled.PersonAdd, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(6.dp))
-                                                Text("Share", maxLines = 1)
+                                                Text("Invite", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                             }
                                         }
                                     }
@@ -808,7 +1059,7 @@ private fun InviteLeaderboardPage(summary: InviteWinSummary?, onBack: () -> Unit
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = BanterText)
                     }
                 },
-                title = { Text("Invite & Win leaderboard", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 17.sp) }
+                title = { Text("Top 100 qualifiers", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 17.sp) }
             )
         }
     ) { padding ->
@@ -820,20 +1071,20 @@ private fun InviteLeaderboardPage(summary: InviteWinSummary?, onBack: () -> Unit
             item {
                 Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Ranks 1–100", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 16.sp)
-                        Text("Ranked participants must have at least five valid referrals in the 60-day campaign. Tied places share the combined prizes for the ranks they occupy.", color = BanterMuted, fontSize = 12.sp)
+                        Text("Ranks 1–100", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text("Qualifiers are creators with at least ${BadgeInviteUiState.inviteTarget(summary?.targetInvites)} invites in this campaign — that is what joins the draw. Tied places share the combined prizes for the ranks they occupy. The top 5 are paid into their monetization balance; there is no separate Invite & Win withdrawal.", color = BanterMuted, fontSize = 12.sp, lineHeight = 17.sp)
                         summary?.campaignEndsAt?.takeIf { it.isNotBlank() }?.let {
                             Text("Campaign ends: ${it.take(10)}", color = BanterMuted, fontSize = 11.sp)
                         }
                         prizes.sortedBy { it.rank }.forEach { prize ->
-                            Text("#${prize.rank}: ${String.format(Locale.US, "KSh %,d", prize.amountKsh)}", color = BanterText, fontSize = 12.sp)
+                            Text("#${prize.rank} prize: ${BadgeInviteUiState.formatKes(prize.amountKsh.toDouble())}", color = BanterText, fontSize = 12.sp)
                         }
                     }
                 }
             }
             if (entries.isEmpty()) {
                 item {
-                    Text("No qualified participants are listed yet. The leaderboard will appear here as participants reach five valid referrals.", color = BanterMuted, fontSize = 13.sp)
+                    Text("No qualifiers are listed yet. Creators appear here as they reach ${BadgeInviteUiState.inviteTarget(summary?.targetInvites)} invites to join the draw.", color = BanterMuted, fontSize = 13.sp)
                 }
             } else {
                 items(entries, key = { entry -> entry.userId.ifBlank { "invite-rank-${entry.rank}-${entry.username}" } }) { entry ->
@@ -844,7 +1095,7 @@ private fun InviteLeaderboardPage(summary: InviteWinSummary?, onBack: () -> Unit
                                 Text(entry.displayName.ifBlank { entry.username.ifBlank { "Participant" } }, color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (entry.username.isNotBlank()) Text("@${entry.username.removePrefix("@")}", color = BanterMuted, fontSize = 11.sp)
                             }
-                            Text("${entry.referrals} referrals", color = BanterMuted, fontSize = 11.sp)
+                            Text("${entry.referrals} invites", color = BanterMuted, fontSize = 11.sp)
                         }
                     }
                 }
@@ -980,4 +1231,36 @@ private fun MonetizationMethodRow(title: String, status: String, amount: String?
         }
         Text(status, color = statusColor, fontWeight = FontWeight.SemiBold, fontSize = 10.sp)
     }
+}
+
+
+/**
+ * Long-form information behind a card's Read button, so the dashboard
+ * cards themselves stay short: state + one next action.
+ */
+@Composable
+private fun DashboardReadDialog(title: String, paragraphs: List<String>, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = BanterBg,
+        shape = RoundedCornerShape(20.dp),
+        title = { Text(title, color = BanterText, fontWeight = FontWeight.Bold, fontSize = 18.sp) },
+        text = {
+            Column(
+                Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                paragraphs.forEach { paragraph ->
+                    Text(paragraph, color = BanterMuted, fontSize = 13.sp, lineHeight = 19.sp)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                shape = RoundedCornerShape(12.dp)
+            ) { Text("Done", color = Color.White, fontWeight = FontWeight.SemiBold) }
+        }
+    )
 }

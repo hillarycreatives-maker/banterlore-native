@@ -33,10 +33,19 @@ Deno.serve(async(req)=>{
    const {data,error}=await admin.from('badge_pricing_settings').select('monthly_price_kes,monthly_enabled,paystack_plan_code').eq('id',true).maybeSingle();
    if(error)throw error;pricing=data;
    if(!pricing?.monthly_enabled||!pricing.monthly_price_kes)return json({error:'Monthly verification pricing has not yet been configured'},409);
-   if(renewal==='card'&&!pricing.paystack_plan_code){
-    const p=await ps('/plan',{name:'BanterLore Monthly Verification Badge',amount:Math.round(Number(pricing.monthly_price_kes)*100),interval:'monthly',currency:'KES',description:'Monthly BanterLore account verification entitlement'});
-    const {error:save}=await admin.from('badge_pricing_settings').update({paystack_plan_code:p.plan_code,updated_at:new Date().toISOString()}).eq('id',true);
-    if(save)throw save;pricing.paystack_plan_code=p.plan_code;
+   if(renewal==='card'){
+    let planOk=false;
+    if(pricing.paystack_plan_code){
+     try{const r=await fetch('https://api.paystack.co/plan/'+encodeURIComponent(pricing.paystack_plan_code),{headers:{Authorization:'Bearer '+secret}});
+      const d=await r.json();
+      planOk=!!(r.ok&&d.status&&Number(d.data?.amount)===Math.round(Number(pricing.monthly_price_kes)*100)&&String(d.data?.currency||'KES')==='KES');
+     }catch{planOk=false;}
+    }
+    if(!planOk){
+     const p=await ps('/plan',{name:'BanterLore Monthly Verification Badge',amount:Math.round(Number(pricing.monthly_price_kes)*100),interval:'monthly',currency:'KES',description:'Monthly BanterLore account verification entitlement'});
+     const {error:save}=await admin.from('badge_pricing_settings').update({paystack_plan_code:p.plan_code,updated_at:new Date().toISOString()}).eq('id',true);
+     if(save)throw save;pricing.paystack_plan_code=p.plan_code;
+    }
    }
   }
   let phone='';
@@ -47,8 +56,10 @@ Deno.serve(async(req)=>{
    if(!/^254(?:7|1)\d{8}$/.test(phone))return json({error:'Enter a valid Kenyan M-Pesa number, for example 0712345678 or +254712345678'},400);
   }
   const {data:o,error:oe}=await uc.rpc('badge_create_purchase_order',{p_plan:plan,p_renewal_channel:renewal});
-  if(oe)throw oe;if(!o?.success)return json({error:o?.error||'Badge purchase is unavailable'},409);
+  if(oe)throw oe;if(!o?.success)return json({error:o?.error||'Badge purchase is unavailable',code:o?.code||null},409);
   const amount=Number(o.amount_kes);if(!Number.isFinite(amount)||amount<=0)throw new Error('Invalid badge purchase amount');
+  if(o.existing&&o.checkout_url&&renewal==='card')
+   return json({success:true,existing:true,order_id:o.order_id,authorization_url:o.checkout_url,reference:o.paystack_reference||null,amount_kes:amount,currency:'KES',plan,renewal_channel:renewal});
   const metadata={type:'badge_purchase',order_id:o.order_id,user_id:user.id,plan,renewal_channel:renewal,expected_amount_kes:amount};
   let payment:any;
   if(renewal==='mpesa_manual'){

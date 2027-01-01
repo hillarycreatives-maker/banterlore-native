@@ -40,7 +40,16 @@ data class DashboardBundle(
     // null when no active badge is held. Drives the already-have-a-badge
     // message instead of the purchase prompt.
     val badgeEntitlementType: String? = null,
-    val badgeExpiresAt: String? = null
+    val badgeExpiresAt: String? = null,
+    // Badge application review state for the dashboard card, derived by
+    // BadgeInviteUiState from the latest identity application + any order
+    // already paid and awaiting review:
+    // approved | under_review | identity_approved | needs_new_id |
+    // rejected | none. Drives Under review / upload-a-new-ID / rejected
+    // copy instead of a fresh purchase prompt.
+    val badgeReviewState: String = "none",
+    val badgeReviewPlan: String? = null,
+    val badgeReviewNote: String? = null
 )
 
 data class InviteWinSummary(
@@ -49,7 +58,30 @@ data class InviteWinSummary(
     val rank: Int?,
     val prizes: List<InvitePrize> = emptyList(),
     val leaderboard: List<InviteLeaderboardEntry> = emptyList(),
-    val campaignEndsAt: String? = null
+    val campaignEndsAt: String? = null,
+    // Server campaign config (invite_win_get_dashboard). Defaults keep
+    // older payloads working: 5 invites to join the draw, prize pool
+    // derived from the prize rows. Winner fields are display-only: a
+    // prize is credited to the monetization balance, never withdrawn
+    // from Invite & Win itself.
+    val targetInvites: Int = 5,
+    val totalPrizeKsh: Long? = null,
+    val qualifiedCount: Int? = null,
+    val campaignName: String = "",
+    val campaignStartsAt: String? = null,
+    val top5Qualifiers: List<InviteLeaderboardEntry> = emptyList(),
+    val drawState: String? = null,
+    val winners: List<InviteWinner> = emptyList(),
+    val myPrizeKsh: Long? = null,
+    val myPrizeStatus: String? = null
+)
+
+data class InviteWinner(
+    val rank: Int,
+    val displayName: String,
+    val username: String,
+    val amountKsh: Long,
+    val status: String = ""
 )
 
 data class InvitePrize(val rank: Int, val amountKsh: Long)

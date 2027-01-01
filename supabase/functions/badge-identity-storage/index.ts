@@ -42,7 +42,7 @@ Deno.serve(async (req: Request) => {
     const body = await req.json().catch(() => ({}));
     const action = String(body.action || "");
     const isAdmin = async () => {
-      const { data, error } = await userClient.rpc("is_platform_admin");
+      const { data, error } = await userClient.rpc("bl_is_super_admin");
       return !error && data === true;
     };
 
@@ -123,19 +123,23 @@ Deno.serve(async (req: Request) => {
       digestInput.set(bytes);
       const digest = await crypto.subtle.digest("SHA-256", digestInput.buffer);
       const sha256 = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
-      const { data, error } = await userClient.rpc("badge_submit_identity_application", {
-        p_legal_name: String(body.legal_name || ""),
-        p_date_of_birth: String(body.date_of_birth || ""),
-        p_handle: String(body.handle || ""),
+      // Redesigned flow: display name + username are snapshotted
+      // server-side from the profile; the client sends only the
+      // plan and the private ID document (digest computed above).
+      // date_of_birth is optional and only needed when the profile
+      // has none (the RPC returns code=date_of_birth_required).
+      const { data, error } = await userClient.rpc("badge_submit_purchase_application", {
+        p_plan: String(body.requested_plan || body.plan || ""),
         p_document_type: String(body.document_type || ""),
         p_document_key: key,
         p_document_sha256: sha256,
-        p_requested_plan: String(body.requested_plan || ""),
+        p_date_of_birth: body.date_of_birth ? String(body.date_of_birth) : null,
       });
       if (error) {
         await s3.send(new DeleteObjectCommand({ Bucket: PRIVATE_BUCKET, Key: key }));
         throw error;
       }
+      if (data && data.success === false) return json(data, 409);
       return json(data);
     }
 

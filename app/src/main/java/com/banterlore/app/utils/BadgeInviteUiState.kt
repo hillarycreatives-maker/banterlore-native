@@ -1,0 +1,208 @@
+package com.banterlore.app.utils
+
+import java.util.Locale
+import kotlin.math.round
+
+/**
+ * Pure, testable copy/state rules for the creator-dashboard Verification
+ * Badge and Invite & Win cards, shared by the dashboard and the badge
+ * purchase screen so the two can never describe the same state differently.
+ *
+ * Money rule (Hillary, 2026-12-30 / 2027-01-01): badge prices come from
+ * server config (`badge_get_public_plan_settings`, KES), are *displayed* in
+ * the creator's currency when a server exchange rate exists
+ * (`get_currency_display_config`), and are always *charged* in KES through
+ * Paystack until a USD account exists. A missing rate fails closed to a
+ * KSh display — a converted amount is never guessed.
+ */
+object BadgeInviteUiState {
+
+    /** Fallback only; the campaign's server target wins when it sends one. */
+    const val FALLBACK_TARGET_INVITES = 5
+
+    // ---------------------------------------------------------------- badge
+
+    /**
+     * Dashboard/purchase review state, derived from server truth only:
+     * an active badge row, the latest identity application, and any order
+     * already paid but awaiting identity review.
+     *
+     * Returns one of: approved | under_review | awaiting_payment |
+     * identity_approved | needs_new_id | rejected | none.
+     *
+     * [dashboardState]/[nextAction] are the canonical
+     * get_my_verification_badge_status() fields when that RPC is live;
+     * they win over the table-derived fallback. Note the backend order:
+     * identity upload -> Paystack -> paid_pending_identity = Under
+     * review. A merely pending identity application is therefore
+     * awaiting_payment, not yet under review.
+     */
+    fun badgeReviewState(
+        isVerified: Boolean,
+        applicationStatus: String?,
+        hasPaidPendingOrder: Boolean,
+        dashboardState: String? = null,
+        nextAction: String? = null
+    ): String {
+        if (isVerified) return "approved"
+        val status = applicationStatus?.trim()?.lowercase().orEmpty()
+        when (dashboardState?.trim()?.lowercase()) {
+            "active" -> return "approved"
+            "under_review" -> return "under_review"
+            "action_required" -> return when {
+                nextAction == "upload_id_again" -> "needs_new_id"
+                status == "rejected" -> "rejected"
+                else -> "needs_new_id"
+            }
+            "awaiting_payment" ->
+                return if (status == "approved") "identity_approved" else "awaiting_payment"
+        }
+        return when {
+            // Paid and waiting on an admin: never a second payment.
+            hasPaidPendingOrder -> "under_review"
+            status in listOf("pending", "under_review", "submitted", "in_review") -> "awaiting_payment"
+            status == "approved" -> "identity_approved"
+            status in listOf(
+                "needs_new_id", "request_new_id", "requested_new_id",
+                "new_id_requested", "more_info_required", "needs_more_info",
+                "resubmission_required", "resubmit"
+            ) -> "needs_new_id"
+            status in listOf("rejected", "declined", "denied") -> "rejected"
+            else -> "none"
+        }
+    }
+
+    fun badgeReviewTitle(state: String): String = when (state) {
+        "approved" -> "Verification badge active"
+        "under_review" -> "Under review"
+        "identity_approved" -> "Identity approved"
+        "awaiting_payment" -> "Complete your payment"
+        "needs_new_id" -> "A new ID is needed"
+        "rejected" -> "Application not approved"
+        else -> "Verification Badge"
+    }
+
+    fun badgeReviewMessage(state: String, plan: String?, note: String?): String {
+        val planLabel = when (plan?.trim()?.lowercase()) {
+            "monthly" -> "monthly "
+            "permanent" -> "permanent "
+            else -> ""
+        }
+        val base = when (state) {
+            "under_review" ->
+                "Your ${planLabel}verification badge application is under review. " +
+                    "We will update this card when an administrator approves it. Do not pay again."
+            "identity_approved" ->
+                "Your identity has been approved. Complete payment to activate your ${planLabel}verification badge."
+            "awaiting_payment" ->
+                "Your details are uploaded. Complete payment with Paystack — your card will then show Under review until an administrator approves your ${planLabel}verification badge."
+            "needs_new_id" ->
+                "An administrator asked for a clearer or different ID. Upload a new ID to continue — you do not need to start over."
+            "rejected" ->
+                "Your ${planLabel}verification badge application was not approved. Read the note below, fix the problem, and you can apply again."
+            else -> ""
+        }
+        val cleanNote = note?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+        return if (cleanNote == null) base else "$base\n\nAdministrator note: $cleanNote"
+    }
+
+    /** Benefits shown on each tier card, above that tier's Purchase button. */
+    fun badgeBenefits(plan: String): List<String> =
+        if (plan == "permanent") listOf(
+            "Permanent verification badge on your creator profile",
+            "Identity verified and linked to your account",
+            "Legal-name username protection and permanent username lock",
+            "One-time payment — no recurring renewal",
+            "Creator onboarding and special BanterLore creator assistance",
+            "30-day content assessment pathway for monetization consideration",
+            "Ownership transfer through new identity review and re-verification"
+        ) else listOf(
+            "Verification badge while your subscription is active",
+            "Identity verified and linked to your account",
+            "Verified username protection while the subscription is active",
+            "Monthly renewal by card or M-Pesa",
+            "Verified-account status while payment remains active"
+        )
+
+    /** Long-form badge information tucked behind the Read button. */
+    val badgeReadInfo: List<String> = listOf(
+        "A verification badge shows everyone that BanterLore has confirmed the person behind this creator profile. It appears beside your display name and username across the app.",
+        "Monthly verification stays active while the subscription is paid. Your username is locked while the monthly badge is active; your display name can still be changed. If payment lapses, the badge is removed and you can buy again.",
+        "Permanent verification is a one-time purchase with no renewal. It keeps your legal-name username protected and locked, and it opens the 30-day content assessment pathway for monetization consideration. The assessment does not switch monetization on by itself — an administrator reviews your content and approves it separately.",
+        "How buying works: choose a tier and tap Purchase, check the display name and username from your profile, upload a clear government ID, then pay securely with Paystack. Your application then shows as Under review on your dashboard until an administrator approves it.",
+        "Your ID is stored privately and is only used to confirm your identity. If the ID is unclear, an administrator can ask you to upload a new one; if the application is not approved, the dashboard card explains why and lets you apply again.",
+        "Prices are set by BanterLore and shown in your currency where a rate is available. Payment is charged in Kenyan shillings (KSh) through Paystack, and the exact KSh amount is always shown before you pay."
+    )
+
+    // ---------------------------------------------------------------- invite
+
+    fun inviteTarget(serverTarget: Int?): Int =
+        serverTarget?.takeIf { it > 0 } ?: FALLBACK_TARGET_INVITES
+
+    fun inviteQualified(referralCount: Int, target: Int): Boolean =
+        referralCount >= inviteTarget(target)
+
+    /** The one progress wording used everywhere. */
+    fun inviteProgressText(referralCount: Int, target: Int): String {
+        val goal = inviteTarget(target)
+        val count = referralCount.coerceAtLeast(0)
+        return if (count >= goal) "$count/$goal invites — you have joined the draw"
+        else "$count/$goal invites to join the draw"
+    }
+
+    fun inviteProgressFraction(referralCount: Int, target: Int): Float =
+        (referralCount.coerceAtLeast(0).toFloat() / inviteTarget(target)).coerceIn(0f, 1f)
+
+    /** Long-form Invite & Win information tucked behind the Read button. */
+    fun inviteReadInfo(target: Int): List<String> {
+        val goal = inviteTarget(target)
+        return listOf(
+            "Invite people who are new to BanterLore with your personal invite link. You need $goal invites to join the draw for this campaign.",
+            "An invite counts when a first-time install creates a new BanterLore account on that device and passes the app's integrity checks. Reinstalls, existing accounts, duplicate devices and inviting yourself do not count. No first post is required.",
+            "Everyone who reaches $goal invites qualifies and is ranked by how many invites they brought in. The dashboard lists the top 5 qualifiers, and the Top 100 button shows ranks 1–100. Tied places share the combined prizes for the ranks they occupy.",
+            "The top 5 qualifiers are paid the prize for their rank at the end of the campaign. Prizes are credited to the winner's monetization balance in the app — the credited amount is shown on the dashboard and in monetization. There is no separate Invite & Win withdrawal.",
+            "Keep sharing your link after you qualify: more invites can move you up the ranking before the campaign ends."
+        )
+    }
+
+    // ---------------------------------------------------------------- money
+
+    /** Display currency resolved from `get_currency_display_config`. */
+    data class DisplayCurrency(
+        val code: String,
+        val symbol: String,
+        val minorUnits: Int,
+        val ratePerUsd: Double?,
+        val kesPerUsd: Double?
+    )
+
+    /**
+     * Display text for a KES base amount. Converts only when the server
+     * sent both rates; otherwise fails closed to the exact KSh amount.
+     */
+    fun formatKesDisplay(amountKes: Double, currency: DisplayCurrency?): String {
+        if (!amountKes.isFinite()) return "KSh —"
+        val code = currency?.code?.trim()?.uppercase().orEmpty()
+        if (currency == null || code.isBlank() || code == "KES") return formatKes(amountKes)
+        val rate = currency.ratePerUsd
+        val kesPerUsd = currency.kesPerUsd
+        if (rate == null || rate <= 0.0 || kesPerUsd == null || kesPerUsd <= 0.0) {
+            return formatKes(amountKes)
+        }
+        val converted = round(amountKes / kesPerUsd * rate * 100.0) / 100.0
+        val digits = currency.minorUnits.coerceIn(0, 3)
+        val symbol = currency.symbol.trim().ifBlank { code }
+        return "$symbol " + String.format(Locale.US, "%,.${digits}f", converted)
+    }
+
+    fun formatKes(amountKes: Double): String =
+        if (amountKes.isFinite() && amountKes == round(amountKes)) {
+            "KSh " + String.format(Locale.US, "%,d", round(amountKes).toLong())
+        } else {
+            "KSh " + String.format(Locale.US, "%,.2f", amountKes)
+        }
+
+    /** Charge disclosure shown beside every displayed price. */
+    fun chargeNote(amountKes: Double): String =
+        "Charged in ${formatKes(amountKes)} via Paystack"
+}

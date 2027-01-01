@@ -2,6 +2,7 @@ package com.banterlore.app.dashboard
 
 import android.content.Context
 import com.banterlore.app.network.NativeSupabaseApi
+import com.banterlore.app.utils.BadgeInviteUiState
 import com.banterlore.app.utils.VerificationBadgeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -85,6 +86,27 @@ class SupabaseDashboardRepository(context: Context) {
                     else api.get("verification_badges?select=id,entitlement_type,expires_at&user_id=$ownerFilter&limit=10")
                 }
                 val verReqDef = async { api.get("verification_requests?select=status&user_id=$ownerFilter&order=created_at.desc&limit=1") }
+                // Canonical own-badge status (badge-dashboard-state backend
+                // package). Preferred when deployed; every field also has
+                // the table-read fallback below, so an older backend — or
+                // this RPC not being live yet — changes nothing.
+                val badgeStatusDef = async { api.rpc("get_my_verification_badge_status", JSONObject()) }
+                // Latest identity application + any order already paid and
+                // awaiting identity review. Together they decide the
+                // dashboard card's Under review / new-ID / rejected state.
+                // reviewer_notes is read when the column grant allows it,
+                // with a narrower retry so a missing grant never blanks
+                // the card state.
+                val identityAppDef = async {
+                    val withNote = api.get("badge_identity_applications?select=status,requested_plan,submitted_at,reviewer_notes&user_id=eq.$uid&order=submitted_at.desc&limit=1")
+                    if (withNote.ok) withNote
+                    else api.get("badge_identity_applications?select=status,requested_plan,submitted_at&user_id=eq.$uid&order=submitted_at.desc&limit=1")
+                }
+                val paidOrderDef = async {
+                    val withPlan = api.get("badge_purchase_orders?select=id,status,plan&user_id=eq.$uid&status=eq.paid_pending_identity&limit=1")
+                    if (withPlan.ok) withPlan
+                    else api.get("badge_purchase_orders?select=id,status&user_id=eq.$uid&status=eq.paid_pending_identity&limit=1")
+                }
                 val inviteWinDef = async { api.rpc("invite_win_get_dashboard", JSONObject()) }
                 val giftsDef = async { api.get("gift_transactions?select=receiver_share&receiver_id=$ownerFilter&limit=200") }
                 val songTxDef = async { api.get("coin_transactions?select=amount&user_id=$ownerFilter&transaction_type=eq.song_unlock_earning&limit=200") }
@@ -226,6 +248,51 @@ class SupabaseDashboardRepository(context: Context) {
                 }
                 val hasActiveBadge = activeBadgeRow != null
                 val verReqRow = verReqDef.await().let { if (it.ok) NativeSupabaseApi.parseJsonArray(it.body).optJSONObject(0) else null }
+                // Prefer the canonical status RPC; fall back to the badge
+                // table read above when it is absent or errors.
+                val badgeStatusRow = badgeStatusDef.await().let { response ->
+                    if (!response.ok) null else runCatching {
+                        val parsed = if (response.body.trim().startsWith("[")) {
+                            NativeSupabaseApi.parseJsonArray(response.body).optJSONObject(0)
+                        } else JSONObject(response.body)
+                        parsed?.takeIf { it.has("active") }
+                    }.getOrNull()
+                }
+                val resolvedIsVerified = badgeStatusRow?.optBoolean("active", false)
+                    ?: if (badgeResponse.ok) hasActiveBadge
+                    else (profRow?.optBoolean("is_verified", false) ?: false)
+                val resolvedEntitlement = badgeStatusRow?.optString("entitlement_type")
+                    ?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: badgeStatusRow?.optString("tier")?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: activeBadgeRow?.optString("entitlement_type")?.takeIf { it.isNotBlank() && it != "null" }
+                val resolvedExpiresAt = badgeStatusRow?.optString("expires_at")
+                    ?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: activeBadgeRow?.optString("expires_at")?.takeIf { it.isNotBlank() && it != "null" }
+                val identityAppRow = identityAppDef.await().let {
+                    if (it.ok) NativeSupabaseApi.parseJsonArray(it.body).optJSONObject(0) else null
+                }
+                val paidOrderRow = paidOrderDef.await().let {
+                    if (it.ok) NativeSupabaseApi.parseJsonArray(it.body).optJSONObject(0) else null
+                }
+                val rpcApplication = badgeStatusRow?.optJSONObject("application")
+                val badgeReviewState = BadgeInviteUiState.badgeReviewState(
+                    isVerified = resolvedIsVerified,
+                    applicationStatus = rpcApplication?.optString("status")
+                        ?.takeIf { it.isNotBlank() && it != "null" }
+                        ?: identityAppRow?.optString("status"),
+                    hasPaidPendingOrder = paidOrderRow != null,
+                    dashboardState = badgeStatusRow?.optString("dashboard_state"),
+                    nextAction = badgeStatusRow?.optString("next_action")
+                )
+                val badgeReviewPlan = rpcApplication?.optString("requested_plan")
+                    ?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: identityAppRow?.optString("requested_plan")
+                        ?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: paidOrderRow?.optString("plan")?.takeIf { it.isNotBlank() && it != "null" }
+                val badgeReviewNote = rpcApplication?.optString("reviewer_notes")
+                    ?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: identityAppRow?.optString("reviewer_notes")
+                        ?.takeIf { it.isNotBlank() && it != "null" }
                 val earningsSummary = earningsDef.await().let { response ->
                     if (!response.ok) null else runCatching {
                         val root = if (response.body.trim().startsWith("[")) NativeSupabaseApi.parseJsonArray(response.body).optJSONObject(0) ?: JSONObject() else JSONObject(response.body)
@@ -259,7 +326,11 @@ class SupabaseDashboardRepository(context: Context) {
                                 amountKsh = prize.optDouble("amount_kes", 0.0).toLong()
                             ).takeIf { it.rank in 1..5 && it.amountKsh >= 0L }
                         }.sortedBy { it.rank }
-                        val leaderboardArray = root?.optJSONArray("leaderboard")
+                        // Backend contract: qualifiers_top100 (= leaderboard)
+                        // and qualifiers_top5 (competition rank <= 5, ties
+                        // may list more than five people).
+                        val leaderboardArray = root?.optJSONArray("qualifiers_top100")
+                            ?: root?.optJSONArray("leaderboard")
                         val leaderboard = (0 until (leaderboardArray?.length() ?: 0)).mapNotNull { index ->
                             val entry = leaderboardArray?.optJSONObject(index) ?: return@mapNotNull null
                             InviteLeaderboardEntry(
@@ -270,13 +341,79 @@ class SupabaseDashboardRepository(context: Context) {
                                 referrals = entry.optInt("referrals", 0)
                             )
                         }
+                        // Campaign config / winners are read defensively:
+                        // the current payload carries status, prizes,
+                        // referral_count, rank and leaderboard; target,
+                        // pool, qualifier count and winner-credit fields
+                        // are picked up the moment the RPC sends them,
+                        // with the agreed defaults (5 invites, pool =
+                        // sum of the top-5 prizes) until then.
+                        fun firstInt(vararg keys: String): Int? {
+                            for (key in keys) {
+                                val fromCampaign = campaign?.takeIf { it.has(key) && !it.isNull(key) }?.optInt(key)
+                                if (fromCampaign != null && fromCampaign > 0) return fromCampaign
+                                val fromRoot = root?.takeIf { it.has(key) && !it.isNull(key) }?.optInt(key)
+                                if (fromRoot != null && fromRoot > 0) return fromRoot
+                            }
+                            return null
+                        }
+                        fun firstLong(vararg keys: String): Long? {
+                            for (key in keys) {
+                                val fromCampaign = campaign?.takeIf { it.has(key) && !it.isNull(key) }?.optDouble(key)?.toLong()
+                                if (fromCampaign != null && fromCampaign > 0L) return fromCampaign
+                                val fromRoot = root?.takeIf { it.has(key) && !it.isNull(key) }?.optDouble(key)?.toLong()
+                                if (fromRoot != null && fromRoot > 0L) return fromRoot
+                            }
+                            return null
+                        }
+                        val top5Array = root?.optJSONArray("qualifiers_top5")
+                        val top5Qualifiers = (0 until (top5Array?.length() ?: 0)).mapNotNull { index ->
+                            val entry = top5Array?.optJSONObject(index) ?: return@mapNotNull null
+                            InviteLeaderboardEntry(
+                                userId = entry.optString("user_id", "").takeUnless { it == "null" }.orEmpty(),
+                                rank = entry.optInt("rank", index + 1),
+                                displayName = entry.optString("display_name", "").takeUnless { it == "null" }.orEmpty(),
+                                username = entry.optString("username", "").takeUnless { it == "null" }.orEmpty(),
+                                referrals = entry.optInt("referrals", 0)
+                            )
+                        }
+                        val winnersArray = root?.optJSONArray("winners") ?: campaign?.optJSONArray("winners")
+                        val winners = (0 until (winnersArray?.length() ?: 0)).mapNotNull { index ->
+                            val entry = winnersArray?.optJSONObject(index) ?: return@mapNotNull null
+                            InviteWinner(
+                                rank = entry.optInt("rank", index + 1),
+                                displayName = entry.optString("display_name", "").takeUnless { it == "null" }.orEmpty(),
+                                username = entry.optString("username", "").takeUnless { it == "null" }.orEmpty(),
+                                amountKsh = entry.optDouble("amount_kes", entry.optDouble("prize_kes", 0.0)).toLong(),
+                                status = entry.optString("payout_status", entry.optString("status", ""))
+                                    .takeUnless { it == "null" }.orEmpty()
+                            )
+                        }.sortedBy { it.rank }
+                        val myPrize = root?.optJSONObject("my_prize") ?: root?.optJSONObject("my_winner")
                         InviteWinSummary(
                             campaignStatus = campaign?.optString("status", "draft") ?: "draft",
                             referralCount = root?.optInt("referral_count", 0) ?: 0,
                             rank = if (root?.has("rank") == true && !root.isNull("rank")) root.optInt("rank") else null,
                             prizes = prizes,
                             leaderboard = leaderboard,
-                            campaignEndsAt = campaign?.optString("ends_at")?.takeUnless { it.isBlank() || it == "null" }
+                            campaignEndsAt = campaign?.optString("ends_at")?.takeUnless { it.isBlank() || it == "null" },
+                            targetInvites = BadgeInviteUiState.inviteTarget(
+                                firstInt("target_invites", "referral_target", "target_referrals", "required_referrals", "target")
+                            ),
+                            totalPrizeKsh = firstLong("total_prize_kes", "prize_pool_kes", "total_prizes_kes", "prize_pool")
+                                ?: prizes.sumOf { it.amountKsh }.takeIf { it > 0L },
+                            qualifiedCount = firstInt("qualified_count", "qualifiers_count", "qualified_participants"),
+                            campaignName = campaign?.optString("name", "")?.takeUnless { it == "null" }.orEmpty(),
+                            campaignStartsAt = campaign?.optString("starts_at")?.takeUnless { it.isBlank() || it == "null" },
+                            top5Qualifiers = top5Qualifiers,
+                            drawState = root?.optString("draw_state")?.takeUnless { it.isBlank() || it == "null" },
+                            winners = winners,
+                            myPrizeKsh = myPrize?.let {
+                                it.optDouble("amount_kes", it.optDouble("prize_kes", 0.0)).toLong().takeIf { amount -> amount > 0L }
+                            } ?: firstLong("my_prize_kes"),
+                            myPrizeStatus = myPrize?.optString("payout_status", myPrize.optString("status"))
+                                ?.takeUnless { it.isBlank() || it == "null" }
+                                ?: root?.optString("my_prize_status")?.takeUnless { it.isBlank() || it == "null" }
                         )
                     }.getOrNull()
                 }
@@ -447,12 +584,12 @@ class SupabaseDashboardRepository(context: Context) {
                         minOrganicViews = 100_000L,
                         minFollowers = 5_000L,
                         minSubscribers = 50L,
-                        isVerified = if (badgeResponse.ok) hasActiveBadge
-                            else (profRow?.optBoolean("is_verified", false) ?: false),
-                        badgeEntitlementType = activeBadgeRow?.optString("entitlement_type")
-                            ?.takeIf { it.isNotBlank() && it != "null" },
-                        badgeExpiresAt = activeBadgeRow?.optString("expires_at")
-                            ?.takeIf { it.isNotBlank() && it != "null" },
+                        isVerified = resolvedIsVerified,
+                        badgeEntitlementType = resolvedEntitlement,
+                        badgeExpiresAt = resolvedExpiresAt,
+                        badgeReviewState = badgeReviewState,
+                        badgeReviewPlan = badgeReviewPlan,
+                        badgeReviewNote = badgeReviewNote,
                         verificationStatus = verReqRow?.optString("status", "none")?.takeIf { it.isNotBlank() && it != "null" } ?: "none",
                         subscriptionPriceKsh = profRow?.optInt("subscription_price_ksh", 0) ?: 0,
                         subscribersFreeAllContent = profRow?.optBoolean("subscribers_free_all_content", false) ?: false,

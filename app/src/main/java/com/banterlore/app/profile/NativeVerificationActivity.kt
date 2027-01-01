@@ -9,7 +9,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -17,6 +20,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,6 +31,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -64,11 +71,22 @@ class NativeVerificationActivity : ComponentActivity() {
 private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var permanentPrice by remember { mutableStateOf(500.0) }
-    var permanentEnabled by remember { mutableStateOf(true) }
-    var permanentRemaining by remember { mutableStateOf(1000) }
-    var monthlyPrice by remember { mutableStateOf(200.0) }
-    var monthlyEnabled by remember { mutableStateOf(true) }
+    // Prices are server config only (badge_get_public_plan_settings).
+    // Null until the server answers: no hardcoded price is ever shown or
+    // charged from the client, and Purchase stays disabled without one.
+    var permanentPrice by remember { mutableStateOf<Double?>(null) }
+    var permanentEnabled by remember { mutableStateOf(false) }
+    var permanentRemaining by remember { mutableStateOf(0) }
+    var monthlyPrice by remember { mutableStateOf<Double?>(null) }
+    var monthlyEnabled by remember { mutableStateOf(false) }
+    var pricingLoaded by remember { mutableStateOf(false) }
+    // Display currency from get_currency_display_config; charging is
+    // always KES through Paystack. Null/missing rate -> KSh display.
+    var displayCurrency by remember { mutableStateOf<BadgeInviteUiState.DisplayCurrency?>(null) }
+    var showBadgeRead by remember { mutableStateOf(false) }
+    var applicationStatus by remember { mutableStateOf("") }
+    var reviewNote by remember { mutableStateOf("") }
+    var routedReviewState by remember { mutableStateOf(false) }
     var isVerified by remember { mutableStateOf(false) }
     var badgeEntitlementType by remember { mutableStateOf("") }
     var badgeExpiresAt by remember { mutableStateOf("") }
@@ -87,6 +105,7 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
     var message by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
     var legalName by remember { mutableStateOf("") }
+    var displayName by remember { mutableStateOf("") }
     var dateOfBirth by remember { mutableStateOf("") }
     var handle by remember { mutableStateOf("") }
     var documentType by remember { mutableStateOf("national_id") }
@@ -121,11 +140,14 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
             if (pricing.ok) {
                 val row = runCatching { JSONObject(pricing.body) }.getOrNull()
                 if (row != null) {
-                    permanentPrice = row.optDouble("permanent_price_kes", 500.0)
-                    permanentEnabled = row.optBoolean("permanent_enabled", true)
-                    permanentRemaining = row.optInt("permanent_remaining", 1000)
-                    monthlyPrice = row.optDouble("monthly_price_kes", 200.0)
+                    permanentPrice = row.takeIf { it.has("permanent_price_kes") && !it.isNull("permanent_price_kes") }
+                        ?.optDouble("permanent_price_kes")?.takeIf { it.isFinite() && it > 0.0 }
+                    permanentEnabled = row.optBoolean("permanent_enabled", false)
+                    permanentRemaining = row.optInt("permanent_remaining", 0)
+                    monthlyPrice = row.takeIf { it.has("monthly_price_kes") && !it.isNull("monthly_price_kes") }
+                        ?.optDouble("monthly_price_kes")?.takeIf { it.isFinite() && it > 0.0 }
                     monthlyEnabled = row.optBoolean("monthly_enabled", false)
+                    pricingLoaded = permanentPrice != null || monthlyPrice != null
                 }
             }
             if (!uid.isNullOrBlank()) {
@@ -152,11 +174,25 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                         )
                     }
                 }
-                val badgeType = badgeRow?.optString("entitlement_type").orEmpty()
-                val badgeCurrentlyActive = badgeRow != null
+                // Prefer the canonical own-badge status RPC when deployed;
+                // the table read above remains the fallback.
+                val badgeStatusRow = api.rpc("get_my_verification_badge_status", JSONObject()).let { response ->
+                    if (!response.ok) null else runCatching {
+                        val parsed = if (response.body.trim().startsWith("[")) {
+                            JSONArray(response.body).optJSONObject(0)
+                        } else JSONObject(response.body)
+                        parsed?.takeIf { it.has("active") }
+                    }.getOrNull()
+                }
+                val badgeType = badgeStatusRow?.optString("entitlement_type")
+                    ?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: badgeStatusRow?.optString("tier")?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: badgeRow?.optString("entitlement_type").orEmpty()
+                val badgeCurrentlyActive = badgeStatusRow?.optBoolean("active", false) ?: (badgeRow != null)
                 isVerified = badgeCurrentlyActive
                 badgeEntitlementType = badgeType
-                badgeExpiresAt = badgeRow?.optString("expires_at").orEmpty().takeUnless { it == "null" }.orEmpty()
+                badgeExpiresAt = badgeStatusRow?.optString("expires_at")?.takeUnless { it == "null" }
+                    ?: badgeRow?.optString("expires_at").orEmpty().takeUnless { it == "null" }.orEmpty()
                 hasPermanentBadge = badgeCurrentlyActive && badgeType == "permanent"
                 val subscription = api.get("badge_subscriptions?select=status,renewal_channel,current_period_end,cancel_at_period_end&user_id=eq.$uid&order=created_at.desc&limit=1")
                 val subscriptionRow = if (subscription.ok) runCatching { JSONArray(subscription.body).optJSONObject(0) }.getOrNull() else null
@@ -176,15 +212,32 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                     (renewalChannel == "mpesa_manual" ||
                      subscriptionRow?.optBoolean("cancel_at_period_end", false) == true ||
                      subscriptionStatus == "cancelled")
-                val applications = api.get("badge_identity_applications?select=id,status,requested_plan,submitted_at&user_id=eq.$uid&order=submitted_at.desc&limit=1")
+                val applicationsWithNote = api.get("badge_identity_applications?select=id,status,requested_plan,submitted_at,reviewer_notes&user_id=eq.$uid&order=submitted_at.desc&limit=1")
+                val applications = if (applicationsWithNote.ok) applicationsWithNote
+                    else api.get("badge_identity_applications?select=id,status,requested_plan,submitted_at&user_id=eq.$uid&order=submitted_at.desc&limit=1")
                 val applicationRow = if (applications.ok) runCatching { JSONArray(applications.body).optJSONObject(0) }.getOrNull() else null
-                val applicationStatus = applicationRow?.optString("status").orEmpty()
-                identityPending = applicationStatus in listOf("pending", "under_review")
+                applicationStatus = applicationRow?.optString("status").orEmpty().takeUnless { it == "null" }.orEmpty()
+                reviewNote = applicationRow?.optString("reviewer_notes").orEmpty().takeUnless { it == "null" }.orEmpty()
+                identityPending = applicationStatus in listOf("pending", "under_review", "submitted", "in_review")
                 identityApproved = applicationStatus == "approved"
-                if (identityPending || identityApproved) screen = "payment"
                 applicationRow?.optString("requested_plan")?.takeIf { it in listOf("permanent", "monthly") }?.let { selectedPlan = it }
                 val orders = api.get("badge_purchase_orders?select=id,status&user_id=eq.$uid&status=eq.paid_pending_identity&limit=1")
                 hasPaidOrder = orders.ok && runCatching { JSONArray(orders.body).length() > 0 }.getOrDefault(false)
+                // Route once on entry: paid/pending/approved -> payment
+                // step (which shows Under review once paid, never a
+                // second payment); needs-new-ID/rejected -> straight to
+                // Upload your details so the dashboard action lands on
+                // the fix, with the reason shown there.
+                val reviewState = BadgeInviteUiState.badgeReviewState(badgeCurrentlyActive, applicationStatus, hasPaidOrder)
+                if (!routedReviewState && !badgeCurrentlyActive) {
+                    when (reviewState) {
+                        "under_review", "identity_approved" -> screen = "payment"
+                        "needs_new_id", "rejected" -> screen = "identity"
+                    }
+                    routedReviewState = true
+                } else if (identityPending || identityApproved || hasPaidOrder) {
+                    if (screen == "plans") screen = "payment"
+                }
                 val profile = api.rpc("get_own_private_profile", JSONObject())
                 if (profile.ok) {
                     val profileRow = runCatching { JSONObject(profile.body) }.getOrNull()
@@ -193,8 +246,39 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                     val savedLegalName = profileRow?.optString("verified_legal_name").orEmpty().takeIf { it.isNotBlank() && it != "null" }
                         ?: profileRow?.optString("display_name").orEmpty().takeIf { it.isNotBlank() && it != "null" }.orEmpty()
                     legalName = savedLegalName
+                    displayName = profileRow?.optString("display_name").orEmpty()
+                        .takeIf { it.isNotBlank() && it != "null" }.orEmpty()
                     handle = username
                     dateOfBirth = savedDob.takeUnless { it == "null" }.orEmpty()
+                    // Display currency for prices (charge stays KES).
+                    // Country comes from the profile/settings when the
+                    // server sends it; a missing rate fails closed to KSh.
+                    val countryCode = profileRow?.optString("country_code").orEmpty()
+                        .takeIf { it.isNotBlank() && it != "null" }
+                        ?: profileRow?.optString("country").orEmpty().takeIf { it.length == 2 }
+                    val currencyConfig = api.rpc(
+                        "get_currency_display_config",
+                        JSONObject().apply { if (countryCode != null) put("p_country_code", countryCode) }
+                    )
+                    if (currencyConfig.ok) {
+                        val config = runCatching { JSONObject(currencyConfig.body) }.getOrNull()
+                        val code = config?.optString("currency_code").orEmpty().uppercase()
+                        val currencies = config?.optJSONArray("currencies")
+                        val entry = (0 until (currencies?.length() ?: 0))
+                            .mapNotNull { currencies?.optJSONObject(it) }
+                            .firstOrNull { it.optString("code").uppercase() == code }
+                        if (config != null && code.isNotBlank()) {
+                            displayCurrency = BadgeInviteUiState.DisplayCurrency(
+                                code = code,
+                                symbol = entry?.optString("symbol").orEmpty().ifBlank { code },
+                                minorUnits = entry?.optInt("minor_units", 2) ?: 2,
+                                ratePerUsd = entry?.takeIf { it.has("rate_per_usd") && !it.isNull("rate_per_usd") }
+                                    ?.optDouble("rate_per_usd")?.takeIf { it.isFinite() && it > 0.0 },
+                                kesPerUsd = config.takeIf { it.has("kes_per_usd") && !it.isNull("kes_per_usd") }
+                                    ?.optDouble("kes_per_usd")?.takeIf { it.isFinite() && it > 0.0 }
+                            )
+                        }
+                    }
                 }
                 val onboarding = api.get("creator_onboarding_reviews?select=id,status,starts_at,ends_at,original_content_declared,watermark_free_declared,ai_generated_content_declared,ai_content_details&user_id=eq.$uid&order=created_at.desc&limit=1")
                 val onboardingRow = if (onboarding.ok) runCatching { JSONArray(onboarding.body).optJSONObject(0) }.getOrNull() else null
@@ -243,7 +327,7 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
             return
         }
         if (hasPaidOrder) {
-            message = "A payment is already awaiting administrator review. Do not pay again."
+            message = "Under review: your payment is already awaiting administrator review. Do not pay again."
             return
         }
         if (!(identityPending || identityApproved) || plan != selectedPlan) {
@@ -275,10 +359,10 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                     val url = result.optString("authorization_url")
                     if (url.isNotBlank()) {
                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                        message = "Complete payment in the secure Paystack page. Return here after payment confirmation."
+                        message = "Complete payment in the secure Paystack page. When you return, your dashboard card will show Under review until an administrator approves your badge."
                     } else message = "Paystack did not return a checkout link."
                 } else {
-                    message = result.optString("display_text", "Check your phone and approve the M-Pesa prompt.")
+                    message = result.optString("display_text", "Check your phone and approve the M-Pesa prompt. Your dashboard card will then show Under review.")
                 }
             }
         } catch (e: Exception) {
@@ -296,9 +380,12 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
             return
         }
         if (identityPending || identityApproved) {
-            message = "Your identity application is already awaiting administrator review."
+            message = if (identityApproved) "Your identity is already approved. Continue to payment."
+                else "Under review: your identity application is already awaiting administrator review."
             return
         }
+        // rejected / needs_new_id applications fall through: uploading a
+        // new ID is exactly the fix the administrator asked for.
         if (legalName.isBlank() || dateOfBirth.isBlank() || handle.isBlank() || uri == null) {
             message = "Complete your legal name, date of birth, handle and identity document."
             return
@@ -371,8 +458,10 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
             documentName = ""
             identityPending = true
             identityApproved = false
+            applicationStatus = "pending"
+            reviewNote = ""
             screen = "payment"
-            message = "Identity document submitted. Choose your payment method."
+            message = "Details uploaded. Pay securely with Paystack to finish — your dashboard card will then show Under review."
         } catch (e: Exception) {
             message = e.message ?: "Identity submission failed."
         } finally {
@@ -407,140 +496,440 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
     }
 
 
+    if (showBadgeRead) {
+        AlertDialog(
+            onDismissRequest = { showBadgeRead = false },
+            containerColor = BanterBg,
+            shape = RoundedCornerShape(20.dp),
+            title = { Text("Verification Badge", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 18.sp) },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    BadgeInviteUiState.badgeReadInfo.forEach { paragraph ->
+                        Text(paragraph, color = BanterMuted, fontSize = 13.sp, lineHeight = 19.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showBadgeRead = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text("Done", color = Color.White, fontWeight = FontWeight.SemiBold) }
+            }
+        )
+    }
+
+    // Purchase from a tier card goes straight to Upload your details for
+    // that tier — there is no separate benefits-detail step. The
+    // profile checks run here so a problem is explained before the upload.
+    fun startPurchase(plan: String) {
+        selectedPlan = plan
+        when {
+            legalName.isBlank() || dateOfBirth.isBlank() || handle.isBlank() ->
+                message = "Complete your display name, username and date of birth in Settings before continuing."
+            handle.trim().lowercase() != legalName.trim().lowercase().replace(Regex("[^a-z0-9._]+"), "") ->
+                message = "Your profile username must match your legal name before you can continue. Update it in Settings, then tap Purchase again."
+            else -> {
+                message = ""
+                screen = "identity"
+            }
+        }
+    }
+
+    val reviewState = BadgeInviteUiState.badgeReviewState(isVerified, applicationStatus, hasPaidOrder)
+
     Scaffold(
         containerColor = BanterBg,
         topBar = {
             TopAppBar(
-                title = { Text(when(screen) { "details" -> if(selectedPlan == "permanent") "Permanent Verification" else "Monthly Verification"; "identity" -> "Identity document"; "payment" -> "Payment"; else -> "Verification Badge" }, color = BanterText, fontWeight = FontWeight.SemiBold) },
+                title = {
+                    Text(
+                        when (screen) {
+                            "identity" -> "Upload your details"
+                            "payment" -> if (hasPaidOrder) "Under review" else "Payment"
+                            else -> "Verification Badge"
+                        },
+                        color = BanterText, fontWeight = FontWeight.Bold
+                    )
+                },
                 navigationIcon = {
-                    IconButton(onClick = { when(screen) { "details" -> screen = "plans"; "identity" -> screen = "details"; "payment" -> if(!identityPending && !identityApproved) screen = "identity"; else -> onBack() } }) {
+                    IconButton(onClick = {
+                        when (screen) {
+                            "identity" -> screen = "plans"
+                            "payment" -> if (!identityPending && !identityApproved && !hasPaidOrder) screen = "identity" else onBack()
+                            else -> onBack()
+                        }
+                    }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = BanterText)
+                    }
+                },
+                actions = {
+                    OutlinedButton(
+                        onClick = { showBadgeRead = true },
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.padding(end = 12.dp).heightIn(min = 40.dp).testTag("verification_read")
+                    ) {
+                        Icon(Icons.Filled.MenuBook, contentDescription = null, tint = BanterRed, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Read", color = BanterRed, fontWeight = FontWeight.SemiBold)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = BanterBg)
             )
         }
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(
+            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
             if (loading) {
-                Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = BanterRed) }
+                Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = BanterRed)
+                }
             } else if (isVerified) {
-                Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Verified", color = Color(0xFF2EAD68), fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                            Icon(Icons.Filled.Check, contentDescription = "Verified", tint = Color(0xFF1D9BF0))
+                // Approved: already-have message, no purchase path.
+                Surface(
+                    color = BanterSurface, shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, BanterBorder), modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Box(Modifier.size(48.dp).background(BanterRed, CircleShape), contentAlignment = Alignment.Center) {
+                                VerifiedCheckIcon(size = 26.dp)
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text("Verified", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                                Text(VerificationBadgeState.heldBadgeLabel(badgeEntitlementType), color = BanterRed, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            }
                         }
-                        Text(VerificationBadgeState.heldBadgeLabel(badgeEntitlementType), color = BanterText, fontWeight = FontWeight.SemiBold)
-                        Text(VerificationBadgeState.alreadyHaveMessage(badgeEntitlementType), color = BanterMuted, fontSize = 12.sp)
+                        Text(VerificationBadgeState.alreadyHaveMessage(badgeEntitlementType), color = BanterMuted, fontSize = 13.sp, lineHeight = 18.sp)
                         if (!hasPermanentBadge) {
                             val activeUntil = monthlyPeriodEnd.ifBlank { badgeExpiresAt }
-                            if (activeUntil.isNotBlank()) Text("Active until $activeUntil", color = BanterMuted, fontSize = 12.sp)
-                            if(monthlyAutoRenew) OutlinedButton(enabled = !working, onClick = {
-                                working = true
-                                scope.launch {
-                                    try {
-                                        val response = api.invokeEdgeFunction("badge-subscription-manage", JSONObject().put("action","cancel"))
-                                        val result = runCatching { JSONObject(response.body) }.getOrNull()
-                                        if(!response.ok || result?.optBoolean("success",false) != true) message = result?.optString("error")?.takeIf { it.isNotBlank() } ?: "Could not cancel monthly auto-renewal."
-                                        else { message = result.optString("message","Automatic renewal cancelled. Your badge remains active until the paid period ends."); refresh() }
-                                    } catch(e:Exception) { message = e.message ?: "Could not cancel monthly auto-renewal." }
-                                    finally { working = false }
+                            if (activeUntil.isNotBlank()) Text("Active until ${activeUntil.take(10)}", color = BanterMuted, fontSize = 12.sp)
+                            if (monthlyAutoRenew) OutlinedButton(
+                                enabled = !working,
+                                onClick = {
+                                    working = true
+                                    scope.launch {
+                                        try {
+                                            val response = api.invokeEdgeFunction("badge-subscription-manage", JSONObject().put("action", "cancel"))
+                                            val result = runCatching { JSONObject(response.body) }.getOrNull()
+                                            if (!response.ok || result?.optBoolean("success", false) != true) {
+                                                message = result?.optString("error")?.takeIf { it.isNotBlank() } ?: "Could not cancel monthly auto-renewal."
+                                            } else {
+                                                message = result.optString("message", "Automatic renewal cancelled. Your badge remains active until the paid period ends.")
+                                                refresh()
+                                            }
+                                        } catch (e: Exception) {
+                                            message = e.message ?: "Could not cancel monthly auto-renewal."
+                                        } finally { working = false }
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().height(50.dp)
+                            ) { Text("Cancel monthly auto-renewal", color = BanterRed, fontWeight = FontWeight.SemiBold) }
+                            if (monthlyRenewalAvailable) {
+                                Button(
+                                    enabled = !working && monthlyEnabled && monthlyPrice != null,
+                                    onClick = { scope.launch { beginCheckout("monthly", "card") } },
+                                    colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth().height(52.dp)
+                                ) {
+                                    Text(
+                                        "Renew with card" + (monthlyPrice?.let { " • " + BadgeInviteUiState.formatKesDisplay(it, displayCurrency) } ?: ""),
+                                        color = Color.White, fontWeight = FontWeight.SemiBold
+                                    )
                                 }
-                            }, modifier = Modifier.fillMaxWidth()) { Text("Cancel monthly auto-renewal") }
-                            if(monthlyRenewalAvailable) {
-                                Button(enabled = !working && monthlyEnabled, onClick = { scope.launch { beginCheckout("monthly","card") } }, modifier = Modifier.fillMaxWidth()) { Text("Renew with card • KSh " + monthlyPrice.toLong()) }
-                                OutlinedTextField(value=phone,onValueChange={phone=it},label={Text("M-Pesa phone")},singleLine=true,modifier=Modifier.fillMaxWidth())
-                                OutlinedButton(enabled=!working && monthlyEnabled,onClick={scope.launch{beginCheckout("monthly","mpesa_manual")}},modifier=Modifier.fillMaxWidth()){Text("Renew with M-Pesa")}
+                                monthlyPrice?.let {
+                                    Text(BadgeInviteUiState.chargeNote(it), color = BanterMuted, fontSize = 11.sp)
+                                }
+                                OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("M-Pesa phone") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                OutlinedButton(
+                                    enabled = !working && monthlyEnabled,
+                                    onClick = { scope.launch { beginCheckout("monthly", "mpesa_manual") } },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth().height(50.dp)
+                                ) { Text("Renew with M-Pesa", color = BanterRed, fontWeight = FontWeight.SemiBold) }
                             }
                         }
                     }
                 }
             } else {
-                when(screen) {
-                    "plans" -> {
-                        Text("Choose your verification tier",color=BanterText,fontWeight=FontWeight.SemiBold,fontSize=18.sp)
-                        VerificationTierCard("Permanent Verification","KSh " + permanentPrice.toLong() + " once",listOf(
-                            "Permanent blue verification badge",
-                            "Identity verified and linked to your account",
-                            "Legal-name username protection and permanent username lock",
-                            "One-time payment with no recurring renewal",
-                            "Creator onboarding and special BanterLore creator assistance",
-                            "30-day content assessment pathway for monetization consideration",
-                            "Ownership transfer through new identity review and re-verification"
-                        ),"View permanent benefits",permanentEnabled && permanentRemaining > 0 && !monthlyBlocksPermanent) { selectedPlan="permanent"; screen="details" }
-                        VerificationTierCard("Monthly Verification","KSh " + monthlyPrice.toLong() + " / month",listOf(
-                            "Blue verification badge while subscription is active",
-                            "Identity verified and linked to your account",
-                            "Verified username protection while subscription is active",
-                            "Monthly renewal by card or M-Pesa",
-                            "Verified-account status while payment remains active"
-                        ),"View monthly benefits",monthlyEnabled) { selectedPlan="monthly"; screen="details" }
-                        if(monthlyBlocksPermanent) Text("Permanent verification becomes available after your current monthly entitlement ends.",color=BanterMuted,fontSize=12.sp)
-                    }
-                    "details" -> {
-                        val permanent = selectedPlan == "permanent"
-                        val benefits = if(permanent) listOf(
-                            "Permanent blue verification badge","Identity verified and linked to your account",
-                            "Legal-name username protection and permanent username lock","One-time payment with no recurring renewal",
-                            "Creator onboarding and special BanterLore creator assistance",
-                            "30-day content assessment pathway for monetization consideration",
-                            "Ownership transfer through new identity review and re-verification"
-                        ) else listOf(
-                            "Blue verification badge while subscription is active","Identity verified and linked to your account",
-                            "Verified username protection while subscription is active",
-                            "Monthly renewal by card or M-Pesa","Verified-account status while payment remains active"
-                        )
-                        Text(if(permanent) "KSh " + permanentPrice.toLong() + " • one-time payment" else "KSh " + monthlyPrice.toLong() + " • monthly",color=BanterText,fontWeight=FontWeight.Bold,fontSize=20.sp)
-                        VerificationBenefitList(benefits)
-                        Button(enabled=if(permanent) permanentEnabled && permanentRemaining>0 && !monthlyBlocksPermanent else monthlyEnabled,onClick={
-                            if(legalName.isBlank() || dateOfBirth.isBlank() || handle.isBlank()) {
-                                message="Complete your required profile identity details before continuing."
-                            } else {
-                                val expectedHandle = legalName.trim().lowercase().replace(Regex("[^a-z0-9._]+"), "")
-                                if (handle.trim().lowercase() != expectedHandle) {
-                                    message="Your profile username must match your legal name before you can continue."
-                                } else {
-                                    screen="identity"
-                                    message=""
+                when (screen) {
+                    "identity" -> {
+                        // Upload your details: who the badge is for (from
+                        // settings/profile), then the ID upload space
+                        // below it, then payment.
+                        if (reviewState == "needs_new_id" || reviewState == "rejected") {
+                            Surface(color = LocalBanterPalette.current.primarySoft, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(BadgeInviteUiState.badgeReviewTitle(reviewState), color = BanterRed, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                    Text(
+                                        BadgeInviteUiState.badgeReviewMessage(reviewState, selectedPlan, reviewNote),
+                                        color = BanterText, fontSize = 13.sp, lineHeight = 18.sp
+                                    )
                                 }
                             }
-                        },modifier=Modifier.fillMaxWidth()){Text("Continue")}
-                    }
-                    "identity" -> {
-                        Text("Profile details",color=BanterText,fontWeight=FontWeight.SemiBold,fontSize=17.sp)
-                        Surface(color=BanterSurface,shape=RoundedCornerShape(16.dp),modifier=Modifier.fillMaxWidth()){
-                            Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-                                ReadOnlyIdentityRow("Legal name",legalName)
-                                HorizontalDivider(color=BanterBorder)
-                                ReadOnlyIdentityRow("Date of birth",dateOfBirth)
-                                HorizontalDivider(color=BanterBorder)
-                                ReadOnlyIdentityRow("Username",if(handle.isBlank()) "" else "@$handle")
+                        }
+                        Text(
+                            "Upload your details for ${if (selectedPlan == "permanent") "Permanent" else "Monthly"} Verification",
+                            color = BanterText, fontWeight = FontWeight.Bold, fontSize = 18.sp
+                        )
+                        Text(
+                            "Check these details from your profile, then upload a clear government ID below. " +
+                                "Your ID is stored privately and only used to confirm your identity.",
+                            color = BanterMuted, fontSize = 13.sp, lineHeight = 18.sp
+                        )
+                        Surface(
+                            color = BanterSurface, shape = RoundedCornerShape(20.dp),
+                            border = BorderStroke(1.dp, BanterBorder), modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Box(Modifier.size(48.dp).background(BanterRed, CircleShape), contentAlignment = Alignment.Center) {
+                                        Text(
+                                            displayName.ifBlank { legalName }.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "B",
+                                            color = Color.White, fontWeight = FontWeight.Bold, fontSize = 19.sp
+                                        )
+                                    }
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            displayName.ifBlank { legalName.ifBlank { "Display name not set" } },
+                                            color = BanterText, fontWeight = FontWeight.Bold, fontSize = 16.sp,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            if (handle.isBlank()) "Username not set" else "@${handle.removePrefix("@")}",
+                                            color = BanterRed, fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    VerifiedCheckIcon(size = 22.dp)
+                                }
+                                HorizontalDivider(color = BanterBorder)
+                                ReadOnlyIdentityRow("Display name", displayName)
+                                ReadOnlyIdentityRow("Username", if (handle.isBlank()) "" else "@${handle.removePrefix("@")}")
+                                ReadOnlyIdentityRow("Legal name", legalName)
+                                ReadOnlyIdentityRow("Date of birth", dateOfBirth)
+                                Text(
+                                    "Display name and username come from your Settings/profile. " +
+                                        "To change them, update Settings first — the username must match your legal name.",
+                                    color = BanterMuted, fontSize = 11.sp, lineHeight = 16.sp
+                                )
                             }
                         }
-                        Text("Identity document",color=BanterText,fontWeight=FontWeight.SemiBold,fontSize=16.sp)
-                        Text("JPG, PNG or PDF • Maximum 10 MB",color=BanterMuted,fontSize=12.sp)
-                        Text("Document type",color=BanterMuted,fontSize=12.sp)
-                        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                            listOf("national_id" to "National ID","passport" to "Passport","drivers_license" to "Driving licence").forEach{(value,label)->
-                                FilterChip(selected=documentType==value,onClick={documentType=value},label={Text(label)})
+                        Text("Upload your ID", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("national_id" to "National ID", "passport" to "Passport", "drivers_license" to "Driving licence").forEach { (value, label) ->
+                                FilterChip(selected = documentType == value, onClick = { documentType = value }, label = { Text(label) })
                             }
                         }
-                        OutlinedButton(enabled=!working,onClick={picker.launch(arrayOf("image/jpeg","image/png","application/pdf"))},modifier=Modifier.fillMaxWidth()){Text(if(documentName.isBlank()) "Choose identity document" else documentName)}
-                        Button(enabled=!working && documentUri!=null && legalName.isNotBlank() && dateOfBirth.isNotBlank() && handle.isNotBlank(),onClick={scope.launch{submitIdentity()}},modifier=Modifier.fillMaxWidth()){Text(if(working) "Uploading…" else "Submit identity document")}
+                        // ID upload space.
+                        Surface(
+                            color = BanterSurface, shape = RoundedCornerShape(20.dp),
+                            border = BorderStroke(1.5.dp, if (documentUri != null) BanterRed else BanterBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                Modifier.padding(20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    Modifier.size(56.dp).background(LocalBanterPalette.current.primarySoft, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Filled.UploadFile, contentDescription = null, tint = BanterRed, modifier = Modifier.size(28.dp))
+                                }
+                                Text(
+                                    if (documentName.isBlank()) "Add a photo or scan of your ID" else documentName,
+                                    color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis
+                                )
+                                Text("JPG, PNG or PDF • Maximum 10 MB • Make sure every detail is readable", color = BanterMuted, fontSize = 11.sp)
+                                OutlinedButton(
+                                    enabled = !working,
+                                    onClick = { picker.launch(arrayOf("image/jpeg", "image/png", "application/pdf")) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth().height(50.dp).testTag("verification_choose_id")
+                                ) {
+                                    Text(
+                                        if (documentUri == null) "Choose ID document" else "Choose a different ID",
+                                        color = BanterRed, fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                        Button(
+                            enabled = !working && documentUri != null && legalName.isNotBlank() && dateOfBirth.isNotBlank() && handle.isNotBlank(),
+                            onClick = { scope.launch { submitIdentity() } },
+                            colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().height(54.dp).testTag("verification_submit_details")
+                        ) {
+                            Text(if (working) "Uploading…" else "Upload details and continue to payment", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                     "payment" -> {
-                        Text(if(selectedPlan=="permanent") "Permanent Verification" else "Monthly Verification",color=BanterText,fontWeight=FontWeight.SemiBold,fontSize=18.sp)
-                        Text(if(selectedPlan=="permanent") "KSh " + permanentPrice.toLong() + " • one-time payment" else "KSh " + monthlyPrice.toLong() + " / month",color=BanterText,fontWeight=FontWeight.Bold,fontSize=20.sp)
-                        if(hasPaidOrder) Text("Payment received. Your identity application is awaiting administrator review. Do not pay again.",color=BanterMuted,fontSize=13.sp)
-                        else if(identityPending || identityApproved) {
-                            Text("Identity document submitted",color=Color(0xFF2EAD68),fontWeight=FontWeight.SemiBold)
-                            Button(enabled=!working && (selectedPlan=="monthly" || (permanentEnabled && permanentRemaining>0 && !monthlyBlocksPermanent)),onClick={scope.launch{beginCheckout(selectedPlan,"card")}},modifier=Modifier.fillMaxWidth()){Text(if(working) "Please wait…" else "Pay with card")}
-                            if(selectedPlan=="monthly"){
-                                OutlinedTextField(value=phone,onValueChange={phone=it},label={Text("M-Pesa phone number")},placeholder={Text("0712345678")},singleLine=true,modifier=Modifier.fillMaxWidth())
-                                OutlinedButton(enabled=!working && monthlyEnabled && phone.isNotBlank(),onClick={scope.launch{beginCheckout("monthly","mpesa_manual")}},modifier=Modifier.fillMaxWidth()){Text("Pay with M-Pesa")}
+                        val planPrice = if (selectedPlan == "permanent") permanentPrice else monthlyPrice
+                        Text(
+                            if (selectedPlan == "permanent") "Permanent Verification" else "Monthly Verification",
+                            color = BanterText, fontWeight = FontWeight.Bold, fontSize = 19.sp
+                        )
+                        Surface(
+                            color = BanterSurface, shape = RoundedCornerShape(20.dp),
+                            border = BorderStroke(1.dp, BanterBorder), modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Box(Modifier.size(44.dp).background(BanterRed, CircleShape), contentAlignment = Alignment.Center) {
+                                        VerifiedCheckIcon(size = 24.dp)
+                                    }
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            displayName.ifBlank { legalName.ifBlank { "Your profile" } },
+                                            color = BanterText, fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (handle.isNotBlank()) {
+                                            Text("@${handle.removePrefix("@")}", color = BanterRed, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                                HorizontalDivider(color = BanterBorder)
+                                Text(
+                                    planPrice?.let {
+                                        BadgeInviteUiState.formatKesDisplay(it, displayCurrency) +
+                                            if (selectedPlan == "permanent") " • one-time payment" else " / month"
+                                    } ?: "Price unavailable — pull to refresh or try again shortly.",
+                                    color = BanterText, fontWeight = FontWeight.Bold, fontSize = 21.sp
+                                )
+                                planPrice?.let {
+                                    Text(BadgeInviteUiState.chargeNote(it), color = BanterMuted, fontSize = 12.sp)
+                                }
                             }
-                        } else Text("Submit your identity document before payment.",color=BanterMuted,fontSize=12.sp)
+                        }
+                        when {
+                            hasPaidOrder -> {
+                                Surface(color = LocalBanterPalette.current.primarySoft, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("Under review", color = BanterRed, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                        Text(
+                                            "Payment received. Your verification badge application is under review — " +
+                                                "your dashboard card shows Under review and will update when an administrator approves it. Do not pay again.",
+                                            color = BanterText, fontSize = 13.sp, lineHeight = 18.sp
+                                        )
+                                    }
+                                }
+                                Button(
+                                    onClick = onBack,
+                                    colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth().height(52.dp).testTag("verification_back_dashboard")
+                                ) { Text("Back to dashboard", color = Color.White, fontWeight = FontWeight.SemiBold) }
+                            }
+                            identityPending || identityApproved -> {
+                                Text(
+                                    if (identityApproved) "Identity approved — complete payment to activate your badge."
+                                    else "Details uploaded — pay securely with Paystack. Your dashboard card will then show Under review.",
+                                    color = BanterMuted, fontSize = 13.sp, lineHeight = 18.sp
+                                )
+                                Button(
+                                    enabled = !working && planPrice != null &&
+                                        (selectedPlan == "monthly" || (permanentEnabled && permanentRemaining > 0 && !monthlyBlocksPermanent)),
+                                    onClick = { scope.launch { beginCheckout(selectedPlan, "card") } },
+                                    colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth().height(54.dp).testTag("verification_pay_card")
+                                ) { Text(if (working) "Please wait…" else "Pay with Paystack (card)", color = Color.White, fontWeight = FontWeight.SemiBold) }
+                                if (selectedPlan == "monthly") {
+                                    OutlinedTextField(
+                                        value = phone, onValueChange = { phone = it },
+                                        label = { Text("M-Pesa phone number") }, placeholder = { Text("0712345678") },
+                                        singleLine = true, modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedButton(
+                                        enabled = !working && monthlyEnabled && monthlyPrice != null && phone.isNotBlank(),
+                                        onClick = { scope.launch { beginCheckout("monthly", "mpesa_manual") } },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth().height(52.dp).testTag("verification_pay_mpesa")
+                                    ) { Text("Pay with M-Pesa", color = BanterRed, fontWeight = FontWeight.SemiBold) }
+                                }
+                            }
+                            else -> {
+                                Text("Upload your details before payment.", color = BanterMuted, fontSize = 13.sp)
+                                Button(
+                                    onClick = { screen = "identity" },
+                                    colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth().height(52.dp)
+                                ) { Text("Upload your details", color = Color.White, fontWeight = FontWeight.SemiBold) }
+                            }
+                        }
+                    }
+                    else -> {
+                        // Plans: information behind Read (top bar); each
+                        // tier lists its benefits and ends with its own
+                        // Purchase button.
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Box(Modifier.size(48.dp).background(BanterRed, CircleShape), contentAlignment = Alignment.Center) {
+                                VerifiedCheckIcon(size = 26.dp)
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text("Choose your verification tier", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                                Text("Tap Read for how verification works.", color = BanterMuted, fontSize = 12.sp)
+                            }
+                        }
+                        if (reviewState == "needs_new_id" || reviewState == "rejected" || reviewState == "under_review") {
+                            Surface(color = LocalBanterPalette.current.primarySoft, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(BadgeInviteUiState.badgeReviewTitle(reviewState), color = BanterRed, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                    Text(
+                                        BadgeInviteUiState.badgeReviewMessage(reviewState, selectedPlan, reviewNote),
+                                        color = BanterText, fontSize = 13.sp, lineHeight = 18.sp
+                                    )
+                                }
+                            }
+                        }
+                        if (!pricingLoaded) {
+                            Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    "Badge prices are temporarily unavailable. Purchase will be enabled when the current prices load.",
+                                    color = BanterMuted, fontSize = 13.sp, modifier = Modifier.padding(16.dp)
+                                )
+                            }
+                        }
+                        VerificationTierCard(
+                            title = "Permanent Verification",
+                            badge = "One-time",
+                            priceText = permanentPrice?.let { BadgeInviteUiState.formatKesDisplay(it, displayCurrency) + " once" } ?: "Price unavailable",
+                            chargeNote = permanentPrice?.let { BadgeInviteUiState.chargeNote(it) },
+                            benefits = BadgeInviteUiState.badgeBenefits("permanent"),
+                            purchaseLabel = "Purchase Permanent Verification",
+                            enabled = permanentEnabled && permanentPrice != null && permanentRemaining > 0 && !monthlyBlocksPermanent,
+                            disabledNote = when {
+                                monthlyBlocksPermanent -> "Permanent verification becomes available after your current monthly entitlement ends."
+                                permanentEnabled && permanentRemaining <= 0 -> "Permanent verification is sold out for now."
+                                !permanentEnabled && pricingLoaded -> "Permanent verification is not available right now."
+                                else -> null
+                            },
+                            testTag = "verification_purchase_permanent"
+                        ) { startPurchase("permanent") }
+                        VerificationTierCard(
+                            title = "Monthly Verification",
+                            badge = "Monthly",
+                            priceText = monthlyPrice?.let { BadgeInviteUiState.formatKesDisplay(it, displayCurrency) + " / month" } ?: "Price unavailable",
+                            chargeNote = monthlyPrice?.let { BadgeInviteUiState.chargeNote(it) },
+                            benefits = BadgeInviteUiState.badgeBenefits("monthly"),
+                            purchaseLabel = "Purchase Monthly Verification",
+                            enabled = monthlyEnabled && monthlyPrice != null,
+                            disabledNote = if (!monthlyEnabled && pricingLoaded) "Monthly verification is not available right now." else null,
+                            testTag = "verification_purchase_monthly"
+                        ) { startPurchase("monthly") }
                     }
                 }
             }
@@ -560,48 +949,89 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                     }
                 }
             }
-            if(message.isNotBlank()) Surface(color=BanterSurface,shape=RoundedCornerShape(12.dp),modifier=Modifier.fillMaxWidth()){Text(message,color=BanterText,modifier=Modifier.padding(12.dp),fontSize=13.sp)}
-            if(lastOrderReference.isNotBlank()) Text("Payment reference: $lastOrderReference",color=BanterMuted,fontSize=11.sp)
-        }
-    }
-}
-
-@Composable
-private fun VerificationTierCard(title:String,price:String,benefits:List<String>,action:String,enabled:Boolean,onClick:()->Unit){
-    Surface(color=BanterSurface,shape=RoundedCornerShape(18.dp),border=androidx.compose.foundation.BorderStroke(1.dp,BanterMuted.copy(alpha=0.25f)),modifier=Modifier.fillMaxWidth().clickable(enabled=enabled,onClick=onClick)){
-        Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
-                Text(title,color=BanterText,fontWeight=FontWeight.Bold,fontSize=17.sp,modifier=Modifier.weight(1f))
-                Text(price,color=BanterText,fontWeight=FontWeight.SemiBold,fontSize=13.sp)
+            if (message.isNotBlank()) {
+                Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, BanterBorder), modifier = Modifier.fillMaxWidth()) {
+                    Text(message, color = BanterText, modifier = Modifier.padding(14.dp), fontSize = 13.sp, lineHeight = 18.sp)
+                }
             }
-            benefits.forEach{ VerificationBenefitRow(it) }
-            Text(action + "  →",color=if(enabled) BanterRed else BanterMuted,fontWeight=FontWeight.SemiBold,fontSize=13.sp)
+            if (lastOrderReference.isNotBlank()) Text("Payment reference: $lastOrderReference", color = BanterMuted, fontSize = 11.sp)
+        }
+    }
+}
+
+/**
+ * One verification tier: title, server price (display currency, KES
+ * charge disclosed), every benefit, and — at the end of the card — the
+ * Purchase button for this tier. No benefits-detail step.
+ */
+@Composable
+private fun VerificationTierCard(
+    title: String,
+    badge: String,
+    priceText: String,
+    chargeNote: String?,
+    benefits: List<String>,
+    purchaseLabel: String,
+    enabled: Boolean,
+    disabledNote: String?,
+    testTag: String,
+    onPurchase: () -> Unit
+) {
+    Surface(
+        color = BanterSurface, shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, BanterBorder), modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(title, color = BanterText, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Text(priceText, color = BanterRed, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    if (chargeNote != null) Text(chargeNote, color = BanterMuted, fontSize = 11.sp)
+                }
+                Surface(color = BanterRed, shape = RoundedCornerShape(999.dp)) {
+                    Text(
+                        badge, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+            HorizontalDivider(color = BanterBorder)
+            benefits.forEach { VerificationBenefitRow(it) }
+            if (disabledNote != null) Text(disabledNote, color = BanterMuted, fontSize = 12.sp, lineHeight = 17.sp)
+            Button(
+                enabled = enabled,
+                onClick = onPurchase,
+                colors = ButtonDefaults.buttonColors(containerColor = BanterRed, disabledContainerColor = BanterSurfaceVariant),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().height(54.dp).testTag(testTag)
+            ) {
+                Text(
+                    purchaseLabel,
+                    color = if (enabled) Color.White else BanterMuted,
+                    fontWeight = FontWeight.SemiBold, fontSize = 15.sp
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun VerificationBenefitList(benefits:List<String>){
-    Surface(color=BanterSurface,shape=RoundedCornerShape(18.dp),modifier=Modifier.fillMaxWidth()){
-        Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-            Text("Benefits",color=BanterText,fontWeight=FontWeight.SemiBold,fontSize=16.sp)
-            benefits.forEach{VerificationBenefitRow(it)}
+private fun VerificationBenefitRow(label: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Box(
+            Modifier.size(22.dp).background(LocalBanterPalette.current.primarySoft, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Filled.Check, contentDescription = "Included", tint = BanterRed, modifier = Modifier.size(14.dp))
         }
+        Text(label, color = BanterText, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.weight(1f))
     }
 }
 
 @Composable
-private fun VerificationBenefitRow(label:String){
-    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
-        Text(label,color=BanterText,fontSize=13.sp,modifier=Modifier.weight(1f))
-        Icon(Icons.Filled.Check,contentDescription="Included",tint=Color(0xFF1D9BF0))
-    }
-}
-
-@Composable
-private fun ReadOnlyIdentityRow(label:String,value:String){
-    Column(verticalArrangement=Arrangement.spacedBy(3.dp)){
-        Text(label,color=BanterMuted,fontSize=11.sp)
-        Text(value.ifBlank{"Not available in profile"},color=BanterText,fontSize=14.sp,fontWeight=FontWeight.Medium)
+private fun ReadOnlyIdentityRow(label: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(label, color = BanterMuted, fontSize = 11.sp)
+        Text(value.ifBlank { "Not available in profile" }, color = BanterText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
 }
