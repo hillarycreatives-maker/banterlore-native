@@ -50,9 +50,9 @@ import org.json.JSONObject
 
 /**
  * Admin Center > Algorithm: ranking weights, cold-start, boost and the kill
- * switch, plus pin/boost for a single post. Settings are edited generically
- * (every numeric key the backend returns becomes a field, unknown keys are
- * preserved on save) so new backend weights appear without an app update.
+ * switch, plus pin/boost for a single post. Mirrors the deployed backend:
+ * get_algorithm_settings() returns {weights:{...}, boost_strength,
+ * kill_switch}; saves go back as that same shape in p_patch.
  */
 @Composable
 fun NativeAlgorithmAdminTab(
@@ -63,14 +63,12 @@ fun NativeAlgorithmAdminTab(
     var loading by remember { mutableStateOf(true) }
     var saving by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
-    var settings by remember { mutableStateOf<JSONObject?>(null) }
     var killSwitchOff by remember { mutableStateOf(false) }
     val numericFields = remember { mutableStateMapOf<String, String>() }
     var postId by remember { mutableStateOf("") }
     var postActionBusy by remember { mutableStateOf(false) }
 
     fun applySettings(loaded: JSONObject) {
-        settings = loaded
         numericFields.clear()
         val weights = loaded.optJSONObject("weights")
         if (weights != null) {
@@ -79,24 +77,19 @@ fun NativeAlgorithmAdminTab(
                 if (value is Number) numericFields["weights.$key"] = trimNumber(value.toDouble())
             }
         }
-        loaded.keys().forEach { key ->
-            val value = loaded.opt(key)
-            if (value is Number) numericFields[key] = trimNumber(value.toDouble())
+        // Only boost_strength is a top-level number; updated_by/updated_at
+        // are read-only metadata and are never sent back.
+        (loaded.opt("boost_strength") as? Number)?.let { value ->
+            numericFields["boost_strength"] = trimNumber(value.toDouble())
         }
-        // Kill switch: accept the common backend spellings.
-        killSwitchOff = when {
-            loaded.has("kill_switch") -> loaded.optBoolean("kill_switch", false)
-            loaded.has("algorithm_enabled") -> !loaded.optBoolean("algorithm_enabled", true)
-            loaded.has("enabled") -> !loaded.optBoolean("enabled", true)
-            loaded.has("ranking_enabled") -> !loaded.optBoolean("ranking_enabled", true)
-            else -> false
-        }
-        // Always offer the core controls even if the backend omits a key.
+        killSwitchOff = loaded.optBoolean("kill_switch", false)
+        // Always offer every deployed control even if the backend omits a key.
         listOf(
-            "cold_start_boost", "cold_start_hours", "boost_multiplier",
-            "weights.watch", "weights.completion", "weights.like",
-            "weights.comment", "weights.share", "weights.save",
-            "weights.freshness", "weights.following"
+            "weights.share", "weights.save", "weights.comment", "weights.like",
+            "weights.view", "weights.watch_completion", "weights.following",
+            "weights.same_country", "weights.language", "weights.interest",
+            "weights.boost", "weights.cold_start_share",
+            "weights.recency_half_life_hours", "boost_strength"
         ).forEach { key -> if (key !in numericFields) numericFields[key] = "" }
     }
 
@@ -115,29 +108,19 @@ fun NativeAlgorithmAdminTab(
     LaunchedEffect(Unit) { reload() }
 
     fun save() {
-        val base = settings ?: JSONObject()
-        val updated = JSONObject(base.toString())
-        var weights = updated.optJSONObject("weights")
+        // Clean p_patch in the deployed shape; nothing else is sent back.
+        val weights = JSONObject()
+        val updated = JSONObject()
         numericFields.forEach { (key, raw) ->
             val value = raw.trim().toDoubleOrNull() ?: return@forEach
             if (key.startsWith("weights.")) {
-                if (weights == null) {
-                    weights = JSONObject()
-                    updated.put("weights", weights)
-                }
-                weights!!.put(key.removePrefix("weights."), value)
-            } else {
-                updated.put(key, value)
+                weights.put(key.removePrefix("weights."), value)
+            } else if (key == "boost_strength") {
+                updated.put("boost_strength", value)
             }
         }
-        // Write the kill switch back in every spelling the backend may read,
-        // preserving whichever key it originally sent.
-        when {
-            base.has("kill_switch") -> updated.put("kill_switch", killSwitchOff)
-            base.has("algorithm_enabled") -> updated.put("algorithm_enabled", !killSwitchOff)
-            base.has("ranking_enabled") -> updated.put("ranking_enabled", !killSwitchOff)
-            else -> updated.put("enabled", !killSwitchOff)
-        }
+        updated.put("weights", weights)
+        updated.put("kill_switch", killSwitchOff)
         scope.launch {
             saving = true
             repository.updateAlgorithmSettings(updated).fold(
@@ -289,8 +272,13 @@ fun NativeAlgorithmAdminTab(
 private fun trimNumber(value: Double): String =
     if (value == value.toLong().toDouble()) value.toLong().toString() else value.toString()
 
-private fun algorithmFieldLabel(key: String): String {
-    val clean = key.removePrefix("weights.")
-    val label = clean.replace('_', ' ').replaceFirstChar { it.uppercase() }
-    return if (key.startsWith("weights.")) "$label weight" else label
+private fun algorithmFieldLabel(key: String): String = when (key) {
+    "weights.cold_start_share" -> "Cold start share (0-0.5)"
+    "weights.recency_half_life_hours" -> "Recency half life (hours)"
+    "boost_strength" -> "Boost strength"
+    else -> {
+        val clean = key.removePrefix("weights.")
+        val label = clean.replace('_', ' ').replaceFirstChar { it.uppercase() }
+        if (key.startsWith("weights.")) "$label weight" else label
+    }
 }

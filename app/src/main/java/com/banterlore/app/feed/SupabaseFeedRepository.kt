@@ -688,23 +688,26 @@ class SupabaseFeedRepository(private val context: Context) {
         durationMs: Long? = null
     ): Boolean = withContext(Dispatchers.IO) {
         if (postId.isBlank() || signal.isBlank()) return@withContext false
-        val variants = mutableListOf<JSONObject>()
-        if (watchMs != null || durationMs != null) {
-            variants.add(JSONObject().apply {
-                put("post_id", postId)
-                put("signal", signal)
-                watchMs?.let { put("watch_ms", it) }
-                durationMs?.let { put("duration_ms", it) }
-            })
+        // Deployed contract: record_feed_signal(p_post_id uuid, p_signal text,
+        // p_watch_seconds numeric, p_duration_seconds numeric). Callers track
+        // milliseconds, so convert to seconds here; a non-positive duration
+        // is sent as null so the backend keeps the stored duration.
+        val payload = JSONObject().apply {
+            put("p_post_id", postId)
+            put("p_signal", signal)
+            if (watchMs != null && watchMs > 0L) {
+                put("p_watch_seconds", watchMs / 1000.0)
+            } else {
+                put("p_watch_seconds", JSONObject.NULL)
+            }
+            if (durationMs != null && durationMs > 0L) {
+                put("p_duration_seconds", durationMs / 1000.0)
+            } else {
+                put("p_duration_seconds", JSONObject.NULL)
+            }
         }
-        variants.add(JSONObject().put("post_id", postId).put("signal", signal))
-        variants.add(JSONObject().put("p_post_id", postId).put("p_signal", signal))
-        for (payload in variants) {
-            val (code, body) = executeRpc("record_feed_signal", payload)
-            if (code in 200..299) return@withContext true
-            if (!isRpcUnavailable(code, body)) return@withContext false
-        }
-        false
+        val (code, _) = executeRpc("record_feed_signal", payload)
+        code in 200..299
     }
 
     /**
@@ -714,22 +717,23 @@ class SupabaseFeedRepository(private val context: Context) {
      */
     suspend fun toggleSave(postId: String, currentlySaved: Boolean): Boolean? = withContext(Dispatchers.IO) {
         if (postId.isBlank()) return@withContext null
-        val payloads = listOf(
-            JSONObject().put("post_id", postId),
-            JSONObject().put("p_post_id", postId)
-        )
-        for (payload in payloads) {
-            val (code, body) = executeRpc("toggle_save", payload)
-            if (code in 200..299) {
-                val saved = parseToggleSaveResult(body) ?: !currentlySaved
-                if (saved) recordFeedSignalAsync(postId, RankedFeedLogic.SIGNAL_SAVE)
-                return@withContext saved
-            }
-            if (!isRpcUnavailable(code, body)) break
+        // Deployed contract: toggle_save(p_post_id uuid) -> (saved, saves_count).
+        val (code, body) = executeRpc("toggle_save", JSONObject().put("p_post_id", postId))
+        if (code in 200..299) {
+            val saved = parseToggleSaveResult(body) ?: !currentlySaved
+            recordFeedSignalAsync(
+                postId,
+                if (saved) RankedFeedLogic.SIGNAL_SAVE else RankedFeedLogic.SIGNAL_UNSAVE
+            )
+            return@withContext saved
         }
+        if (!isRpcUnavailable(code, body)) return@withContext null
         val fallbackOk = toggleFavorite(postId, !currentlySaved)
         if (!fallbackOk) return@withContext null
-        if (!currentlySaved) recordFeedSignalAsync(postId, RankedFeedLogic.SIGNAL_SAVE)
+        recordFeedSignalAsync(
+            postId,
+            if (!currentlySaved) RankedFeedLogic.SIGNAL_SAVE else RankedFeedLogic.SIGNAL_UNSAVE
+        )
         !currentlySaved
     }
 

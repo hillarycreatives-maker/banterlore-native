@@ -73,8 +73,9 @@ class RankedFeedLogicTest {
             listOf("watch", "skip"),
             RankedFeedLogic.watchSignals(900L, 60_000L, completed = false)
         )
+        // Completion travels as watch seconds/duration, not its own signal.
         assertEquals(
-            listOf("watch", "completion"),
+            listOf("watch"),
             RankedFeedLogic.watchSignals(58_000L, 60_000L, completed = true)
         )
         assertEquals(

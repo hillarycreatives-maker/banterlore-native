@@ -28,10 +28,10 @@ object RankedFeedLogic {
 
     const val SIGNAL_LIKE = "like"
     const val SIGNAL_SAVE = "save"
+    const val SIGNAL_UNSAVE = "unsave"
     const val SIGNAL_SHARE = "share"
     const val SIGNAL_COMMENT = "comment"
     const val SIGNAL_WATCH = "watch"
-    const val SIGNAL_COMPLETION = "completion"
     const val SIGNAL_SKIP = "skip"
     const val SIGNAL_NOT_INTERESTED = "not_interested"
     const val SIGNAL_HIDE = "hide"
@@ -96,8 +96,10 @@ object RankedFeedLogic {
 
     /**
      * Signals for one playback/dwell session, derived from the player's real
-     * watched time and media duration. A quick swipe-away is a skip, reaching
-     * the natural end is a completion, anything else meaningful is a watch.
+     * watched time and media duration. A quick swipe-away also counts as a
+     * skip. There is no separate completion signal in the deployed backend:
+     * completion is the watch/duration ratio the server computes from the
+     * seconds sent with the watch signal, so a finished video is one watch.
      */
     fun watchSignals(watchedMs: Long, durationMs: Long, completed: Boolean): List<String> {
         if (watchedMs < 250L) return emptyList()
@@ -108,8 +110,9 @@ object RankedFeedLogic {
         }
         return buildList {
             add(SIGNAL_WATCH)
-            if (completed && (durationMs <= 0L || ratio >= 0.85)) add(SIGNAL_COMPLETION)
-            if (watchedMs < 2_000L && (durationMs <= 0L || ratio < 0.20)) add(SIGNAL_SKIP)
+            if (!completed && watchedMs < 2_000L && (durationMs <= 0L || ratio < 0.20)) {
+                add(SIGNAL_SKIP)
+            }
         }
     }
 
