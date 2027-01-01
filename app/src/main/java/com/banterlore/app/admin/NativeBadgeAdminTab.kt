@@ -10,6 +10,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -42,6 +44,35 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
     var grantResults by remember { mutableStateOf(JSONArray()) }
     var grantSearching by remember { mutableStateOf(false) }
     var grantError by remember { mutableStateOf("") }
+    // Monetization Criteria (live server values, not the old bundled web
+    // defaults): loaded via get_monetization_criteria, saved via
+    // admin_update_monetization_criteria (super-admin only, audited).
+    var criteriaViews by remember { mutableStateOf("") }
+    var criteriaFollowers by remember { mutableStateOf("") }
+    var criteriaSubscribers by remember { mutableStateOf("") }
+    var criteriaWaitDays by remember { mutableStateOf("") }
+    var criteriaError by remember { mutableStateOf("") }
+    var savingCriteria by remember { mutableStateOf(false) }
+    // Verified holders come from admin_list_badge_holders; this only records
+    // a failure of that call (the overview holders remain as fallback).
+    var holdersError by remember { mutableStateOf("") }
+    // Set by MainActivity when the bundled Admin "Verified" tab is tapped,
+    // so this screen opens scrolled to the holders list.
+    val focusSection = remember {
+        val prefs = context.getSharedPreferences("banterlore_native_runtime", android.content.Context.MODE_PRIVATE)
+        val section = prefs.getString("admin_badges_focus", "") ?: ""
+        if (section.isNotBlank()) prefs.edit().remove("admin_badges_focus").apply()
+        section
+    }
+    val scrollState = rememberScrollState()
+    var holdersOffsetY by remember { mutableStateOf(0) }
+
+    fun applyCriteria(criteria: JSONObject) {
+        criteriaViews = criteria.optLong("min_organic_views_90d").toString()
+        criteriaFollowers = criteria.optLong("min_lifetime_followers").toString()
+        criteriaSubscribers = criteria.optLong("min_subscribers_90d").toString()
+        criteriaWaitDays = criteria.optLong("permanent_wait_days").toString()
+    }
 
     fun refresh() {
         scope.launch {
@@ -54,6 +85,35 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
                 val declarationResponse = api.rpc("badge_admin_get_recent_content_declarations", JSONObject())
                 if (!declarationResponse.ok) throw IllegalStateException(NativeSupabaseApi.extractErrorMessage(declarationResponse.body, "Could not load content declarations"))
                 root.put("content_declarations", JSONArray(declarationResponse.body))
+                // Verified tab source of truth: every active holder
+                // (purchased / admin-granted / manually verified).
+                holdersError = ""
+                try {
+                    val holdersResponse = api.rpc(
+                        "admin_list_badge_holders",
+                        JSONObject().put("p_limit", 1000).put("p_offset", 0)
+                    )
+                    if (!holdersResponse.ok) throw IllegalStateException(
+                        NativeSupabaseApi.extractErrorMessage(holdersResponse.body, "Could not load verified holders"))
+                    val holdersPayload = JSONObject(holdersResponse.body)
+                    root.put("holders", holdersPayload.optJSONArray("holders") ?: JSONArray())
+                    root.put("holder_counts", holdersPayload.optJSONObject("counts") ?: JSONObject())
+                } catch (e: Exception) {
+                    holdersError = e.message ?: "Could not load verified holders"
+                }
+                // Current monetization criteria (100,000 organic views/90d +
+                // 5,000 lifetime followers + 50 subscribers/90d, or a
+                // permanent badge after the wait below, unless an admin has
+                // changed them since).
+                criteriaError = ""
+                try {
+                    val criteriaResponse = api.rpc("get_monetization_criteria", JSONObject())
+                    if (!criteriaResponse.ok) throw IllegalStateException(
+                        NativeSupabaseApi.extractErrorMessage(criteriaResponse.body, "Could not load monetization criteria"))
+                    applyCriteria(JSONObject(criteriaResponse.body))
+                } catch (e: Exception) {
+                    criteriaError = e.message ?: "Could not load monetization criteria"
+                }
                 data = root
                 val pricing = root.optJSONObject("pricing") ?: JSONObject()
                 permanentPrice = pricing.optDouble("permanent_price_kes", 500.0).toString()
@@ -86,6 +146,42 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
                 onMessage(e.message ?: "$success failed")
             } finally {
                 workingId = ""
+            }
+        }
+    }
+
+    fun saveCriteria() {
+        val views = criteriaViews.toLongOrNull()
+        val followers = criteriaFollowers.toLongOrNull()
+        val subscribers = criteriaSubscribers.toLongOrNull()
+        val waitDays = criteriaWaitDays.toLongOrNull()
+        if (views == null || followers == null || subscribers == null || waitDays == null ||
+            views < 0 || followers < 0 || subscribers < 0 || waitDays !in 0..365) {
+            onMessage("Enter whole numbers: views, followers and subscribers at least 0, permanent wait 0-365 days.")
+            return
+        }
+        scope.launch {
+            savingCriteria = true
+            try {
+                // Returns the updated criteria object (no success flag).
+                val response = api.rpc(
+                    "admin_update_monetization_criteria",
+                    JSONObject()
+                        .put("p_min_organic_views_90d", views)
+                        .put("p_min_lifetime_followers", followers)
+                        .put("p_min_subscribers_90d", subscribers)
+                        .put("p_permanent_wait_days", waitDays)
+                        .put("p_reason", "Admin Center monetization criteria update")
+                )
+                if (!response.ok) throw IllegalStateException(
+                    NativeSupabaseApi.extractErrorMessage(response.body, "Could not save monetization criteria"))
+                applyCriteria(JSONObject(response.body))
+                criteriaError = ""
+                onMessage("Monetization criteria updated")
+            } catch (e: Exception) {
+                onMessage(e.message ?: "Could not save monetization criteria")
+            } finally {
+                savingCriteria = false
             }
         }
     }
@@ -148,6 +244,11 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
     }
 
     LaunchedEffect(Unit) { refresh() }
+    LaunchedEffect(loading, holdersOffsetY) {
+        if (!loading && focusSection == "verified" && holdersOffsetY > 0) {
+            scrollState.animateScrollTo(holdersOffsetY)
+        }
+    }
 
     val applications = data.optJSONArray("applications") ?: JSONArray()
     val onboarding = data.optJSONArray("onboarding") ?: JSONArray()
@@ -215,7 +316,7 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
     }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp),
+        Modifier.fillMaxSize().verticalScroll(scrollState).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("Verification Badge & Monetization", color = BanterText, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
@@ -226,6 +327,61 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
             Text(error, color = BanterRed)
             OutlinedButton(onClick = { refresh() }) { Text("Retry") }
         } else {
+            Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Monetization Criteria", color = BanterText, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "A creator qualifies through the standard pathway by reaching all three thresholds below, " +
+                            "or through the permanent pathway with a permanent verification badge after the waiting period. " +
+                            "Saving here updates the app and the server eligibility check immediately.",
+                        color = BanterMuted, fontSize = 12.sp
+                    )
+                    if (criteriaError.isNotBlank()) {
+                        Text(criteriaError, color = BanterRed, fontSize = 12.sp)
+                        OutlinedButton(onClick = { refresh() }) { Text("Retry") }
+                    } else {
+                        OutlinedTextField(
+                            value = criteriaViews,
+                            onValueChange = { criteriaViews = it.filter(Char::isDigit) },
+                            label = { Text("Minimum Organic Views (90 days)") },
+                            singleLine = true, modifier = Modifier.fillMaxWidth()
+                        )
+                        Text("Non-boosted views from signed-in viewers in the last 90 days", color = BanterMuted, fontSize = 11.sp)
+                        OutlinedTextField(
+                            value = criteriaFollowers,
+                            onValueChange = { criteriaFollowers = it.filter(Char::isDigit) },
+                            label = { Text("Minimum Lifetime Followers") },
+                            singleLine = true, modifier = Modifier.fillMaxWidth()
+                        )
+                        Text("Total followers, all time", color = BanterMuted, fontSize = 11.sp)
+                        OutlinedTextField(
+                            value = criteriaSubscribers,
+                            onValueChange = { criteriaSubscribers = it.filter(Char::isDigit) },
+                            label = { Text("Minimum Subscribers (90 days)") },
+                            singleLine = true, modifier = Modifier.fillMaxWidth()
+                        )
+                        Text("New subscribers gained in the last 90 days", color = BanterMuted, fontSize = 11.sp)
+                        OutlinedTextField(
+                            value = criteriaWaitDays,
+                            onValueChange = { criteriaWaitDays = it.filter(Char::isDigit) },
+                            label = { Text("Permanent Badge Wait (days)") },
+                            singleLine = true, modifier = Modifier.fillMaxWidth()
+                        )
+                        Text("Days after permanent verification before monetization unlocks", color = BanterMuted, fontSize = 11.sp)
+                        Text(
+                            "Permanent pathway: creators with an active permanent verification badge unlock " +
+                                "monetization ${criteriaWaitDays.ifBlank { "30" }} days after the badge, payment and " +
+                                "identity approval are all in place, without the standard thresholds.",
+                            color = BanterMuted, fontSize = 12.sp
+                        )
+                        Button(
+                            enabled = !savingCriteria && workingId.isBlank(),
+                            onClick = { saveCriteria() },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        ) { Text(if (savingCriteria) "Saving..." else "Save Criteria") }
+                    }
+                }
+            }
             Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Plan configuration", color = BanterText, fontWeight = FontWeight.SemiBold)
@@ -396,8 +552,13 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
             }
 
 
-            Text("Badge holders (${holders.length()})", color = BanterText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            if (holders.length() == 0) Text("No badge holders yet.", color = BanterMuted)
+            Text(
+                "Verified badge holders (${holders.length()})",
+                color = BanterText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.onGloballyPositioned { holdersOffsetY = it.positionInParent().y.toInt() }
+            )
+            if (holdersError.isNotBlank()) Text(holdersError, color = BanterRed, fontSize = 12.sp)
+            if (holders.length() == 0) Text("No verified users yet.", color = BanterMuted)
             for (i in 0 until holders.length()) {
                 val row = holders.optJSONObject(i) ?: continue
                 val holderId = row.optString("user_id")
@@ -408,7 +569,7 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
                 }
                 Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("${row.optString("display_name", row.optString("username", "Creator"))} • ${row.optString("entitlement_type").uppercase()}", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                        Text("${row.optString("display_name").takeIf { it.isNotBlank() && it != "null" } ?: row.optString("username", "Creator")} • ${row.optString("entitlement_type").uppercase()}", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
                         Text("@${row.optString("username")} • $sourceLabel • Since ${row.optString("granted_at").take(10)}${if (row.optBoolean("is_active", true)) "" else " • Expired"}", color = BanterMuted, fontSize = 11.sp)
                         OutlinedButton(
                             enabled = workingId.isBlank() && holderId.isNotBlank(),

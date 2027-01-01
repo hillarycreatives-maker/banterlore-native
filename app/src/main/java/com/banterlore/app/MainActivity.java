@@ -4266,6 +4266,31 @@ public class MainActivity extends Activity {
                     "}catch(_){}})();",
                     null
             );
+            // Bundled (old) Admin web assets still show stale Monetization
+            // Criteria defaults and an empty Verified tab, because they read
+            // a dead table / direct badge rows. Route those two taps to the
+            // native Verification & Monetization screen, which reads the
+            // live server criteria and badge holders. All other Admin
+            // sections stay on their established web route.
+            view.evaluateJavascript(
+                    "(function(){try{" +
+                    "if(window.__blNativeAdminBadgesHook)return;window.__blNativeAdminBadgesHook=true;" +
+                    "document.addEventListener('click',function(e){try{" +
+                    "if(!(window.location.pathname||'').toLowerCase().startsWith('/admin'))return;" +
+                    "var el=e.target&&e.target.closest&&e.target.closest('a[href],button,[role=button]');if(!el||window.__blNativeAdminBadgesOpening)return;" +
+                    "var label=(el.innerText||el.textContent||'').trim().toLowerCase().replace(/\\s+/g,' ');" +
+                    "var section='';" +
+                    "if(label==='monetization criteria')section='monetization';" +
+                    "else if(/^verified(\\s*\\(\\d+\\))?$/.test(label))section='verified';" +
+                    "else if(label==='paid verification & monetization')section='badges';" +
+                    "if(!section)return;" +
+                    "e.preventDefault();e.stopImmediatePropagation();window.__blNativeAdminBadgesOpening=true;" +
+                    "if(window.AndroidBridge&&typeof window.AndroidBridge.openNativeAdminBadgesSection==='function')window.AndroidBridge.openNativeAdminBadgesSection(section);" +
+                    "setTimeout(function(){window.__blNativeAdminBadgesOpening=false;},700);" +
+                    "}catch(_){}},true);" +
+                    "}catch(_){}})();",
+                    null
+            );
             view.postDelayed(activity::deliverCompletedWorkUploads, 600);
             String routeToDeliver = activity.pendingNotificationRoute;
             if (routeToDeliver == null || routeToDeliver.trim().isEmpty()) {
@@ -5413,12 +5438,24 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void openNativeAdminBadges() {
-            runOnUiThread(() -> startActivity(
-                    com.banterlore.app.admin.NativeAdminActivity.createIntent(
-                            MainActivity.this,
-                            com.banterlore.app.admin.AdminTab.BADGES
-                    )
-            ));
+            openNativeAdminBadgesSection("");
+        }
+
+        @JavascriptInterface
+        public void openNativeAdminBadgesSection(String section) {
+            runOnUiThread(() -> {
+                String focus = section == null ? "" : section.trim().toLowerCase(java.util.Locale.US);
+                if ("verified".equals(focus) || "monetization".equals(focus)) {
+                    getSharedPreferences("banterlore_native_runtime", MODE_PRIVATE)
+                            .edit().putString("admin_badges_focus", focus).apply();
+                }
+                startActivity(
+                        com.banterlore.app.admin.NativeAdminActivity.createIntent(
+                                MainActivity.this,
+                                com.banterlore.app.admin.AdminTab.BADGES
+                        )
+                );
+            });
         }
 
         @JavascriptInterface
