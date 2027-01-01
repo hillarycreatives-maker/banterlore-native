@@ -621,6 +621,10 @@ public class MainActivity extends Activity {
                     ps.setDatabaseEnabled(true);
                     ps.setAllowFileAccess(false);
                     ps.setJavaScriptCanOpenWindowsAutomatically(true);
+                    ps.setSupportMultipleWindows(true);
+                    ps.setUseWideViewPort(true);
+                    ps.setLoadWithOverviewMode(true);
+                    ps.setSupportZoom(false);
                     ps.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
                     CookieManager.getInstance().setAcceptCookie(true);
                     CookieManager.getInstance().setAcceptThirdPartyCookies(popupWebView, true);
@@ -1504,8 +1508,6 @@ public class MainActivity extends Activity {
         String clean = route.trim();
         if (clean.contains("force_web=1")) return false;
 
-        // User-profile deep links stay in the web app so notification, search and feed
-        // entry points all open the same profile implementation.
 
         if (clean.startsWith("/search")) {
             String q = "";
@@ -1534,14 +1536,36 @@ public class MainActivity extends Activity {
         String tok = SupabaseClient.getCurrentUserToken();
         boolean isAuthed = tok != null && !tok.isEmpty() && !tok.equals(SupabaseClient.ANON_KEY);
 
+        // Dashboard/profile restoration (Stops 2-5): exact routes only, so
+        // /dashboard/revenue and /dashboard/post/:id stay on web; force_web=1
+        // already returned above. Native screens keep their existing design
+        // (Verification Badge + Invite & Win cards live there).
+        String routePath = clean.split("[?#]")[0];
+        if ("/dashboard".equals(routePath)) {
+            if (!isAuthed) return false;
+            startActivity(com.banterlore.app.dashboard.NativeDashboardActivity.createIntent(this));
+            return true;
+        }
+        if ("/profile".equals(routePath)) {
+            if (!isAuthed) return false;
+            startActivity(com.banterlore.app.profile.NativeProfileActivity.createOwnIntent(this));
+            return true;
+        }
+        if (routePath.startsWith("/user/")) {
+            String uid = Uri.decode(routePath.substring("/user/".length()).split("/")[0].trim());
+            if (!uid.isEmpty()) {
+                startActivity(com.banterlore.app.profile.NativeProfileActivity.createUserIntent(this, uid));
+                return true;
+            }
+        }
+
         if (clean.equals("/notifications") || clean.startsWith("/notifications?") || clean.startsWith("/notifications#")) {
             if (!isAuthed) return false;
             startActivity(com.banterlore.app.notifications.NativeNotificationsActivity.createIntent(this, clean));
             return true;
         }
-        // Keep Admin Center, profiles and dashboards on their established web routes. The
-        // former native activities duplicated these screens and produced inconsistent layouts
-        // and role-specific landing behaviour. Their routed screens and APIs enforce access.
+        // Admin Center stays on its established web route (openNativeAdminBadges /
+        // Currency subpanels unchanged); dashboard/profile restored to native above.
         if (clean.equals("/messages")) {
             if (!isAuthed) return false;
             startActivity(com.banterlore.app.chat.NativeChatActivity.createInboxIntent(this));
@@ -3842,10 +3866,21 @@ public class MainActivity extends Activity {
                 String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(java.util.Locale.US) : "";
                 String host = uri.getHost() != null ? uri.getHost().toLowerCase(java.util.Locale.US) : "";
 
-                if (request.isForMainFrame() && isLocalAppAssetHost(host)) {
-                    java.util.List<String> routeSegments = uri.getPathSegments();
-                    // Profile routes stay inside the web app so all profile entry points share
-                    // one consistent profile design.
+                if (request.isForMainFrame()
+                        && (isLocalAppAssetHost(host) || "banterlore.app".equals(host)
+                            || "www.banterlore.app".equals(host))
+                        && view.getContext() instanceof MainActivity) {
+                    String path = uri.getPath() != null ? uri.getPath() : "";
+                    String query = uri.getQuery();
+                    boolean exactNativeRoute = "/dashboard".equals(path) || "/profile".equals(path)
+                            || (path.startsWith("/user/") && path.length() > "/user/".length()
+                                && !path.substring("/user/".length()).contains("/"));
+                    if (exactNativeRoute && (query == null || !query.contains("force_web=1"))) {
+                        String route = path + (query != null && !query.isEmpty() ? "?" + query : "");
+                        if (((MainActivity) view.getContext()).tryLaunchNativeDmFromRoute(route, null)) {
+                            return true;
+                        }
+                    }
                 }
 
                 if (isBlockedNavigationScheme(scheme)) {
@@ -3882,14 +3917,8 @@ public class MainActivity extends Activity {
 
             String host = url != null ? url.getHost() : "";
             boolean isLocalAppHost = "appassets.androidplatform.net".equalsIgnoreCase(host);
-            boolean isSyntheticEndpoint = path != null && (
-                    path.contains("platform_economy_settings")
-                    || path.contains("exchange_rates")
-                    || path.contains("exchange-rates")
-            );
-
             if ("OPTIONS".equals(method)) {
-                if (isLocalAppHost || isSyntheticEndpoint) {
+                if (isLocalAppHost) {
                     Map<String, String> headers = new HashMap<>();
                     headers.put("Access-Control-Allow-Origin", "https://appassets.androidplatform.net");
                     headers.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
@@ -3899,67 +3928,9 @@ public class MainActivity extends Activity {
                 return null;
             }
 
-            // Supply read-only default platform economy parameters and exchange rates for missing backend tables
+            // No synthetic platform_economy_settings / exchange_rates / exchange-rates
+            // responses: those reads go to Supabase so admin coin value and rates apply.
             if (path != null) {
-                if (path.contains("platform_economy_settings") && isReadMethod) {
-                    String json = "{\"coin_to_ksh\":0.5,\"gift_receiver_percent\":90,\"song_unlock_cost_coins\":1,\"song_owner_share_coins\":0.7,\"movie_creator_pool_percent\":90,\"withdrawal_fee_percent\":0,\"withdrawal_fee_flat_ksh\":0,\"withdrawal_mpesa_fee_percent\":0,\"withdrawal_bank_fee_percent\":0,\"withdrawal_paypal_fee_percent\":0}";
-                    String accept = request.getRequestHeaders() != null ? request.getRequestHeaders().get("Accept") : "";
-                    if (accept != null && !accept.contains("vnd.pgrst.object")) {
-                        json = "[" + json + "]";
-                    }
-                    Map<String, String> headers = new HashMap<>();
-                    headers.put("Content-Type", "application/json");
-                    headers.put("Access-Control-Allow-Origin", "https://appassets.androidplatform.net");
-                    headers.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
-                    headers.put("Access-Control-Allow-Headers", "*");
-                    return new WebResourceResponse("application/json", "UTF-8", 200, "OK", headers,
-                            new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));
-                }
-
-                if (path.contains("exchange_rates")) {
-                    if (!isReadMethod) {
-                        Map<String, String> roHeaders = new HashMap<>();
-                        roHeaders.put("Access-Control-Allow-Origin", "https://appassets.androidplatform.net");
-                        roHeaders.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
-                        return new WebResourceResponse("application/json", "UTF-8", 405, "Method Not Allowed", roHeaders,
-                                new ByteArrayInputStream("{\"error\":\"Read-only endpoint\"}".getBytes(StandardCharsets.UTF_8)));
-                    }
-                    String currency = url != null ? url.getQueryParameter("currency_code") : null;
-                    if (currency == null || currency.isEmpty()) currency = "USD";
-                    currency = currency.replace("eq.", "").trim().toUpperCase(java.util.Locale.US).replaceAll("[^A-Z]", "");
-                    if (currency.isEmpty() || currency.length() > 5) currency = "USD";
-                    double rate = getFallbackRatePerKsh(currency);
-                    String json = "{\"currency_code\":\"" + currency + "\",\"rate_per_ksh\":" + rate + "}";
-                    String accept = request.getRequestHeaders() != null ? request.getRequestHeaders().get("Accept") : "";
-                    if (accept != null && !accept.contains("vnd.pgrst.object")) {
-                        json = "[" + json + "]";
-                    }
-                    Map<String, String> headers = new HashMap<>();
-                    headers.put("Content-Type", "application/json");
-                    headers.put("Access-Control-Allow-Origin", "https://appassets.androidplatform.net");
-                    headers.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
-                    headers.put("Access-Control-Allow-Headers", "*");
-                    return new WebResourceResponse("application/json", "UTF-8", 200, "OK", headers,
-                            new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));
-                }
-
-                if (path.contains("exchange-rates")) {
-                    if (!isReadMethod) {
-                        Map<String, String> roHeaders = new HashMap<>();
-                        roHeaders.put("Access-Control-Allow-Origin", "https://appassets.androidplatform.net");
-                        roHeaders.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
-                        return new WebResourceResponse("application/json", "UTF-8", 405, "Method Not Allowed", roHeaders,
-                                new ByteArrayInputStream("{\"error\":\"Read-only endpoint\"}".getBytes(StandardCharsets.UTF_8)));
-                    }
-                    String json = "{\"success\":true,\"base\":\"KES\",\"rates\":{\"KES\":1.0,\"USD\":0.00775,\"EUR\":0.00715,\"GBP\":0.00610,\"NGN\":12.40,\"GHS\":0.120,\"ZAR\":0.140,\"UGX\":28.60,\"TZS\":20.80,\"RWF\":10.60,\"ETB\":0.94,\"EGP\":0.38,\"MAD\":0.077,\"XAF\":4.68,\"XOF\":4.68,\"ZMW\":0.21,\"BWP\":0.105,\"NAD\":0.140,\"MZN\":0.495,\"AOA\":7.05,\"CDF\":22.0,\"CAD\":0.0108,\"AUD\":0.0118,\"MXN\":0.155,\"BRL\":0.044,\"ARS\":7.80,\"COP\":33.0,\"CLP\":7.50,\"JMD\":1.22,\"SEK\":0.083,\"CHF\":0.0068,\"INR\":0.655,\"JPY\":1.18,\"AED\":0.0285}}";
-                    Map<String, String> headers = new HashMap<>();
-                    headers.put("Content-Type", "application/json");
-                    headers.put("Access-Control-Allow-Origin", "https://appassets.androidplatform.net");
-                    headers.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
-                    headers.put("Access-Control-Allow-Headers", "*");
-                    return new WebResourceResponse("application/json", "UTF-8", 200, "OK", headers,
-                            new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));
-                }
                 if (path.contains("/__native_capture__/")) {
                     int idx = path.indexOf("/__native_capture__/");
                     String fname = Uri.decode(path.substring(idx + "/__native_capture__/".length()));
@@ -4207,38 +4178,6 @@ public class MainActivity extends Activity {
             // handle Escape/back and backdrop clicks cleanly without leaving body pointer-events locked.
         }
 
-        private static double getFallbackRatePerKsh(String code) {
-            switch (code) {
-                case "KES": return 1.0;
-                case "NGN": return 12.40;
-                case "GHS": return 0.120;
-                case "ZAR": return 0.140;
-                case "UGX": return 28.60;
-                case "TZS": return 20.80;
-                case "RWF": return 10.60;
-                case "ETB": return 0.94;
-                case "EGP": return 0.38;
-                case "MAD": return 0.077;
-                case "XAF":
-                case "XOF": return 4.68;
-                case "ZMW": return 0.21;
-                case "BWP": return 0.105;
-                case "NAD": return 0.140;
-                case "MZN": return 0.495;
-                case "AOA": return 7.05;
-                case "CDF": return 22.0;
-                case "CAD": return 0.0108;
-                case "AUD": return 0.0118;
-                case "GBP": return 0.00610;
-                case "EUR": return 0.00715;
-                case "INR": return 0.655;
-                case "JPY": return 1.18;
-                case "MXN": return 0.155;
-                case "BRL": return 0.044;
-                case "AED": return 0.0285;
-                default: return 0.00775;
-            }
-        }
     }
 
     /** Native bridge surface provided to the BanterLore web client. */
@@ -5278,8 +5217,13 @@ public class MainActivity extends Activity {
         public void openNativeProfile(String userIdOrUsername) {
             runOnUiThread(() -> {
                 String clean = userIdOrUsername != null ? userIdOrUsername.trim() : "";
-                String route = clean.isEmpty() ? "/profile" : "/user/" + Uri.encode(clean);
-                if (webView != null) webView.loadUrl("https://appassets.androidplatform.net" + route);
+                if (clean.isEmpty()) {
+                    startActivity(com.banterlore.app.profile.NativeProfileActivity
+                            .createOwnIntent(MainActivity.this));
+                } else {
+                    startActivity(com.banterlore.app.profile.NativeProfileActivity
+                            .createUserIntent(MainActivity.this, clean));
+                }
             });
         }
 
@@ -5300,7 +5244,8 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void openNativeDashboard() {
-            runOnUiThread(() -> executeRouteNavigation("/dashboard"));
+            runOnUiThread(() -> startActivity(
+                    com.banterlore.app.dashboard.NativeDashboardActivity.createIntent(MainActivity.this)));
         }
 
         @JavascriptInterface
