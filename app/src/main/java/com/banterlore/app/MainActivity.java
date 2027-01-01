@@ -154,6 +154,11 @@ public class MainActivity extends Activity {
     private final java.util.concurrent.atomic.AtomicBoolean badgeSyncInFlight = new java.util.concurrent.atomic.AtomicBoolean(false);
     private android.window.OnBackInvokedCallback backInvokedCallback;
     private volatile boolean awaitingExternalOAuth = false;
+    // True while a Paystack hosted checkout is open in a Custom Tab. The feed
+    // WebView is never navigated to Paystack, so its post/scroll state is
+    // exactly as left; onResume uses this to skip idle feed rotation.
+    private volatile boolean awaitingPaystackCheckout = false;
+    private volatile long lastPaystackLaunchMs = 0L;
     private kotlin.jvm.functions.Function1<com.banterlore.app.player.NativeAudioState, kotlin.Unit> nativeAudioStateListener;
     private String pendingNativeCameraMode = "video";
     private String pendingNativeCameraTarget = "upload";
@@ -211,6 +216,7 @@ public class MainActivity extends Activity {
             pendingNativeCameraVideosOnly = savedInstanceState.getBoolean("pending_native_camera_videos_only", false);
             String savedPickerTarget = savedInstanceState.getString("pending_native_picker_target");
             if (savedPickerTarget != null) pendingNativePickerTarget = savedPickerTarget;
+            awaitingPaystackCheckout = savedInstanceState.getBoolean("awaiting_paystack_checkout", false);
         }
         if (pendingCaptureUri == null) {
             String persistedUri = getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
@@ -625,6 +631,7 @@ public class MainActivity extends Activity {
                     ps.setUseWideViewPort(true);
                     ps.setLoadWithOverviewMode(true);
                     ps.setSupportZoom(false);
+                    ps.setTextZoom(FontScaleHelper.WEBVIEW_TEXT_ZOOM_PERCENT);
                     ps.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
                     CookieManager.getInstance().setAcceptCookie(true);
                     CookieManager.getInstance().setAcceptThirdPartyCookies(popupWebView, true);
@@ -668,9 +675,16 @@ public class MainActivity extends Activity {
                                 dismissPopup.run();
                                 return true;
                             }
-                            // Keep OAuth and Paystack checkout flows inside the popup WebView.
-                            boolean keepInPopup = isPaystackHost(hs)
-                                    || isLocalAppAssetHost(hs)
+                            // Paystack never runs in a popup WebView (taps are
+                            // unresponsive there and the feed keeps playing
+                            // behind it): hand it to a Custom Tab instead.
+                            if (isPaystackHost(hs) && "https".equals(sc)) {
+                                dismissPopup.run();
+                                openPaystackCheckout(u);
+                                return true;
+                            }
+                            // Keep OAuth flows inside the popup WebView.
+                            boolean keepInPopup = isLocalAppAssetHost(hs)
                                     || hs.equals("accounts.google.com")
                                     || hs.endsWith(".google.com") && lowerUrl.contains("oauth")
                                     || hs.endsWith("supabase.co") && lowerUrl.contains("/auth")
@@ -697,6 +711,9 @@ public class MainActivity extends Activity {
                     root.addView(popupWebView);
                     popupDialog.setContentView(root);
                     popupDialog.show();
+                    popupWebView.setFocusable(true);
+                    popupWebView.setFocusableInTouchMode(true);
+                    popupWebView.requestFocus();
 
                     WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
                     transport.setWebView(popupWebView);
@@ -2069,6 +2086,7 @@ public class MainActivity extends Activity {
         if (lastActiveWebUrl != null) {
             outState.putString("last_active_web_url", lastActiveWebUrl);
         }
+        outState.putBoolean("awaiting_paystack_checkout", awaitingPaystackCheckout);
         if (pendingCaptureUri != null) {
             outState.putString("pending_capture_uri", pendingCaptureUri.toString());
         }
@@ -3099,6 +3117,28 @@ public class MainActivity extends Activity {
             }
         }
 
+        // 5b. Paystack hosted checkout -> Custom Tab in this task, never a
+        // WebView and never a NEW_TASK browser window: taps work in Chrome,
+        // the background post is paused by onPause, and Back returns to the
+        // same feed post. (MainActivity callers use openPaystackCheckout,
+        // which also pauses web media before launching.)
+        if ("https".equals(scheme) && isPaystackHost(host)) {
+            if (context instanceof MainActivity) {
+                ((MainActivity) context).openPaystackCheckout(uri);
+                return true;
+            }
+            try {
+                androidx.browser.customtabs.CustomTabsIntent cti =
+                        new androidx.browser.customtabs.CustomTabsIntent.Builder()
+                                .setShowTitle(true)
+                                .build();
+                cti.launchUrl(context, uri);
+                return true;
+            } catch (Exception ignored) {
+                // fall through to the default-browser branch below
+            }
+        }
+
         // 6. Standard external HTTP(S) outside links -> default browser
         if ("http".equals(scheme) || "https".equals(scheme)) {
             try {
@@ -3115,6 +3155,68 @@ public class MainActivity extends Activity {
         }
 
         return false;
+    }
+
+    /**
+     * Opens a Paystack hosted checkout in a Chrome Custom Tab.
+     *
+     * Why not the WebView: Paystack payment-method taps are unresponsive in
+     * the in-app WebView (inline iframe, popup dialog and main-frame loads
+     * all reproduce it), the background feed post keeps playing/advancing
+     * behind a popup, a main-frame load replaces the SPA and loses feed
+     * state, and Back then runs SPA back logic on the Paystack origin.
+     * A Custom Tab is the pattern WebRouteActivity already uses for
+     * openExternalBrowser (the working Subscribe path): real Chrome taps,
+     * same task so Back returns to the untouched feed, and onPause pauses
+     * the background post until return. No NO_HISTORY / CLEAR_TOP /
+     * NEW_TASK flags, so the task stack and feed state are preserved.
+     */
+    void openPaystackCheckout(@Nullable Uri uri) {
+        if (uri == null || !isPaystackHost(uri.getHost())
+                || !"https".equalsIgnoreCase(uri.getScheme())) {
+            return;
+        }
+        long nowMs = SystemClock.elapsedRealtime();
+        if (nowMs - lastPaystackLaunchMs < 1500L) {
+            // Bridge + navigation interception can both fire for one tap.
+            return;
+        }
+        lastPaystackLaunchMs = nowMs;
+        awaitingPaystackCheckout = true;
+        runOnUiThread(() -> {
+            // Pause the background post first and give the JS a beat to run
+            // while still resumed; onPause's evaluateJavascript races
+            // webView.onPause() and may never execute.
+            pauseWebViewMediaForBackground();
+            Runnable launch = () -> {
+                if (isFinishing() || isDestroyed()) {
+                    awaitingPaystackCheckout = false;
+                    return;
+                }
+                try {
+                    androidx.browser.customtabs.CustomTabsIntent cti =
+                            new androidx.browser.customtabs.CustomTabsIntent.Builder()
+                                    .setShowTitle(true)
+                                    .build();
+                    cti.launchUrl(MainActivity.this, uri);
+                } catch (Exception ctErr) {
+                    try {
+                        Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+                        intent.addCategory(Intent.CATEGORY_BROWSABLE);
+                        startActivity(intent);
+                    } catch (Exception fbErr) {
+                        awaitingPaystackCheckout = false;
+                        Log.e("BanterLorePay", "Unable to launch Paystack checkout", fbErr);
+                        showLinkUnavailableToast(MainActivity.this, "Unable to open checkout");
+                    }
+                }
+            };
+            if (webView != null) {
+                webView.postDelayed(launch, 120L);
+            } else {
+                launch.run();
+            }
+        });
     }
 
     private void handleAuthIntent(@Nullable Intent intent) {
@@ -3286,6 +3388,20 @@ public class MainActivity extends Activity {
         if (hideSoftKeyboardIfVisible()) {
             return;
         }
+        // Defence in depth: checkout normally runs in a Custom Tab (Back is
+        // Chrome's and returns here untouched). If a Paystack page ever is
+        // in the main WebView, Back must not run SPA route logic on the
+        // Paystack origin or exit the app and lose the feed.
+        if (webView != null) {
+            String curUrl = null;
+            try { curUrl = webView.getUrl(); } catch (Exception ignored) {}
+            if (curUrl != null && isPaystackHost(Uri.parse(curUrl).getHost())) {
+                if (webView.canGoBack()) {
+                    webView.goBack();
+                }
+                return;
+            }
+        }
         if (webView != null) {
             webView.evaluateJavascript("(function(){" +
                 "try {" +
@@ -3382,7 +3498,7 @@ public class MainActivity extends Activity {
                     "(function(){try{" +
                             "window.__banterLoreAppInBackground=false;" +
                             "if(typeof window.__banterLoreAppForegrounded==='function'){window.__banterLoreAppForegrounded();}" +
-                            "var blocked=!!document.querySelector('[role=\"dialog\"][data-state=\"open\"], .bl-modal-open, [data-bl-modal=\"open\"]');" +
+                            "var blocked=!!document.querySelector('[role=\"dialog\"][data-state=\"open\"], .bl-modal-open, [data-bl-modal=\"open\"], iframe[src*=\"paystack\"]');" +
                             "if(!blocked){" +
                             "window.dispatchEvent(new CustomEvent('banterlore-resume-all'));" +
                             "setTimeout(function(){try{" +
@@ -3484,7 +3600,11 @@ public class MainActivity extends Activity {
             webView.resumeTimers();
             webViewPausedForBg = false;
             boolean returnedAfterStop = lastBackgroundedAtMs > 0L;
-            boolean idleExpired = returnedAfterStop
+            boolean returnedFromPaystack = awaitingPaystackCheckout;
+            awaitingPaystackCheckout = false;
+            // A long checkout is not idle time: never rotate/reload the feed
+            // out from under the post the user was paying from.
+            boolean idleExpired = returnedAfterStop && !returnedFromPaystack
                     && (System.currentTimeMillis() - lastBackgroundedAtMs) >= BACKGROUND_IDLE_REFRESH_MS;
             lastBackgroundedAtMs = 0L;
             // Returning from Android Home / Recents is not itself a feed reload request.
@@ -3893,14 +4013,34 @@ public class MainActivity extends Activity {
                     return handleExternalOrAppUri(view.getContext(), uri, false);
                 }
 
-                // Keep local bundled assets and Paystack checkout flows inside the in-app WebView.
+                // Paystack never loads in this WebView: not as the main frame
+                // (would replace the SPA and lose feed state), and not as an
+                // inline iframe inside the SPA (payment-method taps are
+                // unresponsive there). Both go to a Custom Tab; the feed
+                // WebView stays exactly where it was. Subframe loads are
+                // only intercepted while the main frame is our own app, so
+                // Paystack's own internal frames are never hijacked if a
+                // checkout page is somehow already showing.
+                if ("https".equals(scheme) && isPaystackHost(host)) {
+                    if (request.isForMainFrame()) {
+                        return handleExternalOrAppUri(view.getContext(), uri, true);
+                    }
+                    String mainUrl = null;
+                    try { mainUrl = view.getUrl(); } catch (Exception ignored) {}
+                    String mainHost = mainUrl != null ? Uri.parse(mainUrl).getHost() : null;
+                    if (isLocalAppAssetHost(mainHost) || isBanterLoreHost(mainHost)) {
+                        return handleExternalOrAppUri(view.getContext(), uri, true);
+                    }
+                    return false;
+                }
+
+                // Keep local bundled assets inside the in-app WebView.
                 // Route banterlore.app content links in-app unless explicitly marked open_external=1.
                 // Open all other external HTTP(S) links cleanly in the user's browser.
                 if (request.isForMainFrame()
                         && ("http".equals(scheme) || "https".equals(scheme))
                         && !host.isEmpty()
-                        && !isLocalAppAssetHost(host)
-                        && !isPaystackHost(host)) {
+                        && !isLocalAppAssetHost(host)) {
                     return handleExternalOrAppUri(view.getContext(), uri, false);
                 }
             }
@@ -4314,6 +4454,14 @@ public class MainActivity extends Activity {
                         ? parsed.getScheme().toLowerCase(java.util.Locale.US)
                         : "";
                 if (isBlockedNavigationScheme(scheme)) {
+                    return;
+                }
+                if ("https".equals(scheme) && isPaystackHost(parsed.getHost())) {
+                    // Hosted checkout (Buy Coins / Subscribe / badge): Custom
+                    // Tab, like WebRouteActivity. Previously this fell
+                    // through to ACTION_VIEW + NEW_TASK (separate browser
+                    // task; Back does not return to the feed post).
+                    openPaystackCheckout(parsed);
                     return;
                 }
                 if ("https".equals(scheme) || "http".equals(scheme)) {
