@@ -19,6 +19,8 @@ local.properties
 *.jks
 *.keystore
 /public/assets/aistudio/
+/app/src/main/assets/web/assets/aistudio/
+*.tmp.webp
 
 # Local secrets and developer-only files
 .env
