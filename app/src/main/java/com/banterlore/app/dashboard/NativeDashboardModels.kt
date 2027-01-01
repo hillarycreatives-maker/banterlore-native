@@ -49,7 +49,12 @@ data class DashboardBundle(
     // copy instead of a fresh purchase prompt.
     val badgeReviewState: String = "none",
     val badgeReviewPlan: String? = null,
-    val badgeReviewNote: String? = null
+    val badgeReviewNote: String? = null,
+    // Withdrawal state from withdrawal_get_state(). Null means the
+    // status could not be loaded, which the UI treats as locked
+    // (every country is locked by default).
+    val withdrawal: WithdrawalStatus? = null,
+    val withdrawalError: String? = null
 )
 
 data class InviteWinSummary(
@@ -111,7 +116,70 @@ data class WithdrawalHistoryItem(
     val currencyCode: String,
     val payoutMethod: String,
     val status: String,
-    val createdAt: String
+    val createdAt: String,
+    // From withdrawal_list_my_requests() when available; the
+    // withdrawal_requests table fallback leaves these at defaults.
+    val amountKes: Double? = null,
+    val currencySymbol: String = "",
+    val phoneMasked: String? = null,
+    val accountName: String? = null,
+    val adminNote: String? = null,
+    val updatedAt: String? = null
+)
+
+/**
+ * Withdrawal state for the signed-in creator, from
+ * `withdrawal_get_state()`. Amounts are server-computed: the balance
+ * and the KSh 1,200 minimum already converted into the user's
+ * currency, plus the KSh figures they were derived from. The client
+ * never invents a conversion.
+ */
+data class WithdrawalStatus(
+    val countryCode: String,
+    val countryName: String,
+    /** Per-country admin lock. False (locked) is the default everywhere. */
+    val countryUnlocked: Boolean,
+    /** Admin-written locked message for this country, when set. */
+    val lockedMessage: String? = null,
+    val currencyCode: String,
+    val currencySymbol: String,
+    val minorUnits: Int = 2,
+    val balanceLocal: Double? = null,
+    val balanceKes: Double? = null,
+    val minAmountKes: Double = 1200.0,
+    val minAmountLocal: Double? = null,
+    val kesPerUsd: Double? = null,
+    val ratePerUsd: Double? = null,
+    /** Content-monetization amount waiting for the monthly dispatch. */
+    val pendingMonthlyDispatchLocal: Double? = null,
+    val monthlyDispatchRule: String? = null,
+    val savedDetails: SavedWithdrawalDetails? = null,
+    val requests: List<WithdrawalHistoryItem> = emptyList()
+)
+
+/**
+ * Payout details saved from the last withdrawal request. The server
+ * returns them masked only (masked phone, name, whether a date of
+ * birth is set); full phone/DOB are re-entered on each form submit.
+ */
+data class SavedWithdrawalDetails(
+    val phoneNumber: String = "",
+    val phoneMasked: String = "",
+    val accountName: String,
+    /** ISO date when a contract returns it; normally blank (masked). */
+    val dateOfBirth: String = "",
+    val dateOfBirthSet: Boolean = false,
+    val countryCode: String = ""
+)
+
+/** Result of withdrawal_submit_request(). */
+data class WithdrawalSubmitResult(
+    val requestId: String,
+    val status: String,
+    val amountLocal: Double? = null,
+    val currencyCode: String = "",
+    val amountKes: Double? = null,
+    val message: String? = null
 )
 
 data class CreatorEarningsSummary(

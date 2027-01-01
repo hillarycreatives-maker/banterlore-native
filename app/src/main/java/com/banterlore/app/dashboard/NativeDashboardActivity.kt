@@ -25,6 +25,9 @@ class NativeDashboardActivity : ComponentActivity() {
             BanterLoreTheme {
                 NativeDashboardScreen(
                     repository = repository,
+                    // Withdrawal notifications land on the Monetization
+                    // tab (balance, Withdrawal button, request status).
+                    initialTab = intent.getStringExtra(EXTRA_INITIAL_TAB) ?: "account",
                     onBack = { finish() },
                     onOpenPost = { postId ->
                         startActivity(Intent(this, NativeFeedActivity::class.java).putExtra("initial_post_id", postId))
@@ -38,8 +41,15 @@ class NativeDashboardActivity : ComponentActivity() {
     }
 
     companion object {
+        const val EXTRA_INITIAL_TAB = "initial_tab"
+
         @JvmStatic
         fun createIntent(context: Context): Intent =
             Intent(context, NativeDashboardActivity::class.java)
+
+        @JvmStatic
+        fun createIntent(context: Context, initialTab: String): Intent =
+            Intent(context, NativeDashboardActivity::class.java)
+                .putExtra(EXTRA_INITIAL_TAB, initialTab)
     }
 }

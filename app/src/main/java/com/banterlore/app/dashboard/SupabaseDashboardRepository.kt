@@ -4,6 +4,7 @@ import android.content.Context
 import com.banterlore.app.network.NativeSupabaseApi
 import com.banterlore.app.utils.BadgeInviteUiState
 import com.banterlore.app.utils.VerificationBadgeState
+import com.banterlore.app.utils.WithdrawalUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -124,6 +125,17 @@ class SupabaseDashboardRepository(context: Context) {
                 }
                 val withdrawDef = async {
                     api.get("withdrawal_requests?select=id,amount_local,currency_code,payout_account_id,status,created_at&user_id=eq.$uid&order=created_at.desc&limit=20")
+                }
+                // Withdrawal state: country lock (locked by default),
+                // balance, converted KSh 1,200 minimum, saved payout
+                // details and request history. A failure here never
+                // unlocks anything; the UI fails closed to locked.
+                val withdrawalStatusDef = async { api.rpc("withdrawal_get_state", JSONObject()) }
+                val withdrawalListDef = async {
+                    api.rpc(
+                        "withdrawal_list_my_requests",
+                        JSONObject().put("p_limit", 20).put("p_offset", 0)
+                    )
                 }
 
                 val walletResponse = walletDef.await()
@@ -526,6 +538,21 @@ class SupabaseDashboardRepository(context: Context) {
                     }
                 }
 
+                var withdrawalStatus: WithdrawalStatus? = null
+                var withdrawalError: String? = null
+                withdrawalStatusDef.await().let { r ->
+                    if (r.ok) {
+                        withdrawalStatus = parseWithdrawalStatus(r.body)
+                        if (withdrawalStatus == null) {
+                            withdrawalError = "Withdrawal status could not be read"
+                        }
+                    } else {
+                        withdrawalError = NativeSupabaseApi.extractErrorMessage(
+                            r.body, "Withdrawal status could not be loaded"
+                        )
+                    }
+                }
+
                 val withdrawals = mutableListOf<WithdrawalHistoryItem>()
                 var withdrawalsError: String? = null
                 withdrawDef.await().let { r ->
@@ -548,6 +575,17 @@ class SupabaseDashboardRepository(context: Context) {
                         withdrawalsError = NativeSupabaseApi.extractErrorMessage(r.body, "Withdrawal history could not be loaded")
                     }
                 }
+                // Request history RPC carries richer rows (KSh amount,
+                // masked phone, failure reason); prefer it, then any
+                // requests embedded in the state payload, then the
+                // withdrawal_requests table fallback.
+                var listedWithdrawals: List<WithdrawalHistoryItem> = emptyList()
+                withdrawalListDef.await().let { r ->
+                    if (r.ok) listedWithdrawals = parseWithdrawalRequests(r.body)
+                }
+                val effectiveWithdrawals = listedWithdrawals.takeIf { it.isNotEmpty() }
+                    ?: withdrawalStatus?.requests?.takeIf { it.isNotEmpty() }
+                    ?: withdrawals
 
                 val rate = economyRow?.optDouble("payout_ksh_per_coin", 0.0)?.takeIf { it > 0.0 }
                     ?: economyRow?.optDouble("coin_value_ksh", 0.0)?.takeIf { it > 0.0 }
@@ -595,7 +633,7 @@ class SupabaseDashboardRepository(context: Context) {
                         subscribersFreeAllContent = profRow?.optBoolean("subscribers_free_all_content", false) ?: false,
                         topPosts = topPosts,
                         publishedContentCount = publishedContentCount,
-                        withdrawals = withdrawals,
+                        withdrawals = effectiveWithdrawals,
                         inviteWin = inviteWin,
                         dailyAnalytics = dailyAnalytics,
                         accountDisplayName = profRow?.optString("display_name", "") ?: "",
@@ -608,6 +646,8 @@ class SupabaseDashboardRepository(context: Context) {
                         contentError = contentError,
                         withdrawalsError = withdrawalsError,
                         earnings = earningsSummary,
+                        withdrawal = withdrawalStatus,
+                        withdrawalError = withdrawalError,
                         hasClaimedArtistProfile = profRow?.optString("apple_music_artist_id").orEmpty().isNotBlank()
                     )
                 )
@@ -617,27 +657,98 @@ class SupabaseDashboardRepository(context: Context) {
         }
     }
 
-    suspend fun requestWithdrawal(amountLocal: String, payoutMethod: String, destination: String, idempotencyKey: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val amount = amountLocal.toBigDecimalOrNull()
-        if (amount == null || amount <= java.math.BigDecimal.ZERO || amount.scale() > 2) return@withContext Result.failure(IllegalArgumentException("Enter a valid withdrawal amount with up to two decimal places."))
-        if (destination.isBlank()) return@withContext Result.failure(IllegalArgumentException("Enter your payout number or email."))
-        val body = JSONObject().apply {
-            put("amount_local", amountLocal)
-            put("idempotency_key", idempotencyKey)
-            put("payout_method", payoutMethod)
-            put("payout_details", JSONObject().put("destination", destination.trim()))
+    /**
+     * Submit a withdrawal request: save the payout details first
+     * (`withdrawal_save_payout_details`), then submit the amount
+     * (`withdrawal_submit_request`) with an idempotency key kept
+     * across retries of the same attempt.
+     *
+     * The server is the authority: it re-checks the per-country lock,
+     * balance and the converted KSh 1,200 minimum, derives and
+     * snapshots the KSh amount and rate itself, holds the amount,
+     * and creates the in-app/push notification. A replayed
+     * idempotency key returns the original request instead of
+     * creating a second one; only one open request per creator.
+     */
+    suspend fun submitWithdrawalRequest(
+        phoneNumber: String,
+        accountName: String,
+        dateOfBirthInput: String,
+        amountLocal: String,
+        currencyCode: String,
+        idempotencyKey: String
+    ): Result<WithdrawalSubmitResult> = withContext(Dispatchers.IO) {
+        val phone = WithdrawalUiState.normalizePhone(phoneNumber)
+            ?: return@withContext Result.failure(
+                IllegalArgumentException("Enter a valid phone number, including the country code.")
+            )
+        if (accountName.isBlank()) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Enter the name on the phone number.")
+            )
         }
-        val res = api.invokeEdgeFunction("request-withdrawal", body)
-        if (!res.ok) {
-            return@withContext Result.failure(IllegalStateException(NativeSupabaseApi.extractErrorMessage(res.body, "Withdrawal request failed")))
+        val dateOfBirth = WithdrawalUiState.dobForServer(dateOfBirthInput)
+            ?: return@withContext Result.failure(
+                IllegalArgumentException("Enter your date of birth as DD/MM/YYYY.")
+            )
+        val amount = amountLocal.trim().toBigDecimalOrNull()
+        if (amount == null || amount <= java.math.BigDecimal.ZERO || amount.scale() > 2) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Enter a valid withdrawal amount with up to two decimal places.")
+            )
         }
-        try {
-            val parsed = JSONObject(res.body)
-            if (parsed.has("error") && !parsed.isNull("error")) {
-                return@withContext Result.failure(IllegalStateException(parsed.optString("error")))
+        val saveRes = api.rpc(
+            "withdrawal_save_payout_details",
+            JSONObject().apply {
+                put("p_phone", phone)
+                put("p_phone_name", accountName.trim())
+                put("p_date_of_birth", dateOfBirth)
             }
-        } catch (_: Exception) {}
-        Result.success(Unit)
+        )
+        if (!saveRes.ok) {
+            return@withContext Result.failure(
+                IllegalStateException(
+                    NativeSupabaseApi.extractErrorMessage(
+                        saveRes.body, "Could not save your payout details"
+                    )
+                )
+            )
+        }
+        val body = JSONObject().apply {
+            // BigDecimal serialises as a JSON number without binary
+            // rounding; currency/country come from the profile.
+            put("p_amount_local", amount)
+            put("p_idempotency_key", idempotencyKey)
+        }
+        val res = api.rpc("withdrawal_submit_request", body)
+        if (!res.ok) {
+            return@withContext Result.failure(
+                IllegalStateException(
+                    NativeSupabaseApi.extractErrorMessage(res.body, "Withdrawal request failed")
+                )
+            )
+        }
+        val root = rpcRootObject(res.body)
+            ?: return@withContext Result.failure(
+                IllegalStateException("Withdrawal request failed. Please try again.")
+            )
+        val error = root.optString("error").takeIf { it.isNotBlank() && it != "null" }
+            ?: root.optString("message").takeIf {
+                root.optBoolean("success", true) == false && it.isNotBlank() && it != "null"
+            }
+        if (error != null) {
+            return@withContext Result.failure(IllegalStateException(error))
+        }
+        Result.success(
+            WithdrawalSubmitResult(
+                requestId = root.optString("withdrawal_id", root.optString("request_id", root.optString("id", ""))),
+                status = root.optString("status", "pending"),
+                amountLocal = root.optDoubleOrNull("amount_local"),
+                currencyCode = root.optString("currency_code", currencyCode),
+                amountKes = root.optDoubleOrNull("amount_kes"),
+                message = root.optString("message").takeIf { it.isNotBlank() && it != "null" }
+            )
+        )
     }
 
     suspend fun updateSubscriptionPricing(priceKsh: Int, subscribersFreeAll: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
@@ -661,5 +772,190 @@ class SupabaseDashboardRepository(context: Context) {
             prefer = "return=minimal"
         )
         if (patch.ok) Result.success(Unit) else Result.failure(IllegalStateException("Could not save pricing"))
+    }
+    // ---------------------------------------------------- withdrawal parsing
+
+    private fun rpcRootObject(body: String): JSONObject? = runCatching {
+        val trimmed = body.trim()
+        when {
+            trimmed.startsWith("[") ->
+                NativeSupabaseApi.parseJsonArray(trimmed).optJSONObject(0)
+            trimmed.startsWith("{") -> JSONObject(trimmed)
+            else -> null
+        }
+    }.getOrNull()
+
+    private fun JSONObject.optDoubleOrNull(key: String): Double? =
+        if (!has(key) || isNull(key)) null
+        else optDouble(key, Double.NaN).takeIf { it.isFinite() }
+
+    private fun JSONObject.optStringOrNull(vararg keys: String): String? {
+        for (key in keys) {
+            val value = optString(key).trim()
+            if (value.isNotBlank() && value != "null") return value
+        }
+        return null
+    }
+
+    private fun JSONObject.optBooleanOrNull(vararg keys: String): Boolean? {
+        for (key in keys) {
+            if (has(key) && !isNull(key)) return optBoolean(key, false)
+        }
+        return null
+    }
+
+    /**
+     * Parse `withdrawal_get_state()`. Defensive about nesting/aliases
+     * while the backend contract is aligned, strict about the lock:
+     * only an explicit `country_unlocked: true` (or `unlocked: true` /
+     * `locked: false`) unlocks; anything missing stays locked.
+     */
+    private fun parseWithdrawalStatus(body: String): WithdrawalStatus? {
+        val root = rpcRootObject(body) ?: return null
+        val country = root.optJSONObject("country") ?: JSONObject()
+        val currency = root.optJSONObject("currency") ?: JSONObject()
+        val saved = root.optJSONObject("saved_details")
+            ?: root.optJSONObject("saved_payout_details")
+        val countryUnlocked = root.optBooleanOrNull(
+                "withdrawals_unlocked", "country_unlocked", "unlocked"
+            )
+            ?: country.optBooleanOrNull("unlocked")
+            ?: root.optBooleanOrNull("locked")?.let { !it }
+            ?: country.optBooleanOrNull("locked")?.let { !it }
+            ?: false
+        val requestsArray = root.optJSONArray("requests")
+            ?: root.optJSONArray("withdrawal_requests")
+            ?: root.optJSONArray("history")
+        val requests = mutableListOf<WithdrawalHistoryItem>()
+        if (requestsArray != null) {
+            for (i in 0 until requestsArray.length()) {
+                val o = requestsArray.optJSONObject(i) ?: continue
+                requests.add(
+                    WithdrawalHistoryItem(
+                        id = o.optStringOrNull("withdrawal_id", "id", "request_id") ?: i.toString(),
+                        amountLocal = o.optDoubleOrNull("amount_local")
+                            ?: o.optDoubleOrNull("amount") ?: 0.0,
+                        currencyCode = o.optStringOrNull("currency_code") ?: "KES",
+                        payoutMethod = o.optStringOrNull("payout_method") ?: "phone",
+                        status = o.optStringOrNull("status") ?: "pending",
+                        createdAt = o.optStringOrNull("created_at", "submitted_at") ?: "",
+                        amountKes = o.optDoubleOrNull("amount_kes"),
+                        currencySymbol = o.optStringOrNull("currency_symbol") ?: "",
+                        phoneMasked = o.optStringOrNull("phone_masked", "masked_phone")
+                            ?: o.optStringOrNull("phone_number")
+                                ?.let { WithdrawalUiState.maskPhone(it) },
+                        accountName = o.optStringOrNull("phone_name", "account_name", "name_on_phone"),
+                        adminNote = o.optStringOrNull(
+                            "failure_reason", "admin_note", "reviewer_note",
+                            "rejection_reason", "note"
+                        ),
+                        updatedAt = o.optStringOrNull("updated_at", "reviewed_at", "paid_at")
+                    )
+                )
+            }
+        }
+        return WithdrawalStatus(
+            countryCode = root.optStringOrNull("country_code")
+                ?: country.optStringOrNull("code", "country_code") ?: "",
+            countryName = root.optStringOrNull("country_name")
+                ?: country.optStringOrNull("name", "country_name") ?: "",
+            countryUnlocked = countryUnlocked,
+            lockedMessage = root.optStringOrNull("locked_reason", "locked_message", "lock_message")
+                ?: country.optStringOrNull("locked_message", "message"),
+            currencyCode = root.optStringOrNull("currency_code")
+                ?: currency.optStringOrNull("code", "currency_code") ?: "KES",
+            currencySymbol = root.optStringOrNull("currency_symbol")
+                ?: currency.optStringOrNull("symbol", "currency_symbol")
+                ?: if ((root.optStringOrNull("currency_code") ?: "KES") == "KES") "KSh" else "",
+            minorUnits = root.optInt(
+                "minor_units", currency.optInt("minor_units", 2)
+            ).coerceIn(0, 3),
+            balanceLocal = root.optDoubleOrNull("available_local")
+                ?: root.optDoubleOrNull("balance_local")
+                ?: root.optDoubleOrNull("withdrawable_balance"),
+            balanceKes = root.optDoubleOrNull("available_kes")
+                ?: root.optDoubleOrNull("balance_kes"),
+            minAmountKes = root.optDoubleOrNull("minimum_kes")
+                ?: root.optDoubleOrNull("min_amount_kes")
+                ?: WithdrawalUiState.MIN_AMOUNT_KES,
+            minAmountLocal = root.optDoubleOrNull("minimum_local")
+                ?: root.optDoubleOrNull("min_amount_local"),
+            kesPerUsd = root.optDoubleOrNull("kes_rate")
+                ?: root.optDoubleOrNull("kes_per_usd"),
+            ratePerUsd = root.optDoubleOrNull("exchange_rate")
+                ?: root.optDoubleOrNull("rate_per_usd"),
+            pendingMonthlyDispatchLocal =
+                root.optDoubleOrNull("pending_monthly_dispatch_local"),
+            monthlyDispatchRule = root.optStringOrNull("monthly_dispatch_rule"),
+            savedDetails = saved?.let { details ->
+                val phone = details.optStringOrNull("phone_number", "phone")
+                val masked = details.optStringOrNull("masked_phone", "phone_masked")
+                val name = details.optStringOrNull(
+                    "phone_name", "account_name", "name_on_phone", "name"
+                )
+                val dob = details.optStringOrNull("date_of_birth", "dob")
+                if (phone == null && masked == null && name == null && dob == null) null
+                else SavedWithdrawalDetails(
+                    phoneNumber = phone ?: "",
+                    phoneMasked = masked
+                        ?: phone?.let { WithdrawalUiState.maskPhone(it) } ?: "",
+                    accountName = name ?: "",
+                    dateOfBirth = dob ?: "",
+                    dateOfBirthSet = details.optBooleanOrNull("date_of_birth_set")
+                        ?: (dob != null),
+                    countryCode = details.optStringOrNull("country_code") ?: ""
+                )
+            },
+            requests = requests
+        )
+    }
+    /** Parse `withdrawal_list_my_requests()` (array, or wrapped object). */
+    private fun parseWithdrawalRequests(body: String): List<WithdrawalHistoryItem> {
+        val array = runCatching {
+            val trimmed = body.trim()
+            when {
+                trimmed.startsWith("[") -> NativeSupabaseApi.parseJsonArray(trimmed)
+                trimmed.startsWith("{") -> {
+                    val root = JSONObject(trimmed)
+                    root.optJSONArray("requests")
+                        ?: root.optJSONArray("withdrawals")
+                        ?: root.optJSONArray("items")
+                }
+                else -> null
+            }
+        }.getOrNull() ?: return emptyList()
+        val items = mutableListOf<WithdrawalHistoryItem>()
+        for (i in 0 until array.length()) {
+            val o = array.optJSONObject(i) ?: continue
+            items.add(
+                WithdrawalHistoryItem(
+                    id = o.optStringOrNull("withdrawal_id", "id", "request_id")
+                        ?: i.toString(),
+                    amountLocal = o.optDoubleOrNull("received_amount_local")
+                        ?: o.optDoubleOrNull("amount_local")
+                        ?: o.optDoubleOrNull("amount") ?: 0.0,
+                    currencyCode = o.optStringOrNull(
+                        "received_currency_code", "currency_code"
+                    ) ?: "KES",
+                    payoutMethod = o.optStringOrNull("payout_method") ?: "phone",
+                    status = o.optStringOrNull("status") ?: "pending",
+                    createdAt = o.optStringOrNull("created_at", "submitted_at") ?: "",
+                    amountKes = o.optDoubleOrNull("amount_kes"),
+                    currencySymbol = o.optStringOrNull("currency_symbol") ?: "",
+                    phoneMasked = o.optStringOrNull("masked_phone", "phone_masked"),
+                    accountName = o.optStringOrNull(
+                        "phone_name", "account_name", "name_on_phone"
+                    ),
+                    adminNote = o.optStringOrNull(
+                        "failure_reason", "admin_note", "rejection_reason", "note"
+                    ) ?: o.optStringOrNull("manual_reference")
+                        ?.let { "Reference: $it" },
+                    updatedAt = o.optStringOrNull(
+                        "dispatched_at", "updated_at", "reviewed_at"
+                    )
+                )
+            )
+        }
+        return items
     }
 }

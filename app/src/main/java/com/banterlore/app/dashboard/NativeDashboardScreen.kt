@@ -22,6 +22,12 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.rememberScrollState
@@ -31,6 +37,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -38,10 +45,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.banterlore.app.utils.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -55,7 +64,8 @@ fun NativeDashboardScreen(
     repository: SupabaseDashboardRepository,
     onBack: () -> Unit,
     onOpenPost: (String) -> Unit,
-    onOpenVerification: () -> Unit
+    onOpenVerification: () -> Unit,
+    initialTab: String = "account"
 ) {
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -65,10 +75,14 @@ fun NativeDashboardScreen(
     var loading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    var showWithdrawDialog by remember { mutableStateOf(false) }
+    var showWithdrawalForm by remember { mutableStateOf(false) }
+    var showWithdrawalLocked by remember { mutableStateOf(false) }
+    var withdrawPhone by remember { mutableStateOf("") }
+    var withdrawName by remember { mutableStateOf("") }
+    var withdrawDob by remember { mutableStateOf("") }
     var withdrawAmount by remember { mutableStateOf("") }
-    var withdrawMethod by remember { mutableStateOf("mpesa") }
-    var withdrawDest by remember { mutableStateOf("") }
+    var withdrawalAttempted by remember { mutableStateOf(false) }
+    var withdrawalSubmitting by remember { mutableStateOf(false) }
     var withdrawalIdempotencyKey by remember { mutableStateOf(java.util.UUID.randomUUID().toString()) }
     var submitting by remember { mutableStateOf(false) }
 
@@ -77,7 +91,7 @@ fun NativeDashboardScreen(
     var showInviteLeaderboard by remember { mutableStateOf(false) }
     var showBadgeRead by remember { mutableStateOf(false) }
     var showInviteRead by remember { mutableStateOf(false) }
-    var selectedTab by remember { mutableStateOf("account") }
+    var selectedTab by remember { mutableStateOf(initialTab.takeIf { it in listOf("account", "content", "analytics", "monetization") } ?: "account") }
     var contentSubTab by remember { mutableStateOf("content") }
     var selectedMetric by remember { mutableStateOf("views") }
     var analyticsRange by remember { mutableStateOf("30D") }
@@ -144,9 +158,12 @@ fun NativeDashboardScreen(
         )
     }
 
-    BackHandler(enabled = showInviteLeaderboard || showWithdrawDialog) {
-        if (showInviteLeaderboard) showInviteLeaderboard = false
-        else showWithdrawDialog = false
+    BackHandler(enabled = showInviteLeaderboard || showWithdrawalForm || showWithdrawalLocked) {
+        when {
+            showInviteLeaderboard -> showInviteLeaderboard = false
+            showWithdrawalForm -> if (!withdrawalSubmitting) showWithdrawalForm = false
+            else -> showWithdrawalLocked = false
+        }
     }
 
     if (showInviteLeaderboard && bundle != null) {
@@ -154,69 +171,91 @@ fun NativeDashboardScreen(
         return
     }
 
-    if (showWithdrawDialog && bundle != null) {
-        AlertDialog(
-            onDismissRequest = { if (!submitting) showWithdrawDialog = false },
-            containerColor = BanterSurface,
-            title = { Text("Withdraw Coins", color = BanterText, fontWeight = FontWeight.Medium) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "Available: ${bundle!!.earnings?.currencySymbol ?: "$"} ${String.format(Locale.US, "%,.2f", bundle!!.earnings?.withdrawableBalance ?: 0.0)} · Minimum: ${bundle!!.earnings?.currencySymbol ?: "$"} ${String.format(Locale.US, "%,.2f", bundle!!.earnings?.minimumWithdrawal ?: 10.0)}",
-                        color = BanterMuted,
-                        fontSize = 12.sp
-                    )
-                    Text("Currently configured payout provider: Kenya M-Pesa. Other country payout adapters remain disabled until their provider verification is configured.", color = BanterMuted, fontSize = 11.sp)
-                    if (bundle!!.earnings?.currencyCode == "KES") {
-                        FilterChip(selected = true, onClick = { withdrawMethod = "mpesa" },
-                            label = { Text("M-Pesa") }, modifier = Modifier.heightIn(min = 48.dp))
-                    } else {
-                        Text("M-Pesa withdrawals require your dashboard currency to be KES. Your earnings remain stored safely while your local payout provider is configured.",
-                            color = BanterRed, fontSize = 11.sp)
-                    }
-                    OutlinedTextField(
-                        value = withdrawAmount,
-                        onValueChange = { value -> withdrawAmount = value.filterIndexed { index, ch -> ch.isDigit() || (ch == '.' && value.indexOf('.') == index) } },
-                        label = { Text("Amount to withdraw (${bundle!!.earnings?.currencyCode ?: "USD"})") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = withdrawDest,
-                        onValueChange = { withdrawDest = it },
-                        label = { Text("Payout phone / account") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+    if (showWithdrawalLocked && bundle != null) {
+        val gate = withdrawalGate(bundle!!)
+        WithdrawalLockedDialog(
+            title = WithdrawalUiState.lockedTitle(gate, bundle!!.withdrawal?.countryName),
+            message = WithdrawalUiState.lockedMessage(gate, bundle!!.withdrawal?.lockedMessage),
+            minimumLabel = withdrawalMinimumLabel(bundle!!),
+            onDismiss = { showWithdrawalLocked = false }
+        )
+    }
+
+    if (showWithdrawalForm && bundle != null) {
+        val b = bundle!!
+        val currencyCode = withdrawalCurrencyCode(b)
+        val currencySymbol = withdrawalCurrencySymbol(b)
+        val minLocal = withdrawalMinLocal(b)
+        val balanceLocal = withdrawalBalanceLocal(b)
+        val errors = WithdrawalUiState.validateForm(
+            phone = withdrawPhone,
+            accountName = withdrawName,
+            dateOfBirthInput = withdrawDob,
+            amountLocal = withdrawAmount,
+            minAmountLocal = minLocal,
+            balanceLocal = balanceLocal,
+            currencySymbol = currencySymbol,
+            currencyCode = currencyCode
+        )
+        WithdrawalFormDialog(
+            bundle = b,
+            phone = withdrawPhone,
+            onPhoneChange = { withdrawPhone = it },
+            accountName = withdrawName,
+            onAccountNameChange = { withdrawName = it },
+            dateOfBirth = withdrawDob,
+            onDateOfBirthChange = { withdrawDob = WithdrawalUiState.formatDobTyping(it) },
+            amount = withdrawAmount,
+            onAmountChange = { value ->
+                withdrawAmount = value.filterIndexed { index, ch ->
+                    ch.isDigit() || (ch == '.' && value.indexOf('.') == index)
                 }
             },
-            confirmButton = {
-                Button(
-                    enabled = !submitting && bundle!!.earnings?.currencyCode == "KES" && withdrawAmount.toBigDecimalOrNull() != null,
-                    onClick = {
-                        scope.launch {
-                            submitting = true
-                            repository.requestWithdrawal(withdrawAmount, withdrawMethod, withdrawDest, withdrawalIdempotencyKey).fold(
-                                onSuccess = {
-                                    showWithdrawDialog = false
-                                    withdrawAmount = ""
-                                    withdrawalIdempotencyKey = java.util.UUID.randomUUID().toString()
-                                    snackbarHostState.showSnackbar("Payout request submitted; awaiting Paystack confirmation.")
-                                    reload()
-                                },
-                                onFailure = { snackbarHostState.showSnackbar(it.message ?: "Request failed") }
-                            )
-                            submitting = false
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) { Text(if (submitting) "Sending..." else "Request Payout") }
+            onUseSavedDetails = {
+                b.withdrawal?.savedDetails?.let { saved ->
+                    if (saved.phoneNumber.isNotBlank()) withdrawPhone = saved.phoneNumber
+                    withdrawName = saved.accountName
+                    if (saved.dateOfBirth.isNotBlank()) {
+                        withdrawDob = WithdrawalUiState.dobForInput(saved.dateOfBirth)
+                    }
+                }
             },
-            dismissButton = {
-                TextButton(onClick = { showWithdrawDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("Cancel", color = BanterMuted)
+            errors = if (withdrawalAttempted) errors else WithdrawalUiState.FormErrors(),
+            submitting = withdrawalSubmitting,
+            onDismiss = { if (!withdrawalSubmitting) showWithdrawalForm = false },
+            onSubmit = {
+                withdrawalAttempted = true
+                if (errors.isValid) {
+                    scope.launch {
+                        withdrawalSubmitting = true
+                        repository.submitWithdrawalRequest(
+                            phoneNumber = withdrawPhone,
+                            accountName = withdrawName,
+                            dateOfBirthInput = withdrawDob,
+                            amountLocal = withdrawAmount,
+                            currencyCode = currencyCode,
+                            idempotencyKey = withdrawalIdempotencyKey
+                        ).fold(
+                            onSuccess = { result ->
+                                showWithdrawalForm = false
+                                withdrawalAttempted = false
+                                withdrawAmount = ""
+                                withdrawalIdempotencyKey =
+                                    java.util.UUID.randomUUID().toString()
+                                snackbarHostState.showSnackbar(
+                                    result.message
+                                        ?: "Withdrawal request submitted. We will notify you when its status changes."
+                                )
+                                reload()
+                            },
+                            onFailure = {
+                                snackbarHostState.showSnackbar(
+                                    it.message ?: "Withdrawal request failed"
+                                )
+                            }
+                        )
+                        withdrawalSubmitting = false
+                    }
                 }
             }
         )
@@ -270,6 +309,39 @@ fun NativeDashboardScreen(
                         }
                     }
                     if (selectedTab == "monetization") {
+                        item {
+                            WithdrawalHeroCard(
+                                bundle = b,
+                                onWithdrawalClick = {
+                                    if (withdrawalGate(b) == WithdrawalUiState.Gate.OPEN) {
+                                        // Prefill the saved payout details so
+                                        // a returning creator only checks the
+                                        // amount; fields stay editable.
+                                        b.withdrawal?.savedDetails?.let { saved ->
+                                            // Saved details come back masked:
+                                            // name prefills, full phone and
+                                            // date of birth are re-entered.
+                                            if (withdrawPhone.isBlank() &&
+                                                saved.phoneNumber.isNotBlank()
+                                            ) withdrawPhone = saved.phoneNumber
+                                            if (withdrawName.isBlank()) withdrawName = saved.accountName
+                                            if (withdrawDob.isBlank() &&
+                                                saved.dateOfBirth.isNotBlank()
+                                            ) {
+                                                withdrawDob = WithdrawalUiState.dobForInput(saved.dateOfBirth)
+                                            }
+                                        }
+                                        withdrawalAttempted = false
+                                        showWithdrawalForm = true
+                                    } else {
+                                        showWithdrawalLocked = true
+                                    }
+                                }
+                            )
+                        }
+                        item {
+                            WithdrawalRequestsSection(bundle = b)
+                        }
                         item {
                             val e = b.earnings
                             Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
@@ -404,37 +476,6 @@ fun NativeDashboardScreen(
                                 }
                             }
                         }
-                        item {
-                        Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(16.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null, tint = BanterRed)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Creator Wallet", color = BanterMuted, fontSize = 13.sp)
-                                    Spacer(Modifier.weight(1f))
-                                    if (b.isVerified) {
-                                        VerifiedCheckIcon(size = 18.dp)
-                                    }
-                                }
-                                Spacer(Modifier.height(8.dp))
-                                Text(b.earnings?.let { String.format(Locale.US, "%s %,.2f", it.currencySymbol, it.totalEarned) } ?: "—",
-                                    color = BanterText, fontWeight = FontWeight.Medium, fontSize = 28.sp)
-                                Text(if (b.earnings?.monetizationUnlocked == true) "Withdrawals unlocked · Available: ${b.earnings.currencySymbol} ${String.format(Locale.US, "%,.2f", b.earnings.withdrawableBalance)}"
-                                     else "All earnings are held until monetization unlocks.", color = BanterRed, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                Spacer(Modifier.height(14.dp))
-                                Button(
-                                    onClick = { if (b.earnings?.withdrawalsLocked != false) scope.launch { snackbarHostState.showSnackbar("Your earnings are safely stored until you unlock your monetization after finishing your monetization criteria.") } else showWithdrawDialog = true },
-                                    colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("dashboard_withdraw_button")
-                                ) {
-                                    Icon(Icons.Filled.AttachMoney, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Withdraw", color = Color.White, fontWeight = FontWeight.Medium)
-                                }
-                            }
-                        }
-                    }
                     }
                     if (selectedTab == "account") {
                     item {
@@ -908,33 +949,6 @@ fun NativeDashboardScreen(
                     }
 
                     }
-                    if (selectedTab == "monetization") {
-                    if (b.withdrawalsError != null) {
-                        item {
-                            Text("Withdrawal history could not be loaded: ${b.withdrawalsError}", color = BanterMuted, fontSize = 12.sp)
-                        }
-                    } else if (b.withdrawals.isNotEmpty()) {
-                        item {
-                            Text("Recent Withdrawals", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
-                        }
-                        items(b.withdrawals, key = { it.id }) { w ->
-                            Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-                                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text("${w.currencyCode} ${String.format(Locale.US, "%,.2f", w.amountLocal)} · ${w.payoutMethod.uppercase()}", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 14.sp)
-                                        Text(formatRelativeTime(w.createdAt), color = BanterMuted, fontSize = 12.sp)
-                                    }
-                                    Text(w.status.uppercase(), color = BanterRed, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                                }
-                            }
-                        }
-                    } else {
-                        item {
-                            Text("No withdrawal requests yet.", color = BanterMuted, fontSize = 12.sp)
-                        }
-                    }
-
-                    }
                     if (selectedTab == "content") {
                         item {
                             ScrollableTabRow(selectedTabIndex = if (contentSubTab == "content") 0 else 1, containerColor = BanterSurface, contentColor = BanterRed, edgePadding = 0.dp) {
@@ -1263,4 +1277,714 @@ private fun DashboardReadDialog(title: String, paragraphs: List<String>, onDismi
             ) { Text("Done", color = Color.White, fontWeight = FontWeight.SemiBold) }
         }
     )
+}
+
+// ------------------------------------------------------------------
+// Withdrawal (Monetization page)
+//
+// Balance + Withdrawal button first on the Monetization tab. Every
+// country is locked by default: tapping Withdrawal while locked shows
+// the locked message, never the form. When the admin unlocks the
+// creator's country (and monetization criteria are finished), the
+// form opens with saved payout details prefilled. Minimum is
+// KSh 1,200, shown converted into the creator's currency by the
+// server. Request status and history sit under the balance card, and
+// status changes arrive as notifications (server-created).
+// ------------------------------------------------------------------
+
+private fun withdrawalCurrencyCode(b: DashboardBundle): String =
+    b.withdrawal?.currencyCode?.takeIf { it.isNotBlank() }
+        ?: b.earnings?.currencyCode?.takeIf { it.isNotBlank() }
+        ?: "KES"
+
+private fun withdrawalCurrencySymbol(b: DashboardBundle): String =
+    b.withdrawal?.currencySymbol?.takeIf { it.isNotBlank() }
+        ?: b.earnings?.currencySymbol?.takeIf { it.isNotBlank() }
+        ?: "KSh"
+
+private fun withdrawalMinKes(b: DashboardBundle): Double =
+    b.withdrawal?.minAmountKes?.takeIf { it > 0.0 } ?: WithdrawalUiState.MIN_AMOUNT_KES
+
+private fun withdrawalMinLocal(b: DashboardBundle): Double? {
+    val status = b.withdrawal
+    if (withdrawalCurrencyCode(b) == "KES") return withdrawalMinKes(b)
+    return WithdrawalUiState.convertKes(
+        amountKes = withdrawalMinKes(b),
+        serverConverted = status?.minAmountLocal,
+        kesPerUsd = status?.kesPerUsd,
+        ratePerUsd = status?.ratePerUsd
+    )
+}
+
+private fun withdrawalBalanceLocal(b: DashboardBundle): Double? =
+    b.withdrawal?.balanceLocal
+        ?: b.earnings?.takeIf { it.rateAvailable }?.withdrawableBalance
+
+private fun withdrawalGate(b: DashboardBundle): WithdrawalUiState.Gate =
+    WithdrawalUiState.gate(countryUnlocked = b.withdrawal?.countryUnlocked)
+
+private fun withdrawalMinimumLabel(b: DashboardBundle): String =
+    WithdrawalUiState.minimumLabel(
+        minAmountKes = withdrawalMinKes(b),
+        minAmountLocal = withdrawalMinLocal(b),
+        currencySymbol = withdrawalCurrencySymbol(b),
+        currencyCode = withdrawalCurrencyCode(b),
+        minorUnits = b.withdrawal?.minorUnits ?: 2
+    )
+
+@Composable
+private fun WithdrawalHeroCard(bundle: DashboardBundle, onWithdrawalClick: () -> Unit) {
+    val gate = withdrawalGate(bundle)
+    val unlocked = gate == WithdrawalUiState.Gate.OPEN
+    val symbol = withdrawalCurrencySymbol(bundle)
+    val code = withdrawalCurrencyCode(bundle)
+    val balance = withdrawalBalanceLocal(bundle)
+    val minLocal = withdrawalMinLocal(bundle)
+    val country = bundle.withdrawal?.countryName?.takeIf { it.isNotBlank() }
+        ?: bundle.withdrawal?.countryCode?.takeIf { it.isNotBlank() }
+    val saved = bundle.withdrawal?.savedDetails
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .background(
+                Brush.linearGradient(listOf(BanterRed, Color(0xFF9F1239))),
+                RoundedCornerShape(24.dp)
+            )
+    ) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(40.dp).background(Color.White.copy(alpha = 0.18f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Filled.AccountBalanceWallet,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Monetization balance",
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        if (balance != null) {
+                            WithdrawalUiState.formatMoney(
+                                symbol, code, balance, bundle.withdrawal?.minorUnits ?: 2
+                            )
+                        } else {
+                            "—"
+                        },
+                        color = Color.White,
+                        fontSize = 32.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (bundle.isVerified) VerifiedCheckIcon(size = 20.dp)
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(color = Color.White.copy(alpha = 0.18f), shape = CircleShape) {
+                    Row(
+                        Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            if (unlocked) Icons.Filled.LockOpen else Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            when {
+                                country != null && unlocked -> "$country · Withdrawals open"
+                                country != null -> "$country · Locked"
+                                unlocked -> "Withdrawals open"
+                                else -> "Locked"
+                            },
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                Text(
+                    withdrawalMinimumLabel(bundle),
+                    color = Color.White.copy(alpha = 0.9f),
+                    fontSize = 11.sp
+                )
+            }
+
+            if (balance != null && minLocal != null && minLocal > 0.0 && balance < minLocal) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    LinearProgressIndicator(
+                        progress = { (balance / minLocal).toFloat().coerceIn(0f, 1f) },
+                        color = Color.White,
+                        trackColor = Color.White.copy(alpha = 0.30f),
+                        modifier = Modifier.fillMaxWidth().height(7.dp)
+                    )
+                    Text(
+                        WithdrawalUiState.formatMoney(symbol, code, minLocal - balance) +
+                            " more to reach the minimum withdrawal.",
+                        color = Color.White.copy(alpha = 0.9f),
+                        fontSize = 11.sp
+                    )
+                }
+            }
+
+            Text(
+                if (gate == WithdrawalUiState.Gate.OPEN) {
+                    "Withdraw to your phone. Your saved details are kept for next time."
+                } else {
+                    WithdrawalUiState.lockedMessage(gate, bundle.withdrawal?.lockedMessage)
+                },
+                color = Color.White.copy(alpha = 0.92f),
+                fontSize = 12.sp,
+                lineHeight = 17.sp
+            )
+
+            if (saved != null && (saved.accountName.isNotBlank() ||
+                    saved.phoneMasked.isNotBlank() || saved.phoneNumber.isNotBlank())
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Filled.CheckCircle,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "Saved details: " + listOf(
+                            saved.accountName,
+                            saved.phoneMasked.ifBlank {
+                                WithdrawalUiState.maskPhone(saved.phoneNumber)
+                            }
+                        ).filter { it.isNotBlank() }.joinToString(" · "),
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            val pendingDispatch = bundle.withdrawal?.pendingMonthlyDispatchLocal
+            if (pendingDispatch != null && pendingDispatch > 0.0) {
+                Text(
+                    WithdrawalUiState.formatMoney(symbol, code, pendingDispatch) +
+                        " of content monetization earnings is waiting for the " +
+                        "monthly dispatch. Dispatched balance can be withdrawn " +
+                        "any time once your country is unlocked.",
+                    color = Color.White.copy(alpha = 0.9f),
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp
+                )
+            }
+            if (bundle.withdrawals.any { WithdrawalUiState.isOpenStatus(it.status) }) {
+                Text(
+                    "You have a withdrawal request in progress — its status is " +
+                        "shown below and we will notify you about every change.",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+
+            Button(
+                onClick = onWithdrawalClick,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color.White,
+                    contentColor = BanterRed
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().height(52.dp)
+                    .testTag("dashboard_withdraw_button")
+            ) {
+                Icon(
+                    if (unlocked) Icons.Filled.AttachMoney else Icons.Filled.Lock,
+                    contentDescription = null,
+                    tint = BanterRed,
+                    modifier = Modifier.size(19.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Withdrawal", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Filled.Notifications,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.85f),
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (unlocked) {
+                        "We will notify you when your request status changes."
+                    } else {
+                        "We will notify you as soon as withdrawals unlock for your country."
+                    },
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 11.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WithdrawalLockedDialog(
+    title: String,
+    message: String,
+    minimumLabel: String,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = BanterBg,
+        shape = RoundedCornerShape(24.dp),
+        icon = {
+            Box(
+                Modifier.size(52.dp).background(BanterRed, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Filled.Lock,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+        },
+        title = {
+            Text(title, color = BanterText, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(message, color = BanterMuted, fontSize = 13.sp, lineHeight = 19.sp)
+                Text(minimumLabel, color = BanterText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Filled.Notifications,
+                        contentDescription = null,
+                        tint = BanterRed,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "You will get a notification when withdrawals open for you.",
+                        color = BanterMuted,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) { Text("Got it", color = Color.White, fontWeight = FontWeight.SemiBold) }
+        }
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WithdrawalFormDialog(
+    bundle: DashboardBundle,
+    phone: String,
+    onPhoneChange: (String) -> Unit,
+    accountName: String,
+    onAccountNameChange: (String) -> Unit,
+    dateOfBirth: String,
+    onDateOfBirthChange: (String) -> Unit,
+    amount: String,
+    onAmountChange: (String) -> Unit,
+    onUseSavedDetails: () -> Unit,
+    errors: WithdrawalUiState.FormErrors,
+    submitting: Boolean,
+    onDismiss: () -> Unit,
+    onSubmit: () -> Unit
+) {
+    val symbol = withdrawalCurrencySymbol(bundle)
+    val code = withdrawalCurrencyCode(bundle)
+    val balance = withdrawalBalanceLocal(bundle)
+    val minLocal = withdrawalMinLocal(bundle)
+    val saved = bundle.withdrawal?.savedDetails
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(color = BanterBg, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(
+                Modifier
+                    .heightIn(max = 640.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(42.dp).background(BanterRed, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Filled.AccountBalanceWallet,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Withdrawal",
+                            color = BanterText,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 19.sp
+                        )
+                        Text(
+                            "Balance: " + (balance?.let {
+                                WithdrawalUiState.formatMoney(symbol, code, it)
+                            } ?: "—") + " · " + withdrawalMinimumLabel(bundle),
+                            color = BanterMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+                    IconButton(onClick = onDismiss, enabled = !submitting) {
+                        Icon(Icons.Filled.Close, contentDescription = "Close", tint = BanterMuted)
+                    }
+                }
+
+                if (saved != null &&
+                    (saved.accountName.isNotBlank() || saved.phoneMasked.isNotBlank() ||
+                        saved.phoneNumber.isNotBlank())
+                ) {
+                    Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Filled.CheckCircle,
+                                    contentDescription = null,
+                                    tint = BanterRed,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "Saved details",
+                                    color = BanterText,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp
+                                )
+                                Spacer(Modifier.weight(1f))
+                                TextButton(onClick = onUseSavedDetails, enabled = !submitting) {
+                                    Text("Use saved details", color = BanterRed, fontSize = 12.sp)
+                                }
+                            }
+                            if (saved.accountName.isNotBlank()) {
+                                Text(saved.accountName, color = BanterText, fontSize = 13.sp)
+                            }
+                            Text(
+                                saved.phoneMasked.ifBlank {
+                                    WithdrawalUiState.maskPhone(saved.phoneNumber)
+                                } + if (saved.dateOfBirthSet) {
+                                    " · Date of birth saved"
+                                } else {
+                                    ""
+                                },
+                                color = BanterMuted,
+                                fontSize = 12.sp
+                            )
+                            Text(
+                                "For your safety the full phone number and date " +
+                                    "of birth are never shown again — re-enter " +
+                                    "them below to confirm this withdrawal. " +
+                                    "Submitting saves them for next time.",
+                                color = BanterMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = phone,
+                    onValueChange = onPhoneChange,
+                    label = { Text("Phone number") },
+                    placeholder = { Text("+254…") },
+                    singleLine = true,
+                    isError = errors.phone != null,
+                    supportingText = errors.phone?.let { { Text(it) } },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    modifier = Modifier.fillMaxWidth().testTag("withdrawal_phone")
+                )
+                OutlinedTextField(
+                    value = accountName,
+                    onValueChange = onAccountNameChange,
+                    label = { Text("Name on phone") },
+                    placeholder = { Text("Full name registered on the number") },
+                    singleLine = true,
+                    isError = errors.accountName != null,
+                    supportingText = errors.accountName?.let { { Text(it) } },
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Words
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("withdrawal_name_on_phone")
+                )
+                OutlinedTextField(
+                    value = dateOfBirth,
+                    onValueChange = onDateOfBirthChange,
+                    label = { Text("Date of birth") },
+                    placeholder = { Text("DD/MM/YYYY") },
+                    singleLine = true,
+                    isError = errors.dateOfBirth != null,
+                    supportingText = {
+                        Text(errors.dateOfBirth ?: "Used to confirm the payout is yours.")
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth().testTag("withdrawal_date_of_birth")
+                )
+                OutlinedTextField(
+                    value = amount,
+                    onValueChange = onAmountChange,
+                    label = { Text("Amount to withdraw ($code)") },
+                    prefix = { Text("$symbol ") },
+                    singleLine = true,
+                    isError = errors.amount != null,
+                    supportingText = {
+                        Text(
+                            errors.amount ?: (
+                                withdrawalMinimumLabel(bundle) +
+                                    (balance?.let {
+                                        " · Balance " +
+                                            WithdrawalUiState.formatMoney(symbol, code, it)
+                                    } ?: "")
+                                )
+                        )
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth().testTag("withdrawal_amount")
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (minLocal != null) {
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                onAmountChange(String.format(Locale.US, "%.2f", minLocal))
+                            },
+                            label = { Text("Minimum", fontSize = 11.sp) },
+                            modifier = Modifier.heightIn(min = 40.dp)
+                        )
+                    }
+                    if (balance != null && balance > 0.0) {
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                onAmountChange(String.format(Locale.US, "%.2f", balance / 2.0))
+                            },
+                            label = { Text("Half balance", fontSize = 11.sp) },
+                            modifier = Modifier.heightIn(min = 40.dp)
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                onAmountChange(String.format(Locale.US, "%.2f", balance))
+                            },
+                            label = { Text("Full balance", fontSize = 11.sp) },
+                            modifier = Modifier.heightIn(min = 40.dp)
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = onSubmit,
+                    enabled = !submitting,
+                    colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().height(52.dp)
+                        .testTag("withdrawal_submit")
+                ) {
+                    if (submitting) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            modifier = Modifier.size(19.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(
+                        if (submitting) "Submitting…" else "Submit withdrawal request",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                }
+                Text(
+                    "After you submit, your request appears under Withdrawal requests " +
+                        "and we notify you when it is approved, rejected or paid.",
+                    color = BanterMuted,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp
+                )
+                TextButton(
+                    onClick = onDismiss,
+                    enabled = !submitting,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                ) { Text("Cancel", color = BanterMuted) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WithdrawalStatusPill(status: String) {
+    val label = WithdrawalUiState.statusLabel(status)
+    val color = when (label) {
+        "Paid" -> Color(0xFF16A34A)
+        "Rejected", "Cancelled" -> BanterRed
+        "Approved", "Processing" -> Color(0xFF2563EB)
+        else -> Color(0xFFB45309)
+    }
+    Surface(color = color.copy(alpha = 0.12f), shape = CircleShape) {
+        Row(
+            Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                when (label) {
+                    "Paid", "Approved" -> Icons.Filled.CheckCircle
+                    "Rejected", "Cancelled" -> Icons.Filled.Close
+                    else -> Icons.Filled.Schedule
+                },
+                contentDescription = null,
+                tint = color,
+                modifier = Modifier.size(12.dp)
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(label, color = color, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun WithdrawalRequestsSection(bundle: DashboardBundle) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Withdrawal requests",
+                color = BanterText,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 15.sp,
+                modifier = Modifier.weight(1f)
+            )
+            if (bundle.withdrawals.isNotEmpty()) {
+                Text(
+                    bundle.withdrawals.size.toString(),
+                    color = BanterMuted,
+                    fontSize = 12.sp
+                )
+            }
+        }
+        when {
+            bundle.withdrawals.isEmpty() && bundle.withdrawalsError != null -> Text(
+                "Withdrawal requests could not be loaded. Your balance is safe; " +
+                    "refresh to try again.",
+                color = BanterMuted,
+                fontSize = 12.sp
+            )
+            bundle.withdrawals.isEmpty() -> Surface(
+                color = BanterSurface,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    "No withdrawal requests yet. When you submit one, its status " +
+                        "will show here and we will notify you about every change.",
+                    color = BanterMuted,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    modifier = Modifier.padding(14.dp)
+                )
+            }
+            else -> bundle.withdrawals.take(10).forEachIndexed { index, request ->
+                Surface(
+                    color = BanterSurface,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                        .border(
+                            if (index == 0 && WithdrawalUiState.isOpenStatus(request.status)) {
+                                1.dp
+                            } else {
+                                0.dp
+                            },
+                            if (index == 0 && WithdrawalUiState.isOpenStatus(request.status)) {
+                                BanterRed.copy(alpha = 0.45f)
+                            } else {
+                                Color.Transparent
+                            },
+                            RoundedCornerShape(16.dp)
+                        )
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    WithdrawalUiState.formatMoney(
+                                        request.currencySymbol.ifBlank {
+                                            withdrawalCurrencySymbol(bundle)
+                                        },
+                                        request.currencyCode,
+                                        request.amountLocal
+                                    ) + (request.amountKes?.let {
+                                        " · " + WithdrawalUiState.formatKes(it)
+                                    } ?: ""),
+                                    color = BanterText,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 15.sp
+                                )
+                                Text(
+                                    listOfNotNull(
+                                        request.accountName?.takeIf { it.isNotBlank() },
+                                        request.phoneMasked?.takeIf { it.isNotBlank() },
+                                        formatRelativeTime(request.createdAt)
+                                            .takeIf { it.isNotBlank() }
+                                    ).joinToString(" · "),
+                                    color = BanterMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            WithdrawalStatusPill(request.status)
+                        }
+                        if (index == 0) {
+                            Text(
+                                WithdrawalUiState.statusMessage(
+                                    request.status, request.adminNote
+                                ),
+                                color = BanterMuted,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp
+                            )
+                        } else if (!request.adminNote.isNullOrBlank()) {
+                            Text(
+                                "Note: ${request.adminNote}",
+                                color = BanterMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
