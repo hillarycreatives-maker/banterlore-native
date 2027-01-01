@@ -175,6 +175,9 @@ public class WebRouteActivity extends AppCompatActivity {
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                if (PaystackCheckout.interceptNavigation(WebRouteActivity.this, view, request)) {
+                    return true;
+                }
                 Uri uri = request != null ? request.getUrl() : null;
                 if (uri != null) {
                     String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.US) : "";
@@ -183,7 +186,7 @@ public class WebRouteActivity extends AppCompatActivity {
                         return true;
                     }
                     if ("http".equals(scheme) || "https".equals(scheme)) {
-                        if ("appassets.androidplatform.net".equals(host) || host.endsWith("paystack.co") || host.endsWith("paystack.com")) {
+                        if ("appassets.androidplatform.net".equals(host)) {
                             return false;
                         }
                     }
@@ -532,6 +535,7 @@ public class WebRouteActivity extends AppCompatActivity {
             runOnUiThread(() -> {
                 try {
                     Uri parsed = Uri.parse(url.trim());
+                    if (PaystackCheckout.open(WebRouteActivity.this, parsed)) return;
                     CustomTabsIntent cti = new CustomTabsIntent.Builder().setShowTitle(true).build();
                     cti.launchUrl(WebRouteActivity.this, parsed);
                 } catch (Exception e) {

@@ -1,97 +1,81 @@
-// verify-admin-pin — replacement for the live function whose PIN was a
-// literal in source (audit 2027-01-01, High). Prepared, NOT deployed.
+// verify-admin-pin — MERGED, prepared 2027-01-01, NOT deployed.
 //
-// Changes vs live:
-//  - PIN comes from the ADMIN_PIN function secret only. No literal, no
-//    fallback: if the secret is unset this fails closed with 500.
-//  - Super-admin only (decision: Admin Center = Hillary as super_admin).
-//    Role is read from user_roles with the caller's JWT (RLS own-or-admin).
-//  - Constant-time PIN compare; generic error for wrong PIN / wrong role.
-// Contract preserved: POST {pin, type:"access"|"action"} with user JWT,
-// verify_jwt=true. Response shape {success:true} / {error} — confirm the
-// web bundle expects exactly this before deploying (notes-web §1).
-// Deploy steps: set ADMIN_PIN secret to a NEW pin (old literal is burned:
-// it shipped in source), deploy, then Hillary tests Admin Center entry.
-import { createClient } from "jsr:@supabase/supabase-js@2";
+// Live v6 (ACTIVE, verify_jwt=true) already reads ADMIN_ACCESS_PIN /
+// ADMIN_ACTION_PIN from function secrets, rate-limits 5 attempts / 15 min
+// per user+type via rate_limits, and answers {valid}. The combined-build
+// package version used a single ADMIN_PIN secret, had no rate limiting, and
+// answered {success} — deploying it as-is would have broken the PIN gate
+// (new unset secret, client reads result.valid). This merge keeps the live
+// contract and secrets, and adopts from the package: super_admin only
+// (live also allowed "admin"; zero admin rows exist today) and a
+// length-independent constant-time compare. Full analysis: package README.
+//
+// Deploy (only on Hillary's go-ahead): name "verify-admin-pin",
+// entrypoint index.ts, files index.ts + pin.ts, verify_jwt=true.
+// No secret changes needed: ADMIN_ACCESS_PIN / ADMIN_ACTION_PIN stay as-is.
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import {
+  decideRateLimit,
+  handleVerifyAdminPin,
+  type PinType,
+} from "./pin.ts";
 
-const origins = new Set([
-  "https://banterlore.app",
-  "https://www.banterlore.app",
-  "https://appassets.androidplatform.net",
-  "http://localhost:5173",
-  "http://localhost:8080",
-]);
-const cors = (req: Request) => {
-  const o = req.headers.get("origin") || "";
-  return {
-    "Access-Control-Allow-Origin": origins.has(o) ? o : "https://banterlore.app",
-    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-    "Access-Control-Allow-Methods": "POST, OPTIONS",
-    "Vary": "Origin",
-    "Content-Type": "application/json",
-    "Cache-Control": "no-store",
-  };
-};
-const json = (req: Request, body: Record<string, unknown>, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: cors(req) });
+const url = Deno.env.get("SUPABASE_URL") || "";
+const anon = Deno.env.get("SUPABASE_ANON_KEY") || "";
+const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
 
-// Length-independent constant-time compare over UTF-8 bytes.
-export function timingSafeEqual(a: string, b: string): boolean {
-  const ea = new TextEncoder().encode(a);
-  const eb = new TextEncoder().encode(b);
-  let diff = ea.length ^ eb.length;
-  const len = Math.max(ea.length, eb.length);
-  for (let i = 0; i < len; i++) {
-    diff |= (ea[i % Math.max(ea.length, 1)] ?? 0) ^ (eb[i % Math.max(eb.length, 1)] ?? 0);
-  }
-  return diff === 0 && ea.length === eb.length;
+// Service-role client for user_roles + rate_limits, as in live v6. Every
+// query below is scoped to the authenticated caller's own user id.
+const admin = url && service
+  ? createClient(url, service, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  })
+  : null;
+
+async function consumeAttempt(userId: string, type: PinType) {
+  const action = `admin_pin_${type}`;
+  const { data, error } = await admin!.from("rate_limits")
+    .select("id,hit_count,window_start")
+    .eq("ip_or_user", userId).eq("action", action).maybeSingle();
+  if (error) throw error;
+
+  const decision = decideRateLimit(data, Date.now());
+  if (!decision.allowed) return { allowed: false };
+
+  const { error: writeError } = await admin!.from("rate_limits")
+    .upsert({
+      ip_or_user: userId,
+      action,
+      hit_count: decision.hits,
+      window_start: decision.windowStartIso,
+    }, { onConflict: "ip_or_user,action" });
+  if (writeError) throw writeError;
+  return { allowed: true };
 }
 
-Deno.serve(async (req: Request) => {
-  if (req.method === "OPTIONS") return new Response("ok", { headers: cors(req) });
-  if (req.method !== "POST") return json(req, { error: "Method not allowed" }, 405);
-
-  const expectedPin = Deno.env.get("ADMIN_PIN") || "";
-  const url = Deno.env.get("SUPABASE_URL") || "";
-  const anon = Deno.env.get("SUPABASE_ANON_KEY") || "";
-  if (!expectedPin || !url || !anon) {
-    // Fail closed: never fall back to a baked-in PIN.
-    return json(req, { error: "Admin PIN not configured" }, 500);
-  }
-
-  const authorization = req.headers.get("Authorization") || "";
-  if (!authorization.startsWith("Bearer ")) {
-    return json(req, { error: "Authentication required" }, 401);
-  }
-  const client = createClient(url, anon, {
-    global: { headers: { Authorization: authorization } },
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-  const { data: authData, error: authError } = await client.auth.getUser();
-  if (authError || !authData?.user) return json(req, { error: "Invalid session" }, 401);
-
-  let body: Record<string, unknown>;
-  try {
-    body = await req.json();
-  } catch {
-    return json(req, { error: "Invalid JSON body" }, 400);
-  }
-  const pin = typeof body.pin === "string" ? body.pin : "";
-  const type = body.type === "action" ? "action" : "access";
-  void type; // same secret gates access + action, as before
-
-  const { data: roles, error: roleError } = await client
-    .from("user_roles")
-    .select("role")
-    .eq("user_id", authData.user.id);
-  const isSuperAdmin = !roleError &&
-    (roles ?? []).some((r: { role: string }) => r.role === "super_admin");
-  if (!isSuperAdmin || !timingSafeEqual(pin, expectedPin)) {
-    // One generic error: do not reveal whether role or PIN failed.
-    // NOTE: live function also rate-limited via rate_limits table; keep that
-    // behaviour by re-adding its exact insert once its columns are dumped
-    // (docs/SAFETY_FIXES.md) — do not deploy without rate limiting.
-    return json(req, { error: "Invalid PIN" }, 403);
-  }
-  return json(req, { success: true });
-});
+Deno.serve((req: Request) =>
+  handleVerifyAdminPin(req, {
+    isConfigured: () => Boolean(url && anon && service && admin),
+    getUserId: async (authorization) => {
+      const userClient = createClient(url, anon, {
+        global: { headers: { Authorization: authorization } },
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      const { data, error } = await userClient.auth.getUser();
+      return error || !data?.user ? null : data.user.id;
+    },
+    getRoles: async (userId) => {
+      const { data, error } = await admin!.from("user_roles")
+        .select("role").eq("user_id", userId);
+      if (error) throw error;
+      return (data ?? []).map((r: { role: string }) => String(r.role));
+    },
+    getSecret: (name) => Deno.env.get(name) || "",
+    consumeAttempt,
+    clearAttempts: async (userId, type) => {
+      const { error } = await admin!.from("rate_limits").delete()
+        .eq("ip_or_user", userId).eq("action", `admin_pin_${type}`);
+      if (error) throw error;
+    },
+  })
+);

@@ -391,6 +391,25 @@ class SupabaseAdminRepository(context: Context) {
 
     suspend fun executeAiAction(action: AiProposedAction): Result<String> {
         val targetId = action.targetId.trim()
+        // AI Co-Admin gate (gaps migration): server pre-audit BEFORE any
+        // execution. Gate defaults DISABLED; if the RPC refuses (gate off,
+        // not super-admin, action not allowlisted) nothing executes.
+        val auditAction = when (action.actionType) {
+            "end_livestream" -> "end_live"
+            else -> action.actionType
+        }
+        val auditReason = action.reason.trim().ifBlank { action.label.trim() }
+            .ifBlank { "AI Co-Admin proposed action" }
+        val audit = api.rpc("admin_log_ai_coadmin_action", JSONObject()
+            .put("p_action", auditAction)
+            .put("p_target_type", "ai_coadmin")
+            .put("p_target_id", targetId)
+            .put("p_reason", if (auditReason.length >= 8) auditReason else "AI Co-Admin: $auditReason")
+            .put("p_payload", JSONObject().put("label", action.label).put("riskLevel", action.riskLevel)))
+        if (!audit.ok) {
+            return Result.failure(IllegalStateException(
+                NativeSupabaseApi.extractErrorMessage(audit.body, "AI Co-Admin action refused (HTTP ${audit.code})")))
+        }
         return when (action.actionType) {
             "end_livestream" -> endLiveStream(targetId).map { "Ended live stream ${action.targetLabel}" }
             "end_all_live_streams" -> endAllLiveStreams().map { "Ended all active livestreams" }
