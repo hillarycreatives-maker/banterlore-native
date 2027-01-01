@@ -40,6 +40,20 @@ class SupabaseFeedRepository(private val context: Context) {
         @Volatile private var cachedPoolAccountScope: String = ""
         @Volatile private var cachedPoolPreferenceRevision: Long = -1L
         private const val RANKED_POOL_TTL_MS = 5L * 60_000L
+
+        /**
+         * Drop the cached ranked pool immediately (account switch, logout,
+         * fresh session). The pool is process-wide, so without this the
+         * previous account's/session's page could be served again.
+         */
+        @JvmStatic
+        fun invalidateCachedPool() {
+            cachedRankedPool = emptyList()
+            cachedPoolSeed = 0L
+            cachedPoolAtMs = 0L
+            cachedPoolAccountScope = ""
+            cachedPoolPreferenceRevision = -1L
+        }
         private const val VIEW_DEVICE_ID_PREF_KEY = "view_tracking_device_id"
         private val viewDeviceIdLock = Any()
 
@@ -86,7 +100,14 @@ class SupabaseFeedRepository(private val context: Context) {
 
     private fun authToken(): String {
         SupabaseClient.init(context)
-        return SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() } ?: anonKey
+        val token = SupabaseClient.currentUserToken?.takeIf { it.isNotBlank() } ?: return anonKey
+        // Never send a token whose JWT subject is a different account than
+        // the persisted user id (stale pairing after a switch): ranked
+        // results/signals would be attributed to the previous account.
+        val subject = SupabaseClient.extractJwtSub(token)
+        val uid = SupabaseClient.currentUserId?.takeIf { it.isNotBlank() }
+        if (subject != null && uid != null && subject != uid) return anonKey
+        return token
     }
 
     private fun anonymousViewDeviceId(): String = synchronized(viewDeviceIdLock) {
@@ -328,12 +349,19 @@ class SupabaseFeedRepository(private val context: Context) {
         }
     }
 
-    suspend fun getFeedPostsResult(limit: Int = 20, offset: Int = 0): FeedLoadResult = withContext(Dispatchers.IO) {
+    suspend fun getFeedPostsResult(
+        limit: Int = 20,
+        offset: Int = 0,
+        seedOverride: Long? = null
+    ): FeedLoadResult = withContext(Dispatchers.IO) {
         try {
             val token = authToken()
             val safeLimit = limit.coerceAtLeast(1)
             val safeOffset = offset.coerceAtLeast(0)
-            val seed = FeedRotationManager.getSessionSeed()
+            // Use the caller's session seed when given: the ranked RPC page
+            // and this local fallback must belong to the same session, or
+            // pagination mixes two rankings and repeats the first page.
+            val seed = seedOverride ?: FeedRotationManager.getSessionSeed()
             val preferenceRevision = FeedRotationManager.getPreferenceRevision()
             val accountScope = SupabaseClient.currentUserId?.takeIf { it.isNotBlank() } ?: "anonymous"
             val now = System.currentTimeMillis()
@@ -348,7 +376,9 @@ class SupabaseFeedRepository(private val context: Context) {
             }
 
             // Reuse the ranked pool for smooth in-session pagination with zero repeat jumps
-            if (safeOffset > 0 && cachedPoolSeed == seed && now - cachedPoolAtMs < RANKED_POOL_TTL_MS && safeOffset < cachedRankedPool.size) {
+            if (safeOffset > 0 && cachedPoolSeed == seed &&
+                !FeedSessionPolicy.isPoolStale(cachedPoolAtMs, now, RANKED_POOL_TTL_MS) &&
+                safeOffset < cachedRankedPool.size) {
                 if (cachedPoolPreferenceRevision != preferenceRevision) {
                     val alreadyServed = cachedRankedPool.take(safeOffset)
                     val remainingPool = cachedRankedPool.drop(safeOffset)
@@ -549,9 +579,11 @@ class SupabaseFeedRepository(private val context: Context) {
         if (ranked != null) return@withContext ranked
         // Local fallback ranking (existing behaviour).
         if (tab == FeedTab.FOR_YOU) {
-            return@withContext getFeedPostsResult(limit = limit, offset = fallbackOffset)
+            return@withContext getFeedPostsResult(
+                limit = limit, offset = fallbackOffset, seedOverride = sessionSeed
+            )
         }
-        val pool = getFeedPostsResult(limit = 60, offset = 0)
+        val pool = getFeedPostsResult(limit = 60, offset = 0, seedOverride = sessionSeed)
         val following = pool.posts.filter { it.isFollowing && it.id !in existingIds }
         val page = RankedFeedLogic.spaceCreators(
             items = following.drop(fallbackOffset).take(limit),
@@ -657,6 +689,7 @@ class SupabaseFeedRepository(private val context: Context) {
             isPinned = { it.isPinned },
             creatorId = { it.userId }
         )
+        recordFeedImpressionsAsync(spaced.map { it.id }, sessionSeed)
         return FeedLoadResult(
             posts = spaced,
             hasMore = hasMore,
@@ -671,6 +704,22 @@ class SupabaseFeedRepository(private val context: Context) {
      * blocks or breaks the UI; a missing RPC is simply dropped (local
      * preference scoring still records the same actions on-device).
      */
+    /**
+     * Record shown IDs so the server demotes this session's head next cold
+     * start. Fire-and-forget; anon sessions are rejected server-side.
+     */
+    fun recordFeedImpressionsAsync(postIds: List<String>, sessionSeed: Long) {
+        val ids = postIds.filter { it.isNotBlank() }.distinct().take(100)
+        if (ids.isEmpty()) return
+        pushScope.launch {
+            val payload = JSONObject().apply {
+                put("p_post_ids", JSONArray(ids))
+                put("p_session_seed", sessionSeed.toString())
+            }
+            executeRpc("record_feed_impressions", payload)
+        }
+    }
+
     fun recordFeedSignalAsync(
         postId: String,
         signal: String,

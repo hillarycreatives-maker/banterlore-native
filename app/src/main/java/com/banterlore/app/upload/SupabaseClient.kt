@@ -284,6 +284,14 @@ object SupabaseClient {
         refreshToken: String? = null,
         fromNativeRefresh: Boolean = false
     ) {
+        // Refuse a mismatched id/token pair outright: persisting it is how
+        // a stale async setUserSession from the previous account overwrote
+        // the new account and the switch "returned to the same account".
+        val tokenSubject = extractJwtSub(accessToken)
+        if (!userId.isNullOrBlank() && tokenSubject != null && tokenSubject != userId) {
+            Log.w(TAG, "persistSession refused: token subject does not match user id")
+            return
+        }
         synchronized(authLock) {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val prevUid = currentUserId?.takeIf { it.isNotBlank() } ?: prefs.getString("user_id", null)
@@ -303,6 +311,18 @@ object SupabaseClient {
                     .remove(KEY_WEB_AUTH_BLOB)
                     .remove(KEY_WEB_AUTH_KEY)
                     .putLong(KEY_LAST_NATIVE_ROTATION_MS, 0L)
+                if (com.banterlore.app.feed.FeedSessionPolicy.shouldClearRefreshToken(
+                        prevUid, userId, refreshToken
+                    )
+                ) {
+                    // New account arrived without a refresh token (legacy
+                    // setUserSession bridge): the old account's refresh
+                    // token must not stay paired with the new user id, or
+                    // the next native refresh rotates back to the old
+                    // account. Feed pool/seen are invalidated by callers.
+                    currentRefreshToken = null
+                    editor.remove("refresh_token")
+                }
             }
             if (!userId.isNullOrEmpty()) {
                 currentUserId = userId
@@ -366,8 +386,14 @@ object SupabaseClient {
                 val at = obj.optString("access_token", "").takeIf { it.isNotBlank() }
                 val rt = obj.optString("refresh_token", "").takeIf { it.isNotBlank() }
                 val userObj = obj.optJSONObject("user")
-                val uid = userObj?.optString("id", "")?.takeIf { it.isNotBlank() }
-                    ?: extractJwtSub(at)
+                val blobUid = userObj?.optString("id", "")?.takeIf { it.isNotBlank() }
+                val subject = extractJwtSub(at)
+                if (blobUid != null && subject != null && blobUid != subject) {
+                    // Internally inconsistent blob: never persist it.
+                    Log.w(TAG, "saveWebAuthBlob refused: blob user id != token subject")
+                    return
+                }
+                val uid = blobUid ?: subject
                 if (uid != null && !prevUid.isNullOrBlank() && uid != prevUid) {
                     // Account switch detected: purge previous account's profile & rotation state
                     currentUserName = null
@@ -379,6 +405,13 @@ object SupabaseClient {
                         .remove("phone_number")
                     .remove("avatar_url")
                         .putLong(KEY_LAST_NATIVE_ROTATION_MS, 0L)
+                    if (com.banterlore.app.feed.FeedSessionPolicy.shouldClearRefreshToken(
+                            prevUid, uid, rt
+                        )
+                    ) {
+                        currentRefreshToken = null
+                        editor.remove("refresh_token")
+                    }
                 }
                 if (uid != null) {
                     currentUserId = uid
@@ -426,7 +459,15 @@ object SupabaseClient {
                         return patched
                     }
                 }
-                return storedBlob
+                if (com.banterlore.app.feed.FeedSessionPolicy.isForeignAuthBlob(storedUid, nativeUid)) {
+                    // The stored blob belongs to the PREVIOUS account.
+                    // Returning it (the old behaviour) re-authenticated the
+                    // web layer as that account after a switch. Drop it and
+                    // fall through to synthesizing from the native session.
+                    prefs.edit().remove(KEY_WEB_AUTH_BLOB).remove(KEY_WEB_AUTH_KEY).commit()
+                } else {
+                    return storedBlob
+                }
             }
 
             if (!nativeUid.isNullOrBlank() && !nativeAt.isNullOrBlank() && !nativeRt.isNullOrBlank()) {
@@ -478,6 +519,8 @@ object SupabaseClient {
             val at = currentUserToken?.takeIf { it.isNotBlank() } ?: prefs.getString("access_token", null)
             val rt = currentRefreshToken?.takeIf { it.isNotBlank() } ?: prefs.getString("refresh_token", null)
             if (at.isNullOrBlank() || rt.isNullOrBlank()) return ""
+            val subject = extractJwtSub(at)
+            if (!uid.isNullOrBlank() && subject != null && subject != uid) return ""
             return try {
                 JSONObject().apply {
                     put("userId", uid ?: "")

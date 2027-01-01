@@ -37,7 +37,11 @@ object BanterLoreMediaCache {
     private var simpleCacheInstance: SimpleCache? = null
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val preCacheSemaphore = Semaphore(2) // 2 fast parallel prefetch lanes (Next #1, #2, #3)
+    // One precache lane only. Two parallel lanes plus the active player
+    // meant three downloads sharing the link; the playing video lost and
+    // rebuffered repeatedly. The next video still gets its head cached,
+    // just never at the active video's expense.
+    private val preCacheSemaphore = Semaphore(1)
     private val activePreCacheJobs = ConcurrentHashMap<String, Job>()
     private val activeCacheWriters = ConcurrentHashMap<String, CacheWriter>()
     private val bypassedUrls = ConcurrentHashMap.newKeySet<String>()
@@ -147,8 +151,13 @@ object BanterLoreMediaCache {
         bytesToPrecache: Long = DEFAULT_PRECACHE_BYTES
     ) {
         val appContext = context.applicationContext
+        // Hard bound at this layer too: the WebView bridge forwards whatever
+        // list/byte count the web layer asks for, and an unbounded list
+        // queued dozens of background downloads behind the active video.
+        val boundedBytes = bytesToPrecache.coerceIn(0L, DEFAULT_PRECACHE_BYTES)
         val orderedWanted = LinkedHashSet<String>()
         for (raw in urls) {
+            if (orderedWanted.size >= com.banterlore.app.feed.FeedSessionPolicy.MAX_PRELOAD_AHEAD) break
             val u = raw.trim()
             if (u.startsWith("http") && !u.contains(".mpd", ignoreCase = true)) orderedWanted.add(u)
         }
@@ -184,7 +193,7 @@ object BanterLoreMediaCache {
                         // The LRU cache may have evicted an item since it was marked pre-cached.
                         // Verify the on-disk head before skipping a new prefetch.
                         if (preCachedUrls.contains(url)) {
-                            val verifyHeadBytes = bytesToPrecache.coerceAtMost(256 * 1024L)
+                            val verifyHeadBytes = boundedBytes.coerceAtMost(256 * 1024L)
                             if (verifyHeadBytes > 0L && cache.isCached(url, 0, verifyHeadBytes)) {
                                 BanterLoreWebMediaProxy.warmRamVideoHeadFromCache(cache, url)
                                 return@withPermit
@@ -193,22 +202,22 @@ object BanterLoreMediaCache {
                         }
 
                         // Skip network download only if full target head window is already cached on disk
-                        val verifyBytes = bytesToPrecache.coerceAtMost(1536 * 1024L)
+                        val verifyBytes = boundedBytes.coerceAtMost(1536 * 1024L)
                         if (cache.isCached(url, 0, verifyBytes)) {
                             BanterLoreWebMediaProxy.warmRamVideoHeadFromCache(cache, url)
                             preCachedUrls.add(url)
                             return@withPermit
                         }
 
-                        Log.d(TAG, "Starting background pre-cache ($bytesToPrecache bytes) for: $url")
+                        Log.d(TAG, "Starting background pre-cache ($boundedBytes bytes) for: $url")
                         // Phase 1: fast 768 KB head first so L1 RAM hit + moov/frames are ready almost immediately
-                        val headBytes = bytesToPrecache.coerceAtMost(768 * 1024L)
+                        val headBytes = boundedBytes.coerceAtMost(768 * 1024L)
                         cacheByteRange(cache, url, headBytes)
                         BanterLoreWebMediaProxy.warmRamVideoHeadFromCache(cache, url)
 
                         // Phase 2: continue caching the remaining head window up to 2 MB on disk
-                        if (bytesToPrecache > headBytes) {
-                            cacheByteRange(cache, url, bytesToPrecache)
+                        if (boundedBytes > headBytes) {
+                            cacheByteRange(cache, url, boundedBytes)
                         }
                         preCachedUrls.add(url)
                         Log.d(TAG, "Pre-cache completed successfully: $url")

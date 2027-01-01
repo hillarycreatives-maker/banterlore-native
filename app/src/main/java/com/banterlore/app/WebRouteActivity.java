@@ -564,15 +564,66 @@ public class WebRouteActivity extends AppCompatActivity {
         @JavascriptInterface
         public void setUserSession(String userId, String accessToken, String email, String username, String displayName) {
             if (userId == null || userId.trim().isEmpty() || accessToken == null || accessToken.trim().isEmpty()) return;
+            SupabaseClient.init(WebRouteActivity.this);
+            String previousUid = SupabaseClient.getCurrentUserId();
             SupabaseClient.persistSession(WebRouteActivity.this, userId, accessToken, displayName, username);
             NotificationHelper.setCurrentAccountInfo(WebRouteActivity.this, userId, email, username);
+            if (previousUid != null && !previousUid.trim().isEmpty()
+                    && !previousUid.equals(userId)) {
+                onAccountSwitched(userId);
+            }
         }
 
         @JavascriptInterface
         public void setUserSessionWithRefresh(String userId, String accessToken, String refreshToken, String email, String username, String displayName) {
             if (userId == null || userId.trim().isEmpty() || accessToken == null || accessToken.trim().isEmpty()) return;
+            SupabaseClient.init(WebRouteActivity.this);
+            String previousUid = SupabaseClient.getCurrentUserId();
             SupabaseClient.persistSession(WebRouteActivity.this, userId, accessToken, displayName, username, refreshToken);
             NotificationHelper.setCurrentAccountInfo(WebRouteActivity.this, userId, email, username);
+            if (previousUid != null && !previousUid.trim().isEmpty()
+                    && !previousUid.equals(userId)) {
+                onAccountSwitched(userId);
+            }
+        }
+
+        // Feed seed/seen bridge: previously missing here, so a feed mounted
+        // in a layered route never received the native fresh-session seed
+        // and kept its restored first post.
+        @JavascriptInterface
+        public String getFeedSessionSeed() {
+            com.banterlore.app.feed.FeedRotationManager.init(WebRouteActivity.this);
+            return String.valueOf(com.banterlore.app.feed.FeedRotationManager.getSessionSeed());
+        }
+
+        @JavascriptInterface
+        public String rotateFeedSessionSeed() {
+            com.banterlore.app.feed.FeedRotationManager.init(WebRouteActivity.this);
+            return String.valueOf(com.banterlore.app.feed.FeedRotationManager.rotateSessionSeed());
+        }
+
+        @JavascriptInterface
+        public String getSeenItemsJson(String itemType) {
+            return com.banterlore.app.feed.FeedRotationManager
+                    .getSeenSnapshotJson(WebRouteActivity.this, itemType);
+        }
+
+        @JavascriptInterface
+        public void markItemSeen(String itemType, String itemId, boolean immediate) {
+            com.banterlore.app.feed.FeedRotationManager
+                    .markSeen(WebRouteActivity.this, itemType, itemId, immediate);
+        }
+
+        @JavascriptInterface
+        public String getLastFirstPostId() {
+            return com.banterlore.app.feed.FeedRotationManager
+                    .getLastFirstPostId(WebRouteActivity.this);
+        }
+
+        @JavascriptInterface
+        public void setLastFirstPostId(String itemId) {
+            com.banterlore.app.feed.FeedRotationManager
+                    .setLastFirstPostId(WebRouteActivity.this, itemId);
         }
 
         @JavascriptInterface
@@ -667,6 +718,48 @@ public class WebRouteActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void onAccountSwitched() {
+            onAccountSwitched("");
+        }
+
+        /**
+         * Verified switch reset (see MainActivity): only reset/enter the
+         * feed once persisted id + token subject match the account
+         * switched to; otherwise retry briefly, then surface
+         * banterlore:account-switch-mismatch. Previously this cleared a
+         * few caches but never rotated the seed, invalidated the ranked
+         * pool, rebound seen-history, or reset the feed.
+         */
+        @JavascriptInterface
+        public void onAccountSwitched(String expectedUserId) {
+            handleAccountSwitchedVerified(expectedUserId, 0);
+        }
+
+        private void handleAccountSwitchedVerified(String expectedUserId, int attempt) {
+            String expected = expectedUserId != null ? expectedUserId.trim() : "";
+            SupabaseClient.init(WebRouteActivity.this);
+            String nativeUid = SupabaseClient.getCurrentUserId();
+            String subject = SupabaseClient.extractJwtSub(SupabaseClient.getCurrentUserToken());
+            com.banterlore.app.feed.FeedSessionPolicy.AccountSwitchVerdict verdict =
+                    com.banterlore.app.feed.FeedSessionPolicy.INSTANCE
+                            .accountSwitchVerdict(expected, nativeUid, subject);
+            if (verdict == com.banterlore.app.feed.FeedSessionPolicy.AccountSwitchVerdict.MISMATCH
+                    || (verdict == com.banterlore.app.feed.FeedSessionPolicy.AccountSwitchVerdict.UNVERIFIED
+                        && !expected.isEmpty())) {
+                if (attempt < 2) {
+                    mainHandler.postDelayed(
+                            () -> handleAccountSwitchedVerified(expected, attempt + 1), 600L);
+                    return;
+                }
+                Log.w(TAG, "Account switch could not be verified; feed not entered");
+                runOnUiThread(() -> {
+                    if (webView != null) {
+                        webView.evaluateJavascript(
+                                "try{window.dispatchEvent(new CustomEvent('banterlore:account-switch-mismatch'));}catch(e){}",
+                                null);
+                    }
+                });
+                return;
+            }
             try {
                 com.banterlore.app.chat.ChatLocalStore.clearAllInMemoryCaches();
             } catch (Exception ignored) {}
@@ -678,6 +771,29 @@ public class WebRouteActivity extends AppCompatActivity {
                 com.banterlore.app.NotificationHelper.clearTransientAccountState(WebRouteActivity.this);
             } catch (Exception ignored) {}
             SupabaseClient.clearProfileAndRotationCache(WebRouteActivity.this);
+            try {
+                com.banterlore.app.feed.SupabaseFeedRepository.invalidateCachedPool();
+                com.banterlore.app.feed.FeedRotationManager.init(WebRouteActivity.this);
+                com.banterlore.app.feed.FeedRotationManager.rotateSessionSeed();
+                if (nativeUid != null && !nativeUid.trim().isEmpty()) {
+                    com.banterlore.app.feed.FeedRotationManager
+                            .pullCloudSeenAsync(WebRouteActivity.this, true);
+                }
+            } catch (Exception ignored) {}
+            runOnUiThread(() -> {
+                if (webView != null) {
+                    webView.evaluateJavascript(
+                            "(function(){try{" +
+                                    "sessionStorage.removeItem('banterlore_feed_post_id');" +
+                                    "sessionStorage.removeItem('banterlore_feed_index');" +
+                                    "localStorage.removeItem('bl_seen_web_fallback_v1');" +
+                                    "localStorage.removeItem('bl_last_first_post_id_v1');" +
+                                    "if(window.__BL_UNIFIED_ROTATION&&typeof window.__BL_UNIFIED_ROTATION.rotateSeed==='function'){window.__BL_UNIFIED_ROTATION.rotateSeed();}" +
+                                    "window.dispatchEvent(new CustomEvent('banterlore:reload-active-feed',{detail:{tab:window.__banterLoreActiveFeedTab||'home'}}));" +
+                                    "}catch(e){}})()",
+                            null);
+                }
+            });
         }
 
         @JavascriptInterface

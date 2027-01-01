@@ -172,7 +172,18 @@ public class MainActivity extends Activity {
     private String pendingLivePreviewFacing = "user";
     private long lastSyncedNativeRotationMs = 0L;
     private long lastBackgroundedAtMs = 0L;
-    private static final long BACKGROUND_IDLE_REFRESH_MS = 15L * 60L * 1000L;
+    // Same threshold as the native feed (FeedSessionPolicy) so the bundled
+    // web home feed and NativeFeedActivity agree on fresh vs preserve.
+    private static final long BACKGROUND_IDLE_REFRESH_MS =
+            com.banterlore.app.feed.FeedSessionPolicy.STALE_AFTER_MS;
+    private static final String KEY_BACKGROUNDED_AT_MS = "feed_backgrounded_at_ms";
+    // Process-scoped: false only in a brand-new process (cold launch,
+    // swipe-away, force-stop, process death). A recreated activity in the
+    // same process (rotation, native screen return) is not a cold start.
+    private static boolean processFeedSessionStarted = false;
+    private boolean pendingFreshFeedOnLoad = false;
+    private String lastAccountSwitchResetUid = "";
+    private long lastAccountSwitchResetAtMs = 0L;
     private String activeWebBundleSignature = "";
     private long lastRendererCrashElapsedMs = 0L;
     private int recentRendererCrashCount = 0;
@@ -260,9 +271,18 @@ public class MainActivity extends Activity {
 
         agoraVideoStage = findViewById(R.id.agoraVideoStage);
 
-        if (getIntent() != null && getIntent().getBooleanExtra("fresh_restart", false)) {
+        boolean coldProcessStart = !processFeedSessionStarted;
+        processFeedSessionStarted = true;
+        if (coldProcessStart
+                || (getIntent() != null && getIntent().getBooleanExtra("fresh_restart", false))) {
+            // Cold / swipe-away / force-stop / process death: fresh ranked
+            // session. Previously only fresh_restart rotated the seed and
+            // the background timestamp lived in memory, so a killed process
+            // relaunched onto the web layer's restored first post.
+            pendingFreshFeedOnLoad = true;
             try {
                 com.banterlore.app.feed.FeedRotationManager.rotateSessionSeed();
+                com.banterlore.app.feed.SupabaseFeedRepository.invalidateCachedPool();
             } catch (Exception ignored) {}
         }
         boolean webBundleChanged = refreshAndDetectWebBundleChange();
@@ -3544,6 +3564,103 @@ public class MainActivity extends Activity {
         WebViewMediaPause.resumeFromBackground(webView, false);
     }
 
+    /**
+     * Push a fresh feed session into the bundled web home feed: new native
+     * seed, restored post/index cleared, seen-fallback cleared, reload
+     * event dispatched. Guarded in JS by seed so a duplicate dispatch
+     * (page-finished + resume) cannot double-reload. This is the bridge
+     * the web feed actually listens to (__BL_UNIFIED_ROTATION.rotateSeed +
+     * banterlore:reload-active-feed); rotating the native seed alone never
+     * reached a web feed that had already mounted/restored its first post.
+     */
+    private void dispatchFreshFeedReloadToWeb() {
+        if (webView == null) return;
+        long seed;
+        try {
+            seed = com.banterlore.app.feed.FeedRotationManager.rotateSessionSeed();
+        } catch (Exception ignored) {
+            seed = System.currentTimeMillis();
+        }
+        final String seedText = String.valueOf(seed);
+        webView.evaluateJavascript(
+                "(function(){try{" +
+                        "if(window.__blFreshSessionSeedApplied===" + seedText + ")return;" +
+                        "window.__blFreshSessionSeedApplied=" + seedText + ";" +
+                        "sessionStorage.removeItem('banterlore_feed_post_id');" +
+                        "sessionStorage.removeItem('banterlore_feed_index');" +
+                        "localStorage.removeItem('bl_seen_web_fallback_v1');" +
+                        "localStorage.removeItem('bl_last_first_post_id_v1');" +
+                        "if(window.__BL_UNIFIED_ROTATION&&typeof window.__BL_UNIFIED_ROTATION.rotateSeed==='function'){window.__BL_UNIFIED_ROTATION.rotateSeed();}" +
+                        "var path=window.location.pathname||'';" +
+                        "if(path==='/'||path===''){" +
+                        "var tab=window.__banterLoreActiveFeedTab||'home';" +
+                        "window.dispatchEvent(new CustomEvent('banterlore:reload-active-feed',{detail:{tab:tab,seed:'" + seedText + "'}}));" +
+                        "}" +
+                        "}catch(e){}})()",
+                null
+        );
+    }
+
+    /**
+     * Verified account-switch reset. The feed is only reset/entered once
+     * the persisted native user id AND the access-token subject match the
+     * account switched to; a mismatch retries briefly (web may persist the
+     * session a beat after calling) and then surfaces
+     * banterlore:account-switch-mismatch instead of silently entering the
+     * feed as the previous account. expectedUserId may be empty for the
+     * legacy no-arg bridge call, which resets unverified as before.
+     */
+    private void handleAccountSwitchedVerified(String expectedUserId, int attempt) {
+        String expected = expectedUserId != null ? expectedUserId.trim() : "";
+        SupabaseClient.init(this);
+        String nativeUid = SupabaseClient.getCurrentUserId();
+        String subject = SupabaseClient.extractJwtSub(SupabaseClient.getCurrentUserToken());
+        com.banterlore.app.feed.FeedSessionPolicy.AccountSwitchVerdict verdict =
+                com.banterlore.app.feed.FeedSessionPolicy.INSTANCE
+                        .accountSwitchVerdict(expected, nativeUid, subject);
+        if (verdict == com.banterlore.app.feed.FeedSessionPolicy.AccountSwitchVerdict.MISMATCH
+                || (verdict == com.banterlore.app.feed.FeedSessionPolicy.AccountSwitchVerdict.UNVERIFIED
+                    && !expected.isEmpty())) {
+            if (attempt < 2) {
+                splashHandler.postDelayed(
+                        () -> handleAccountSwitchedVerified(expected, attempt + 1), 600L);
+                return;
+            }
+            Log.w("BanterLoreAuth", "Account switch could not be verified; feed not entered");
+            if (webView != null) {
+                webView.evaluateJavascript(
+                        "try{window.dispatchEvent(new CustomEvent('banterlore:account-switch-mismatch'));}catch(e){}",
+                        null);
+            }
+            return;
+        }
+        // De-dupe: setUserSession change detection and an explicit
+        // onAccountSwitched call for the same switch reset only once.
+        String resetUid = nativeUid != null ? nativeUid : expected;
+        long now = System.currentTimeMillis();
+        if (resetUid.equals(lastAccountSwitchResetUid)
+                && now - lastAccountSwitchResetAtMs < 3000L) {
+            return;
+        }
+        lastAccountSwitchResetUid = resetUid;
+        lastAccountSwitchResetAtMs = now;
+        try {
+            com.banterlore.app.feed.SupabaseFeedRepository.invalidateCachedPool();
+            com.banterlore.app.feed.FeedRotationManager.init(this);
+            if (nativeUid != null && !nativeUid.trim().isEmpty()) {
+                com.banterlore.app.feed.FeedRotationManager.pullCloudSeenAsync(this, true);
+            }
+        } catch (Exception ignored) {}
+        runOnUiThread(() -> {
+            if (webView != null) {
+                webView.evaluateJavascript(
+                        "try{if(window.__banterLoreSetAlertsBadge){window.__banterLoreSetAlertsBadge(0,'');}if(window.__banterLoreSetChatsBadge){window.__banterLoreSetChatsBadge(0,'');}}catch(e){}",
+                        null);
+            }
+            dispatchFreshFeedReloadToWeb();
+        });
+    }
+
     @Override
     protected void onPause() {
         isActivityResumed = false;
@@ -3566,6 +3683,13 @@ public class MainActivity extends Activity {
         isActivityResumed = false;
         if (!isFinishing()) {
             lastBackgroundedAtMs = System.currentTimeMillis();
+            // Persist (commit, not apply): if the process is killed while
+            // backgrounded, the next cold start still knows how long the
+            // feed was away instead of treating it as a short return.
+            try {
+                getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
+                        .edit().putLong(KEY_BACKGROUNDED_AT_MS, lastBackgroundedAtMs).commit();
+            } catch (Exception ignored) {}
         }
         pauseWebViewMediaForBackground();
         try {
@@ -3624,6 +3748,13 @@ public class MainActivity extends Activity {
             webView.onResume();
             webView.resumeTimers();
             webViewPausedForBg = false;
+            if (lastBackgroundedAtMs <= 0L) {
+                try {
+                    lastBackgroundedAtMs = getSharedPreferences(
+                            "banterlore_native_runtime", Context.MODE_PRIVATE)
+                            .getLong(KEY_BACKGROUNDED_AT_MS, 0L);
+                } catch (Exception ignored) {}
+            }
             boolean returnedAfterStop = lastBackgroundedAtMs > 0L;
             boolean returnedFromPaystack = awaitingPaystackCheckout;
             awaitingPaystackCheckout = false;
@@ -3632,26 +3763,20 @@ public class MainActivity extends Activity {
             boolean idleExpired = returnedAfterStop && !returnedFromPaystack
                     && (System.currentTimeMillis() - lastBackgroundedAtMs) >= BACKGROUND_IDLE_REFRESH_MS;
             lastBackgroundedAtMs = 0L;
+            try {
+                getSharedPreferences("banterlore_native_runtime", Context.MODE_PRIVATE)
+                        .edit().remove(KEY_BACKGROUNDED_AT_MS).apply();
+            } catch (Exception ignored) {}
             // Returning from Android Home / Recents is not itself a feed reload request.
             // Resume media and app state immediately, but rotate the feed only after a
-            // genuinely long background interval and only while a feed tab is visible.
+            // genuinely long background interval. Short returns preserve the
+            // post and its audio exactly as left (WebViewMediaPause).
             notifyWebViewAppForegrounded();
             if (idleExpired) {
                 try {
-                    com.banterlore.app.feed.FeedRotationManager.rotateSessionSeed();
+                    com.banterlore.app.feed.SupabaseFeedRepository.invalidateCachedPool();
                 } catch (Exception ignored) {}
-                webView.evaluateJavascript(
-                        "(function(){try{" +
-                                "var path=window.location.pathname||'';" +
-                                "if(path!=='/'&&path!=='')return;" +
-                                "sessionStorage.removeItem('banterlore_feed_post_id');" +
-                                "sessionStorage.removeItem('banterlore_feed_index');" +
-                                "if(window.__BL_UNIFIED_ROTATION&&typeof window.__BL_UNIFIED_ROTATION.rotateSeed==='function'){window.__BL_UNIFIED_ROTATION.rotateSeed();}" +
-                                "var tab=window.__banterLoreActiveFeedTab||'home';" +
-                                "window.dispatchEvent(new CustomEvent('banterlore:reload-active-feed',{detail:{tab:tab}}));" +
-                                "}catch(e){}})()",
-                        null
-                );
+                dispatchFreshFeedReloadToWeb();
             }
             webView.getSettings().setTextZoom(FontScaleHelper.WEBVIEW_TEXT_ZOOM_PERCENT);
             boolean liveStageVisible = agoraVideoStage != null && agoraVideoStage.getVisibility() == View.VISIBLE;
@@ -4273,6 +4398,14 @@ public class MainActivity extends Activity {
                 }
             }
             activity.scheduleSplashDismissalOnAppReady();
+            if (activity.pendingFreshFeedOnLoad
+                    && url != null && url.startsWith("https://appassets.androidplatform.net/")) {
+                // Cold/process-death start: push the fresh seed + reload
+                // into the web feed once it has mounted (seed-guarded in
+                // JS, so the delayed retry cannot double-reload).
+                activity.pendingFreshFeedOnLoad = false;
+                view.postDelayed(activity::dispatchFreshFeedReloadToWeb, 600L);
+            }
             activity.deliverPendingAuthCallback();
             activity.syncOnboardedNameWithWebClient(view);
             view.evaluateJavascript(
@@ -6013,10 +6146,20 @@ public class MainActivity extends Activity {
             if (userId == null || userId.trim().isEmpty() || accessToken == null || accessToken.trim().isEmpty()) {
                 return;
             }
+            SupabaseClient.init(MainActivity.this);
+            String previousUid = SupabaseClient.getCurrentUserId();
             SupabaseClient.persistSession(MainActivity.this, userId, accessToken, displayName, username);
             NotificationHelper.setCurrentAccountInfo(MainActivity.this, userId, email, username);
             BanterLoreMessagingService.syncStoredTokenAsync(MainActivity.this);
             com.banterlore.app.feed.FeedRotationManager.pullCloudSeenAsync(MainActivity.this, true);
+            // Do not rely on the web layer also calling onAccountSwitched:
+            // a changed account resets the feed here, verified against the
+            // persisted id + token subject before entering it.
+            if (previousUid != null && !previousUid.trim().isEmpty()
+                    && !previousUid.equals(userId)) {
+                clearAllPerAccountCachesInternal();
+                handleAccountSwitchedVerified(userId, 0);
+            }
         }
 
         @JavascriptInterface
@@ -6024,10 +6167,17 @@ public class MainActivity extends Activity {
             if (userId == null || userId.trim().isEmpty() || accessToken == null || accessToken.trim().isEmpty()) {
                 return;
             }
+            SupabaseClient.init(MainActivity.this);
+            String previousUid = SupabaseClient.getCurrentUserId();
             SupabaseClient.persistSession(MainActivity.this, userId, accessToken, displayName, username, refreshToken);
             NotificationHelper.setCurrentAccountInfo(MainActivity.this, userId, email, username);
             BanterLoreMessagingService.syncStoredTokenAsync(MainActivity.this);
             com.banterlore.app.feed.FeedRotationManager.pullCloudSeenAsync(MainActivity.this, true);
+            if (previousUid != null && !previousUid.trim().isEmpty()
+                    && !previousUid.equals(userId)) {
+                clearAllPerAccountCachesInternal();
+                handleAccountSwitchedVerified(userId, 0);
+            }
         }
 
         @JavascriptInterface
@@ -6035,6 +6185,14 @@ public class MainActivity extends Activity {
             // Do not wipe pendingAuthCallback here to prevent race conditions during OAuth return
             SupabaseClient.clearSession(MainActivity.this);
             NotificationHelper.setCurrentAccountInfo(MainActivity.this, "", "", "");
+            // Logout is an account change too: no previous-account feed,
+            // pool or seen state may leak into the next session.
+            clearAllPerAccountCachesInternal();
+            try {
+                com.banterlore.app.feed.SupabaseFeedRepository.invalidateCachedPool();
+                com.banterlore.app.feed.FeedRotationManager.init(MainActivity.this);
+            } catch (Exception ignored) {}
+            runOnUiThread(MainActivity.this::dispatchFreshFeedReloadToWeb);
         }
 
         @JavascriptInterface
@@ -6099,7 +6257,15 @@ public class MainActivity extends Activity {
                     String u = array.optString(i, "");
                     if (!u.isEmpty()) urls.add(u);
                 }
-                long bytes = bytesToPrecache > 0 ? bytesToPrecache : com.banterlore.app.cache.BanterLoreMediaCache.DEFAULT_PRECACHE_BYTES;
+                // Bounded at the bridge as well as in the cache: at most
+                // the next 2 videos x 2 MB, whatever the web layer asks.
+                if (urls.size() > com.banterlore.app.feed.FeedSessionPolicy.MAX_PRELOAD_AHEAD) {
+                    urls = new java.util.ArrayList<>(urls.subList(
+                            0, com.banterlore.app.feed.FeedSessionPolicy.MAX_PRELOAD_AHEAD));
+                }
+                long bytes = bytesToPrecache > 0
+                        ? Math.min(bytesToPrecache, com.banterlore.app.cache.BanterLoreMediaCache.DEFAULT_PRECACHE_BYTES)
+                        : com.banterlore.app.cache.BanterLoreMediaCache.DEFAULT_PRECACHE_BYTES;
                 // Run immediately on IO coroutines (zero WorkManager scheduling latency!)
                 com.banterlore.app.cache.BanterLoreMediaCache.INSTANCE.preCacheMedia(MainActivity.this, urls, bytes);
             } catch (Exception e) {
@@ -6540,18 +6706,23 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void onAccountSwitched() {
+            onAccountSwitched("");
+        }
+
+        /**
+         * Preferred switch signal: pass the user id switched TO. Native
+         * verifies the persisted id + token subject match it (retrying
+         * briefly) before resetting/entering the feed; on mismatch it
+         * dispatches banterlore:account-switch-mismatch instead of
+         * silently showing the previous account.
+         */
+        @JavascriptInterface
+        public void onAccountSwitched(String expectedUserId) {
             clearAllPerAccountCachesInternal();
-            try {
-                // Rebind the native rotation manager to the newly persisted Supabase account.
-                com.banterlore.app.feed.FeedRotationManager.init(MainActivity.this);
-                if (SupabaseClient.getCurrentUserId() != null && !SupabaseClient.getCurrentUserId().trim().isEmpty()) {
-                    com.banterlore.app.feed.FeedRotationManager.pullCloudSeenAsync(MainActivity.this, true);
-                }
-            } catch (Exception ignored) {}
+            handleAccountSwitchedVerified(expectedUserId, 0);
             runOnUiThread(() -> {
                 try {
                     if (webView != null) {
-                        webView.evaluateJavascript("try{localStorage.removeItem('bl_seen_web_fallback_v1');localStorage.removeItem('bl_last_first_post_id_v1');if(window.__banterLoreSetAlertsBadge){window.__banterLoreSetAlertsBadge(0,'');}if(window.__banterLoreSetChatsBadge){window.__banterLoreSetChatsBadge(0,'');}}catch(e){}", null);
                         webView.clearHistory();
                         webView.clearCache(false);
                         webView.clearFormData();

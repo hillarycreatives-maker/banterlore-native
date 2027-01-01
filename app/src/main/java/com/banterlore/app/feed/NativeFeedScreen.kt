@@ -80,23 +80,60 @@ fun NativeFeedScreen(
     val coroutineScope = rememberCoroutineScope()
     val preloadManager = remember(context) { VideoPreloadManager(context.applicationContext) }
     var isAppResumed by remember { mutableStateOf(true) }
-    var stoppedOnce by remember { mutableStateOf(false) }
+    // Elapsed-realtime moment the feed was last stopped (0 = not stopped).
+    // Short navigation (notifications/search/chat/profile) must preserve
+    // the post, position and audio; only a long background starts fresh.
+    // The previous code reloaded + scrolled to page 0 and released the
+    // player on EVERY return, then re-ranked onto the same deterministic
+    // top post: sticky first post, lost place, full rebuffer.
+    var stoppedAtElapsedMs by remember { mutableLongStateOf(0L) }
     var resumeEpoch by remember { mutableIntStateOf(0) }
+    // Set by the resume observer when FeedSessionPolicy says fresh; the
+    // LaunchedEffect below performs the reload once composition settles.
+    var freshResumePending by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
-                    if (stoppedOnce) {
-                        stoppedOnce = false
+                    val stoppedAt = stoppedAtElapsedMs
+                    stoppedAtElapsedMs = 0L
+                    val decision = FeedSessionPolicy.decideResume(
+                        backgroundedForMs = if (stoppedAt > 0L) {
+                            SystemClock.elapsedRealtime() - stoppedAt
+                        } else null,
+                        coldStart = false,
+                        paystackReturn = false,
+                        accountChanged = false,
+                        hasContent = true
+                    )
+                    if (decision == FeedSessionPolicy.ResumeDecision.FRESH_SESSION) {
+                        // Long background / screen-off: drop the stale player
+                        // and preloads, then reload a fresh ranked session.
+                        preloadManager.releaseAll()
+                        freshResumePending = true
                         resumeEpoch++
                     }
+                    // Short return: keep posts, pager position and the warm
+                    // pooled player; the surface play effect resumes the
+                    // same post with its preserved mute/pause state.
                     isAppResumed = true
                 }
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                Lifecycle.Event.ON_PAUSE -> {
+                    // Pause only. Releasing the player here forced a cold
+                    // decoder + full rebuffer on every short return.
                     isAppResumed = false
-                    stoppedOnce = true
-                    preloadManager.releaseAll()
+                    preloadManager.pauseAll()
+                    preloadManager.cancelPreloads()
+                    FeedRotationManager.flushSyncAsync(context)
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    isAppResumed = false
+                    if (stoppedAtElapsedMs == 0L) {
+                        stoppedAtElapsedMs = SystemClock.elapsedRealtime()
+                    }
+                    preloadManager.pauseAll()
+                    preloadManager.cancelPreloads()
                     FeedRotationManager.flushSyncAsync(context)
                 }
                 else -> Unit
@@ -178,27 +215,43 @@ fun NativeFeedScreen(
         pageCount = { posts.size.coerceAtLeast(1) }
     )
 
+    // Monotonic reload generation: concurrent reloads (initial, resume,
+    // tab switch, account switch) previously raced and whichever finished
+    // last won, resurrecting a stale first page. Only the newest reload
+    // may publish results.
+    var reloadGeneration by remember { mutableIntStateOf(0) }
+
     val reloadFeed: () -> Unit = {
+        val generation = ++reloadGeneration
         coroutineScope.launch {
             val activeTab = feedTab
-            // Every refresh / tab load re-ranks with a fresh session seed;
-            // pagination below reuses this seed so pages stay consistent.
-            feedSessionSeed = FeedRotationManager.rotateSessionSeed()
-            nextCursorScore = null
-            nextCursorId = null
             FeedRotationManager.init(context)
             val activeAccountId = SupabaseClient.currentUserId?.takeIf { it.isNotBlank() } ?: "anonymous"
             val accountChanged = hasResolvedFeedAccount && feedAccountId != activeAccountId
             if (accountChanged) {
                 // Never leave the previous account's content visible while the new feed loads.
                 posts = emptyList()
+                stories = emptyList()
+                userMutedByPostId.clear()
+                userPausedByPostId.clear()
                 hasMore = true
                 isLoadingMore = false
                 pagerState.scrollToPage(0)
+                SupabaseFeedRepository.invalidateCachedPool()
+                preloadManager.releaseAll()
             }
             feedAccountId = activeAccountId
             hasResolvedFeedAccount = true
-            FeedRotationManager.rotateSessionSeed()
+            // Exactly one seed rotation per fresh load, after account scope
+            // is resolved (init may itself rotate on account change). The
+            // old code rotated twice, so the seed sent to get_ranked_feed
+            // no longer matched FeedRotationManager's seed and the local
+            // fallback pool keyed on a different session than pagination.
+            // Pagination below reuses this seed so pages stay consistent.
+            val loadSeed = FeedRotationManager.rotateSessionSeed()
+            feedSessionSeed = loadSeed
+            nextCursorScore = null
+            nextCursorId = null
             if (posts.isEmpty()) isLoading = true
             loadError = null
             val targetDeferred = if (!initialPostId.isNullOrBlank()) {
@@ -212,13 +265,15 @@ fun NativeFeedScreen(
                     limit = 15,
                     cursorScore = null,
                     cursorId = null,
-                    sessionSeed = feedSessionSeed,
+                    sessionSeed = loadSeed,
                     fallbackOffset = 0
                 )
             }
             launch {
                 val loadedStories = repository.getStories()
-                if (feedAccountId == activeAccountId) stories = loadedStories
+                if (generation == reloadGeneration && feedAccountId == activeAccountId) {
+                    stories = loadedStories
+                }
             }
 
             val rawTargetPost = targetDeferred?.await()
@@ -245,6 +300,17 @@ fun NativeFeedScreen(
                 )
             } else rawTargetPost
 
+            // A newer reload (or an account switch mid-load) supersedes
+            // this one: never publish its stale page over the fresh one.
+            if (generation != reloadGeneration) return@launch
+            val accountNow = SupabaseClient.currentUserId?.takeIf { it.isNotBlank() } ?: "anonymous"
+            if (accountNow != activeAccountId) {
+                // Account changed while loading: drop this account's page
+                // and load the new account's feed instead of showing it.
+                reloadFeed()
+                return@launch
+            }
+
             // Only push intermediate page 0 when no preview post was already on screen
             if (targetPost != null && initialPreviewPost == null) {
                 val existingRest = posts.filterNot { it.id == targetPost.id }
@@ -263,12 +329,24 @@ fun NativeFeedScreen(
             val combined = if (pinnedTarget != null) {
                 listOf(pinnedTarget) + res.posts.filterNot { it.id == pinnedTarget.id }
             } else {
-                FeedRotationManager.enforceFreshFirstItem(
+                // Fresh session: demote everything this account/device saw
+                // recently (not just the single previous first post). The
+                // server seed jitter is only +0.05, so without this the
+                // same deterministic top post wins every cold/long resume.
+                FeedSessionPolicy.demoteRecentlySeen(
                     items = res.posts,
-                    excludedFirstId = FeedRotationManager.getLastFirstPostId(context),
-                    getId = { it.id }
+                    nowMs = System.currentTimeMillis(),
+                    seed = loadSeed,
+                    lastFirstId = FeedRotationManager.getLastFirstPostId(context),
+                    getId = { it.id },
+                    seenAtMs = { post ->
+                        FeedRotationManager.getSeenEntry(context, post.postType, post.id)
+                            ?.lastSeenAtMs ?: 0L
+                    },
+                    isPinned = { it.isPinned }
                 )
             }
+            if (generation != reloadGeneration) return@launch
             if (combined.isNotEmpty() || posts.isEmpty()) {
                 posts = combined
                 if (pagerState.pageCount > 0) {
@@ -302,10 +380,13 @@ fun NativeFeedScreen(
         tabSwitchCount++
     }
 
-    // A foreground return starts a fresh recommendation session for the normal
-    // Explore feed. Explicit post links remain anchored to their requested post.
+    // Only a long-background return (FeedSessionPolicy.FRESH_SESSION, set
+    // by the lifecycle observer) starts a fresh recommendation session.
+    // Short returns preserve post/position/audio and never reach here.
+    // Explicit post links remain anchored to their requested post.
     LaunchedEffect(resumeEpoch, initialPostId) {
-        if (resumeEpoch > 0 && initialPostId.isNullOrBlank()) {
+        if (resumeEpoch > 0 && freshResumePending && initialPostId.isNullOrBlank()) {
+            freshResumePending = false
             reloadFeed()
         }
     }
@@ -386,15 +467,20 @@ fun NativeFeedScreen(
         if (!waitsForMediaLoad) recordLoadedPostView(currentPost)
     }
 
-    // Single coordinated preload pipeline (next 3 videos x 2 MB, cancels out-of-window jobs)
-    // + automatic infinite pagination near the end of the feed.
-    LaunchedEffect(pagerState.currentPage, posts) {
-        if (posts.isNotEmpty()) {
+    // Single coordinated preload pipeline (next 2 videos x 2 MB on one
+    // lane, cancels out-of-window jobs) + automatic infinite pagination
+    // near the end of the feed. No preloads while backgrounded.
+    LaunchedEffect(pagerState.currentPage, posts, isAppResumed) {
+        if (!isAppResumed) {
+            preloadManager.cancelPreloads()
+        } else if (posts.isNotEmpty()) {
             val videoUrlByIndex = posts.map {
                 if (!it.isPhotoPost && it.postType != "audio" && it.postType != "song" && it.postType != "text") it.mediaUrl else ""
             }
             preloadManager.preloadUpcomingVideos(pagerState.currentPage, videoUrlByIndex)
             if (hasMore && !isLoadingMore && pagerState.currentPage >= posts.size - 3) {
+                val paginationAccountId = feedAccountId
+                val paginationGeneration = reloadGeneration
                 isLoadingMore = true
                 // Ranked keyset pagination; local fallback uses offset. A page
                 // that dedupes to nothing still advances the cursor, so keep
@@ -413,6 +499,12 @@ fun NativeFeedScreen(
                         existingIds = existingIds,
                         recentCreatorIds = posts.takeLast(2).map { it.userId }
                     )
+                    // Account switch / fresh reload mid-pagination: drop
+                    // this page instead of appending the old account's
+                    // posts to the new feed.
+                    if (paginationAccountId != feedAccountId ||
+                        paginationGeneration != reloadGeneration
+                    ) break
                     nextCursorScore = next.nextCursorScore
                     nextCursorId = next.nextCursorId
                     usedServerRanking = next.usedServerRanking
@@ -1387,14 +1479,20 @@ private fun NativeVideoPlayerSurface(
         isBuffering = !alreadyReadyPlaying && exoPlayer.playerError == null
     }
 
-    // Fast watchdog: if SimpleCache stalls or Search->Fullscreen codec handoff delays first frame,
-    // quickly bypass disk cache to direct HTTP, and only surface Retry if stream truly cannot play.
+    // Watchdog: if SimpleCache stalls or Search->Fullscreen codec handoff
+    // delays first frame, bypass disk cache to direct HTTP, and only
+    // surface Retry if stream truly cannot play. The old 1.8s trigger
+    // fired on merely slow networks, released the player and restarted
+    // the download from zero via direct HTTP - a self-inflicted
+    // stop-continue loop. Now it waits longer and only restarts when
+    // literally nothing has buffered.
     LaunchedEffect(exoPlayer, isActive, isUserPaused, firstFrameRendered, playbackFailed, retryEpoch) {
         if (!isActive || isUserPaused || firstFrameRendered || playbackFailed) return@LaunchedEffect
         if (!cacheRetried) {
-            delay(1_800L)
+            delay(4_000L)
             if (currentIsActive && !currentIsUserPaused && currentIsAppResumed &&
-                !firstFrameRendered && !exoPlayer.isPlaying && !playbackFailed
+                !firstFrameRendered && !exoPlayer.isPlaying && !playbackFailed &&
+                exoPlayer.bufferedPosition <= 0L && exoPlayer.currentPosition <= 0L
             ) {
                 cacheRetried = true
                 isBuffering = true
@@ -1533,7 +1631,16 @@ private fun NativeVideoPlayerSurface(
     }
 
     LaunchedEffect(isActive, isUserPaused, exoPlayer, videoUrl, resumeEpoch, isAppResumed) {
-        if (isActive && isAppResumed && !isUserPaused) {
+        // Single-active-player rule (FeedSessionPolicy): only the active,
+        // foreground, not user-paused page plays; an offscreen surface
+        // pauses the shared player only if it still owns it.
+        val action = FeedSessionPolicy.playerAction(
+            isActivePage = isActive,
+            isAppResumed = isAppResumed,
+            isUserPaused = isUserPaused,
+            ownsPlayer = preloadManager.getPlayerOrNull(videoUrl) === exoPlayer
+        )
+        if (action == FeedSessionPolicy.PlayerAction.PLAY) {
             if (exoPlayer.playbackState == Player.STATE_IDLE) {
                 exoPlayer.prepare()
             }
@@ -1543,7 +1650,7 @@ private fun NativeVideoPlayerSurface(
             exoPlayer.volume = if (isMuted) 0f else 1f
             exoPlayer.playWhenReady = true
             exoPlayer.play()
-        } else if (preloadManager.getPlayerOrNull(videoUrl) === exoPlayer) {
+        } else if (action == FeedSessionPolicy.PlayerAction.PAUSE) {
             exoPlayer.playWhenReady = false
             exoPlayer.pause()
         }

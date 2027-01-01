@@ -26,7 +26,10 @@ class VideoPreloadManager(private val context: Context) {
 
     companion object {
         private const val TAG = "VideoPreloadManager"
-        // Pre-download 2 MB per upcoming post (~5-8s continuous cushion) without starving active playback
+        // Pre-download 2 MB per upcoming post (~5-8s continuous cushion) without starving active playback.
+        // Bounded to the next FeedSessionPolicy.MAX_PRELOAD_AHEAD videos on a
+        // single precache lane (BanterLoreMediaCache) so background downloads
+        // never compete with the playing video for bandwidth.
         const val PRELOAD_BYTES = BanterLoreMediaCache.DEFAULT_PRECACHE_BYTES
         // Cap to 1 active hardware decoder at a time so devices/emulators never evict codecs via ResourceManager.
         const val MAX_ACTIVE_DECODERS = 1
@@ -69,8 +72,12 @@ class VideoPreloadManager(private val context: Context) {
             .setBufferDurationsMs(
                 /* minBufferMs = */ 12_000,
                 /* maxBufferMs = */ 30_000,
-                /* bufferForPlaybackMs = */ 200,
-                /* bufferForPlaybackAfterRebufferMs = */ 1_500
+                // 200ms start / 1.5s rebuffer thresholds made playback start
+                // on a sliver of buffer and stop-start many times a minute on
+                // slow networks. A slightly deeper cushion trades a fraction
+                // of startup latency for continuous playback.
+                /* bufferForPlaybackMs = */ 800,
+                /* bufferForPlaybackAfterRebufferMs = */ 3_000
             )
             .setBackBuffer(5_000, /* retainBackBufferFromKeyframe = */ true)
             .setPrioritizeTimeOverSizeThresholds(true)
@@ -98,25 +105,24 @@ class VideoPreloadManager(private val context: Context) {
     }
 
     /**
-     * Windowed Preload Strategy: Pre-caches 2 MB heads for the next 3 upcoming videos through the
-     * unified BanterLoreMediaCache queue, automatically cancelling stale out-of-window jobs.
+     * Windowed preload: pre-caches 2 MB heads for the next
+     * [FeedSessionPolicy.MAX_PRELOAD_AHEAD] upcoming videos through the
+     * unified BanterLoreMediaCache queue, automatically cancelling stale
+     * out-of-window jobs. The previous next-3 window on two parallel lanes
+     * meant up to three downloads (active + 2 precache) shared the link,
+     * starving the playing video into repeated rebuffering.
      */
     fun preloadUpcomingVideos(currentIndex: Int, videoUrls: List<String>) {
-        val wantedUrls = ArrayList<String>(3)
-        if (videoUrls.isNotEmpty()) {
-            val windowStart = currentIndex + 1
-            val windowEnd = minOf(currentIndex + 3, videoUrls.lastIndex)
-            if (windowStart <= windowEnd) {
-                for (idx in windowStart..windowEnd) {
-                    val url = videoUrls.getOrNull(idx)?.trim().orEmpty()
-                    if (url.startsWith("http") && url != activeUrl && !cacheBypassedUrls.contains(url)) {
-                        wantedUrls.add(url)
-                    }
-                }
-            }
-        }
+        val wantedUrls = com.banterlore.app.feed.FeedSessionPolicy
+            .preloadWindow(currentIndex, videoUrls, activeUrl)
+            .filterNot { cacheBypassedUrls.contains(it) }
         // Passing an empty list also clears stale preloads when the feed reaches its end.
         BanterLoreMediaCache.preCacheMedia(appContext, wantedUrls, PRELOAD_BYTES)
+    }
+
+    /** Cancel every background preload (backgrounding / fresh session / account switch). */
+    fun cancelPreloads() {
+        BanterLoreMediaCache.preCacheMedia(appContext, emptyList(), PRELOAD_BYTES)
     }
 
     fun markCacheBypassed(videoUrl: String) {
@@ -132,17 +138,18 @@ class VideoPreloadManager(private val context: Context) {
      */
     fun getOrCreatePlayer(index: Int, videoUrl: String): ExoPlayer {
         val cleanUrl = videoUrl.trim()
-        val wasActivelyCachingAndUncached = BanterLoreMediaCache.isActivelyCaching(cleanUrl) &&
-            !BanterLoreMediaCache.isCached(appContext, cleanUrl, 128 * 1024L)
         // Immediately yield any background pre-cache for this active URL & warm RAM head
         BanterLoreMediaCache.prioritizeActiveUrl(appContext, cleanUrl)
 
         val player = ensurePooledPlayer()
+        // Do NOT bypass the cache just because a precache was in flight:
+        // CacheDataSource reads the partial head and fetches only the rest,
+        // while bypassing discarded that progress and downloaded the same
+        // bytes twice in parallel (duplicate decode/download contention).
         val shouldBypass = cacheBypassedUrls.contains(cleanUrl) ||
             BanterLoreMediaCache.isBypassed(cleanUrl) ||
             cleanUrl.contains(".m3u8", ignoreCase = true) ||
-            cleanUrl.contains(".mpd", ignoreCase = true) ||
-            wasActivelyCachingAndUncached
+            cleanUrl.contains(".mpd", ignoreCase = true)
 
         val needsReload = activeUrl != cleanUrl ||
             activeBypassCache != shouldBypass ||
@@ -272,6 +279,9 @@ class VideoPreloadManager(private val context: Context) {
     }
 
     fun releaseAll() {
+        // Cancel the whole preload window, not just the active URL: stale
+        // precache jobs otherwise keep downloading behind the next session.
+        cancelPreloads()
         activeUrl?.let { BanterLoreMediaCache.cancelPreCache(it) }
         activeUrl = null
         activePageIndex = -1
