@@ -376,13 +376,24 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
         if (TextUtils.isEmpty(type)) {
             type = data.get("event_type");
         }
+        // Actor avatar (RIGHT): first mentioned actor for grouped alerts, the
+        // message sender, or the follower. Subject thumbnail (LEFT, near the
+        // small logo): the post/song/stream being liked, commented on or shared.
+        String actorAvatarUrl = firstNonEmpty(data,
+                "actor_avatar_url", "first_actor_avatar_url", "sender_avatar_url", "avatar_url");
+        String subjectThumbnailUrl = firstNonEmpty(data,
+                "post_thumbnail_url", "subject_thumbnail_url", "thumbnail_url", "media_thumbnail_url");
         String imageUrl = data.get("image_url");
-        if (TextUtils.isEmpty(imageUrl)) {
-            imageUrl = data.get("avatar_url");
+        if (TextUtils.isEmpty(actorAvatarUrl) && !TextUtils.isEmpty(imageUrl)
+                && !imageUrl.equals(subjectThumbnailUrl)) {
+            // Legacy payloads put the actor avatar in image_url.
+            actorAvatarUrl = imageUrl;
         }
-        if (TextUtils.isEmpty(imageUrl) && message.getNotification() != null && message.getNotification().getImageUrl() != null) {
-            imageUrl = message.getNotification().getImageUrl().toString();
+        if (TextUtils.isEmpty(subjectThumbnailUrl) && message.getNotification() != null
+                && message.getNotification().getImageUrl() != null) {
+            subjectThumbnailUrl = message.getNotification().getImageUrl().toString();
         }
+        String groupKey = firstNonEmpty(data, "group_key", "collapse_key");
 
         // Ensure follow/friend_connection routes carry actor=<id> so Follow Back notification action works cleanly
         if (!TextUtils.isEmpty(actorId) && !TextUtils.isEmpty(route)) {
@@ -421,15 +432,19 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
         String targetHandle = data.get("target_handle");
         String targetDisplayName = data.get("target_display_name");
 
-        // 6. Deduplicate against Realtime/Poll worker using message_id / dm_id / notification_id
-        String dedupKey = data.get("dedup_key");
-        if (TextUtils.isEmpty(dedupKey)) {
-            String dmId = data.get("dm_id");
-            String notifRowId = data.get("notification_id");
-            if (!TextUtils.isEmpty(dmId)) dedupKey = "dm_" + dmId;
-            else if (!TextUtils.isEmpty(notifRowId)) dedupKey = "notif_" + notifRowId;
-        }
-        String serverNotificationId = data.get("notification_id");
+        // 6. Deduplicate against the poll worker. Exact delivery = server
+        // notification id (or user_notifications row id); group_key only decides
+        // which tray card a grouped update replaces, it must not drop updates.
+        String serverNotificationId = firstNonEmpty(data, "notification_id", "server_notification_id");
+        String userNotificationId = firstNonEmpty(data, "user_notification_id", "user_notifications_id");
+        String exactDedupKey = null;
+        String dmId = data.get("dm_id");
+        if (!TextUtils.isEmpty(serverNotificationId)) exactDedupKey = "notif_" + serverNotificationId;
+        else if (!TextUtils.isEmpty(userNotificationId)) exactDedupKey = "unotif_" + userNotificationId;
+        else if (!TextUtils.isEmpty(dmId)) exactDedupKey = "dm_" + dmId;
+        else if (!TextUtils.isEmpty(data.get("dedup_key"))
+                && !data.get("dedup_key").equals(groupKey)) exactDedupKey = data.get("dedup_key");
+        String dedupKey = exactDedupKey;
         String recipientId = !TextUtils.isEmpty(targetUserId)
                 ? targetUserId : NotificationHelper.getCurrentAccountId(this);
         if (wasServerNotificationRead(recipientId, serverNotificationId)) {
@@ -437,17 +452,20 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
             Log.d(TAG, "Skipping already-read server notification: " + serverNotificationId);
             return;
         }
-        if (!TextUtils.isEmpty(dedupKey)) {
-            if (NotificationHelper.wasAlreadyNotified(this, dedupKey)) {
-                Log.d(TAG, "Skipping duplicate FCM notification: " + dedupKey);
-                return;
+        // Also record the row-id form so the poll worker (which sees the
+        // user_notifications row) recognises this delivery, and vice versa.
+        if (!TextUtils.isEmpty(userNotificationId)) {
+            NotificationHelper.markAsNotified(this, "notif_" + userNotificationId);
+            if (!TextUtils.isEmpty(targetUserId)) {
+                NotificationHelper.markAsNotified(this, "notif_" + targetUserId + "_" + userNotificationId);
             }
-            NotificationHelper.markAsNotified(this, dedupKey);
         }
-
+        // NotificationHelper atomically claims the exact delivery and derives the
+        // canonical tray id from group/server id; this fallback id is only used
+        // for payloads with neither.
         int notificationId = !TextUtils.isEmpty(dedupKey)
-                ? Math.abs(dedupKey.hashCode())
-                : Math.abs((title + body + System.currentTimeMillis()).hashCode());
+                ? NotificationHelper.notificationIdForKey(dedupKey)
+                : NotificationHelper.notificationIdForKey(title + body + System.currentTimeMillis());
         NotificationHelper.showNotification(
                 this,
                 title,
@@ -455,12 +473,16 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
                 notificationId,
                 route,
                 type,
-                imageUrl,
+                actorAvatarUrl,
+                subjectThumbnailUrl,
                 targetUserId,
                 targetEmail,
                 targetHandle,
                 targetDisplayName,
-                serverNotificationId
+                serverNotificationId,
+                actorId,
+                groupKey,
+                exactDedupKey
         );
 
         // Refresh the in-app unread badges when a push arrives while MainActivity is foregrounded.
@@ -469,6 +491,14 @@ public class BanterLoreMessagingService extends FirebaseMessagingService {
             badgeRefresh.setPackage(getPackageName());
             sendBroadcast(badgeRefresh);
         } catch (Exception ignored) {}
+    }
+
+    private static String firstNonEmpty(Map<String, String> data, String... keys) {
+        for (String key : keys) {
+            String value = data.get(key);
+            if (!TextUtils.isEmpty(value)) return value.trim();
+        }
+        return null;
     }
 
     public static String getStoredToken(Context context) {

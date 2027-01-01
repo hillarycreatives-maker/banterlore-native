@@ -48,7 +48,8 @@ internal object NotificationsSyncHelpers {
         val streamId: String? = null,
         val isFollow: Boolean = false,
         val isContact: Boolean = false,
-        val isSynthetic: Boolean = false
+        val isSynthetic: Boolean = false,
+        val previewImageUrl: String? = null
     )
 
     internal data class MiniProfile(
@@ -282,6 +283,45 @@ internal object NotificationsSyncHelpers {
             maxAgeMs >= 0L && nowMs - createdAtMs <= maxAgeMs
         }
     }
+
+    /** Normalised actor identity for follow dedupe/grouping (id or name). */
+    fun followActorKey(actorId: String?, actorName: String?): String? {
+        val id = actorId?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
+        if (id != null) return "follow:$id"
+        val name = actorName?.trim()?.lowercase(Locale.ROOT)
+            ?.removePrefix("@")?.replace(Regex("\\s+"), " ")
+            ?.takeIf { it.isNotBlank() && !isBadPlaceholderName(it) }
+        return name?.let { "follow:name:$it" }
+    }
+
+    /**
+     * Timestamp for the synthetic "you are verified" row. Never "now": an old
+     * grant must sort at its grant time (or first-seen time, persisted by the
+     * caller), otherwise it re-pins itself to the top on every load.
+     * Returns null when the grant is too old to surface as a fresh alert.
+     */
+    fun syntheticVerificationCreatedAt(
+        grantedAt: String?,
+        firstSeenMs: Long,
+        nowMs: Long,
+        maxAgeMs: Long = 30L * 24L * 3600L * 1000L
+    ): String? {
+        val grantedMs = parseIsoMillis(grantedAt)
+        val effectiveMs = when {
+            grantedMs > 0L -> grantedMs
+            firstSeenMs > 0L -> firstSeenMs
+            else -> nowMs
+        }
+        if (nowMs - effectiveMs > maxAgeMs) return null
+        return java.time.Instant.ofEpochMilli(effectiveMs).toString()
+    }
+
+    /** Exact-delivery dedup keys shared by FCM and the poll worker. */
+    fun exactDeliveryKeys(serverNotificationId: String?, userNotificationId: String?): List<String> =
+        listOfNotNull(
+            serverNotificationId?.trim()?.takeIf { it.isNotBlank() }?.let { "notif_$it" },
+            userNotificationId?.trim()?.takeIf { it.isNotBlank() }?.let { "notif_$it" }
+        ).distinct()
 
     fun actionVerbForCategory(category: NotificationCategory, targetType: String?): String {
         val thing = if (targetType == "song") "song" else "post"

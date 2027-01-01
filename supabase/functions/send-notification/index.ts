@@ -618,7 +618,8 @@ async function sendFcmBackgroundPushes(params: {
       if (email) dataPayload.target_email = email;
       if (params.notificationId) dataPayload.notification_id = String(params.notificationId);
       if (params.dedupKey) dataPayload.dedup_key = String(params.dedupKey);
-      if (actorAvatarUrl) dataPayload.image_url = actorAvatarUrl;
+      if (actorAvatarUrl) { dataPayload.image_url = actorAvatarUrl; dataPayload.actor_avatar_url = actorAvatarUrl; }
+      if (params.dedupKey) dataPayload.collapse_key = String(params.dedupKey);
       if (params.actorId) dataPayload.actor_id = String(params.actorId);
       if (params.groupId) dataPayload.group_id = String(params.groupId);
 
@@ -874,93 +875,48 @@ serve(async (req: Request) => {
 
     let finalTitle = rawTitle;
     let finalMessage = rawMessage;
-    let groupSummaryKey: string | null = null;
 
-    if (recipientAuthIds.length === 1) {
-      const grouped = await resolveGroupedSocialCopy({
-        eventType: effectiveEventType,
-        eventId,
-        recipientAuthId: recipientAuthIds[0],
-        callerAuthId: caller.callerAuthId,
-        fallbackTitle: rawTitle,
-        fallbackMessage: rawMessage,
-        actionUrl: authz.canonicalActionUrl,
+    // Canonical pipeline: social events go through emit_notification, the
+    // same function the DB triggers call. Trigger + this call therefore
+    // update ONE grouped row (deterministic group/dedupe key, no timestamp)
+    // instead of creating an individual row plus a grouped row. Push is
+    // queued by the DB and sent once by notification-push-dispatch with
+    // actor_avatar_url + post_thumbnail_url + collapse_key.
+    const SOCIAL_EVENTS = new Set(["follow","like","comment","comment_like","comment_reply","repost"]);
+    if (SOCIAL_EVENTS.has(effectiveEventType) && recipientAuthIds.length === 1) {
+      const { data: notifId, error: emitErr } = await supabaseAdmin.rpc("emit_notification", {
+        p_recipient_id: recipientAuthIds[0],
+        p_actor_id: caller.callerAuthId,
+        p_event_type: effectiveEventType,
+        p_event_id: eventId,
+        p_title: rawTitle,
+        p_message: rawMessage,
+        p_action_url: authz.canonicalActionUrl,
+        p_dedupe_key: null,
+        p_group_key: null,
       });
-      finalTitle = grouped.title;
-      finalMessage = grouped.message;
-      groupSummaryKey = grouped.groupTargetKey;
-
-      if (grouped.isGrouped && groupSummaryKey) {
-        const groupDedupe = `group:${groupSummaryKey}`.slice(0, 180);
-        const { data: existingGroupNotif } = await supabaseAdmin.from("notifications").select("id").eq("dedupe_key", groupDedupe).maybeSingle();
-        if (existingGroupNotif?.id) {
-          const nowIso = new Date().toISOString();
-          await Promise.all([
-            supabaseAdmin.from("notifications").update({ title: finalTitle, message: finalMessage, original_message: finalMessage, action_url: authz.canonicalActionUrl, sender_id: caller.callerAuthId, created_at: nowIso }).eq("id", existingGroupNotif.id),
-            supabaseAdmin.from("user_notifications").upsert({ user_id: recipientAuthIds[0], notification_id: existingGroupNotif.id, is_read: false, personalized_message: finalMessage, created_at: nowIso }, { onConflict: "notification_id,user_id" }),
-          ]);
-          return jsonResponse({ success: true, grouped: true, queuedForPush: true, notificationId: existingGroupNotif.id, recipients: 1, sent: 1 });
-        }
-      }
+      if (emitErr) throw new Error(emitErr.message || "Failed emitting notification");
+      return jsonResponse({ success: true, grouped: true, queuedForPush: true, notificationId: notifId, recipients: 1, sent: 1 });
     }
 
-    const isRepeatableSocial = effectiveEventType === "follow" || effectiveEventType === "comment" || effectiveEventType === "comment_reply";
-    const isSocialBumpable = isRepeatableSocial || effectiveEventType === "like" || effectiveEventType === "comment_like" || effectiveEventType === "repost";
-
+    const isSocialBumpable = false;
     const rawDedupe =
       effectiveEventType === "verification_granted" && recipientAuthIds.length === 1
-        ? `verified_badge_user_${recipientAuthIds[0]}`
-        : groupSummaryKey && finalTitle !== rawTitle
-        ? `group:${groupSummaryKey}`.slice(0, 180)
-        : effectiveEventType === "banter_share" && eventId
-        ? `banter_share:${caller.callerAuthId}:${eventId}:${recipientAuthIds.join(",")}`.slice(0, 200)
+        ? `verified_badge_user_${recipientAuthIds[0]}:${eventId || "initial"}`
         : payload?.dedupeKey
         ? String(payload.dedupeKey).trim().slice(0, 120)
         : payload?.dedupe_key
         ? String(payload.dedupe_key).trim().slice(0, 120)
-        : isRepeatableSocial
-        ? `${effectiveEventType}:${caller.callerAuthId}:${eventId || recipientAuthIds[0]}:${Date.now()}`.slice(0, 200)
         : eventId
         ? `${effectiveEventType}:${caller.callerAuthId}:${eventId}:${recipientAuthIds.join(",")}`.slice(0, 200)
         : null;
 
-    // Reuse any matching social alert created within the last 30s by our SQL triggers (no duplicate Alert Center row!)
-    if (isSocialBumpable && recipientAuthIds.length === 1) {
-      const recentIso = new Date(Date.now() - 30 * 1000).toISOString();
-      let recentQ = supabaseAdmin.from("notifications").select("id").eq("event_type", effectiveEventType).eq("sender_id", caller.callerAuthId).gte("created_at", recentIso).order("created_at", { ascending: false }).limit(1);
-      if (effectiveEventType !== "follow" && eventId) recentQ = recentQ.eq("event_id", eventId);
-      const { data: recentTrg } = await recentQ.maybeSingle();
-      if (recentTrg?.id) {
-        const nowIso = new Date().toISOString();
-        try {
-          await supabaseAdmin.from("user_notifications").upsert({ user_id: recipientAuthIds[0], notification_id: recentTrg.id, is_read: false, personalized_message: finalMessage, created_at: nowIso }, { onConflict: "notification_id,user_id" });
-        } catch (_) {}
-        return jsonResponse({ success: true, deduplicated: true, queuedForPush: true, notificationId: recentTrg.id, recipients: 1, sent: 1 });
-      }
-    }
-
     if (rawDedupe) {
       const { data: existingNotif } = await supabaseAdmin.from("notifications").select("id, created_at").eq("dedupe_key", rawDedupe).maybeSingle();
       if (existingNotif?.id) {
-        const nowIso = new Date().toISOString();
-        if (isSocialBumpable) {
-          try {
-            await Promise.all([
-              supabaseAdmin.from("notifications").update({ title: finalTitle, message: finalMessage, original_message: finalMessage, action_url: authz.canonicalActionUrl, sender_id: caller.callerAuthId, created_at: nowIso }).eq("id", existingNotif.id),
-              supabaseAdmin.from("user_notifications").upsert(recipientAuthIds.map((uid) => ({ user_id: uid, notification_id: existingNotif.id, is_read: false, personalized_message: finalMessage, created_at: nowIso })), { onConflict: "notification_id,user_id" }),
-            ]);
-          } catch (_) {}
-        }
-        const createdMs = existingNotif.created_at ? new Date(existingNotif.created_at).getTime() : 0;
-        const justCreatedByTrigger = createdMs > 0 && Date.now() - createdMs < 90 * 1000;
-        if (payload?.dispatchFcm === true && !justCreatedByTrigger && !isSocialBumpable) {
-          const nowIso = new Date().toISOString();
-          await supabaseAdmin.from("user_notifications")
-            .update({ created_at: nowIso })
-            .eq("notification_id", existingNotif.id)
-            .in("user_id", recipientAuthIds);
-        }
-        return jsonResponse({ success: true, deduplicated: true, queuedForPush: true, notificationId: existingNotif.id, recipients: recipientAuthIds.length, sent: recipientAuthIds.length });
+        // Idempotent replay: return existing WITHOUT bumping created_at /
+        // activity or resetting unread (that pinned old notices to the top).
+        return jsonResponse({ success: true, deduplicated: true, queuedForPush: false, notificationId: existingNotif.id, recipients: recipientAuthIds.length, sent: recipientAuthIds.length });
       }
     }
 

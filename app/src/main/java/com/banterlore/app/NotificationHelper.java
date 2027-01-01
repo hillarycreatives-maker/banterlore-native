@@ -19,7 +19,10 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.content.res.Configuration;
 import android.text.TextUtils;
+import android.view.View;
+import android.widget.RemoteViews;
 import android.util.Log;
 
 import androidx.core.app.NotificationCompat;
@@ -253,6 +256,50 @@ public class NotificationHelper {
         return false;
     }
 
+
+    private static final String KEY_CLAIMED_DELIVERIES = "claimed_notification_deliveries";
+
+    /**
+     * Atomically claim one exact delivery (server notification / dedup key) for a
+     * recipient. FCM and the poll worker race each other; the first caller wins and
+     * every replay of the SAME delivery is dropped. A later grouped update carries a
+     * different server id, so it still posts and replaces the same tray card.
+     * Returns true when this caller may post.
+     */
+    public static synchronized boolean claimDelivery(Context context, String exactKey) {
+        if (context == null || TextUtils.isEmpty(exactKey)) return true;
+        try {
+            android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_NOTIFICATIONS, Context.MODE_PRIVATE);
+            org.json.JSONArray arr = new org.json.JSONArray(prefs.getString(KEY_CLAIMED_DELIVERIES, "[]"));
+            long now = System.currentTimeMillis();
+            org.json.JSONArray kept = new org.json.JSONArray();
+            for (int i = 0; i < arr.length(); i++) {
+                org.json.JSONObject e = arr.optJSONObject(i);
+                if (e == null) continue;
+                if (exactKey.equals(e.optString("k"))) return false;
+                if (now - e.optLong("ts", 0L) < 7L * 24L * 3600L * 1000L && kept.length() < 400) kept.put(e);
+            }
+            org.json.JSONObject entry = new org.json.JSONObject();
+            entry.put("k", exactKey);
+            entry.put("ts", now);
+            org.json.JSONArray updated = new org.json.JSONArray();
+            updated.put(entry);
+            for (int i = 0; i < kept.length(); i++) updated.put(kept.get(i));
+            // commit(): a process death right after posting must not lose the claim.
+            prefs.edit().putString(KEY_CLAIMED_DELIVERIES, updated.toString()).commit();
+            return true;
+        } catch (Exception ignored) {
+            return true;
+        }
+    }
+
+    /** Stable tray id for a canonical key; never 0, never negative. */
+    public static int notificationIdForKey(String key) {
+        int h = key == null ? 0 : key.hashCode();
+        if (h == 0 || h == Integer.MIN_VALUE) h = 0x424c4e54;
+        return Math.abs(h);
+    }
+
     public static synchronized void saveNotificationRecord(
             Context context, String id, String title, String message, String route,
             String type, String channelId, String imageUrl
@@ -296,6 +343,26 @@ public class NotificationHelper {
             String targetUserId,
             int systemNotificationId
     ) {
+        saveNotificationRecord(context, id, title, message, route, type, channelId, imageUrl,
+                serverNotificationId, targetUserId, systemNotificationId, null, null, null);
+    }
+
+    public static synchronized void saveNotificationRecord(
+            Context context,
+            String id,
+            String title,
+            String message,
+            String route,
+            String type,
+            String channelId,
+            String imageUrl,
+            String serverNotificationId,
+            String targetUserId,
+            int systemNotificationId,
+            String actorAvatarUrl,
+            String subjectThumbnailUrl,
+            String groupKey
+    ) {
         String normalizedType = type != null ? type.trim().toLowerCase(java.util.Locale.ROOT) : "";
         String normalizedRoute = route != null ? route.trim().toLowerCase(java.util.Locale.ROOT) : "";
         // Message alerts use the messaging push channel and must not enter social Notification Center history.
@@ -318,6 +385,9 @@ public class NotificationHelper {
             item.put("id", finalId);
             item.put("user_id", recordUid != null ? recordUid : "");
             if (!TextUtils.isEmpty(serverNotificationId)) item.put("server_notification_id", serverNotificationId.trim());
+            if (!TextUtils.isEmpty(actorAvatarUrl)) item.put("actor_avatar_url", actorAvatarUrl.trim());
+            if (!TextUtils.isEmpty(subjectThumbnailUrl)) item.put("post_thumbnail_url", subjectThumbnailUrl.trim());
+            if (!TextUtils.isEmpty(groupKey)) item.put("group_key", groupKey.trim());
             if (systemNotificationId != 0) item.put("system_notification_id", systemNotificationId);
             item.put("title", cleanTitle);
             item.put("message", message != null ? message : "");
@@ -996,7 +1066,6 @@ public class NotificationHelper {
             String safeMsg = !TextUtils.isEmpty(message) ? message.trim() : "Your content is now live on BanterLore.";
             NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_CENTER)
                     .setSmallIcon(R.drawable.ic_stat_banterlore)
-                    .setLargeIcon(getBrandedLargeIcon(context))
                     .setColor(BRAND_COLOR_PRIMARY)
                     .setContentTitle(safeTitle)
                     .setContentText(safeMsg)
@@ -1034,7 +1103,6 @@ public class NotificationHelper {
             String safeMsg = !TextUtils.isEmpty(message) ? message.trim() : "Tap to check your upload in BanterLore.";
             NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_CENTER)
                     .setSmallIcon(R.drawable.ic_stat_banterlore)
-                    .setLargeIcon(getBrandedLargeIcon(context))
                     .setColor(BRAND_COLOR_PRIMARY)
                     .setContentTitle(safeTitle)
                     .setContentText(safeMsg)
@@ -1099,24 +1167,30 @@ public class NotificationHelper {
         showNotification(context, title, message, notificationId, route, type, imageUrl, null, null, null, null);
     }
 
-    private static int resolveGroupedNotificationId(int fallbackId, String type, String title, String route, String targetUserId) {
+    /**
+     * Canonical group key for tray replacement. Priority: explicit server group_key,
+     * then DM partner, then like/comment/share on one post, then one follower.
+     * Null means "single notification" (keyed by server id instead).
+     */
+    static String resolveGroupKey(String explicitGroupKey, String type, String title, String route, String actorId) {
+        if (!TextUtils.isEmpty(explicitGroupKey)) return explicitGroupKey.trim();
         try {
             String r = route != null ? route : "";
-            // 1. Always group Direct Messages from the same sender into ONE single notification card
             String dmPartner = extractDmPartnerId(r);
-            if (!TextUtils.isEmpty(dmPartner)) {
-                String key = "dm_partner_" + (targetUserId != null ? targetUserId : "") + "_" + dmPartner;
-                return Math.abs(key.hashCode());
-            }
+            if (!TextUtils.isEmpty(dmPartner)) return "dm:" + dmPartner;
+            String groupId = extractGroupIdFromRoute(r);
+            if (!TextUtils.isEmpty(groupId)) return "groupmsg:" + groupId;
 
-            String t = ((type != null ? type : "") + " " + (title != null ? title : "")).toLowerCase();
+            String t = ((type != null ? type : "") + " " + (title != null ? title : "")).toLowerCase(java.util.Locale.ROOT);
             int qIdx = r.indexOf('?');
             String basePath = qIdx >= 0 ? r.substring(0, qIdx) : r;
             String commentId = null;
+            String routeActor = null;
             if (qIdx >= 0) {
                 try {
                     Uri u = Uri.parse("https://banterlore.app" + r);
                     commentId = u.getQueryParameter("comment");
+                    routeActor = u.getQueryParameter("actor");
                 } catch (Exception ignored) {}
             }
             String groupAction = null;
@@ -1127,10 +1201,25 @@ public class NotificationHelper {
             else if (t.contains("repost") || t.contains("share")) groupAction = "share";
 
             if (groupAction != null && (basePath.startsWith("/post/") || basePath.startsWith("/song/") || basePath.startsWith("/story/"))) {
-                String key = "grp_" + (targetUserId != null ? targetUserId : "") + "_" + groupAction + "_" + basePath + (commentId != null ? "_" + commentId : "");
-                return Math.abs(key.hashCode());
+                return groupAction + ":" + basePath + (commentId != null ? ":" + commentId : "");
+            }
+            // One follower = one card, however many times the follow is delivered.
+            if (t.contains("follow") || t.contains("friend_connection")) {
+                String actor = !TextUtils.isEmpty(actorId) ? actorId.trim() : routeActor;
+                if (TextUtils.isEmpty(actor) && basePath.startsWith("/user/")) {
+                    actor = basePath.substring("/user/".length()).split("/")[0].trim();
+                }
+                if (!TextUtils.isEmpty(actor)) return "follow:" + actor;
             }
         } catch (Exception ignored) {}
+        return null;
+    }
+
+    private static int resolveGroupedNotificationId(int fallbackId, String type, String title, String route, String targetUserId) {
+        String groupKey = resolveGroupKey(null, type, title, route, null);
+        if (groupKey != null) {
+            return notificationIdForKey("grp_" + (targetUserId != null ? targetUserId : "") + "_" + groupKey);
+        }
         return fallbackId;
     }
 
@@ -1159,6 +1248,39 @@ public class NotificationHelper {
             String targetDisplayName,
             String serverNotificationId
     ) {
+        // Legacy single-image callers: imageUrl is the actor avatar.
+        showNotification(context, title, message, notificationId, route, type,
+                imageUrl, null, targetUserId, targetEmail, targetHandle,
+                targetDisplayName, serverNotificationId, null, null, null);
+    }
+
+    /**
+     * Full builder. actorAvatarUrl renders on the RIGHT (first mentioned actor for a
+     * grouped alert, message sender, or follower); subjectThumbnailUrl renders on the
+     * LEFT near the small BanterLore logo for like/comment/post alerts. The logo is
+     * only ever the small top-left icon, never also the large icon.
+     * exactDedupKey identifies one delivery; groupKey identifies the tray card that
+     * grouped updates replace.
+     */
+    @SuppressLint("MissingPermission")
+    public static void showNotification(
+            Context context,
+            String title,
+            String message,
+            int notificationId,
+            String route,
+            String type,
+            String actorAvatarUrl,
+            String subjectThumbnailUrl,
+            String targetUserId,
+            String targetEmail,
+            String targetHandle,
+            String targetDisplayName,
+            String serverNotificationId,
+            String actorId,
+            String groupKey,
+            String exactDedupKey
+    ) {
         createNotificationChannels(context);
 
         final String finalTitle = TextUtils.isEmpty(title) ? "BanterLore" : title.replace("🎭", "").trim();
@@ -1183,7 +1305,30 @@ public class NotificationHelper {
         final String cleanTargetEmail = !TextUtils.isEmpty(targetEmail) ? targetEmail.trim() : "";
         final String cleanTargetHandle = !TextUtils.isEmpty(targetHandle) ? targetHandle.trim() : "";
         final String cleanTargetDisplay = !TextUtils.isEmpty(targetDisplayName) ? targetDisplayName.trim() : "";
-        final int effectiveNotifId = resolveGroupedNotificationId(notificationId, finalType, finalTitle, finalRoute, cleanTargetId);
+        final String resolvedGroupKey = resolveGroupKey(groupKey, finalType, finalTitle, finalRoute, actorId);
+        final String recipientKey = !TextUtils.isEmpty(cleanTargetId) ? cleanTargetId
+                : (getCurrentAccountId(context) != null ? getCurrentAccountId(context) : "");
+        // Canonical tray id: grouped updates replace one card; a single alert is
+        // keyed by its server id so FCM and poll deliveries land on the same card
+        // even though each caller invented a different fallback id.
+        final int effectiveNotifId = resolvedGroupKey != null
+                ? notificationIdForKey("grp_" + recipientKey + "_" + resolvedGroupKey)
+                : (!TextUtils.isEmpty(serverNotificationId)
+                        ? notificationIdForKey("srv_" + recipientKey + "_" + serverNotificationId.trim())
+                        : notificationId);
+        // Exact-delivery claim BEFORE any async image work: concurrent FCM + poll
+        // deliveries of the same follow/like can no longer both post.
+        final String claimKey = !TextUtils.isEmpty(exactDedupKey)
+                ? "exact_" + recipientKey + "_" + exactDedupKey.trim()
+                : (!TextUtils.isEmpty(serverNotificationId)
+                        ? "srv_" + recipientKey + "_" + serverNotificationId.trim() : null);
+        if (claimKey != null && !claimDelivery(context, claimKey)) {
+            Log.d(TAG, "Skipping duplicate delivery: " + claimKey);
+            return;
+        }
+        if (!TextUtils.isEmpty(serverNotificationId)) {
+            markAsNotified(context, "notif_" + serverNotificationId.trim());
+        }
 
         final boolean isOfficial = !CHANNEL_MESSAGES.equals(channelId)
                 && isOfficialBanterLoreNotification(finalType, finalTitle, finalRoute);
@@ -1211,21 +1356,25 @@ public class NotificationHelper {
                 ? ("[" + accountLabel + "] " + baseMessage)
                 : baseMessage;
 
-        // Official BanterLore notifications ALWAYS use the BanterLore logo (no user avatar fetch)
-        if (!isOfficial && !TextUtils.isEmpty(imageUrl)) {
+        final String cleanActorAvatarUrl = isOfficial ? null : actorAvatarUrl;
+        final String cleanSubjectThumbnailUrl = isOfficial ? null : subjectThumbnailUrl;
+        if (!TextUtils.isEmpty(cleanActorAvatarUrl) || !TextUtils.isEmpty(cleanSubjectThumbnailUrl)) {
             IMAGE_LOADER_EXECUTOR.execute(() -> {
-                Bitmap loadedBitmap = fetchBitmap(imageUrl);
+                Bitmap actorBitmap = TextUtils.isEmpty(cleanActorAvatarUrl) ? null : fetchBitmap(cleanActorAvatarUrl);
+                Bitmap subjectBitmap = TextUtils.isEmpty(cleanSubjectThumbnailUrl) ? null : fetchSubjectBitmap(cleanSubjectThumbnailUrl);
                 MAIN_HANDLER.post(() -> dispatchNotification(
                         context, finalTitle, finalMessage, effectiveNotifId, finalRoute,
-                        channelId, finalType, finalSubText, category, imageUrl, loadedBitmap,
-                        cleanTargetId, cleanTargetEmail, cleanTargetHandle, cleanTargetDisplay, false, serverNotificationId
+                        channelId, finalType, finalSubText, category, cleanActorAvatarUrl, actorBitmap,
+                        cleanTargetId, cleanTargetEmail, cleanTargetHandle, cleanTargetDisplay, false,
+                        serverNotificationId, cleanSubjectThumbnailUrl, subjectBitmap, resolvedGroupKey
                 ));
             });
         } else {
             dispatchNotification(
                     context, finalTitle, finalMessage, effectiveNotifId, finalRoute,
                     channelId, finalType, finalSubText, category, null, null,
-                    cleanTargetId, cleanTargetEmail, cleanTargetHandle, cleanTargetDisplay, isOfficial, serverNotificationId
+                    cleanTargetId, cleanTargetEmail, cleanTargetHandle, cleanTargetDisplay, isOfficial,
+                    serverNotificationId, null, null, resolvedGroupKey
             );
         }
     }
@@ -1248,7 +1397,10 @@ public class NotificationHelper {
             String targetHandle,
             String targetDisplayName,
             boolean isOfficialBanterLore,
-            String serverNotificationId
+            String serverNotificationId,
+            String subjectThumbnailUrl,
+            Bitmap subjectBitmap,
+            String groupKey
     ) {
         String storedRecordId = "push_" + notificationId;
         // Official BanterLore alerts open a dedicated detail page inside Notifications when tapped
@@ -1280,25 +1432,23 @@ public class NotificationHelper {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
-        Bitmap largeIcon = isOfficialBanterLore
-                ? getBrandedLargeIcon(context)
-                : (optionalBitmap != null ? optionalBitmap : getBrandedLargeIcon(context));
+        // Actor avatar only. Falling back to the BanterLore logo here showed two
+        // logos (small top-left + large right); with no actor, no large icon.
+        Bitmap largeIcon = isOfficialBanterLore ? null : optionalBitmap;
         boolean isHighPriority = CHANNEL_MESSAGES.equals(channelId)
                 || CHANNEL_SOCIAL.equals(channelId)
                 || CHANNEL_FRIENDS.equals(channelId)
                 || CHANNEL_COLLABORATIONS.equals(channelId)
                 || CHANNEL_LIVE.equals(channelId);
 
-        int smallIconRes = CHANNEL_MESSAGES.equals(channelId)
-                ? R.drawable.ic_stat_banter_message
-                : R.drawable.ic_stat_banterlore;
+        // One small BanterLore logo, top-left in the system header, for every type.
+        int smallIconRes = R.drawable.ic_stat_banterlore;
 
         // Official BanterLore notifications show ONLY a clean title + short tap cue in push shade (full text lives on the detail page)
         String pushPreviewText = isOfficialBanterLore ? "Tap to view details" : message;
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(smallIconRes)
-                .setLargeIcon(largeIcon)
                 .setColor(BRAND_COLOR_PRIMARY)
                 .setColorized(false)
                 .setTicker("BanterLore • " + title)
@@ -1311,10 +1461,12 @@ public class NotificationHelper {
                 .setCategory(category)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setGroup("com.banterlore.app." + channelId)
+                .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
                 .setPriority(isHighPriority
                         ? NotificationCompat.PRIORITY_HIGH
                         : NotificationCompat.PRIORITY_DEFAULT)
                 .setDefaults(0);
+        if (largeIcon != null) builder.setLargeIcon(largeIcon);
 
         // Android 7.1 and earlier do not use notification channels; mirror the alert policy here.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
@@ -1328,11 +1480,28 @@ public class NotificationHelper {
             }
         }
 
-        if (!isOfficialBanterLore) {
-            builder.setStyle(new NotificationCompat.BigTextStyle()
-                    .setBigContentTitle(title)
-                    .bigText(message)
-                    .setSummaryText(subText));
+        boolean isDmStyle = CHANNEL_MESSAGES.equals(channelId) && !TextUtils.isEmpty(extractDmPartnerId(route));
+        if (!isOfficialBanterLore && !isDmStyle && (subjectBitmap != null || optionalBitmap != null)) {
+            // Custom layout: subject thumbnail LEFT (under the small logo header),
+            // text centre, actor avatar RIGHT. DecoratedCustomViewStyle keeps the
+            // system header (small logo + app name + time) on top.
+            try {
+                RemoteViews collapsed = buildBanterRemoteViews(context,
+                        R.layout.notification_banterlore_collapsed, title, pushPreviewText,
+                        subjectBitmap, optionalBitmap, false);
+                RemoteViews expanded = buildBanterRemoteViews(context,
+                        R.layout.notification_banterlore_expanded, title, message,
+                        subjectBitmap, optionalBitmap, true);
+                builder.setStyle(new NotificationCompat.DecoratedCustomViewStyle())
+                        .setCustomContentView(collapsed)
+                        .setCustomBigContentView(expanded)
+                        .setCustomHeadsUpContentView(collapsed);
+            } catch (Throwable layoutError) {
+                Log.d(TAG, "Custom notification layout unavailable, using standard style: " + layoutError.getMessage());
+                applyStandardStyle(builder, title, message, subText, subjectBitmap, largeIcon);
+            }
+        } else if (!isOfficialBanterLore && !isDmStyle) {
+            applyStandardStyle(builder, title, message, subText, subjectBitmap, largeIcon);
         }
 
         // Attach inline Direct Reply (RemoteInput) + stacked MessagingStyle for direct messages so multiple DMs from one sender group into ONE notification
@@ -1622,8 +1791,63 @@ public class NotificationHelper {
             }
 
             // Store non-DM alerts in Notification Center history so users can revisit anytime
-            saveNotificationRecord(context, storedRecordId, title, message, route, isOfficialBanterLore ? "official" : rawType, channelId, isOfficialBanterLore ? "" : rawImageUrl, serverNotificationId, targetUserId, notificationId);
+            saveNotificationRecord(context, storedRecordId, title, message, route, isOfficialBanterLore ? "official" : rawType, channelId, isOfficialBanterLore ? "" : rawImageUrl, serverNotificationId, targetUserId, notificationId,
+                    isOfficialBanterLore ? null : rawImageUrl, subjectThumbnailUrl, groupKey);
         }
+    }
+
+    /** Standard fallback: BigPicture subject + actor large icon, else BigText. */
+    private static void applyStandardStyle(NotificationCompat.Builder builder, String title,
+                                           String message, String subText,
+                                           Bitmap subjectBitmap, Bitmap actorBitmap) {
+        if (subjectBitmap != null) {
+            NotificationCompat.BigPictureStyle style = new NotificationCompat.BigPictureStyle()
+                    .setBigContentTitle(title)
+                    .setSummaryText(message)
+                    .bigPicture(subjectBitmap)
+                    .showBigPictureWhenCollapsed(false);
+            if (actorBitmap != null) style.bigLargeIcon(actorBitmap);
+            builder.setStyle(style);
+        } else {
+            builder.setStyle(new NotificationCompat.BigTextStyle()
+                    .setBigContentTitle(title)
+                    .bigText(message)
+                    .setSummaryText(subText));
+        }
+    }
+
+    private static RemoteViews buildBanterRemoteViews(Context context, int layoutRes,
+                                                      String title, String body,
+                                                      Bitmap subjectBitmap, Bitmap actorBitmap,
+                                                      boolean expanded) {
+        RemoteViews views = new RemoteViews(context.getPackageName(), layoutRes);
+        boolean night = (context.getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        views.setTextViewText(R.id.notif_title, title);
+        views.setTextViewText(R.id.notif_body, body);
+        views.setTextColor(R.id.notif_title, night ? 0xFFF5F5F5 : 0xFF171717);
+        views.setTextColor(R.id.notif_body, night ? 0xFFC9C9C9 : 0xFF525252);
+        if (subjectBitmap != null) {
+            views.setViewVisibility(R.id.notif_subject_thumb, View.VISIBLE);
+            views.setImageViewBitmap(R.id.notif_subject_thumb, subjectBitmap);
+        } else {
+            views.setViewVisibility(R.id.notif_subject_thumb, View.GONE);
+        }
+        if (actorBitmap != null) {
+            views.setViewVisibility(R.id.notif_actor_avatar, View.VISIBLE);
+            views.setImageViewBitmap(R.id.notif_actor_avatar, actorBitmap);
+        } else {
+            views.setViewVisibility(R.id.notif_actor_avatar, View.GONE);
+        }
+        if (expanded) {
+            if (subjectBitmap != null) {
+                views.setViewVisibility(R.id.notif_subject_big, View.VISIBLE);
+                views.setImageViewBitmap(R.id.notif_subject_big, subjectBitmap);
+            } else {
+                views.setViewVisibility(R.id.notif_subject_big, View.GONE);
+            }
+        }
+        return views;
     }
 
     private static String determineChannel(String type, String title, String route) {
@@ -1691,20 +1915,7 @@ public class NotificationHelper {
         return "/notifications";
     }
 
-    private static Bitmap getBrandedLargeIcon(Context context) {
-        try {
-            Bitmap logo = BitmapFactory.decodeResource(context.getResources(), R.drawable.banterlore_logo);
-            if (logo != null) return getCircularBitmap(logo);
-        } catch (Throwable ignored) {}
-
-        try {
-            Bitmap logo = BitmapFactory.decodeResource(context.getResources(), R.drawable.splash_logo);
-            if (logo != null) return getCircularBitmap(logo);
-        } catch (Throwable ignored) {}
-
-        return BitmapFactory.decodeResource(context.getResources(), R.mipmap.ic_launcher);
-    }
-
+    /** Actor avatar: circular, capped so RemoteViews binder limits cannot drop the post. */
     private static Bitmap fetchBitmap(String urlString) {
         try {
             URL url = new URL(urlString);
@@ -1716,10 +1927,44 @@ public class NotificationHelper {
             InputStream input = connection.getInputStream();
             Bitmap bitmap = BitmapFactory.decodeStream(input);
             if (bitmap != null) {
+                int maxEdge = 256;
+                if (Math.max(bitmap.getWidth(), bitmap.getHeight()) > maxEdge) {
+                    float scale = (float) maxEdge / Math.max(bitmap.getWidth(), bitmap.getHeight());
+                    bitmap = Bitmap.createScaledBitmap(bitmap,
+                            Math.max(1, Math.round(bitmap.getWidth() * scale)),
+                            Math.max(1, Math.round(bitmap.getHeight() * scale)), true);
+                }
                 return getCircularBitmap(bitmap);
             }
         } catch (Throwable error) {
             Log.d(TAG, "Optional remote notification avatar fetch skipped: " + error.getMessage());
+        }
+        return null;
+    }
+
+    /** Subject/post thumbnail: keep its shape, cap the longest edge for RemoteViews. */
+    private static Bitmap fetchSubjectBitmap(String urlString) {
+        try {
+            URL url = new URL(urlString);
+            HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+            connection.setConnectTimeout(2500);
+            connection.setReadTimeout(3000);
+            connection.setDoInput(true);
+            connection.connect();
+            Bitmap bitmap = BitmapFactory.decodeStream(connection.getInputStream());
+            if (bitmap == null) return null;
+            int maxEdge = 720;
+            int w = bitmap.getWidth();
+            int h = bitmap.getHeight();
+            if (Math.max(w, h) > maxEdge) {
+                float scale = (float) maxEdge / Math.max(w, h);
+                bitmap = Bitmap.createScaledBitmap(bitmap,
+                        Math.max(1, Math.round(w * scale)),
+                        Math.max(1, Math.round(h * scale)), true);
+            }
+            return bitmap;
+        } catch (Throwable error) {
+            Log.d(TAG, "Optional subject thumbnail fetch skipped: " + error.getMessage());
         }
         return null;
     }

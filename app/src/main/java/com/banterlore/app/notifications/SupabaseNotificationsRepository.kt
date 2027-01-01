@@ -11,6 +11,9 @@ import com.banterlore.app.upload.SupabaseClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -64,14 +67,163 @@ class SupabaseNotificationsRepository(private val context: Context) {
         prefs.edit().putString(repliedPrefsKey(), obj.toString()).apply()
     }
 
-    suspend fun loadAll(): Result<NotificationsUiState.Ready> = withContext(Dispatchers.IO) {
+    private fun cachePrefsKey(): String = "center_cache_${api.currentUserId() ?: "anon"}"
+
+    /** Instant cached center state for first paint; null on first ever open. */
+    fun loadCached(): NotificationsUiState.Ready? {
+        val raw = prefs.getString(cachePrefsKey(), null) ?: return null
+        return runCatching {
+            val obj = JSONObject(raw)
+            NotificationsUiState.Ready(
+                activity = parseCachedItems(obj.optJSONArray("activity")),
+                followers = parseCachedItems(obj.optJSONArray("followers")),
+                mutes = parseCachedMutes(obj.optJSONArray("mutes"))
+            )
+        }.getOrNull()
+    }
+
+    private fun saveCache(state: NotificationsUiState.Ready) {
+        runCatching {
+            val obj = JSONObject()
+                .put("activity", JSONArray(state.activity.map { cacheItemJson(it) }))
+                .put("followers", JSONArray(state.followers.map { cacheItemJson(it) }))
+                .put("mutes", JSONArray(state.mutes.map {
+                    JSONObject().put("muteType", it.muteType).put("targetId", it.targetId)
+                        .put("reason", it.reason).put("createdAt", it.createdAt)
+                }))
+                .put("saved_at", System.currentTimeMillis())
+            prefs.edit().putString(cachePrefsKey(), obj.toString()).apply()
+        }
+    }
+
+    private fun cacheItemJson(it: NativeNotificationItem): JSONObject = JSONObject()
+        .put("id", it.id).put("notificationId", it.notificationId)
+        .put("title", it.title).put("message", it.message)
+        .put("actionUrl", it.actionUrl ?: JSONObject.NULL)
+        .put("isRead", it.isRead).put("createdAt", it.createdAt)
+        .put("category", it.category.name)
+        .put("headerActorPart", it.headerActorPart).put("suffixText", it.suffixText)
+        .put("commentText", it.commentText ?: JSONObject.NULL)
+        .put("replyPreviewText", it.replyPreviewText ?: JSONObject.NULL)
+        .put("actorId", it.actorId ?: JSONObject.NULL)
+        .put("actorIds", JSONArray(it.actorIds))
+        .put("actorName", it.actorName ?: JSONObject.NULL)
+        .put("primaryActorName", it.primaryActorName ?: JSONObject.NULL)
+        .put("actorHandle", it.actorHandle ?: JSONObject.NULL)
+        .put("actorAvatarUrl", it.actorAvatarUrl ?: JSONObject.NULL)
+        .put("actorVerified", it.actorVerified)
+        .put("postId", it.postId ?: JSONObject.NULL)
+        .put("targetType", it.targetType)
+        .put("commentId", it.commentId ?: JSONObject.NULL)
+        .put("previewImageUrl", it.previewImageUrl ?: JSONObject.NULL)
+        .put("previewCaption", it.previewCaption ?: JSONObject.NULL)
+        .put("previewIsVideo", it.previewIsVideo)
+        .put("streamId", it.streamId ?: JSONObject.NULL)
+        .put("isLiveNow", it.isLiveNow)
+        .put("isOfficialNotice", it.isOfficialNotice)
+        .put("isVerificationNotice", it.isVerificationNotice)
+        .put("isSynthetic", it.isSynthetic)
+        .put("canReplyInline", it.canReplyInline)
+        .put("repliedOnce", it.repliedOnce)
+        .put("isFollowingBack", it.isFollowingBack)
+        .put("groupedCount", it.groupedCount)
+        .put("rawIds", JSONArray(it.rawIds))
+
+    private fun JSONObject.nullableString(key: String): String? =
+        if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
+
+    private fun parseCachedItems(arr: JSONArray?): List<NativeNotificationItem> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            NativeNotificationItem(
+                id = o.optString("id"), notificationId = o.optString("notificationId"),
+                title = o.optString("title"), message = o.optString("message"),
+                actionUrl = o.nullableString("actionUrl"),
+                isRead = o.optBoolean("isRead"), createdAt = o.optString("createdAt"),
+                category = runCatching {
+                    NotificationCategory.valueOf(o.optString("category"))
+                }.getOrDefault(NotificationCategory.OTHER),
+                headerActorPart = o.optString("headerActorPart"),
+                suffixText = o.optString("suffixText"),
+                commentText = o.nullableString("commentText"),
+                replyPreviewText = o.nullableString("replyPreviewText"),
+                actorId = o.nullableString("actorId"),
+                actorIds = o.optJSONArray("actorIds")?.let { a ->
+                    (0 until a.length()).map { a.optString(it) }
+                } ?: emptyList(),
+                actorName = o.nullableString("actorName"),
+                primaryActorName = o.nullableString("primaryActorName"),
+                actorHandle = o.nullableString("actorHandle"),
+                actorAvatarUrl = o.nullableString("actorAvatarUrl"),
+                actorVerified = o.optBoolean("actorVerified"),
+                postId = o.nullableString("postId"),
+                targetType = o.optString("targetType", "post"),
+                commentId = o.nullableString("commentId"),
+                previewImageUrl = o.nullableString("previewImageUrl"),
+                previewCaption = o.nullableString("previewCaption"),
+                previewIsVideo = o.optBoolean("previewIsVideo"),
+                streamId = o.nullableString("streamId"),
+                isLiveNow = o.optBoolean("isLiveNow"),
+                isOfficialNotice = o.optBoolean("isOfficialNotice"),
+                isVerificationNotice = o.optBoolean("isVerificationNotice"),
+                isSynthetic = o.optBoolean("isSynthetic"),
+                canReplyInline = o.optBoolean("canReplyInline"),
+                repliedOnce = o.optBoolean("repliedOnce"),
+                isFollowingBack = o.optBoolean("isFollowingBack"),
+                groupedCount = o.optInt("groupedCount", 1),
+                rawIds = o.optJSONArray("rawIds")?.let { a ->
+                    (0 until a.length()).map { a.optString(it) }
+                } ?: listOf(o.optString("id"))
+            )
+        }
+    }
+
+    private fun parseCachedMutes(arr: JSONArray?): List<NotificationMuteItem> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            NotificationMuteItem(
+                muteType = o.optString("muteType"), targetId = o.optString("targetId"),
+                reason = o.optString("reason"), createdAt = o.optString("createdAt")
+            )
+        }
+    }
+
+    /**
+     * Fire-and-forget mark-all on a repository-owned scope. Leaving the center
+     * disposes the screen's composition scope, which used to cancel the flush
+     * and leave everything unread (incl. the verified notice) on next open.
+     */
+    fun markAllReadAsync(allItems: List<NativeNotificationItem>) {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            runCatching { markAllRead(allItems) }
+        }
+    }
+
+    suspend fun loadAll(pageLimit: Int = 60): Result<NotificationsUiState.Ready> = withContext(Dispatchers.IO) {
         val baseUid = api.currentUserId()
         if (baseUid.isNullOrBlank() || !api.isAuthenticated()) {
             return@withContext Result.failure(IllegalStateException("Please sign in to view your alerts."))
         }
 
-        // Trigger server-side social alert backfill (safe no-op if unavailable)
-        runCatching { api.rpc("sync_personal_social_alerts") }
+        // Server-side social alert backfill must not block first paint.
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            runCatching { api.rpc("sync_personal_social_alerts") }
+        }
+        // Retry a mark-all whose server patch previously failed.
+        if (prefs.getBoolean("pending_mark_all_${api.currentUserId() ?: "anon"}", false)) {
+            val uid0 = api.currentUserId()
+            if (!uid0.isNullOrBlank()) {
+                val retry = api.patch(
+                    "user_notifications?user_id=eq.$uid0&is_read=eq.false",
+                    JSONObject().put("is_read", true), prefer = "return=minimal"
+                )
+                if (retry.ok) {
+                    prefs.edit().remove("pending_mark_all_$uid0").apply()
+                }
+            }
+        }
 
         val myIds = linkedSetOf<String>()
         myIds.addAll(api.getMyAllIds())
@@ -123,7 +275,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
             }
 
             val (dbRowsRaw, rawFollows, myFollowingSet, myPostsMap, mySongsMap, burnedIds) = coroutineScope {
-                val nDef = async { fetchUserNotifications(myIdsInClause) }
+                val nDef = async { fetchUserNotifications(myIdsInClause, pageLimit.coerceIn(20, 200)) }
                 val fDef = async { fetchRecentFollowers(myIdsInClause) }
                 val mfDef = async { fetchFollowingSet(myIdsInClause) }
                 val pDef = async { fetchMyPostsMap(myIdsInClause) }
@@ -292,7 +444,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                 }
 
                 row.copy(
-                    isRead = row.isRead,
+                    isRead = row.isRead || row.id in localRead || row.notificationId in localRead,
                     actorId = mActor,
                     actorName = firstActorName,
                     parsedNames = parsedActors.names.filter { !isSelfName(it) },
@@ -364,7 +516,13 @@ class SupabaseNotificationsRepository(private val context: Context) {
                 val tLow = it.title.lowercase(Locale.ROOT)
                 val uLow = it.actionUrl.orEmpty().lowercase(Locale.ROOT)
                 if (tLow.contains("verification") || uLow.contains("verification-badge")) existingKeys.add("verif")
-                if (tLow.contains("follow") && !it.actorId.isNullOrBlank()) existingKeys.add("follow:${it.actorId}")
+                if (tLow.contains("follow")) {
+                    NotificationsSyncHelpers.followActorKey(it.actorId, it.actorName)
+                        ?.let(existingKeys::add)
+                    it.parsedNames.forEach { nm ->
+                        NotificationsSyncHelpers.followActorKey(null, nm)?.let(existingKeys::add)
+                    }
+                }
                 if ((tLow.contains("like") || tLow.contains("react")) && !it.postId.isNullOrBlank() && !it.actorId.isNullOrBlank()) {
                     existingKeys.add("like:${it.postId}:${it.actorId}")
                 }
@@ -389,7 +547,19 @@ class SupabaseNotificationsRepository(private val context: Context) {
             // Synthetic self verification notice if verified and not already in DB/dismissed
             if (isSelfVerified && "verif" !in existingKeys) {
                 val vid = "synth_verif_$baseUid"
-                if (vid !in localDismissed) {
+                // Stable first-seen stamp: previously a blank granted_at became
+                // Instant.now() on every load, pinning an old verified notice
+                // unread at the top forever.
+                val firstSeenKey = "verif_first_seen_$baseUid"
+                var firstSeenMs = prefs.getLong(firstSeenKey, 0L)
+                if (firstSeenMs <= 0L && NotificationsSyncHelpers.parseIsoMillis(verifGrantedAt) <= 0L) {
+                    firstSeenMs = System.currentTimeMillis()
+                    prefs.edit().putLong(firstSeenKey, firstSeenMs).apply()
+                }
+                val verifCreatedAt = NotificationsSyncHelpers.syntheticVerificationCreatedAt(
+                    verifGrantedAt, firstSeenMs, syntheticNowMs
+                )
+                if (vid !in localDismissed && verifCreatedAt != null) {
                     syntheticRows.add(
                         RawAlertRecord(
                             id = vid,
@@ -397,8 +567,10 @@ class SupabaseNotificationsRepository(private val context: Context) {
                             title = "Congratulations! You are BanterLore Verified",
                             message = "Congratulations! Your account is officially BanterLore Verified. Tap to see what your verification badge means and how it helps you.",
                             actionUrl = "/notifications#verification-badge-details",
-                            isRead = vid in localRead,
-                            createdAt = verifGrantedAt?.ifBlank { Instant.now().toString() } ?: Instant.now().toString(),
+                            isRead = vid in localRead ||
+                                (seenAtMs > 0L &&
+                                    NotificationsSyncHelpers.parseIsoMillis(verifCreatedAt) in 1L..seenAtMs),
+                            createdAt = verifCreatedAt,
                             rawType = "verification",
                             isSynthetic = true
                         )
@@ -411,9 +583,14 @@ class SupabaseNotificationsRepository(private val context: Context) {
                 if (fl.followerId.isBlank() || isSelfId(fl.followerId)) continue
                 if (!NotificationsSyncHelpers.shouldCreateSyntheticActivityNotification(fl.createdAt, seenAtMs, syntheticNowMs)) continue
                 val fid = "synth_follow_${fl.followerId}"
-                if (fid in localDismissed || "follow:${fl.followerId}" in existingKeys) continue
-                existingKeys.add("follow:${fl.followerId}")
                 val nm = resolveName(fl.followerId)
+                val followIdKey = NotificationsSyncHelpers.followActorKey(fl.followerId, null)
+                val followNameKey = NotificationsSyncHelpers.followActorKey(null, nm)
+                if (fid in localDismissed || followIdKey in existingKeys ||
+                    (followNameKey != null && followNameKey in existingKeys)
+                ) continue
+                followIdKey?.let(existingKeys::add)
+                followNameKey?.let(existingKeys::add)
                 syntheticRows.add(
                     RawAlertRecord(
                         id = fid,
@@ -600,7 +777,11 @@ class SupabaseNotificationsRepository(private val context: Context) {
                         category == NotificationCategory.FAVORITE ||
                         category == NotificationCategory.SHARE) && postId != null -> "${category.key}:$targetType:$postId"
                     category == NotificationCategory.FOLLOW && (actorId != null || actorName != null) ->
-                        "follow:${actorId ?: actorName}"
+                        NotificationsSyncHelpers.followActorKey(
+                            actorId ?: actorName?.trim()?.lowercase(Locale.ROOT)
+                                ?.let { profilesMap[it]?.userId },
+                            actorName
+                        ) ?: "${category.key}:${n.id}"
                     category == NotificationCategory.MESSAGE && (actorId != null || actorName != null) ->
                         "message:${actorId ?: actorName}"
                     else -> "${category.key}:${n.id}"
@@ -681,6 +862,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                     )
 
                     val preview = grp.postId?.let { allPreviews[it] }
+                    val rawPreviewUrl = grp.rawItems.firstNotNullOfOrNull { it.previewImageUrl }
                     val cleanTitle = NotificationsSyncHelpers.stripEmoji(primaryRaw.title.ifBlank { "BanterLore" })
                     val cleanMessage = NotificationsSyncHelpers.stripEmoji(primaryRaw.message)
                     val sid = primaryRaw.streamId ?: NotificationsSyncHelpers.extractStreamIdFromUrl(primaryRaw.actionUrl)
@@ -711,7 +893,7 @@ class SupabaseNotificationsRepository(private val context: Context) {
                         postId = grp.postId,
                         targetType = preview?.let { if (it.isSong) "song" else grp.targetType } ?: grp.targetType,
                         commentId = grp.commentId,
-                        previewImageUrl = preview?.mediaUrl,
+                        previewImageUrl = preview?.mediaUrl ?: rawPreviewUrl,
                         previewCaption = preview?.caption,
                         previewIsVideo = preview?.isVideo == true,
                         streamId = sid,
@@ -737,13 +919,13 @@ class SupabaseNotificationsRepository(private val context: Context) {
                 return@withContext Result.failure(IllegalStateException("Account changed while notifications were loading. Please refresh."))
             }
 
-            Result.success(
-                NotificationsUiState.Ready(
-                    activity = activityTab,
-                    followers = followersTab,
-                    mutes = mutes
-                )
+            val readyState = NotificationsUiState.Ready(
+                activity = activityTab,
+                followers = followersTab,
+                mutes = mutes
             )
+            saveCache(readyState)
+            Result.success(readyState)
         } catch (e: Exception) {
             Result.failure(IllegalStateException(e.message ?: "Failed to sync notifications."))
         }
@@ -828,7 +1010,9 @@ class SupabaseNotificationsRepository(private val context: Context) {
     }
 
     suspend fun markSingleRead(item: NativeNotificationItem) = withContext(Dispatchers.IO) {
-        val allIds = (item.rawIds + item.id).distinct()
+        val allIds = (item.rawIds + item.id + item.notificationId).distinct()
+        // Optimistic local receipt first so a refresh cannot resurrect unread.
+        addToStringSet(readPrefsKey(), allIds)
         val dbIds = item.rawIds.filter {
             it.isNotBlank() && !it.startsWith("synth_") && !it.startsWith("push_") && !it.startsWith("contact_") && !it.startsWith("notif_")
         }
@@ -874,25 +1058,31 @@ class SupabaseNotificationsRepository(private val context: Context) {
             return@withContext Result.failure(IllegalStateException("Could not resolve the notification recipient."))
         }
 
-        // Persist server-backed read state first. Do not let local preferences or
-        // Android notification state get ahead of a failed database update.
+        // Instant optimistic local state FIRST (read ids incl. DB rows, seen
+        // watermark, tray clear, cache). The screen already flipped its UI;
+        // this makes the flip survive refresh/reopen even if the patch lags.
+        val ids = allItems.flatMap { it.rawIds + it.id + it.notificationId }.distinct()
+        addToStringSet(readPrefsKey(), ids)
+        prefs.edit().putLong(seenAtPrefsKey(), System.currentTimeMillis() + 5_000L).apply()
+        runCatching { NotificationHelper.markAllNotificationsAsRead(context) }
+        loadCached()?.let { cached ->
+            saveCache(cached.copy(
+                activity = cached.activity.map { it.copy(isRead = true) },
+                followers = cached.followers.map { it.copy(isRead = true) }
+            ))
+        }
+
         val res = api.patch(
             "user_notifications?user_id=in.(${myIds.joinToString(",")})&is_read=eq.false",
             JSONObject().put("is_read", true),
             prefer = "return=minimal"
         )
         if (!res.ok) {
+            // Keep the optimistic state; retry the server patch on next load.
+            prefs.edit().putBoolean("pending_mark_all_$uid", true).apply()
             return@withContext Result.failure(IllegalStateException("Could not mark all notifications read."))
         }
-
-        val ids = allItems.flatMap { it.rawIds + it.id }.distinct()
-        val localOnlyIds = ids.filter {
-            it.startsWith("synth_") || it.startsWith("push_") ||
-                it.startsWith("contact_") || it.startsWith("notif_")
-        }
-        addToStringSet(readPrefsKey(), localOnlyIds)
-        prefs.edit().putLong(seenAtPrefsKey(), System.currentTimeMillis() + 5_000L).apply()
-        runCatching { NotificationHelper.markAllNotificationsAsRead(context) }
+        prefs.edit().remove("pending_mark_all_$uid").apply()
         Result.success(Unit)
     }
 
@@ -1178,14 +1368,24 @@ class SupabaseNotificationsRepository(private val context: Context) {
                 createdAt = tsIso,
                 rawType = tp,
                 actorId = pActorId,
-                actorAvatarUrl = p.clean("imageUrl").ifBlank { p.clean("image_url") }.ifBlank { null },
+                actorAvatarUrl = p.clean("actor_avatar_url")
+                    .ifBlank { p.clean("imageUrl").ifBlank { p.clean("image_url") } }
+                    .ifBlank { null },
                 postId = pPostId,
                 targetType = NotificationsSyncHelpers.extractTargetTypeFromUrl(rt),
                 commentId = cid,
                 commentText = cTxt,
-                streamId = pStreamId
+                streamId = pStreamId,
+                isFollow = tp.contains("follow"),
+                previewImageUrl = p.clean("post_thumbnail_url").ifBlank { null }
             )
             val duplicate = existingAll.any { ex ->
+                // Same follower via push + DB/synthetic row is one alert, even
+                // when titles/types/routes differ between the two deliveries.
+                val followDup = pActorId != null && ex.actorId == pActorId &&
+                    (tp.contains("follow") || ex.isFollow ||
+                        ex.title.contains("follow", ignoreCase = true))
+                if (followDup) return@any true
                 val eTitle = ex.title.lowercase(Locale.ROOT).trim()
                 val eRoute = ex.actionUrl.orEmpty().trim()
                 val eTs = NotificationsSyncHelpers.parseIsoMillis(ex.createdAt)
@@ -1264,16 +1464,16 @@ class SupabaseNotificationsRepository(private val context: Context) {
         }.toSet()
     }
 
-    private suspend fun fetchUserNotifications(inClause: String): List<RawAlertRecord> {
+    private suspend fun fetchUserNotifications(inClause: String, limit: Int = 60): List<RawAlertRecord> {
         val fullRes = api.get(
             "user_notifications?select=id,user_id,notification_id,is_read,personalized_message,created_at," +
                 "notifications(id,title,message,action_url,event_type,event_id,sender_id)" +
-                "&user_id=in.($inClause)&order=created_at.desc&limit=200"
+                "&user_id=in.($inClause)&order=created_at.desc&limit=$limit"
         )
         val res = if (fullRes.ok) fullRes else api.get(
             "user_notifications?select=id,user_id,notification_id,is_read,personalized_message,created_at," +
                 "notifications(id,title,message,action_url)" +
-                "&user_id=in.($inClause)&order=created_at.desc&limit=200"
+                "&user_id=in.($inClause)&order=created_at.desc&limit=$limit"
         )
         if (!res.ok) {
             android.util.Log.w("BanterLoreAlerts", "user_notifications fetch failed HTTP ${res.code}: ${res.body.take(240)}")

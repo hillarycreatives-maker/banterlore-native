@@ -87,14 +87,23 @@ Deno.serve(async (req: Request) => {
         for(const t of tokens.values()) {
           const payload:Record<string,string> = {
             title:job.title||"Banterlore", body:job.body||"", route:job.route||"/notifications",
-            type:job.event_type||"activity", target_user_id:job.user_id, notification_id:job.notification_id
+            type:job.event_type||"activity", target_user_id:job.user_id, notification_id:job.notification_id,
+            // Contract: actor_avatar_url = round avatar on the RIGHT,
+            // post_thumbnail_url = post thumbnail on the LEFT (center-crop).
+            // image_url kept as legacy alias of the avatar for old builds.
+            ...(job.actor_id?{actor_id:String(job.actor_id)}:{}),
+            ...(job.actor_avatar_url?{actor_avatar_url:String(job.actor_avatar_url),image_url:String(job.actor_avatar_url)}:{}),
+            ...(job.post_thumbnail_url?{post_thumbnail_url:String(job.post_thumbnail_url),thumbnail_url:String(job.post_thumbnail_url)}:{}),
+            ...(job.group_key?{group_key:String(job.group_key)}:{}),
+            ...(job.actor_count?{actor_count:String(job.actor_count)}:{}),
+            ...(job.collapse_key?{collapse_key:String(job.collapse_key),dedup_key:String(job.collapse_key)}:{}),
           };
           if(t.handle||profile?.username) payload.target_handle=String(t.handle||profile?.username);
           if(t.name||profile?.display_name) payload.target_display_name=String(t.name||profile?.display_name);
           if(t.email) payload.target_email=String(t.email);
           const resp=await fetch("https://fcm.googleapis.com/v1/projects/"+sa.project_id+"/messages:send",{
             method:"POST",headers:{authorization:"Bearer "+access,"content-type":"application/json"},
-            body:JSON.stringify({message:{token:t.token,android:{priority:"HIGH",ttl:job.event_type==="live_started"?"300s":"86400s"},data:payload}})
+            body:JSON.stringify({message:{token:t.token,android:{priority:"HIGH",ttl:job.event_type==="live_started"?"300s":"86400s",...(job.collapse_key?{collapse_key:String(job.collapse_key).slice(0,64)}:{})},data:payload}})
           });
           if(resp.ok) anyOk=true;
           else {

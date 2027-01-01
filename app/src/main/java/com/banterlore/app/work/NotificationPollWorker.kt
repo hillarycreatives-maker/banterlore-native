@@ -313,10 +313,15 @@ class NotificationPollWorker(
                 "/messages/$senderId",
                 "message",
                 avatarUrl,
+                null,
                 userId,
                 null,
                 null,
-                null
+                null,
+                null,
+                senderId,
+                null,
+                "dm_$msgId"
             )
         }
     }
@@ -446,8 +451,12 @@ class NotificationPollWorker(
                 val rowId = row.optString("id", "")
                 if (rowId.isBlank()) continue
                 val dedupKey = "notif_${userId}_$rowId"
+                val serverIdEarly = row.optString("notification_id", "")
+                    .ifBlank { row.optJSONObject("notifications")?.optString("id", "").orEmpty() }
                 if (NotificationHelper.wasAlreadyNotified(applicationContext, dedupKey) ||
-                    NotificationHelper.wasAlreadyNotified(applicationContext, "notif_$rowId")
+                    NotificationHelper.wasAlreadyNotified(applicationContext, "notif_$rowId") ||
+                    (serverIdEarly.isNotBlank() &&
+                        NotificationHelper.wasAlreadyNotified(applicationContext, "notif_$serverIdEarly"))
                 ) continue
                 val pushOutbox = row.optJSONObject("push_notification_outbox")
                 val outboxStatus = pushOutbox?.optString("status").orEmpty().ifBlank {
@@ -505,7 +514,11 @@ class NotificationPollWorker(
 
                 NotificationHelper.markAsNotified(applicationContext, dedupKey)
                 NotificationHelper.markAsNotified(applicationContext, "notif_$rowId")
+                if (serverNotificationId.isNotBlank()) {
+                    NotificationHelper.markAsNotified(applicationContext, "notif_$serverNotificationId")
+                }
                 val notifId = abs(dedupKey.hashCode())
+                val subjectThumbnail = postId?.let { fetchSubjectThumbnail(it, actionUrl, token) }
                 val resolvedType = when {
                     notifType.isNotBlank() -> notifType
                     actionUrl.startsWith("/messages") -> "message"
@@ -521,11 +534,15 @@ class NotificationPollWorker(
                     actionUrl,
                     resolvedType,
                     actorProfile?.avatar,
+                    subjectThumbnail,
                     userId,
                     null,
                     null,
                     null,
-                    serverNotificationId
+                    serverNotificationId.ifBlank { null },
+                    actorId,
+                    null,
+                    if (serverNotificationId.isNotBlank()) "notif_$serverNotificationId" else "unotif_$rowId"
                 )
             }
         }
@@ -639,10 +656,15 @@ class NotificationPollWorker(
                     route,
                     "comment",
                     avatar,
+                    fetchSubjectThumbnail(postId, route, token),
                     userId,
                     null,
                     null,
-                    null
+                    null,
+                    null,
+                    actorId,
+                    null,
+                    "cmt_$cmtId"
                 )
             }
         } catch (e: Exception) {
@@ -758,7 +780,7 @@ class NotificationPollWorker(
             val idsParam = followedIds.take(60).joinToString(",")
             val url = "${SupabaseClient.SUPABASE_URL}/rest/v1/user_posts" +
                 "?user_id=in.($idsParam)&created_at=gte.$sinceIso" +
-                "&order=created_at.desc&limit=10&select=id,user_id,caption,title,created_at"
+                "&order=created_at.desc&limit=10&select=id,user_id,caption,title,created_at,media_url,media_urls"
             val req = Request.Builder()
                 .url(url)
                 .addHeader("apikey", SupabaseClient.ANON_KEY)
@@ -811,13 +833,18 @@ class NotificationPollWorker(
                     "New post from $displayName",
                     preview,
                     abs(dedupKey.hashCode()),
-                    "/post/$postId",
+                    "/post/$postId?actor=${Uri.encode(authorId)}",
                     "friend_post",
                     avatar,
+                    firstMediaUrl(post.optString("media_url", ""), post.optString("media_urls", "")),
                     userId,
                     null,
                     null,
-                    null
+                    null,
+                    null,
+                    authorId,
+                    null,
+                    "friend_post_$postId"
                 )
                 sent++
                 if (sent >= 2) break
@@ -1100,6 +1127,43 @@ class NotificationPollWorker(
             }
         } catch (e: Exception) {
             Log.w(TAG, "pollTrendingTopic notice: ${e.message}")
+        }
+    }
+
+    /** First usable image URL from a media_url / media_urls pair. */
+    private fun firstMediaUrl(mediaUrl: String?, mediaUrls: String?): String? {
+        mediaUrl?.trim()?.takeIf { it.startsWith("http") }?.let { return it }
+        val raw = mediaUrls?.trim().orEmpty()
+        if (raw.isBlank()) return null
+        return Regex("https?://[^\"\\s,\]]+").find(raw)?.value
+    }
+
+    /** Subject thumbnail for a post/song route, for the left side of the push. */
+    private fun fetchSubjectThumbnail(postId: String, actionUrl: String, token: String): String? {
+        val isSong = actionUrl.startsWith("/song/") || actionUrl.contains("type=song")
+        val url = if (isSong) {
+            "${SupabaseClient.SUPABASE_URL}/rest/v1/posted_songs?id=eq.$postId&select=image_url&limit=1"
+        } else {
+            "${SupabaseClient.SUPABASE_URL}/rest/v1/user_posts?id=eq.$postId&select=media_url,media_urls&limit=1"
+        }
+        return try {
+            val req = Request.Builder().url(url)
+                .addHeader("apikey", SupabaseClient.ANON_KEY)
+                .addHeader("Authorization", "Bearer $token")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) null
+                else {
+                    val row = JSONArray(resp.body?.string() ?: "[]").optJSONObject(0)
+                    if (row == null) null
+                    else firstMediaUrl(
+                        row.optString("media_url", "").ifBlank { row.optString("image_url", "") },
+                        row.optString("media_urls", "")
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 

@@ -88,7 +88,14 @@ fun NativeNotificationsScreen(
     val palette = LocalBanterPalette.current
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var uiState by remember { mutableStateOf<NotificationsUiState>(NotificationsUiState.Loading) }
+    // Cache-first: reopening the center paints instantly, refresh runs behind it.
+    var uiState by remember {
+        mutableStateOf<NotificationsUiState>(
+            repository.loadCached() ?: NotificationsUiState.Loading
+        )
+    }
+    var pageLimit by remember { mutableStateOf(60) }
+    var visibleCount by remember { mutableStateOf(30) }
     var activeTab by remember { mutableStateOf(NotificationTab.ACTIVITY) }
     var isRefreshing by remember { mutableStateOf(false) }
 
@@ -122,8 +129,10 @@ fun NativeNotificationsScreen(
 
     fun refresh(silent: Boolean = false) {
         scope.launch {
-            if (silent) isRefreshing = true else uiState = NotificationsUiState.Loading
-            repository.loadAll().fold(
+            // Never blank a cached/ready list back to a loading screen.
+            if (silent || uiState is NotificationsUiState.Ready) isRefreshing = true
+            else uiState = NotificationsUiState.Loading
+            repository.loadAll(pageLimit).fold(
                 onSuccess = { loaded ->
                     uiState = loaded
                     if (!handledInitialDetail && !initialDetailId.isNullOrBlank()) {
@@ -156,7 +165,7 @@ fun NativeNotificationsScreen(
                 detailNotice = quickFound
             }
         }
-        refresh()
+        refresh(silent = uiState is NotificationsUiState.Ready)
     }
 
     // Auto-refresh when returning to screen or when a new push notification is stored locally
@@ -236,7 +245,9 @@ fun NativeNotificationsScreen(
             val all = current.activity + current.followers
             if (all.any { !it.isRead }) {
                 broadcastUnreadBadge(0)
-                scope.launch { repository.markAllRead(all) }
+                // Repository-owned scope: this screen is about to be disposed,
+                // which would cancel a composition-scope launch mid-flush.
+                repository.markAllReadAsync(all)
             }
         }
         onBack()
@@ -398,7 +409,7 @@ fun NativeNotificationsScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
-                                .clickable { activeTab = tab }
+                                .clickable { activeTab = tab; visibleCount = 30 }
                                 .testTag("notifications_tab_${tab.name.lowercase()}"),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
@@ -518,13 +529,6 @@ fun NativeNotificationsScreen(
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 CircularProgressIndicator(color = palette.primary)
-                                Spacer(Modifier.height(10.dp))
-                                Text(
-                                    text = "SYNCING YOUR LORE...",
-                                    color = palette.muted,
-                                    fontSize = 11.5.sp,
-                                    letterSpacing = 1.sp
-                                )
                             }
                         }
                     }
@@ -602,7 +606,7 @@ fun NativeNotificationsScreen(
                                     modifier = Modifier.fillMaxSize(),
                                     contentPadding = PaddingValues(vertical = 4.dp)
                                 ) {
-                                    items(displayed, key = { it.id }) { notif ->
+                                    items(displayed.take(visibleCount), key = { it.id }) { notif ->
                                         NotificationRowCard(
                                             item = notif,
                                             isReplyOpen = replyTargetId == notif.id,
@@ -702,6 +706,37 @@ fun NativeNotificationsScreen(
                                             }
                                         )
                                         HorizontalDivider(color = palette.border.copy(alpha = 0.65f))
+                                    }
+                                    if (visibleCount < displayed.size || (pageLimit < 200 && displayed.size >= 30)) {
+                                        item(key = "notifications_load_more") {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(16.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                TextButton(
+                                                    onClick = {
+                                                        if (visibleCount < displayed.size) {
+                                                            visibleCount += 30
+                                                        }
+                                                        if (visibleCount >= displayed.size && pageLimit < 200) {
+                                                            pageLimit = (pageLimit + 60).coerceAtMost(200)
+                                                            refresh(silent = true)
+                                                        }
+                                                    },
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("notifications_load_more")
+                                                ) {
+                                                    Text(
+                                                        if (isRefreshing) "Loading..." else "Load more",
+                                                        color = palette.primary,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
