@@ -92,6 +92,10 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
     val payments = data.optJSONArray("payments") ?: JSONArray()
     val refunds = data.optJSONArray("refunds") ?: JSONArray()
     val orders = data.optJSONArray("orders") ?: JSONArray()
+    // Screenshot fix C: overview now returns every holder (incl. manually
+    // verified / legacy) and paid buyers by tier.
+    val holders = data.optJSONArray("holders") ?: JSONArray()
+    val buyers = data.optJSONArray("buyers") ?: JSONArray()
     val summary = data.optJSONObject("summary") ?: JSONObject()
 
     Column(
@@ -271,6 +275,36 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
                                 .put("p_application_id", applicationId).put("p_notes", notes),
                                 "Payment identity confirmed and badge activated", applicationId)
                         }, modifier = Modifier.fillMaxWidth()) { Text("Confirm payment identity") }
+                    }
+                }
+            }
+
+
+            Text("Badge holders (${holders.length()})", color = BanterText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            if (holders.length() == 0) Text("No badge holders yet.", color = BanterMuted)
+            for (i in 0 until holders.length()) {
+                val row = holders.optJSONObject(i) ?: continue
+                val sourceLabel = when (row.optString("source")) {
+                    "purchased" -> "Purchased"
+                    "admin_granted" -> "Admin-granted"
+                    else -> "Manually verified"
+                }
+                Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("${row.optString("display_name", row.optString("username", "Creator"))} • ${row.optString("entitlement_type").uppercase()}", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                        Text("@${row.optString("username")} • $sourceLabel • Since ${row.optString("granted_at").take(10)}${if (row.optBoolean("is_active", true)) "" else " • Expired"}", color = BanterMuted, fontSize = 11.sp)
+                    }
+                }
+            }
+
+            Text("Badge buyers (${buyers.length()})", color = BanterText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            if (buyers.length() == 0) Text("No badge buyers yet. Paid permanent and monthly buyers will appear here.", color = BanterMuted)
+            for (i in 0 until buyers.length()) {
+                val row = buyers.optJSONObject(i) ?: continue
+                Surface(color = BanterSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("${row.optString("display_name", row.optString("username", "Creator"))} • ${row.optString("plan").uppercase()} • KSh ${row.optDouble("amount_kes").toLong()}", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                        Text("@${row.optString("username")} • ${row.optString("status")} • Paid ${row.optString("paid_at").take(10)} • ${if (row.optBoolean("badge_active")) "Badge active" else "Awaiting identity approval"}", color = BanterMuted, fontSize = 11.sp)
                     }
                 }
             }

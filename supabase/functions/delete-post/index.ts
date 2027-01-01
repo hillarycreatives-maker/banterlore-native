@@ -2,7 +2,19 @@
 // Permanently deletes a post or song from Supabase (row + related tables)
 // AND wipes all associated media objects from Cloudflare R2.
 // Also supports `action: "reconcile"` to purge posts deleted on the app
-// that still exist in Supabase / R2 / Website.
+// that still exist in Supabase / R2 / Website, and to retry storage purge
+// for tombstones whose R2/Storage cleanup is still pending.
+//
+// v13 (screenshot fix B): the DB delete is now ONE transaction via the
+// delete_content_everywhere RPC (migration 20270101170000): tombstone +
+// every copy/reference + row + owner notification + admin audit commit
+// together, then this function purges R2/Storage. A deleted song therefore
+// cannot come back on profile/feed/catalog-sync even if storage purge has
+// to be retried. Root cause of the Artist Hub non-2xx toast was
+// isCallerAdmin filtering the app_role enum with non-enum values
+// ('content_admin','moderation_admin') -> Postgres 22P02 -> error swallowed
+// -> every caller treated as non-admin -> 403 for admin deletes of songs
+// owned by another profile.
 //
 // Required Supabase Secrets (Dashboard -> Edge Functions -> Secrets):
 //   SUPABASE_URL                (auto-provided by Supabase)
@@ -273,46 +285,50 @@ async function isCallerAdmin(
   adminClient: AnySupabaseClient,
   userId: string,
 ): Promise<boolean> {
-  try {
-    const { data } = await adminClient
-      .from("user_roles")
-      .select("role")
-      .eq("user_id", userId)
-      .in("role", ["admin", "super_admin", "content_admin", "moderation_admin"])
-      .limit(1);
-    return Array.isArray(data) && data.length > 0;
-  } catch {
+  // Enum-safe: user_roles.role is the app_role enum
+  // (admin|moderator|user|super_admin). NEVER filter it with values that
+  // are not in the enum - Postgres raises 22P02, PostgREST returns an
+  // error, and every caller silently becomes "not admin" (the Artist Hub
+  // delete-song 403). Fetch the caller's roles and compare as text.
+  const { data, error } = await adminClient
+    .from("user_roles")
+    .select("role")
+    .eq("user_id", userId);
+  if (error) {
+    console.error("[delete-post] admin role lookup failed:", error.message);
     return false;
   }
+  return (data || []).some((row: any) =>
+    ["admin", "super_admin"].includes(String(row.role))
+  );
 }
 
-async function wipeSingleRecord(
+interface DeleteResult {
+  deleted_id: string;
+  content_type: string;
+  already_deleted: boolean;
+  tombstone_exists: boolean;
+  title?: string | null;
+  owner_profile_id?: string | null;
+  notified_owner: boolean;
+  media_urls: string[];
+  linked_post_ids: string[];
+}
+
+// Purge R2 objects + Supabase Storage objects for the media URLs the RPC
+// captured before deleting the row. External URLs (YouTube/iTunes/Unsplash)
+// and ref_preview: references are ignored by extractR2Key.
+async function purgeStorageForUrls(
   adminClient: AnySupabaseClient,
-  table: "user_posts" | "posted_songs",
-  row: Record<string, unknown>,
-): Promise<{ deletedId: string; r2Deleted: string[]; r2Failed: string[] }> {
-  const id = String(row.id);
+  mediaUrls: string[],
+): Promise<{ r2Deleted: string[]; r2Failed: string[] }> {
+  const row: Record<string, unknown> = { media_urls: mediaUrls };
+  // collectMediaKeysFromRow / collectSupabaseStoragePaths read named fields
+  // plus media_urls; feed every URL through media_urls.
   const r2Keys = collectMediaKeysFromRow(row);
   const storagePaths = collectSupabaseStoragePaths(row);
   const r2Deleted: string[] = [];
   const r2Failed: string[] = [];
-  const linkedVideoRows: Record<string, unknown>[] = [];
-  const linkedVideoIds: string[] = [];
-
-  // A music release can own one or more linked feed video posts. Load the full
-  // media manifest and delete each child through the same retry-safe cleanup path.
-  if (table === "posted_songs") {
-    const { data: linkedPosts, error: linkedError } = await adminClient
-      .from("user_posts")
-      .select("id, user_id, video_url, media_url, thumbnail_url, audio_url, audio_snippet_url, media_urls, moderation_status, caption")
-      .eq("music_release_id", id);
-    if (linkedError) throw new Error(`Could not load linked music-video posts: ${linkedError.message}`);
-    for (const post of linkedPosts || []) {
-      linkedVideoRows.push(post as Record<string, unknown>);
-      linkedVideoIds.push(String(post.id));
-    }
-  }
-  const cleanupIds = [id, ...linkedVideoIds];
 
   for (const key of r2Keys) {
     const r = await deleteObjectFromR2(key);
@@ -320,58 +336,81 @@ async function wipeSingleRecord(
     else r2Failed.push(`${key} (${r.error || r.status})`);
   }
 
-  if (r2Failed.length > 0) {
-    throw new Error(`R2 cleanup incomplete; content row retained for safe retry: ${r2Failed.join(", ")}`);
-  }
-
   if (storagePaths.length > 0) {
-    const { error: storageError } = await adminClient.storage.from("media-uploads").remove(storagePaths);
-    if (storageError) throw new Error(`Supabase Storage cleanup incomplete; content row retained for safe retry: ${storageError.message}`);
+    const { error: storageError } = await adminClient.storage
+      .from("media-uploads")
+      .remove(storagePaths);
+    if (storageError) {
+      r2Failed.push(`supabase-storage (${storageError.message})`);
+    }
   }
 
-  // Child video posts are deleted before the parent song. If any child cleanup
-  // fails, retain the parent release so the operation can be retried safely.
-  for (const linkedVideo of linkedVideoRows) {
-    const linkedResult = await wipeSingleRecord(adminClient, "user_posts", linkedVideo);
-    r2Deleted.push(...linkedResult.r2Deleted);
-    r2Failed.push(...linkedResult.r2Failed);
+  return { r2Deleted, r2Failed };
+}
+
+async function markStorageCleaned(
+  adminClient: AnySupabaseClient,
+  contentId: string,
+): Promise<void> {
+  const { error } = await adminClient
+    .from("deleted_content_tombstones")
+    .update({
+      storage_cleanup_pending: false,
+      storage_cleaned_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    })
+    .eq("content_id", contentId);
+  if (error) {
+    console.warn("[delete-post] could not mark storage cleaned:", error.message);
+  }
+}
+
+// One atomic DB delete (tombstone + all copies + row + owner notification +
+// audit) via RPC, then storage purge. If storage purge fails the song is
+// already gone everywhere and cannot resurrect; the tombstone stays
+// storage_cleanup_pending and reconcile retries the purge.
+async function deleteEverywhere(
+  adminClient: AnySupabaseClient,
+  contentId: string,
+  contentType: "song" | "post",
+  actorAuthId: string,
+): Promise<{
+  result: DeleteResult;
+  r2Deleted: string[];
+  r2Failed: string[];
+  storagePending: boolean;
+}> {
+  const { data, error } = await adminClient.rpc("delete_content_everywhere", {
+    p_content_id: contentId,
+    p_content_type: contentType,
+    p_actor_auth_id: actorAuthId,
+  });
+  if (error) {
+    // 42501 = not owner and not admin (raised inside the RPC).
+    const status = (error as any).code === "42501" ? 403 : 500;
+    const err = new Error(
+      status === 403
+        ? "You do not have permission to delete this content"
+        : `Database delete failed: ${error.message}`,
+    ) as Error & { status?: number };
+    err.status = status;
+    throw err;
   }
 
-  // Remove all known dependent records. Any database error stops the parent deletion,
-  // so callers never receive a false success while references remain.
-  const cleanup = await Promise.all([
-    adminClient.from("reactions").delete().in("content_id", cleanupIds),
-    adminClient.from("reactions").delete().in("post_id", cleanupIds),
-    adminClient.from("comments").delete().in("media_id", cleanupIds),
-    adminClient.from("comments").delete().in("post_id", cleanupIds),
-    adminClient.from("comments").delete().in("song_id", cleanupIds),
-    adminClient.from("post_views").delete().in("post_id", cleanupIds),
-    adminClient.from("reposts").delete().in("post_id", cleanupIds),
-    adminClient.from("reposts").delete().in("song_id", cleanupIds),
-    adminClient.from("post_favorites").delete().in("post_id", cleanupIds),
-    adminClient.from("post_hashtags").delete().in("post_id", cleanupIds),
-    adminClient.from("notifications").delete().in("event_id", cleanupIds),
-    adminClient.from("video_view_events").delete().in("content_id", cleanupIds),
-    adminClient.from("music_video_unlocks").delete().in("post_id", cleanupIds),
-    adminClient.from("profiles").update({
-      pinned_content_id: null,
-      pinned_content_type: null,
-    }).in("pinned_content_id", cleanupIds),
-  ]);
-  const cleanupError = cleanup.find((result) => result.error)?.error;
-  if (cleanupError) throw new Error(`Related-record cleanup failed: ${cleanupError.message}`);
-
-  if (table === "posted_songs") {
-    const { error: unlockError } = await adminClient.from("song_unlocks").delete().eq("song_id", id);
-    if (unlockError) throw new Error(`Song unlock cleanup failed: ${unlockError.message}`);
+  const result = data as DeleteResult;
+  const mediaUrls = Array.isArray(result.media_urls) ? result.media_urls : [];
+  const { r2Deleted, r2Failed } = await purgeStorageForUrls(adminClient, mediaUrls);
+  const storagePending = r2Failed.length > 0;
+  if (!storagePending && result.tombstone_exists) {
+    await markStorageCleaned(adminClient, contentId);
   }
-
-  const { error: deleteErr } = await adminClient.from(table).delete().eq("id", id);
-  if (deleteErr) {
-    throw new Error(`Database delete failed for ${table}/${id}: ${deleteErr.message}`);
+  if (storagePending) {
+    console.error(
+      `[delete-post] storage purge pending for ${contentType} ${contentId}:`,
+      r2Failed.join(", "),
+    );
   }
-
-  return { deletedId: id, r2Deleted, r2Failed };
+  return { result, r2Deleted, r2Failed, storagePending };
 }
 
 Deno.serve(async (req: Request) => {
@@ -407,6 +446,7 @@ Deno.serve(async (req: Request) => {
   const caller = authData.user;
 
   // Service-role client used ONLY after strict ownership/admin verification
+  // (enforced again inside delete_content_everywhere).
   const adminClient: AnySupabaseClient = createClient(supabaseUrl, supabaseServiceKey);
   const callerIsAdmin = await isCallerAdmin(adminClient, caller.id);
 
@@ -421,182 +461,120 @@ Deno.serve(async (req: Request) => {
 
   // ---------------------------------------------------------------------------
   // ACTION: "reconcile"
-  // Purges posts deleted on the app (or left soft-deleted with moderation_status='deleted')
-  // that still remain in Supabase / R2 / Website.
+  // Purges posts/songs deleted on the app that still remain in Supabase / R2,
+  // and retries storage purge for tombstones still pending cleanup.
+  // Non-admin callers can only reconcile their own content (the RPC enforces
+  // owner-or-admin per item); pending-storage retry is admin-only because
+  // tombstone media lists span owners.
   // ---------------------------------------------------------------------------
   if (action === "reconcile") {
     const rawIds = Array.isArray(payload.deletedIds) ? payload.deletedIds : [];
     const candidateIds = rawIds
-      .filter((x): x is string => typeof x === "string" && x.trim().length > 0 && x.length <= 128)
+      .filter((x): x is string =>
+        typeof x === "string" &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(x.trim())
+      )
+      .map((x) => x.trim())
       .slice(0, 200);
 
     const purgedPostIds: string[] = [];
     const purgedSongIds: string[] = [];
     const r2DeletedTotal: string[] = [];
     const r2FailedTotal: string[] = [];
-
-    // 1. Find posts in user_posts matching deletedIds OR soft-deleted status
-    const postRowsMap = new Map<string, Record<string, unknown>>();
     const reconcileErrors: string[] = [];
-    let callerProfileId: string | null = null;
-    if (!callerIsAdmin) {
-      const { data: callerProfile, error: profileError } = await adminClient
-        .from("profiles").select("id").eq("user_id", caller.id).maybeSingle();
-      if (profileError) return jsonResponse(req, { success: false, error: "Unable to verify profile ownership" }, 500);
-      if (!callerProfile?.id) return jsonResponse(req, { success: false, error: "Profile not found" }, 404);
-      callerProfileId = String(callerProfile.id);
-    }
 
+    // Which candidate ids are songs vs posts (admin client read; the RPC
+    // still enforces ownership before deleting anything).
+    const songIds = new Set<string>();
     if (candidateIds.length > 0) {
-      let q = adminClient
-        .from("user_posts")
-        .select("id, user_id, video_url, media_url, thumbnail_url, audio_url, audio_snippet_url, media_urls, moderation_status, caption")
-        .in("id", candidateIds);
-      if (callerProfileId) q = q.eq("user_id", callerProfileId);
-      const { data: matchedPosts, error: matchedPostsError } = await q;
-      if (matchedPostsError) reconcileErrors.push(`Unable to load candidate posts: ${matchedPostsError.message}`);
-      for (const row of matchedPosts || []) {
-        postRowsMap.set(String(row.id), row as Record<string, unknown>);
-      }
+      const { data: songRows, error: songErr } = await adminClient
+        .from("posted_songs").select("id").in("id", candidateIds);
+      if (songErr) reconcileErrors.push(`Unable to load candidate songs: ${songErr.message}`);
+      for (const row of songRows || []) songIds.add(String(row.id));
     }
 
-    // Also pick up any leftover soft-deleted rows ("deleted" / "[deleted]") still sitting on the website
-    let softQ = adminClient
-      .from("user_posts")
-      .select("id, user_id, video_url, media_url, thumbnail_url, audio_url, audio_snippet_url, media_urls, moderation_status, caption")
-      .or("moderation_status.eq.deleted,caption.eq.[deleted]")
-      .limit(100);
-    if (callerProfileId) softQ = softQ.eq("user_id", callerProfileId);
-    const { data: softDeletedPosts, error: softPostsError } = await softQ;
-    if (softPostsError) reconcileErrors.push(`Unable to load soft-deleted posts: ${softPostsError.message}`);
-    for (const row of softDeletedPosts || []) {
-      postRowsMap.set(String(row.id), row as Record<string, unknown>);
-    }
-
-    for (const row of postRowsMap.values()) {
+    for (const id of candidateIds) {
+      const contentType = songIds.has(id) ? "song" : "post";
       try {
-        const res = await wipeSingleRecord(adminClient, "user_posts", row);
-        purgedPostIds.push(res.deletedId);
-        r2DeletedTotal.push(...res.r2Deleted);
-        r2FailedTotal.push(...res.r2Failed);
+        const { result, r2Deleted, r2Failed } =
+          await deleteEverywhere(adminClient, id, contentType, caller.id);
+        if (!result.already_deleted) {
+          if (contentType === "song") purgedSongIds.push(id);
+          else purgedPostIds.push(id);
+        }
+        r2DeletedTotal.push(...r2Deleted);
+        r2FailedTotal.push(...r2Failed);
       } catch (e) {
-        const message = e instanceof Error ? e.message : "Unknown post cleanup failure";
-        reconcileErrors.push(`Post ${String(row.id)}: ${message}`);
-        console.error("[delete-post reconcile] post wipe error:", e);
+        const message = e instanceof Error ? e.message : "Unknown cleanup failure";
+        reconcileErrors.push(`${contentType} ${id}: ${message}`);
+        console.error("[delete-post reconcile] wipe error:", e);
       }
     }
 
-    // 2. Find songs in posted_songs matching deletedIds OR soft-deleted status
-    const songRowsMap = new Map<string, Record<string, unknown>>();
-    if (candidateIds.length > 0) {
-      let sq = adminClient
-        .from("posted_songs")
-        .select("*")
-        .in("id", candidateIds);
-      if (callerProfileId) sq = sq.eq("user_id", callerProfileId);
-      const { data: matchedSongs, error: matchedSongsError } = await sq;
-      if (matchedSongsError) reconcileErrors.push(`Unable to load candidate songs: ${matchedSongsError.message}`);
-      for (const row of matchedSongs || []) {
-        songRowsMap.set(String(row.id), row as Record<string, unknown>);
+    // Retry storage purge for tombstones left pending by an earlier delete.
+    if (callerIsAdmin) {
+      const { data: pending, error: pendingErr } = await adminClient
+        .from("deleted_content_tombstones")
+        .select("content_id, media_urls")
+        .eq("storage_cleanup_pending", true)
+        .limit(100);
+      if (pendingErr) {
+        reconcileErrors.push(`Unable to load pending storage cleanup: ${pendingErr.message}`);
+      }
+      for (const tomb of pending || []) {
+        const urls = Array.isArray(tomb.media_urls) ? tomb.media_urls : [];
+        const { r2Deleted, r2Failed } = await purgeStorageForUrls(adminClient, urls);
+        r2DeletedTotal.push(...r2Deleted);
+        r2FailedTotal.push(...r2Failed);
+        if (r2Failed.length === 0) {
+          await markStorageCleaned(adminClient, String(tomb.content_id));
+        }
       }
     }
 
-    for (const row of songRowsMap.values()) {
-      try {
-        const res = await wipeSingleRecord(adminClient, "posted_songs", row);
-        purgedSongIds.push(res.deletedId);
-        r2DeletedTotal.push(...res.r2Deleted);
-        r2FailedTotal.push(...res.r2Failed);
-      } catch (e) {
-        const message = e instanceof Error ? e.message : "Unknown song cleanup failure";
-        reconcileErrors.push(`Song ${String(row.id)}: ${message}`);
-        console.error("[delete-post reconcile] song wipe error:", e);
-      }
-    }
-
+    const ok = reconcileErrors.length === 0 && r2FailedTotal.length === 0;
     return jsonResponse(req, {
-      success: reconcileErrors.length === 0 && r2FailedTotal.length === 0,
-      partial: reconcileErrors.length > 0 || r2FailedTotal.length > 0,
+      success: ok,
+      partial: !ok,
       purgedPostIds,
       purgedSongIds,
       r2DeletedCount: r2DeletedTotal.length,
       r2FailedCount: r2FailedTotal.length,
       errors: reconcileErrors,
-    }, reconcileErrors.length === 0 && r2FailedTotal.length === 0 ? 200 : 207);
+    }, ok ? 200 : 207);
   }
 
   // ---------------------------------------------------------------------------
   // ACTION: "delete" (default)
-  // Permanently deletes a single post or song from Supabase + Cloudflare R2.
+  // Permanently deletes a single post or song everywhere: tombstone, linked
+  // feed copies, all references, the row, owner notification (songs deleted
+  // by an admin), then R2/Storage media purge.
   // ---------------------------------------------------------------------------
   const postId = typeof payload.postId === "string" ? payload.postId.trim() : "";
   const contentType = payload.contentType === "song" ? "song" : "post";
 
-  if (!postId || postId.length > 128) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(postId)) {
     return jsonResponse(req, { success: false, error: "Missing or invalid postId" }, 400);
   }
 
-  const table: "user_posts" | "posted_songs" = contentType === "song" ? "posted_songs" : "user_posts";
-  const { data: existingRow, error: fetchErr } = await adminClient
-    .from(table)
-    .select("*")
-    .eq("id", postId)
-    .maybeSingle();
-
-  if (fetchErr) {
-    return jsonResponse(req, { success: false, error: fetchErr.message }, 500);
-  }
-
-  if (!existingRow) {
-    // Already deleted on the server — return success cleanly
+  try {
+    const { result, r2Deleted, r2Failed, storagePending } =
+      await deleteEverywhere(adminClient, postId, contentType, caller.id);
     return jsonResponse(req, {
       success: true,
-      alreadyDeleted: true,
-      deletedId: postId,
-      r2Deleted: [],
-      r2Failed: [],
+      deletedId: result.deleted_id,
+      alreadyDeleted: result.already_deleted,
+      tombstone: result.tombstone_exists,
+      title: result.title ?? null,
+      notifiedOwner: result.notified_owner,
+      linkedPostIds: result.linked_post_ids,
+      storageCleanupPending: storagePending,
+      r2Deleted,
+      r2Failed,
     });
-  }
-
-  // Enforce strict ownership check (owner or admin only)
-  const ownerId = String((existingRow as Record<string, unknown>).user_id || "");
-  const { data: ownerProfile, error: ownerProfileError } = await adminClient
-    .from("profiles").select("user_id").eq("id", ownerId).maybeSingle();
-  if (ownerProfileError) {
-    return jsonResponse(req, { success: false, error: "Unable to verify content ownership" }, 500);
-  }
-  const isOwner = ownerId === caller.id || ownerProfile?.user_id === caller.id;
-  if (!isOwner && !callerIsAdmin) {
-    return jsonResponse(req, { success: false, error: "You do not have permission to delete this content" }, 403);
-  }
-
-  try {
-    const result = await wipeSingleRecord(adminClient, table, existingRow as Record<string, unknown>);
-    if (callerIsAdmin) {
-      const { data: actorRoleRows, error: actorRoleError } = await adminClient
-        .from("user_roles").select("role").eq("user_id", caller.id);
-      if (!actorRoleError) {
-        const actorRoles = (actorRoleRows || []).map((row: any) => String(row.role));
-        const { error: auditError } = await adminClient.from("admin_audit_logs").insert({
-          actor_id: caller.id,
-          actor_roles: actorRoles,
-          action: contentType === "song" ? "DELETE_RELEASE" : "DELETE_POST",
-          target_type: contentType === "song" ? "release" : "post",
-          target_count: 1,
-          title: contentType === "song" ? "Music release permanently deleted" : "Post permanently deleted",
-          action_url: null,
-          metadata: {
-            target_id: postId,
-            r2_objects_deleted: result.r2Deleted.length,
-            r2_objects_failed: result.r2Failed.length,
-          },
-        });
-        if (auditError) console.warn("[delete-post] admin audit log failed:", auditError.message);
-      }
-    }
-    return jsonResponse(req, { success: true, ...result });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to delete post";
-    return jsonResponse(req, { success: false, error: message }, 500);
+    const status = (err as any)?.status === 403 ? 403 : 500;
+    return jsonResponse(req, { success: false, error: message }, status);
   }
 });
