@@ -114,7 +114,7 @@ object BadgeInviteUiState {
             "Legal-name username protection and permanent username lock",
             "One-time payment — no recurring renewal",
             "Creator onboarding and special BanterLore creator assistance",
-            "30-day content assessment pathway for monetization consideration",
+            "Boost straight into monetization after 30 days — no 100,000 views, 5,000 followers or 50 subscribers needed",
             "Ownership transfer through new identity review and re-verification"
         ) else listOf(
             "Verification badge while your subscription is active",
@@ -128,11 +128,75 @@ object BadgeInviteUiState {
     val badgeReadInfo: List<String> = listOf(
         "A verification badge shows everyone that BanterLore has confirmed the person behind this creator profile. It appears beside your display name and username across the app.",
         "Monthly verification stays active while the subscription is paid. Your username is locked while the monthly badge is active; your display name can still be changed. If payment lapses, the badge is removed and you can buy again.",
-        "Permanent verification is a one-time purchase with no renewal. It keeps your legal-name username protected and locked, and it opens the 30-day content assessment pathway for monetization consideration. The assessment does not switch monetization on by itself — an administrator reviews your content and approves it separately.",
+        "Permanent verification is a one-time purchase with no renewal. It boosts you straight into monetization: 30 days after your permanent badge is approved you are eligible to join monetization, without needing 100,000 organic views in 90 days, 5,000 lifetime followers and 50 subscribers in 90 days. Your dashboard counts the 30 days down for you.",
+        "Before you buy: your username/handle should match the name on your ID. With a permanent badge your handle never changes — the only exception is an approved account transfer with a new ID review. If your handle does not match your ID, change it in Settings first; an administrator checks the handle against your ID during review and a mismatch can delay or stop approval.",
         "How buying works: choose a tier and tap Purchase, check the display name and username from your profile, upload a clear government ID, then pay securely with Paystack. Your application then shows as Under review on your dashboard until an administrator approves it.",
         "Your ID is stored privately and is only used to confirm your identity. If the ID is unclear, an administrator can ask you to upload a new one; if the application is not approved, the dashboard card explains why and lets you apply again.",
         "Prices are set by BanterLore and shown in your currency where a rate is available. Payment is charged in Kenyan shillings (KSh) through Paystack, and the exact KSh amount is always shown before you pay."
     )
+
+    /**
+     * Warning shown before Purchase and again on Upload details. The
+     * handle should match the ID because a permanent handle never
+     * changes (approved account transfer with new ID review excepted).
+     */
+    fun handleIdWarning(plan: String?, username: String?): String {
+        val handle = username?.trim()?.removePrefix("@")?.takeIf { it.isNotBlank() }
+        val shown = if (handle == null) "your username/handle" else "@$handle"
+        return if (plan?.trim()?.lowercase() == "permanent") {
+            "Check $shown matches the name on your ID before you continue. " +
+                "With a permanent badge your handle never changes — the only exception " +
+                "is an approved account transfer with a new ID review. If it does not " +
+                "match your ID, change it in Settings first. An administrator checks " +
+                "your handle against your ID, and a mismatch can delay or stop approval."
+        } else {
+            "Check $shown matches the name on your ID before you continue. " +
+                "Your username is locked while a monthly badge is active, and an " +
+                "administrator checks your handle against your ID during review."
+        }
+    }
+
+    /** Permanent-badge monetization countdown title (dashboard). */
+    fun permanentCountdownTitle(
+        daysRemaining: Int?, eligibleNow: Boolean, countdownComplete: Boolean
+    ): String = when {
+        eligibleNow -> "Monetization unlocked"
+        countdownComplete -> "30 days complete — final check"
+        daysRemaining == 1 -> "1 day to monetization"
+        daysRemaining != null -> "$daysRemaining days to monetization"
+        else -> "Your 30-day boost to monetization"
+    }
+
+    fun permanentCountdownMessage(
+        daysRemaining: Int?, waitDays: Int, eligibleAt: String?,
+        eligibleNow: Boolean, countdownComplete: Boolean
+    ): String {
+        val wait = if (waitDays > 0) waitDays else 30
+        val date = eligibleAt?.take(10)?.takeIf { it.isNotBlank() }
+        return when {
+            eligibleNow ->
+                "Your permanent badge boosted you into monetization — you did not " +
+                    "need 100,000 views, 5,000 followers or 50 subscribers. " +
+                    "Content monetization is active on your account."
+            countdownComplete ->
+                "Your $wait days with a permanent badge are complete, so you are " +
+                    "eligible to join monetization. A final identity/payment check " +
+                    "is still pending — no need to reach the standard view, follower " +
+                    "or subscriber thresholds."
+            else ->
+                "Your permanent badge boosts you straight into monetization — no " +
+                    "100,000 organic views, 5,000 followers or 50 subscribers needed. " +
+                    "You become eligible $wait days after your badge was approved" +
+                    (if (date != null) " (on $date)" else "") +
+                    (if (daysRemaining != null) " — $daysRemaining day" +
+                        (if (daysRemaining == 1) "" else "s") + " to go." else ".")
+        }
+    }
+
+    fun permanentCountdownFraction(daysElapsed: Int?, waitDays: Int): Float {
+        val wait = if (waitDays > 0) waitDays else 30
+        return ((daysElapsed ?: 0).toFloat() / wait).coerceIn(0f, 1f)
+    }
 
     // ---------------------------------------------------------------- invite
 

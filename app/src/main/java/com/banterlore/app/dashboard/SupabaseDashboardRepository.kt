@@ -301,6 +301,7 @@ class SupabaseDashboardRepository(context: Context) {
                     ?: identityAppRow?.optString("requested_plan")
                         ?.takeIf { it.isNotBlank() && it != "null" }
                     ?: paidOrderRow?.optString("plan")?.takeIf { it.isNotBlank() && it != "null" }
+                val monetizationCountdown = badgeStatusRow?.optJSONObject("monetization")
                 val badgeReviewNote = rpcApplication?.optString("reviewer_notes")
                     ?.takeIf { it.isNotBlank() && it != "null" }
                     ?: identityAppRow?.optString("reviewer_notes")
@@ -648,7 +649,14 @@ class SupabaseDashboardRepository(context: Context) {
                         earnings = earningsSummary,
                         withdrawal = withdrawalStatus,
                         withdrawalError = withdrawalError,
-                        hasClaimedArtistProfile = profRow?.optString("apple_music_artist_id").orEmpty().isNotBlank()
+                        hasClaimedArtistProfile = profRow?.optString("apple_music_artist_id").orEmpty().isNotBlank(),
+                        monetizationPathway = monetizationCountdown?.optString("pathway", "") ?: "",
+                        monetizationWaitDays = monetizationCountdown?.optInt("wait_days", 30)?.takeIf { it > 0 } ?: 30,
+                        monetizationDaysElapsed = monetizationCountdown?.takeIf { it.has("days_elapsed") && !it.isNull("days_elapsed") }?.optInt("days_elapsed"),
+                        monetizationDaysRemaining = monetizationCountdown?.takeIf { it.has("days_remaining") && !it.isNull("days_remaining") }?.optInt("days_remaining"),
+                        monetizationEligibleAt = monetizationCountdown?.optString("eligible_at")?.takeIf { it.isNotBlank() && it != "null" },
+                        monetizationCountdownComplete = monetizationCountdown?.optBoolean("countdown_complete", false) ?: false,
+                        monetizationEligibleNow = monetizationCountdown?.optBoolean("eligible_now", false) ?: false
                     )
                 )
             }

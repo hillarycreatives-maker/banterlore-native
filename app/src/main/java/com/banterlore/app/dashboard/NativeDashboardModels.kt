@@ -54,7 +54,18 @@ data class DashboardBundle(
     // status could not be loaded, which the UI treats as locked
     // (every country is locked by default).
     val withdrawal: WithdrawalStatus? = null,
-    val withdrawalError: String? = null
+    val withdrawalError: String? = null,
+    // Permanent-badge monetization countdown from
+    // get_my_verification_badge_status().monetization. Only an active
+    // permanent badge has a countdown; monthly/legacy stay on the
+    // standard criteria and these stay at defaults.
+    val monetizationPathway: String = "",
+    val monetizationWaitDays: Int = 30,
+    val monetizationDaysElapsed: Int? = null,
+    val monetizationDaysRemaining: Int? = null,
+    val monetizationEligibleAt: String? = null,
+    val monetizationCountdownComplete: Boolean = false,
+    val monetizationEligibleNow: Boolean = false
 )
 
 data class InviteWinSummary(

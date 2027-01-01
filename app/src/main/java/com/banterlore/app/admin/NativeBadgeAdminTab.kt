@@ -447,7 +447,36 @@ fun NativeBadgeAdminTab(onMessage: (String) -> Unit) {
                 Surface(color = BanterSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("${row.optString("display_name", row.optString("username", "Creator"))} • ${row.optString("requested_plan").uppercase()}", color = BanterText, fontWeight = FontWeight.SemiBold)
-                        Text("Legal name: ${row.optString("legal_name")}\nUsername: @${row.optString("username")}\nDate of birth: ${row.optString("date_of_birth")}\nDocument: ${row.optString("id_document_type")}\nPaystack payer: ${row.optString("payment_name").ifBlank { "Not received yet" }}\nPayment name match: ${if (row.optBoolean("payment_name_match")) "Matched" else if (row.optString("payment_name").isNotBlank()) "Mismatch — manual confirmation may be required" else "Not yet received"}\nStatus: ${row.optString("status")}", color = BanterMuted, fontSize = 12.sp)
+                        Text("Legal name: ${row.optString("legal_name")}\nUsername: @${row.optString("username")}\nSubmitted as: ${row.optString("display_name_at_submission")} (@${row.optString("username_at_submission")})\nDate of birth: ${row.optString("date_of_birth")}\nDocument: ${row.optString("id_document_type")}\nPaystack payer: ${row.optString("payment_name").ifBlank { "Not received yet" }}\nPayment name match: ${if (row.optBoolean("payment_name_match")) "Matched" else if (row.optString("payment_name").isNotBlank()) "Mismatch — manual confirmation may be required" else "Not yet received"}\nStatus: ${row.optString("status")}", color = BanterMuted, fontSize = 12.sp)
+                        // Handle/ID check: a permanent handle never changes
+                        // (approved account transfer excepted), so flag any
+                        // mismatch for the reviewer before approving.
+                        val handleReview = row.optJSONObject("handle_review")
+                        val reviewFlags = handleReview?.optJSONArray("review_flags")
+                        val flagText = buildString {
+                            if (row.optString("requested_plan") == "permanent" ||
+                                handleReview?.optBoolean("permanent_handle_lock") == true) {
+                                append("Permanent badge: check the handle matches the ID — it never changes after approval (account transfer excepted).")
+                            }
+                            if (handleReview?.optBoolean("handle_differs_from_legal_name") == true) {
+                                append(" ⚠ Handle differs from the legal name.")
+                            }
+                            if (handleReview?.optBoolean("username_changed_since_submission") == true) {
+                                append(" ⚠ Username changed since submission.")
+                            }
+                            if (handleReview?.optBoolean("display_name_changed_since_submission") == true) {
+                                append(" ⚠ Display name changed since submission.")
+                            }
+                            if (handleReview?.optBoolean("payment_name_mismatch") == true) {
+                                append(" ⚠ Payment name mismatch.")
+                            }
+                            if (reviewFlags != null && reviewFlags.length() > 0 && isEmpty()) {
+                                append("Review flags: " + (0 until reviewFlags.length()).joinToString(", ") { reviewFlags.optString(it) })
+                            }
+                        }
+                        if (flagText.isNotBlank()) {
+                            Text(flagText, color = BanterRed, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 17.sp)
+                        }
                         OutlinedButton(
                             enabled = workingId.isBlank(),
                             onClick = {

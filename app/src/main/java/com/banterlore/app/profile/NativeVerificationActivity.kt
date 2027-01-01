@@ -103,6 +103,9 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
     var loading by remember { mutableStateOf(true) }
     var working by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
+    // Plan whose handle/ID warning the creator has seen and confirmed;
+    // a mismatch warns before purchase instead of silently proceeding.
+    var handleWarningConfirmedPlan by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
     var legalName by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
@@ -527,11 +530,23 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
     // profile checks run here so a problem is explained before the upload.
     fun startPurchase(plan: String) {
         selectedPlan = plan
+        // Handle should match the ID: a permanent handle never changes
+        // (approved account transfer excepted). Warn and require a
+        // second tap to continue; the admin review flags a mismatch.
+        val handleMismatch = legalName.isNotBlank() && handle.isNotBlank() &&
+            handle.trim().lowercase().replace(Regex("[^a-z0-9]+"), "") !=
+                legalName.trim().lowercase().replace(Regex("[^a-z0-9]+"), "")
         when {
             legalName.isBlank() || dateOfBirth.isBlank() || handle.isBlank() ->
-                message = "Complete your display name, username and date of birth in Settings before continuing."
-            handle.trim().lowercase() != legalName.trim().lowercase().replace(Regex("[^a-z0-9._]+"), "") ->
-                message = "Your profile username must match your legal name before you can continue. Update it in Settings, then tap Purchase again."
+                message = "Complete your display name, username and date of birth in Settings before continuing. " +
+                    BadgeInviteUiState.handleIdWarning(plan, handle)
+            handleMismatch && handleWarningConfirmedPlan != plan -> {
+                handleWarningConfirmedPlan = plan
+                message = "Warning: your username @${handle.removePrefix("@")} does not look like the " +
+                    "legal name on your ID ($legalName). " +
+                    BadgeInviteUiState.handleIdWarning(plan, handle) +
+                    " Tap Purchase again only if this handle is correct."
+            }
             else -> {
                 message = ""
                 screen = "identity"
@@ -717,8 +732,13 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                                 ReadOnlyIdentityRow("Date of birth", dateOfBirth)
                                 Text(
                                     "Display name and username come from your Settings/profile. " +
-                                        "To change them, update Settings first — the username must match your legal name.",
+                                        "To change them, update Settings first, then come back.",
                                     color = BanterMuted, fontSize = 11.sp, lineHeight = 16.sp
+                                )
+                                Text(
+                                    BadgeInviteUiState.handleIdWarning(selectedPlan, handle),
+                                    color = BanterRed, fontWeight = FontWeight.Medium,
+                                    fontSize = 12.sp, lineHeight = 17.sp
                                 )
                             }
                         }
@@ -903,6 +923,11 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                                 )
                             }
                         }
+                        Text(
+                            BadgeInviteUiState.handleIdWarning("permanent", handle),
+                            color = BanterRed, fontWeight = FontWeight.Medium,
+                            fontSize = 12.sp, lineHeight = 17.sp
+                        )
                         VerificationTierCard(
                             title = "Permanent Verification",
                             badge = "One-time",
@@ -936,7 +961,8 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
             if(hasPermanentBadge && onboardingStatus.isNotBlank()) {
                 Surface(color=BanterSurface,shape=RoundedCornerShape(16.dp),modifier=Modifier.fillMaxWidth()){
                     Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                        Text("Permanent creator 30-day content assessment",color=BanterText,fontWeight=FontWeight.SemiBold)
+                        Text("Permanent badge — 30 days to monetization",color=BanterText,fontWeight=FontWeight.SemiBold)
+                        Text("Your permanent badge boosts you straight into monetization after 30 days — no 100,000 views, 5,000 followers or 50 subscribers needed. The dashboard Monetization tab counts the days down.",color=BanterMuted,fontSize=12.sp)
                         Text("Assessment status: " + onboardingStatus.replace('_',' ').uppercase() + " • Ends: " + onboardingEndsAt,color=BanterMuted,fontSize=12.sp)
                         if(onboardingStatus in listOf("not_started","in_progress")){
                             Row(verticalAlignment=Alignment.CenterVertically){Checkbox(checked=onboardingOriginal,onCheckedChange={onboardingOriginal=it},enabled=!onboardingWorking);Text("I publish original content that I own or have permission to use.",color=BanterText,fontSize=12.sp)}

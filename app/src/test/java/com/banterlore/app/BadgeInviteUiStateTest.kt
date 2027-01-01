@@ -128,4 +128,32 @@ class BadgeInviteUiStateTest {
         )
         assertEquals("KSh 50,000", BadgeInviteUiState.formatKes(50_000.0))
     }
+
+    @Test
+    fun handleWarning_permanentNeverChanges() {
+        val warning = BadgeInviteUiState.handleIdWarning("permanent", "hillarywerunga")
+        assertTrue(warning.contains("@hillarywerunga"))
+        assertTrue(warning.contains("match the name on your ID"))
+        assertTrue(warning.contains("never changes"))
+        assertTrue(warning.contains("account transfer"))
+        assertTrue(BadgeInviteUiState.badgeReadInfo.joinToString(" ").contains("never changes"))
+        assertTrue(BadgeInviteUiState.badgeBenefits("permanent")
+            .any { it.contains("Boost straight into monetization after 30 days") })
+    }
+
+    @Test
+    fun permanentCountdown_countsDownToEligibility() {
+        assertEquals("20 days to monetization",
+            BadgeInviteUiState.permanentCountdownTitle(20, false, false))
+        assertEquals("1 day to monetization",
+            BadgeInviteUiState.permanentCountdownTitle(1, false, false))
+        assertEquals("Monetization unlocked",
+            BadgeInviteUiState.permanentCountdownTitle(0, true, true))
+        val msg = BadgeInviteUiState.permanentCountdownMessage(20, 30, "2027-01-31T00:00:00Z", false, false)
+        assertTrue(msg.contains("boosts you straight into monetization"))
+        assertTrue(msg.contains("20 days to go"))
+        assertTrue(msg.contains("2027-01-31"))
+        assertEquals(0.5f, BadgeInviteUiState.permanentCountdownFraction(15, 30), 0.001f)
+        assertEquals(1f, BadgeInviteUiState.permanentCountdownFraction(45, 30), 0.001f)
+    }
 }

@@ -384,8 +384,10 @@ fun NativeDashboardScreen(
                                         if (e?.monetizationUnlocked == true) activeColor else lockedColor)
                                     Text("Earnings continue accumulating while monetization is locked. Withdrawals remain unavailable until monetization unlocks.",
                                         color = BanterMuted, fontSize = 11.sp)
-                                    if (e != null && e.entitlementPathway == "permanent_verification" && e.entitlementStatus == "waiting") {
-                                        Text("Permanent verification provides a 30-day content assessment pathway. After the assessment, administrators must review your content and separately approve monetization; the waiting period does not activate it automatically. Review target: ${e.unlocksAt ?: "being calculated"}.",
+                                    if (b.monetizationPathway == "permanent_verification" && !b.monetizationEligibleNow) {
+                                        Text(
+                                            BadgeInviteUiState.permanentCountdownTitle(b.monetizationDaysRemaining, b.monetizationEligibleNow, b.monetizationCountdownComplete) +
+                                                " — your permanent badge boosts you straight into monetization, no view/follower/subscriber thresholds needed.",
                                             color = lockedColor, fontWeight = FontWeight.Medium, fontSize = 11.sp)
                                     }
                                 }
@@ -395,11 +397,22 @@ fun NativeDashboardScreen(
                             Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Text("Content Monetization Eligibility", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 15.sp)
-                                    if (b.earnings?.entitlementPathway == "permanent_verification") {
-                                        Text("Permanent verification follows the 30-day content assessment pathway, not the standard view, follower and subscriber thresholds. Administrators must review your content and separately approve monetization; completion does not activate it automatically.", color = BanterMuted, fontSize = 12.sp)
-                                        b.earnings?.unlocksAt?.takeIf { it.isNotBlank() }?.let {
-                                            Text("Assessment period ends: ${it.take(10)}", color = BanterMuted, fontSize = 11.sp)
-                                        }
+                                    if (b.monetizationPathway == "permanent_verification" ||
+                                        (b.badgeEntitlementType == "permanent" && b.isVerified)) {
+                                        // Permanent badge: direct boost, counted down.
+                                        Text(
+                                            BadgeInviteUiState.permanentCountdownTitle(b.monetizationDaysRemaining, b.monetizationEligibleNow, b.monetizationCountdownComplete),
+                                            color = BanterRed, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                        GoalProgressBar(
+                                            "Days with your permanent badge",
+                                            (b.monetizationDaysElapsed ?: 0).toFloat(),
+                                            b.monetizationWaitDays.toFloat())
+                                        Text(
+                                            BadgeInviteUiState.permanentCountdownMessage(
+                                                b.monetizationDaysRemaining, b.monetizationWaitDays,
+                                                b.monetizationEligibleAt, b.monetizationEligibleNow,
+                                                b.monetizationCountdownComplete),
+                                            color = BanterMuted, fontSize = 12.sp, lineHeight = 17.sp)
                                     } else {
                                         GoalProgressBar("Organic views (last 90 days)", b.organicViews90d.toFloat(), b.minOrganicViews.toFloat())
                                         GoalProgressBar("Lifetime followers", b.followersCount.toFloat(), b.minFollowers.toFloat())
@@ -409,6 +422,13 @@ fun NativeDashboardScreen(
                                         } else {
                                             Text("Eligibility requires 100,000 organic views in 90 days, 5,000 lifetime followers, and 50 subscribers in 90 days. Boosted views do not count.", color = BanterMuted, fontSize = 12.sp)
                                         }
+                                        Text(
+                                            when (b.badgeEntitlementType) {
+                                                "monthly" -> "Your monthly badge does not shortcut monetization — the milestones above still apply. A permanent badge boosts you in after 30 days instead."
+                                                "legacy" -> "Your verification badge stays active, and the milestones above still apply for monetization. A permanent badge boosts you in after 30 days instead."
+                                                else -> "Or boost straight in: a permanent verification badge makes you eligible for monetization after 30 days, with no view, follower or subscriber thresholds."
+                                            },
+                                            color = BanterMuted, fontSize = 12.sp, lineHeight = 17.sp)
                                     }
                                 }
                             }
@@ -550,6 +570,12 @@ fun NativeDashboardScreen(
                                         )
                                         b.badgeExpiresAt?.takeIf { it.isNotBlank() }?.let {
                                             Text("Active until ${it.take(10)}", color = BanterMuted, fontSize = 12.sp)
+                                        }
+                                        if (b.monetizationPathway == "permanent_verification") {
+                                            Text(
+                                                BadgeInviteUiState.permanentCountdownTitle(b.monetizationDaysRemaining, b.monetizationEligibleNow, b.monetizationCountdownComplete) +
+                                                    if (b.monetizationEligibleNow) "" else " — see Monetization for your countdown.",
+                                                color = BanterRed, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                                         }
                                         Button(
                                             onClick = onOpenVerification,
