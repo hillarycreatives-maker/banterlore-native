@@ -41,6 +41,24 @@ async function hashRequestIp(req: Request): Promise<string | null> {
   return Array.from(mac).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+// Server-side salt: the app sends SHA-256("banterlore:device:" ||
+// ANDROID_ID) only (never the raw ID). We HMAC it again with a
+// server-only key so stored device hashes cannot be matched against
+// any other service's hashes. The unsalted client hash is passed to
+// the RPCs as p_legacy_device_hash solely to recognise rows linked
+// before salting; it is not stored in new rows. Do not rotate this
+// key without a migration: stored hashes would stop matching devices.
+async function saltDeviceHash(clientDeviceHash: string): Promise<string> {
+  const salt = Deno.env.get("INVITE_DEVICE_HASH_SALT") || SUPABASE_SERVICE_ROLE_KEY;
+  const key = await crypto.subtle.importKey(
+    "raw", utf8(salt), { name: "HMAC", hash: "SHA-256" }, false, ["sign"],
+  );
+  const mac = new Uint8Array(
+    await crypto.subtle.sign("HMAC", key, utf8("banterlore:invite-device:v1:" + clientDeviceHash)),
+  );
+  return Array.from(mac).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 async function importServiceKey(pem: string): Promise<CryptoKey> {
   const body = pem.replace(/-----BEGIN PRIVATE KEY-----/g, "").replace(/-----END PRIVATE KEY-----/g, "").replace(/\s/g, "");
   const binary = Uint8Array.from(atob(body), (c) => c.charCodeAt(0));
@@ -147,7 +165,8 @@ Deno.serve(async (req: Request) => {
       const ipHash = await hashRequestIp(req);
       const { data, error } = await admin.rpc("invite_win_capture_install", {
         p_inviter_user_id: inviterId,
-        p_device_hash: deviceHash,
+        p_device_hash: await saltDeviceHash(deviceHash),
+        p_legacy_device_hash: deviceHash,
         p_install_begin_at: installBeginMs > 0 ? new Date(installBeginMs).toISOString() : null,
         p_referrer_click_at: referrerClickMs > 0 ? new Date(referrerClickMs).toISOString() : null,
         p_integrity_verdict: integrity.integrityVerdict,
@@ -167,10 +186,28 @@ Deno.serve(async (req: Request) => {
       const integrity = await decodeIntegrityToken(integrityToken, expected);
       const { data, error } = await admin.rpc("invite_win_complete_registration", {
         p_user_id: user.id,
-        p_device_hash: deviceHash,
+        p_device_hash: await saltDeviceHash(deviceHash),
+        p_legacy_device_hash: deviceHash,
         p_integrity_verdict: integrity.integrityVerdict,
         p_app_recognition_verdict: integrity.appRecognitionVerdict,
         p_licensing_verdict: integrity.licensingVerdict,
+      });
+      if (error) throw error;
+      return json(data);
+    }
+
+    if (action === "link_device") {
+      // Bind the signed-in account to this device, but only with a fresh
+      // Play Integrity verdict: an unverified hash could be planted to
+      // hide a self-invite device.
+      const user = await requireUser(req);
+      expected = await sha256(`link_device|${user.id}|${deviceHash}`);
+      if (expected !== requestHash) return json({ error: "Device link request hash mismatch" }, 400);
+      await decodeIntegrityToken(integrityToken, expected);
+      const { data, error } = await admin.rpc("invite_win_link_device", {
+        p_user_id: user.id,
+        p_device_hash: await saltDeviceHash(deviceHash),
+        p_legacy_device_hash: deviceHash,
       });
       if (error) throw error;
       return json(data);

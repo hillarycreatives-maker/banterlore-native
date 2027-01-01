@@ -22,7 +22,9 @@ import java.util.concurrent.TimeUnit
  * Reads the Google Play Install Referrer once after app installation so that
  * deferred deep links (shared posts, profiles, songs, and groups) open directly
  * to the intended screen, while referral invite links are recorded silently in
- * the background using a Play-policy-compliant SHA-256 hashed ANDROID_ID.
+ * the background using a Play-policy-compliant SHA-256 hashed ANDROID_ID
+ * (app-scoped, survives reinstall, reset by factory reset; the server
+ * salts it again before storage). One counted invite per device/account.
  */
 object InstallReferrerHelper {
     private const val TAG = "InstallReferrerHelper"
@@ -290,21 +292,44 @@ object InstallReferrerHelper {
                     recordSilentInviteInstall(appContext, pendingRef)
                 }
                 val deviceHash = getHashedDeviceId(appContext)
-                val body = JSONObject()
-                    .put("p_device_hash", deviceHash)
-                    .toString()
-                val req = Request.Builder()
-                    .url("${SupabaseClient.SUPABASE_URL}/rest/v1/rpc/link_user_device_hash")
-                    .addHeader("apikey", SupabaseClient.ANON_KEY)
-                    .addHeader("Authorization", "Bearer $token")
-                    .addHeader("Content-Type", "application/json")
-                    .post(body.toRequestBody(jsonMediaType))
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    Log.d(TAG, "Device hash link status: ${resp.code}")
-                }
-                if (prefs.getBoolean(KEY_INSTALL_RECORDED, false)) {
-                    completeInviteWinRegistrationAsync(appContext, token, deviceHash)
+                // Link through the Play-Integrity-verified Edge action:
+                // the server salts the hash and refuses unverified or
+                // rotated device hashes (self-invite protection). Only
+                // the SHA-256 of the app-scoped ANDROID_ID leaves the
+                // device; no raw identifier is sent or stored.
+                val userId = SupabaseClient.currentUserId?.takeIf { it.isNotBlank() }
+                if (userId == null) return@Thread
+                val requestHash = sha256Hex("link_device|" + userId + "|" + deviceHash)
+                InviteWinIntegrityHelper.requestToken(appContext, requestHash) { integrityToken, integrityError ->
+                    if (integrityToken.isNullOrBlank()) {
+                        Log.w(TAG, "Device hash link deferred: " + (integrityError?.message ?: "Play Integrity unavailable"))
+                        return@requestToken
+                    }
+                    Thread {
+                        try {
+                            val body = JSONObject()
+                                .put("action", "link_device")
+                                .put("device_hash", deviceHash)
+                                .put("request_hash", requestHash)
+                                .put("integrity_token", integrityToken)
+                                .toString()
+                            val req = Request.Builder()
+                                .url(SupabaseClient.SUPABASE_URL + "/functions/v1/invite-win-attribution")
+                                .addHeader("apikey", SupabaseClient.ANON_KEY)
+                                .addHeader("Authorization", "Bearer " + token)
+                                .addHeader("Content-Type", "application/json")
+                                .post(body.toRequestBody(jsonMediaType))
+                                .build()
+                            httpClient.newCall(req).execute().use { resp ->
+                                Log.d(TAG, "Device hash link status: " + resp.code)
+                            }
+                            if (prefs.getBoolean(KEY_INSTALL_RECORDED, false)) {
+                                completeInviteWinRegistrationAsync(appContext, token, deviceHash)
+                            }
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Device hash link failed: " + e.message)
+                        }
+                    }.start()
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Device hash link failed: ${e.message}")

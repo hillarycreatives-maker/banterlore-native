@@ -21,7 +21,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.MenuBook
-import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
@@ -91,6 +90,7 @@ fun NativeDashboardScreen(
     var showInviteLeaderboard by remember { mutableStateOf(false) }
     var showBadgeRead by remember { mutableStateOf(false) }
     var showInviteRead by remember { mutableStateOf(false) }
+    var inviteLinkCopied by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableStateOf(initialTab.takeIf { it in listOf("account", "content", "analytics", "monetization") } ?: "account") }
     var contentSubTab by remember { mutableStateOf("content") }
     var selectedMetric by remember { mutableStateOf("views") }
@@ -828,41 +828,32 @@ fun NativeDashboardScreen(
                                                 overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(12.dp)
                                             )
                                         }
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            OutlinedButton(
-                                                enabled = campaignStatus == "published" && b.accountUserId.isNotBlank(),
-                                                onClick = {
-                                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                                    clipboard.setPrimaryClip(ClipData.newPlainText("BanterLore invite link", referralUrl))
-                                                    scope.launch { snackbarHostState.showSnackbar("Invite link copied") }
-                                                },
-                                                shape = RoundedCornerShape(12.dp),
-                                                modifier = Modifier.weight(1f).height(50.dp).testTag("dashboard_invite_copy")
-                                            ) {
-                                                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("Copy link", maxLines = 1)
-                                            }
-                                            Button(
-                                                enabled = campaignStatus == "published" && b.accountUserId.isNotBlank(),
-                                                onClick = {
-                                                    val share = Intent(Intent.ACTION_SEND).apply {
-                                                        type = "text/plain"
-                                                        putExtra(
-                                                            Intent.EXTRA_TEXT,
-                                                            "Join me on BanterLore — $target invites join the Invite & Win draw: $referralUrl"
-                                                        )
-                                                    }
-                                                    context.startActivity(Intent.createChooser(share, "Share your invite link"))
-                                                },
-                                                colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
-                                                shape = RoundedCornerShape(12.dp),
-                                                modifier = Modifier.weight(1f).height(50.dp).testTag("dashboard_invite_share")
-                                            ) {
-                                                Icon(Icons.Filled.PersonAdd, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("Invite", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                            }
+                                        Button(
+                                            enabled = campaignStatus == "published" && b.accountUserId.isNotBlank(),
+                                            onClick = {
+                                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                clipboard.setPrimaryClip(ClipData.newPlainText("BanterLore invite link", referralUrl))
+                                                inviteLinkCopied = true
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar("Invite link copied")
+                                                    kotlinx.coroutines.delay(2000)
+                                                    inviteLinkCopied = false
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth().height(50.dp).testTag("dashboard_invite_copy")
+                                        ) {
+                                            Icon(
+                                                if (inviteLinkCopied) Icons.Filled.CheckCircle else Icons.Filled.ContentCopy,
+                                                contentDescription = null, tint = Color.White,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                if (inviteLinkCopied) "Copied" else "Copy invite link",
+                                                color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1
+                                            )
                                         }
                                     }
                                 }
