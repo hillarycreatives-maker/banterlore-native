@@ -221,7 +221,10 @@ fun NativeFeedScreen(
     // may publish results.
     var reloadGeneration by remember { mutableIntStateOf(0) }
 
-    val reloadFeed: () -> Unit = {
+    // var (not val) so the lambda can call itself when the account
+    // changes mid-load; a val is unresolved inside its own initializer.
+    var reloadFeed: () -> Unit = {}
+    reloadFeed = {
         val generation = ++reloadGeneration
         coroutineScope.launch {
             val activeTab = feedTab

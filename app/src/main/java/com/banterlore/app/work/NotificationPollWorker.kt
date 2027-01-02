@@ -1135,7 +1135,7 @@ class NotificationPollWorker(
         mediaUrl?.trim()?.takeIf { it.startsWith("http") }?.let { return it }
         val raw = mediaUrls?.trim().orEmpty()
         if (raw.isBlank()) return null
-        return Regex("https?://[^\"\\s,\]]+").find(raw)?.value
+        return Regex("https?://[^\"\\s,\\]]+").find(raw)?.value
     }
 
     /** Subject thumbnail for a post/song route, for the left side of the push. */
