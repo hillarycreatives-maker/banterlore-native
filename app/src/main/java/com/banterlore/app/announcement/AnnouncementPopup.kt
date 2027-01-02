@@ -46,12 +46,16 @@ object AnnouncementPopup {
     private const val CHECK_INTERVAL_MS = 12_000L
     private const val SERVER_RECHECK_MS = 30_000L
 
-    private val handler = Handler(Looper.getMainLooper())
-    private val executor = Executors.newSingleThreadExecutor()
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .build()
+    // Lazy so pure helpers (body/isExcludedPath/rewardText) can run in JVM
+    // unit tests without initializing Android Handler/Looper.
+    private val handler: Handler by lazy { Handler(Looper.getMainLooper()) }
+    private val executor by lazy { Executors.newSingleThreadExecutor() }
+    private val http: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .build()
+    }
 
     @Volatile private var installed = false
     @Volatile private var done = false

@@ -144,7 +144,7 @@ class BadgeInviteUiStateTest {
     fun handleWarning_permanentNeverChanges() {
         val warning = BadgeInviteUiState.handleIdWarning("permanent", "hillarywerunga")
         assertTrue(warning.contains("@hillarywerunga"))
-        assertTrue(warning.contains("match the name on your ID"))
+        assertTrue(warning.contains("matches the name on your ID"))
         assertTrue(warning.contains("never changes"))
         assertTrue(warning.contains("account transfer"))
         assertTrue(BadgeInviteUiState.badgeReadInfo.joinToString(" ").contains("never changes"))
