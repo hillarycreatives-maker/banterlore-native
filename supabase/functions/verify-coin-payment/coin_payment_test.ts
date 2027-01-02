@@ -24,12 +24,20 @@ function tx(overrides: Record<string, unknown> = {}) {
 
 Deno.test("KES payment validates from verified amount", () => {
   const p = validateVerifiedCoinPayment(tx(), "BL_COINS_1", USER);
-  assertEquals(p, { reference: "BL_COINS_1", currency: "KES", amountMinor: 5000 });
+  assertEquals(p, {
+    reference: "BL_COINS_1",
+    currency: "KES",
+    amountMinor: 5000,
+    requestedAmountMinor: null,
+    feesMinor: null,
+  });
   // coin_to_ksh 0.5 KES/coin == the historical 1 KES = 2 coins packs.
   assertEquals(convertToCoins(p, null, 0.5), {
     baseAmountKes: 50,
     coins: 100,
     rateToKes: 1,
+    effectiveAmountMinor: 5000,
+    feeAmountMinor: 0,
   });
 });
 
@@ -43,6 +51,8 @@ Deno.test("USD payment converts with KES-per-USD configured rate", () => {
     baseAmountKes: 1310,
     coins: 2620,
     rateToKes: 131,
+    effectiveAmountMinor: 1000,
+    feeAmountMinor: 0,
   });
 });
 
@@ -149,7 +159,13 @@ Deno.test("rounding: base KES and coins to 2dp, tiny payments rejected", () => {
   // USD 0.01 at 131.005 KES/USD -> KES 1.31 -> 2.62 coins at 0.5 KES/coin.
   assertEquals(
     convertToCoins({ currency: "USD", amountMinor: 1 }, 131.005, 0.5),
-    { baseAmountKes: 1.31, coins: 2.62, rateToKes: 131.005 },
+    {
+      baseAmountKes: 1.31,
+      coins: 2.62,
+      rateToKes: 131.005,
+      effectiveAmountMinor: 1,
+      feeAmountMinor: 0,
+    },
   );
   // KES 0.01 at 0.5 KES/coin -> 0.02 coins.
   assertEquals(convertToCoins({ currency: "KES", amountMinor: 1 }, null, 0.5).coins, 0.02);
@@ -158,4 +174,49 @@ Deno.test("rounding: base KES and coins to 2dp, tiny payments rejected", () => {
     () => convertToCoins({ currency: "KES", amountMinor: 1 }, null, 100),
     CoinPaymentError,
   );
+});
+
+Deno.test("customer-borne fee never creates coins: KES 10 selected, KES 11 charged -> 20 coins", () => {
+  // Regression for BL_COINS_1798881238128_9BHDX: gross 1100 minor with
+  // requested_amount 1000 (base) and fees 100 must credit 20, not 22.
+  const p = validateVerifiedCoinPayment(
+    tx({ amount: 1100, requested_amount: 1000, fees: 100 }),
+    "BL_COINS_1",
+    USER,
+  );
+  assertEquals(p.amountMinor, 1100);
+  assertEquals(p.requestedAmountMinor, 1000);
+  assertEquals(p.feesMinor, 100);
+  assertEquals(convertToCoins(p, null, 0.5), {
+    baseAmountKes: 10,
+    coins: 20,
+    rateToKes: 1,
+    effectiveAmountMinor: 1000,
+    feeAmountMinor: 100,
+  });
+});
+
+Deno.test("requested_amount equal to gross (merchant-borne fee) credits the base", () => {
+  const p = validateVerifiedCoinPayment(
+    tx({ amount: 1000, requested_amount: 1000, fees: 30 }),
+    "BL_COINS_1",
+    USER,
+  );
+  assertEquals(convertToCoins(p, null, 0.5).coins, 20);
+  assertEquals(convertToCoins(p, null, 0.5).feeAmountMinor, 0);
+});
+
+Deno.test("malformed requested_amount/fees fail closed", () => {
+  for (const requested_amount of [0, -100, 10.5, "abc"]) {
+    assertThrows(
+      () => validateVerifiedCoinPayment(tx({ requested_amount }), "BL_COINS_1", USER),
+      CoinPaymentError,
+    );
+  }
+  for (const fees of [-1, 1.5, "abc"]) {
+    assertThrows(
+      () => validateVerifiedCoinPayment(tx({ fees }), "BL_COINS_1", USER),
+      CoinPaymentError,
+    );
+  }
 });

@@ -11,12 +11,17 @@ import {
 //   until a USD domiciliary account is confirmed by Paystack.
 // - metadata.user_id is required and must equal the caller, and
 //   metadata.type must be "coin_purchase".
-// - Body/metadata amount_ksh, coins and rates are ignored entirely. The
-//   credit_verified_coin_payment_v2 RPC derives base KES and coins from the
-//   verified amount, the active server exchange rate and
-//   platform_economy_settings.coin_to_ksh, snapshots the money event, and is
+// - Body/metadata amount_ksh, coins and rates are ignored entirely.
+// - Fee fix (2027-01-02): coins snapshot the selected pack/base amount
+//   at checkout initiation (init-coin-payment). Paystack's verified
+//   amount is GROSS (base + any customer-borne fee: selected KES 10 ->
+//   charged KES 11) and must never create coins. We pass gross,
+//   requested_amount (base) and fees to credit_verified_coin_payment_v3,
+//   which credits the snapshot selected_coins, or for legacy
+//   no-snapshot checkouts derives coins from requested_amount. It is
 //   idempotent per Paystack reference.
-// Deployment order: apply the Stop 1 migration BEFORE deploying this function.
+// Deployment order: apply the base-snapshot migration BEFORE deploying
+// this function, then deploy init-coin-payment.
 
 const PAYSTACK_SECRET_KEY = Deno.env.get("PAYSTACK_SECRET_KEY") || "";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
@@ -75,12 +80,14 @@ serve(async (req: Request) => {
     const payment = validateVerifiedCoinPayment(verifyJson.data, reference, callerId);
 
     const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc(
-      "credit_verified_coin_payment_v2",
+      "credit_verified_coin_payment_v3",
       {
         p_user_id: callerId,
         p_paystack_reference: payment.reference,
         p_charged_currency: payment.currency,
-        p_charged_amount_minor: payment.amountMinor,
+        p_gross_amount_minor: payment.amountMinor,
+        p_requested_amount_minor: payment.requestedAmountMinor,
+        p_fees_minor: payment.feesMinor,
       },
     );
 
@@ -103,6 +110,10 @@ serve(async (req: Request) => {
       reference: payment.reference,
       charged_currency: payment.currency,
       charged_amount_minor: payment.amountMinor,
+      gross_amount_minor: payment.amountMinor,
+      requested_amount_minor: rpcRes?.requested_amount_minor ?? payment.requestedAmountMinor,
+      fee_amount_minor: rpcRes?.fee_amount_minor ?? null,
+      selected_coins: rpcRes?.selected_coins ?? null,
       base_amount_kes: Number(rpcRes?.base_amount_kes ?? 0),
     });
   } catch (err) {
