@@ -25,6 +25,7 @@ class BadgeInviteUiStateTest {
         // Identity uploaded but not yet paid: complete payment first;
         // Under review starts once Paystack payment is received.
         assertEquals("awaiting_payment", BadgeInviteUiState.badgeReviewState(false, "pending", false))
+        assertEquals("awaiting_payment", BadgeInviteUiState.badgeReviewState(false, "awaiting_payment", false))
         assertEquals("awaiting_payment", BadgeInviteUiState.badgeReviewState(false, "under_review", false))
         assertEquals(
             "under_review",

@@ -98,7 +98,10 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
     var monthlyAutoRenew by remember { mutableStateOf(false) }
     var monthlyPeriodEnd by remember { mutableStateOf("") }
     var hasPaidOrder by remember { mutableStateOf(false) }
+    // Details uploaded, payment still due (awaiting_payment).
     var identityPending by remember { mutableStateOf(false) }
+    // Paid and with an administrator (under_review).
+    var identityUnderReview by remember { mutableStateOf(false) }
     var identityApproved by remember { mutableStateOf(false) }
     var selectedPlan by remember { mutableStateOf("permanent") }
     var screen by remember { mutableStateOf("plans") }
@@ -223,20 +226,21 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                 val applicationRow = if (applications.ok) runCatching { JSONArray(applications.body).optJSONObject(0) }.getOrNull() else null
                 applicationStatus = applicationRow?.optString("status").orEmpty().takeUnless { it == "null" }.orEmpty()
                 reviewNote = applicationRow?.optString("reviewer_notes").orEmpty().takeUnless { it == "null" }.orEmpty()
-                identityPending = applicationStatus in listOf("pending", "under_review", "submitted", "in_review")
+                identityPending = applicationStatus in listOf("awaiting_payment", "pending", "submitted", "in_review")
+                identityUnderReview = applicationStatus == "under_review"
                 identityApproved = applicationStatus == "approved"
                 applicationRow?.optString("requested_plan")?.takeIf { it in listOf("permanent", "monthly") }?.let { selectedPlan = it }
                 val orders = api.get("badge_purchase_orders?select=id,status&user_id=eq.$uid&status=eq.paid_pending_identity&limit=1")
                 hasPaidOrder = orders.ok && runCatching { JSONArray(orders.body).length() > 0 }.getOrDefault(false)
-                // Route once on entry: paid/pending/approved -> payment
-                // step (which shows Under review once paid, never a
+                // Route once on entry: paid/awaiting-payment/approved ->
+                // payment step (Under review only once paid, never a
                 // second payment); needs-new-ID/rejected -> straight to
                 // Upload your details so the dashboard action lands on
                 // the fix, with the reason shown there.
                 val reviewState = BadgeInviteUiState.badgeReviewState(badgeCurrentlyActive, applicationStatus, hasPaidOrder)
                 if (!routedReviewState && !badgeCurrentlyActive) {
                     when (reviewState) {
-                        "under_review", "identity_approved" -> screen = "payment"
+                        "under_review", "identity_approved", "awaiting_payment" -> screen = "payment"
                         "needs_new_id", "rejected" -> screen = "identity"
                     }
                     routedReviewState = true
@@ -395,11 +399,18 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
             message = "The selected verification plan is not currently available."
             return
         }
-        if (identityPending || identityApproved) {
-            message = if (identityApproved) "Your identity is already approved. Continue to payment."
-                else "Under review: your identity application is already awaiting administrator review."
+        if (identityUnderReview || hasPaidOrder) {
+            message = "Under review: your payment was received and your verification is already under review. Do not pay again."
+            screen = "payment"
             return
         }
+        if (identityApproved) {
+            message = "Your identity is already approved. Continue to payment."
+            screen = "payment"
+            return
+        }
+        // awaiting_payment falls through: the ID may be replaced before
+        // paying; it is not under review yet.
         // rejected / needs_new_id applications fall through: uploading a
         // new ID is exactly the fix the administrator asked for.
         if (legalName.isBlank() || dateOfBirth.isBlank() || handle.isBlank() || uri == null) {
@@ -471,12 +482,19 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
             }
             documentUri = null
             documentName = ""
-            identityPending = true
-            identityApproved = false
-            applicationStatus = "pending"
+            val submittedStatus = submittedJson?.optString("status").orEmpty()
+                .ifBlank { "awaiting_payment" }
+            applicationStatus = submittedStatus
+            identityUnderReview = submittedStatus == "under_review"
+            identityPending = submittedStatus == "awaiting_payment"
+            identityApproved = submittedStatus == "approved"
+            if (identityUnderReview) hasPaidOrder = true
             reviewNote = ""
             screen = "payment"
-            message = "Details uploaded. Pay securely with Paystack to finish — your dashboard card will then show Under review."
+            message = if (identityUnderReview)
+                "Under review: your payment was received and your verification is under review. Do not pay again."
+            else
+                "Details uploaded. Pay securely with Paystack to finish — your dashboard card will then show Under review."
         } catch (e: Exception) {
             message = e.message ?: "Identity submission failed."
         } finally {

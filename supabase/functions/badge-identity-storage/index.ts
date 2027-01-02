@@ -47,15 +47,22 @@ Deno.serve(async (req: Request) => {
       if (!["permanent", "monthly"].includes(requestedPlan)) {
         return json({ error: "Choose a verification plan before submitting identity documents" }, 400);
       }
-      const { data: pendingApplication, error: pendingApplicationError } = await userClient
+      // Only a PAID application is under review and locked. An
+      // awaiting_payment application may replace its ID before paying.
+      const { data: lockedApplication, error: lockedApplicationError } = await userClient
         .from("badge_identity_applications")
-        .select("id")
+        .select("id,status")
         .eq("user_id", user.id)
-        .in("status", ["pending", "under_review"])
+        .in("status", ["under_review", "approved"])
         .limit(1)
         .maybeSingle();
-      if (pendingApplicationError) throw pendingApplicationError;
-      if (pendingApplication) return json({ error: "Your identity application is already awaiting review" }, 409);
+      if (lockedApplicationError) throw lockedApplicationError;
+      if (lockedApplication?.status === "under_review") {
+        return json({ error: "Your payment was received and your verification is already under review" }, 409);
+      }
+      if (lockedApplication?.status === "approved") {
+        return json({ error: "Your identity is already approved. Continue to payment." }, 409);
+      }
       const contentType = String(body.content_type || "").toLowerCase();
       const size = Number(body.size_bytes || 0);
       const allowed = new Map([["image/jpeg","jpg"],["image/png","png"],["application/pdf","pdf"]]);
@@ -152,6 +159,13 @@ Deno.serve(async (req: Request) => {
         throw error;
       }
       if (data && data.success === false) return json(data, 409);
+      // Replaced pre-payment ID: remove the superseded private document.
+      const previousKey = typeof data?.previous_document_key === "string"
+        ? data.previous_document_key : "";
+      if (previousKey && previousKey !== key &&
+          previousKey.startsWith(`identity-documents/${user.id}/`)) {
+        await admin.storage.from(PRIVATE_BUCKET).remove([previousKey]);
+      }
       return json(data);
     }
 

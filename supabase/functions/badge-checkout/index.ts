@@ -26,7 +26,7 @@ Deno.serve(async(req)=>{
    .eq('user_id',user.id).eq('requested_plan',plan)
    .order('submitted_at',{ascending:false}).limit(1).maybeSingle();
   if(identityError)throw identityError;
-  if(!identityApplication||!['pending','under_review','approved'].includes(String(identityApplication.status)))
+  if(!identityApplication||!['awaiting_payment','pending','approved'].includes(String(identityApplication.status)))
    return json({error:'Submit your identity details and documents for the selected plan before purchasing a badge.'},409);
   let pricing:any=null;
   if(plan==='permanent'){

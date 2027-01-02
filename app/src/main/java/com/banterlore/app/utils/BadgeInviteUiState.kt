@@ -34,8 +34,8 @@ object BadgeInviteUiState {
      * get_my_verification_badge_status() fields when that RPC is live;
      * they win over the table-derived fallback. Note the backend order:
      * identity upload -> Paystack -> paid_pending_identity = Under
-     * review. A merely pending identity application is therefore
-     * awaiting_payment, not yet under review.
+     * review. An awaiting_payment (legacy: pending) identity
+     * application is therefore not yet under review.
      */
     fun badgeReviewState(
         isVerified: Boolean,
@@ -60,7 +60,7 @@ object BadgeInviteUiState {
         return when {
             // Paid and waiting on an admin: never a second payment.
             hasPaidPendingOrder -> "under_review"
-            status in listOf("pending", "under_review", "submitted", "in_review") -> "awaiting_payment"
+            status in listOf("awaiting_payment", "pending", "under_review", "submitted", "in_review") -> "awaiting_payment"
             status == "approved" -> "identity_approved"
             status in listOf(
                 "needs_new_id", "request_new_id", "requested_new_id",

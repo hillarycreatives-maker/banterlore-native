@@ -164,8 +164,8 @@ async function adminRejectIdentity(req:Request,body:any){
     .select("id,user_id,status").eq("id",applicationId).maybeSingle();
   if(applicationError)throw applicationError;
   if(!application)throw new Error("Identity application not found");
-  if(!["pending","under_review"].includes(String(application.status))){
-    throw new Error("Only pending identity applications can be rejected and refunded");
+  if(String(application.status)!=="under_review"){
+    throw new Error("Only paid identity applications under review can be rejected and refunded");
   }
   const {data:order,error:orderError}=await admin.from("badge_purchase_orders")
     .select("id,user_id,plan,amount_kes,currency,status,paystack_reference,paystack_transaction_id")
