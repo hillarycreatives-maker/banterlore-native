@@ -877,7 +877,7 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                                     colors = ButtonDefaults.buttonColors(containerColor = BanterRed),
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth().height(54.dp).testTag("verification_pay_card")
-                                ) { Text(if (working) "Please wait…" else "Pay with Paystack (card)", color = Color.White, fontWeight = FontWeight.SemiBold) }
+                                ) { Text(if (working) "Please wait…" else if (selectedPlan == "permanent") "Pay with Paystack (M-Pesa or card)" else "Pay with Paystack (card)", color = Color.White, fontWeight = FontWeight.SemiBold) }
                                 if (selectedPlan == "monthly") {
                                     OutlinedTextField(
                                         value = phone, onValueChange = { phone = it },
