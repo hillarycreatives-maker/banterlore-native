@@ -1,20 +1,20 @@
 # BanterLore Invite & Win and Verification Operations
 
-This document describes the replacement referral competition and paid verification system on `feature/banterlore-creator-studio-20261223`.
+This document describes the monthly Invite & Win referral-rewards leaderboard and paid verification system.
 
 ## Invite & Win
 
-- One global campaign runs for 60 days after an administrator publishes it.
-- An invitee counts only after a genuine Play Store install attribution is verified and the new user completes registration in BanterLore.
-- Each inviter needs at least five credited registrations to qualify for the leaderboard and prizes.
-- The KSh 50,000 prize pool is allocated as KSh 18,000, KSh 13,000, KSh 9,000, KSh 5,000 and KSh 5,000 for ranks one through five.
-- Tied positions share the combined prize value of the occupied rank slots.
+- Invite & Win is a monthly referral-rewards leaderboard: each month, qualified creators are ranked only by counted invites.
+- An invitee counts only after a Play Store install attribution is verified and the new user completes registration in BanterLore.
+- Each inviter needs at least five counted invites in the month to qualify for the leaderboard.
+- At the end of the month, the Top 5 earn referral rewards totalling KSh 50,000: KSh 18,000, KSh 13,000, KSh 9,000, KSh 5,000 and KSh 5,000 for ranks one through five, credited to each creator's monetization balance. There is no separate Invite & Win withdrawal.
+- Ranking is deterministic: counted invites descending, then earliest reaching that total, then user id. Exactly the Top 5 earn rewards; rewards are not split across ties.
 - The app share link is `https://banterlore.app/join?ref=<inviter-user-id>`. The web join route forwards browser visitors to Google Play with the referral value in the Play Install Referrer.
 - Direct links opened by an already-installed app are stored as pending registration context only; they are not misrepresented as a fresh Play Store install.
 - Install attribution is protected by Play Integrity verification, Google Play install/click timestamps, a hashed device identifier, one-device attribution rules and registration checks. The Edge Function stores a keyed HMAC of the gateway-provided client IP (never the raw IP) and assigns a manual-review risk flag when multiple installations share the same IP hash. Shared networks are not automatically rejected.
 - Referral credit is granted only after the invitee registers. Admins can hold, reject or restore eligible attributions before finalization.
-- Campaigns are not launched automatically. The current first campaign remains a draft until an administrator publishes it from Admin Center.
-- After the 60-day end time, the scheduled expiry job completes published or paused campaigns. Admins resolve all held referrals, finalize the winners once, then approve payouts and record actual payment references. Finalization writes `finalized_at`; referral decisions and paid prize records are locked afterwards. Resuming a paused campaign preserves its original start and end dates.
+- Monthly leaderboards are not launched automatically. A month remains a draft until an administrator publishes it from Admin Center.
+- After the month ends, the scheduled expiry job completes the published or paused monthly leaderboard. Admins resolve all held referrals, then finalize the Top 5 once so their referral rewards are credited to their monetization balances. Finalization writes `finalized_at`; referral decisions and credited reward records are locked afterwards. Resuming a paused month preserves its original start and end dates.
 
 ## Verification badge purchases
 
@@ -46,7 +46,7 @@ This document describes the replacement referral competition and paid verificati
 ## Admin Center
 
 The **Invite & Win** tab and **Badge Sales** tab provide:
-- campaign publishing, pause/resume, expiry/finalization and winner payout recording;
+- monthly leaderboard publishing, pause/resume, expiry/finalization and Top 5 referral-reward crediting to monetization balances;
 - referral integrity review and restoration before finalization;
 - identity application review and private ID-document access;
 - monthly price configuration and checkout enablement;

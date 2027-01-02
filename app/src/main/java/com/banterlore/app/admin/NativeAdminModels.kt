@@ -141,14 +141,14 @@ data class AdminMetrics(
     val draftInviteCampaigns: Long = 0,
     val inviteAttributions: Long = 0,
     val creditedInvites: Long = 0,
-    val pendingInviteWinners: Long = 0,
+    val pendingInviteRewards: Long = 0,
     val paidPermanentBadges: Long = 0,
     val pendingBadgeOrders: Long = 0,
     val activeBadgeSubscriptions: Long = 0,
     val pendingBadgeIdentityReviews: Long = 0,
     val permanentBadgeRevenueKes: Double = 0.0,
     val subscriptionBadgeRevenueKes: Double = 0.0,
-    val invitePrizesPaidKes: Double = 0.0
+    val inviteRewardsCreditedKes: Double = 0.0
 )
 
 data class AdminSnapshot(

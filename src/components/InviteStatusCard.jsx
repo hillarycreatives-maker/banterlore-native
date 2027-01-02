@@ -3,7 +3,7 @@ import { Gift, Copy, Check, ShieldCheck, Trophy, Clock, BadgeCheck, Upload, Exte
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
 
-const PRIZES = [
+const REWARDS = [
   { rank: 1, amount: 18000 },
   { rank: 2, amount: 13000 },
   { rank: 3, amount: 9000 },
@@ -92,7 +92,7 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
 
   const copyInvite = async () => {
     if (dashboard?.campaign?.status !== "published") {
-      setMessage("Invite links are available while the competition is active.");
+      setMessage("Invite links are available while this month's leaderboard is active.");
       return;
     }
     try {
@@ -270,7 +270,7 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
   const campaign = dashboard?.campaign;
   const referrals = Number(dashboard?.referral_count || 0);
   const leaderboard = Array.isArray(dashboard?.leaderboard) ? dashboard.leaderboard : [];
-  const winners = Array.isArray(dashboard?.winners) ? dashboard.winners : [];
+  const rewardRecipients = Array.isArray(dashboard?.reward_recipients) ? dashboard.reward_recipients : (Array.isArray(dashboard?.winners) ? dashboard.winners : []);
   const badge = profile.active_badge;
   const badgeIsActive = badge?.entitlement_type === "permanent" ||
     (badge?.entitlement_type === "monthly" && Number.isFinite(new Date(badge.expires_at).getTime()) && new Date(badge.expires_at).getTime() > Date.now());
@@ -285,29 +285,29 @@ export default function InviteStatusCard({ userId, userEmail, isVerified: propIs
     <div className="rounded-2xl border border-border bg-card p-4 shadow-sm space-y-4">
       <section className="space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2"><Gift className="h-5 w-5 text-primary" /><div><h3 className="font-bold text-sm">Invite & Win</h3><p className="text-xs text-muted-foreground">60-day global competition</p></div></div>
+          <div className="flex items-center gap-2"><Gift className="h-5 w-5 text-primary" /><div><h3 className="font-bold text-sm">Invite & Win</h3><p className="text-xs text-muted-foreground">Monthly Top 5 referral-rewards leaderboard</p></div></div>
           <span className="rounded-full bg-primary/10 px-3 py-1 text-xs font-bold text-primary">{referrals}/5 referrals</span>
         </div>
         <div className="grid grid-cols-2 gap-2">
-          <div className="rounded-xl bg-muted/50 p-3"><p className="text-[10px] text-muted-foreground">TOTAL PRIZES</p><p className="text-xl font-bold text-amber-500">KSh 50,000</p></div>
+          <div className="rounded-xl bg-muted/50 p-3"><p className="text-[10px] text-muted-foreground">TOTAL MONTHLY REWARDS</p><p className="text-xl font-bold text-amber-500">KSh 50,000</p></div>
           <div className="rounded-xl bg-muted/50 p-3"><p className="text-[10px] text-muted-foreground">YOUR POSITION</p><p className="text-xl font-bold">{dashboard?.rank ? "#" + dashboard.rank : "—"}</p></div>
         </div>
         <div className="h-2.5 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-gradient-to-r from-primary to-amber-500" style={{ width: Math.min(100, referrals / 5 * 100) + "%" }} /></div>
-        <p className="text-xs text-muted-foreground">{!campaign || campaign.status === "draft" ? "The competition opens when BanterLore publishes it." : campaign.status === "paused" ? "Competition paused by BanterLore" : (campaign.status === "completed" || daysLeft === 0 ? "Competition ended" : daysLeft + " days remaining")}</p>
-        <p className="text-xs">{!campaign || campaign.status === "draft" ? "Five genuine registered referrals will be required once the competition opens." : qualified ? "You have met the five-referral minimum to qualify." : (5 - referrals) + " more genuine referrals needed to qualify."}</p>
+        <p className="text-xs text-muted-foreground">{!campaign || campaign.status === "draft" ? "This month's leaderboard opens when BanterLore publishes it." : campaign.status === "paused" ? "Monthly leaderboard paused by BanterLore" : (campaign.status === "completed" || daysLeft === 0 ? "This month has ended" : daysLeft + " days remaining this month")}</p>
+        <p className="text-xs">{!campaign || campaign.status === "draft" ? "At least 5 counted invites will be required to qualify once this month's leaderboard opens." : qualified ? "You have met the 5 counted-invite minimum and qualified for the monthly leaderboard. The Top 5 by counted invites earn referral rewards." : (5 - referrals) + " more counted invites needed to reach the 5-invite minimum."}</p>
         <div className="flex items-center gap-2 rounded-xl border border-border bg-muted/30 p-2">
           <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-muted-foreground">{inviteUrl}</span>
           <button onClick={copyInvite} disabled={campaign?.status !== "published"} className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-3 py-2 text-xs font-semibold disabled:opacity-40">{copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}{copied ? "Copied" : "Copy"}</button>
         </div>
         <details className="rounded-xl border border-border p-3">
-          <summary className="cursor-pointer text-xs font-semibold">Prize distribution and leaderboard</summary>
+          <summary className="cursor-pointer text-xs font-semibold">Monthly Top 5 referral rewards and leaderboard</summary>
           <div className="mt-3 grid grid-cols-5 gap-1">
-            {PRIZES.map((p) => <div key={p.rank} className="rounded-lg bg-muted p-2 text-center"><p className="text-[10px] text-muted-foreground">{p.rank}{p.rank===1?"st":p.rank===2?"nd":p.rank===3?"rd":"th"}</p><p className="text-[10px] font-bold">{money(p.amount)}</p></div>)}
+            {REWARDS.map((p) => <div key={p.rank} className="rounded-lg bg-muted p-2 text-center"><p className="text-[10px] text-muted-foreground">{p.rank}{p.rank===1?"st":p.rank===2?"nd":p.rank===3?"rd":"th"}</p><p className="text-[10px] font-bold">{money(p.amount)}</p></div>)}
           </div>
-          <p className="my-3 text-[11px] leading-relaxed text-muted-foreground">A referral counts only after a first-time Play Store install passes Play Integrity and the new user registers on that same eligible device. Reinstalls, existing accounts, duplicate devices and self-referrals do not count. No first post is required. Tied positions share the combined prize for the positions they occupy.</p>
-          <div className="mb-2 flex items-center justify-between"><h4 className="text-xs font-bold">Global leaderboard</h4><button onClick={() => setShowTop100((v) => !v)} className="text-xs text-primary">{showTop100 ? "Top 10" : "Top 100"}</button></div>
+          <p className="my-3 text-[11px] leading-relaxed text-muted-foreground">A referral counts only after a first-time Play Store install passes Play Integrity and the new user registers on that same eligible device. Reinstalls, existing accounts, duplicate devices and self-referrals do not count. No first post is required. Creators qualify with at least 5 counted invites and are ranked only by counted invites. The Top 5 earn KSh 18,000, 13,000, 9,000, 5,000 and 5,000 by rank, credited to their monetization balance. If creators tie on counted invites, whoever reached that total first ranks higher, so exactly the Top 5 earn rewards.</p>
+          <div className="mb-2 flex items-center justify-between"><h4 className="text-xs font-bold">Monthly leaderboard</h4><button onClick={() => setShowTop100((v) => !v)} className="text-xs text-primary">{showTop100 ? "Top 10" : "Top 100"}</button></div>
           <div className="space-y-2">{(showTop100 ? leaderboard : leaderboard.slice(0, 10)).map((entry, index) => <div key={entry.user_id || index} className="flex justify-between gap-2 border-b border-border pb-1 text-xs"><span className="truncate">{entry.rank || index + 1}. {entry.display_name || entry.username || "Creator"}</span><strong>{entry.referrals} referrals</strong></div>)}</div>
-          {winners.length > 0 && <div className="mt-3 space-y-1"><h4 className="text-xs font-bold">Confirmed winners</h4>{winners.map((winner) => <p key={winner.user_id} className="text-xs">#{winner.rank} · {money(winner.prize_kes)} · {winner.payout_status}</p>)}</div>}
+          {rewardRecipients.length > 0 && <div className="mt-3 space-y-1"><h4 className="text-xs font-bold">Top 5 referral rewards credited</h4>{rewardRecipients.map((recipient) => <p key={recipient.user_id} className="text-xs">#{recipient.rank} · {money(recipient.reward_kes ?? recipient.prize_kes)} · {recipient.payout_status}</p>)}</div>}
         </details>
       </section>
 

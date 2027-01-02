@@ -253,18 +253,18 @@ fun NativeAdminScreen(
                                 item { Text("Invite & Win", color = BanterText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
                                 item {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        AdminStatTile("Active Campaigns", s.metrics.activeInviteCampaigns.toString(), Modifier.weight(1f))
-                                        AdminStatTile("Draft Campaigns", s.metrics.draftInviteCampaigns.toString(), Modifier.weight(1f))
+                                        AdminStatTile("Active Monthly Leaderboards", s.metrics.activeInviteCampaigns.toString(), Modifier.weight(1f))
+                                        AdminStatTile("Draft Monthly Leaderboards", s.metrics.draftInviteCampaigns.toString(), Modifier.weight(1f))
                                     }
                                 }
                                 item {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         AdminStatTile("Credited Invites", s.metrics.creditedInvites.toString(), Modifier.weight(1f))
-                                        AdminStatTile("Pending Winners", s.metrics.pendingInviteWinners.toString(), Modifier.weight(1f))
+                                        AdminStatTile("Pending Top 5 Rewards", s.metrics.pendingInviteRewards.toString(), Modifier.weight(1f))
                                     }
                                 }
                                 item {
-                                    AdminStatTile("Invite Prizes Paid", "KSh ${s.metrics.invitePrizesPaidKes.toLong()}", Modifier.fillMaxWidth())
+                                    AdminStatTile("Invite Rewards Credited", "KSh ${s.metrics.inviteRewardsCreditedKes.toLong()}", Modifier.fillMaxWidth())
                                 }
                                 item { Text("Verification Badges", color = BanterText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
                                 item {

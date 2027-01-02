@@ -198,14 +198,14 @@ class SupabaseAdminRepository(context: Context) {
             draftInviteCampaigns = metricJson.optLong("draftInviteCampaigns"),
             inviteAttributions = metricJson.optLong("inviteAttributions"),
             creditedInvites = metricJson.optLong("creditedInvites"),
-            pendingInviteWinners = metricJson.optLong("pendingInviteWinners"),
+            pendingInviteRewards = metricJson.optLong("pendingInviteRewards", metricJson.optLong("pendingInviteWinners")),
             paidPermanentBadges = metricJson.optLong("paidPermanentBadges"),
             pendingBadgeOrders = metricJson.optLong("pendingBadgeOrders"),
             activeBadgeSubscriptions = metricJson.optLong("activeBadgeSubscriptions"),
             pendingBadgeIdentityReviews = metricJson.optLong("pendingBadgeIdentityReviews"),
             permanentBadgeRevenueKes = metricJson.optDouble("permanentBadgeRevenueKes"),
             subscriptionBadgeRevenueKes = metricJson.optDouble("subscriptionBadgeRevenueKes"),
-            invitePrizesPaidKes = metricJson.optDouble("invitePrizesPaidKes")
+            inviteRewardsCreditedKes = metricJson.optDouble("inviteRewardsCreditedKes", metricJson.optDouble("invitePrizesPaidKes"))
         )
 
         return AdminSnapshot(
@@ -338,8 +338,8 @@ class SupabaseAdminRepository(context: Context) {
         json.put("invite_campaigns_active", snapshot.metrics.activeInviteCampaigns)
         json.put("invite_attributions", snapshot.metrics.inviteAttributions)
         json.put("credited_invites", snapshot.metrics.creditedInvites)
-        json.put("pending_invite_winners", snapshot.metrics.pendingInviteWinners)
-        json.put("invite_prizes_paid_kes", snapshot.metrics.invitePrizesPaidKes)
+        json.put("pending_invite_rewards", snapshot.metrics.pendingInviteRewards)
+        json.put("invite_rewards_credited_kes", snapshot.metrics.inviteRewardsCreditedKes)
         json.put("permanent_badges_sold", snapshot.metrics.paidPermanentBadges)
         json.put("active_badge_subscriptions", snapshot.metrics.activeBadgeSubscriptions)
         json.put("pending_badge_identity_reviews", snapshot.metrics.pendingBadgeIdentityReviews)

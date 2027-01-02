@@ -210,8 +210,8 @@ object BadgeInviteUiState {
     fun inviteProgressText(referralCount: Int, target: Int): String {
         val goal = inviteTarget(target)
         val count = referralCount.coerceAtLeast(0)
-        return if (count >= goal) "$count/$goal invites — you have joined the draw"
-        else "$count/$goal invites to join the draw"
+        return if (count >= goal) "$count/$goal counted invites — qualified"
+        else "$count/$goal counted invites to qualify"
     }
 
     fun inviteProgressFraction(referralCount: Int, target: Int): Float =
@@ -221,12 +221,12 @@ object BadgeInviteUiState {
     fun inviteReadInfo(target: Int): List<String> {
         val goal = inviteTarget(target)
         return listOf(
-            "Invite people who are new to BanterLore with your personal invite link. You need $goal invites to join the draw for this campaign.",
+            "Invite & Win is a monthly referral-rewards leaderboard. Invite people who are new to BanterLore with your personal invite link. You need at least $goal counted invites in the month to qualify for the leaderboard.",
             "An invite counts when a first-time install creates a new BanterLore account on that device and passes the app's integrity checks. One invite counts per device and per account: deleting and reinstalling the app, making another account on the same phone, existing accounts and inviting yourself do not count again. No first post is required.",
             "To spot duplicates we use a hashed device signal (never your phone number, IMEI or raw device ID), stored salted on the server only for Invite & Win checks.",
-            "Everyone who reaches $goal invites qualifies and is ranked by how many invites they brought in. The dashboard lists the top 5 qualifiers, and the Top 100 button shows ranks 1–100. Tied places share the combined prizes for the ranks they occupy.",
-            "The top 5 qualifiers are paid the prize for their rank at the end of the campaign. Prizes are credited to the winner's monetization balance in the app — the credited amount is shown on the dashboard and in monetization. There is no separate Invite & Win withdrawal.",
-            "Keep sharing your link after you qualify: more invites can move you up the ranking before the campaign ends."
+            "Qualified creators are ranked only by how many counted invites they brought in that month. The dashboard lists the Top 5, and the Top 100 button shows ranks 1–100. If creators tie on counted invites, whoever reached that total first ranks higher, so exactly the Top 5 earn rewards.",
+            "At the end of the month, the Top 5 earn referral rewards by rank: KSh 18,000 for rank 1, KSh 13,000 for rank 2, KSh 9,000 for rank 3, and KSh 5,000 each for ranks 4 and 5. Rewards are credited to each creator's monetization balance in the app — the credited amount is shown on the dashboard and in monetization. There is no separate Invite & Win withdrawal.",
+            "Keep sharing your link after you qualify: more counted invites can move you up the monthly ranking before the month ends."
         )
     }
 

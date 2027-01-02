@@ -24,16 +24,16 @@ class AnnouncementPopupTest {
     }
 
     @Test
-    fun prizeText_kesAndFailClosedFallback() {
-        assertEquals("KSh 50,000", AnnouncementPopup.prizeText("KES", null, false))
-        assertEquals("KSh 50,000", AnnouncementPopup.prizeText("USD", null, false))
-        assertEquals("KSh 50,000", AnnouncementPopup.prizeText("USD", -1.0, true))
-        assertEquals("KSh 50,000", AnnouncementPopup.prizeText(null, null, false))
+    fun rewardText_kesAndFailClosedFallback() {
+        assertEquals("KSh 50,000", AnnouncementPopup.rewardText("KES", null, false))
+        assertEquals("KSh 50,000", AnnouncementPopup.rewardText("USD", null, false))
+        assertEquals("KSh 50,000", AnnouncementPopup.rewardText("USD", -1.0, true))
+        assertEquals("KSh 50,000", AnnouncementPopup.rewardText(null, null, false))
     }
 
     @Test
-    fun prizeText_convertedKeepsKshEquivalent() {
-        val text = AnnouncementPopup.prizeText("USD", 381.68, true)
+    fun rewardText_convertedKeepsKshEquivalent() {
+        val text = AnnouncementPopup.rewardText("USD", 381.68, true)
         assertTrue(text, text.contains("382"))
         assertTrue(text, text.endsWith("(KSh 50,000)"))
         assertTrue(AnnouncementPopup.body(text).contains("monthly or permanent verification badge"))

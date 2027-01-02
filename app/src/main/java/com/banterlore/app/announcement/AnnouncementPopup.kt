@@ -26,7 +26,8 @@ import java.util.concurrent.TimeUnit
 
 /**
  * One-time announcement: monthly/permanent verification badge purchase +
- * Invite & Win monthly draw (KSh 50,000, shown in the user's currency at
+ * Invite & Win monthly Top 5 referral rewards (KSh 50,000 in total,
+ * shown in the user's currency at
  * the same value via server exchange-rate config; fail-closed fallback
  * "KSh 50,000").
  *
@@ -60,10 +61,10 @@ object AnnouncementPopup {
     private var resumedActivity: Activity? = null
     private var pendingCheck: Runnable? = null
 
-    fun body(prizeText: String): String =
+    fun body(rewardText: String): String =
         "You can now purchase a monthly or permanent verification badge to show that your account is verified.\n\n" +
-            "You can also take part in Invite & Win, our monthly draw with a prize of $prizeText. " +
-            "Invite your friends, take part, and you could win.\n\n" +
+            "You can also take part in Invite & Win, our monthly referral-rewards leaderboard with $rewardText in rewards for the Top 5. " +
+            "Invite at least 5 counted friends in a month to qualify; the Top 5 by counted invites earn KSh 18,000, 13,000, 9,000, 5,000 and 5,000, credited to their monetization balance.\n\n" +
             "Find both in your creator dashboard."
 
     /** Never interrupt auth, onboarding, or payment/checkout flows. */
@@ -79,19 +80,19 @@ object AnnouncementPopup {
             q.contains("paystack") || q.contains("payment_callback")
     }
 
-    /** Fail-closed prize text: any bad conversion falls back to KSh 50,000. */
-    fun prizeText(currencyCode: String?, prizeLocal: Double?, conversionAvailable: Boolean): String {
+    /** Fail-closed total-rewards text: any bad conversion falls back to KSh 50,000. */
+    fun rewardText(currencyCode: String?, rewardLocal: Double?, conversionAvailable: Boolean): String {
         val fallback = "KSh 50,000"
         val currency = (currencyCode ?: "KES").uppercase(Locale.US)
         if (currency == "KES") return fallback
-        if (!conversionAvailable || prizeLocal == null || prizeLocal.isNaN() || prizeLocal <= 0.0) {
+        if (!conversionAvailable || rewardLocal == null || rewardLocal.isNaN() || rewardLocal <= 0.0) {
             return fallback
         }
         return try {
             val format = NumberFormat.getCurrencyInstance(Locale.getDefault())
             format.currency = Currency.getInstance(currency)
-            format.maximumFractionDigits = if (prizeLocal >= 100) 0 else 2
-            "${format.format(prizeLocal)} ($fallback)"
+            format.maximumFractionDigits = if (rewardLocal >= 100) 0 else 2
+            "${format.format(rewardLocal)} ($fallback)"
         } catch (_: Exception) {
             fallback
         }
@@ -206,14 +207,20 @@ object AnnouncementPopup {
     private fun show(activity: Activity, userId: String, state: JSONObject) {
         if (showing || done) return
         showing = true
-        val prize = prizeText(
+        // Total monthly Top 5 referral rewards. The server may send
+        // reward_local; prize_local is the legacy key for the same total.
+        val reward = rewardText(
             state.optString("currency_code", "KES"),
-            if (state.isNull("prize_local")) null else state.optDouble("prize_local"),
+            when {
+                !state.isNull("reward_local") -> state.optDouble("reward_local")
+                !state.isNull("prize_local") -> state.optDouble("prize_local")
+                else -> null
+            },
             state.optBoolean("conversion_available", false),
         )
         MaterialAlertDialogBuilder(activity)
             .setTitle(TITLE)
-            .setMessage(body(prize))
+            .setMessage(body(reward))
             .setPositiveButton("Go to dashboard") { _, _ ->
                 markSeen(activity, userId, "go")
                 try {

@@ -331,17 +331,23 @@ class SupabaseDashboardRepository(context: Context) {
                             NativeSupabaseApi.parseJsonArray(response.body).optJSONObject(0)
                         } else JSONObject(response.body)
                         val campaign = root?.optJSONObject("campaign")
-                        val prizeArray = campaign?.optJSONArray("prizes")
-                        val prizes = (0 until (prizeArray?.length() ?: 0)).mapNotNull { index ->
-                            val prize = prizeArray?.optJSONObject(index) ?: return@mapNotNull null
-                            InvitePrize(
-                                rank = prize.optInt("rank", 0),
-                                amountKsh = prize.optDouble("amount_kes", 0.0).toLong()
+                        // Monthly Top 5 referral rewards. "rewards" is
+                        // the current key; "prizes" is the legacy key for
+                        // the same rank rows.
+                        val rewardArray = campaign?.optJSONArray("rewards")
+                            ?: campaign?.optJSONArray("prizes")
+                            ?: root?.optJSONArray("rewards")
+                        val rewards = (0 until (rewardArray?.length() ?: 0)).mapNotNull { index ->
+                            val reward = rewardArray?.optJSONObject(index) ?: return@mapNotNull null
+                            InviteReward(
+                                rank = reward.optInt("rank", 0),
+                                amountKsh = reward.optDouble("amount_kes", reward.optDouble("reward_kes", 0.0)).toLong()
                             ).takeIf { it.rank in 1..5 && it.amountKsh >= 0L }
                         }.sortedBy { it.rank }
-                        // Backend contract: qualifiers_top100 (= leaderboard)
-                        // and qualifiers_top5 (competition rank <= 5, ties
-                        // may list more than five people).
+                        // Backend contract: qualifiers_top100 (= monthly
+                        // leaderboard) and qualifiers_top5 (rank <= 5 by
+                        // counted invites, minimum 5 to qualify; ties may
+                        // list more than five people).
                         val leaderboardArray = root?.optJSONArray("qualifiers_top100")
                             ?: root?.optJSONArray("leaderboard")
                         val leaderboard = (0 until (leaderboardArray?.length() ?: 0)).mapNotNull { index ->
@@ -354,13 +360,16 @@ class SupabaseDashboardRepository(context: Context) {
                                 referrals = entry.optInt("referrals", 0)
                             )
                         }
-                        // Campaign config / winners are read defensively:
-                        // the current payload carries status, prizes,
-                        // referral_count, rank and leaderboard; target,
-                        // pool, qualifier count and winner-credit fields
-                        // are picked up the moment the RPC sends them,
-                        // with the agreed defaults (5 invites, pool =
-                        // sum of the top-5 prizes) until then.
+                        // Monthly leaderboard config / reward recipients
+                        // are read defensively: the current payload
+                        // carries status, reward rows, referral_count,
+                        // rank and leaderboard; target, total rewards,
+                        // qualified count and reward-credit fields are
+                        // picked up the moment the RPC sends them, with
+                        // the agreed defaults (minimum 5 counted invites,
+                        // total = sum of the Top 5 rewards) until then.
+                        // Legacy prize/winner keys are accepted as
+                        // fallbacks for the same values.
                         fun firstInt(vararg keys: String): Int? {
                             for (key in keys) {
                                 val fromCampaign = campaign?.takeIf { it.has(key) && !it.isNull(key) }?.optInt(key)
@@ -380,7 +389,7 @@ class SupabaseDashboardRepository(context: Context) {
                             return null
                         }
                         val top5Array = root?.optJSONArray("qualifiers_top5")
-                        val top5Qualifiers = (0 until (top5Array?.length() ?: 0)).mapNotNull { index ->
+                        val top5Leaderboard = (0 until (top5Array?.length() ?: 0)).mapNotNull { index ->
                             val entry = top5Array?.optJSONObject(index) ?: return@mapNotNull null
                             InviteLeaderboardEntry(
                                 userId = entry.optString("user_id", "").takeUnless { it == "null" }.orEmpty(),
@@ -390,42 +399,47 @@ class SupabaseDashboardRepository(context: Context) {
                                 referrals = entry.optInt("referrals", 0)
                             )
                         }
-                        val winnersArray = root?.optJSONArray("winners") ?: campaign?.optJSONArray("winners")
-                        val winners = (0 until (winnersArray?.length() ?: 0)).mapNotNull { index ->
-                            val entry = winnersArray?.optJSONObject(index) ?: return@mapNotNull null
-                            InviteWinner(
+                        val recipientsArray = root?.optJSONArray("reward_recipients")
+                            ?: root?.optJSONArray("top5_rewards")
+                            ?: root?.optJSONArray("winners")
+                            ?: campaign?.optJSONArray("winners")
+                        val rewardRecipients = (0 until (recipientsArray?.length() ?: 0)).mapNotNull { index ->
+                            val entry = recipientsArray?.optJSONObject(index) ?: return@mapNotNull null
+                            InviteRewardRecipient(
                                 rank = entry.optInt("rank", index + 1),
                                 displayName = entry.optString("display_name", "").takeUnless { it == "null" }.orEmpty(),
                                 username = entry.optString("username", "").takeUnless { it == "null" }.orEmpty(),
-                                amountKsh = entry.optDouble("amount_kes", entry.optDouble("prize_kes", 0.0)).toLong(),
+                                amountKsh = entry.optDouble("amount_kes", entry.optDouble("reward_kes", entry.optDouble("prize_kes", 0.0))).toLong(),
                                 status = entry.optString("payout_status", entry.optString("status", ""))
                                     .takeUnless { it == "null" }.orEmpty()
                             )
                         }.sortedBy { it.rank }
-                        val myPrize = root?.optJSONObject("my_prize") ?: root?.optJSONObject("my_winner")
+                        val myReward = root?.optJSONObject("my_reward") ?: root?.optJSONObject("my_prize") ?: root?.optJSONObject("my_winner")
                         InviteWinSummary(
                             campaignStatus = campaign?.optString("status", "draft") ?: "draft",
                             referralCount = root?.optInt("referral_count", 0) ?: 0,
                             rank = if (root?.has("rank") == true && !root.isNull("rank")) root.optInt("rank") else null,
-                            prizes = prizes,
+                            rewards = rewards,
                             leaderboard = leaderboard,
                             campaignEndsAt = campaign?.optString("ends_at")?.takeUnless { it.isBlank() || it == "null" },
                             targetInvites = BadgeInviteUiState.inviteTarget(
                                 firstInt("target_invites", "referral_target", "target_referrals", "required_referrals", "target")
                             ),
-                            totalPrizeKsh = firstLong("total_prize_kes", "prize_pool_kes", "total_prizes_kes", "prize_pool")
-                                ?: prizes.sumOf { it.amountKsh }.takeIf { it > 0L },
+                            totalRewardKsh = firstLong("total_reward_kes", "total_rewards_kes", "total_prize_kes", "prize_pool_kes", "total_prizes_kes", "prize_pool")
+                                ?: rewards.sumOf { it.amountKsh }.takeIf { it > 0L },
                             qualifiedCount = firstInt("qualified_count", "qualifiers_count", "qualified_participants"),
                             campaignName = campaign?.optString("name", "")?.takeUnless { it == "null" }.orEmpty(),
                             campaignStartsAt = campaign?.optString("starts_at")?.takeUnless { it.isBlank() || it == "null" },
-                            top5Qualifiers = top5Qualifiers,
-                            drawState = root?.optString("draw_state")?.takeUnless { it.isBlank() || it == "null" },
-                            winners = winners,
-                            myPrizeKsh = myPrize?.let {
-                                it.optDouble("amount_kes", it.optDouble("prize_kes", 0.0)).toLong().takeIf { amount -> amount > 0L }
-                            } ?: firstLong("my_prize_kes"),
-                            myPrizeStatus = myPrize?.optString("payout_status", myPrize.optString("status"))
+                            top5Leaderboard = top5Leaderboard,
+                            leaderboardState = (root?.optString("leaderboard_state")?.takeUnless { it.isBlank() || it == "null" }
+                                ?: root?.optString("draw_state")?.takeUnless { it.isBlank() || it == "null" }),
+                            rewardRecipients = rewardRecipients,
+                            myRewardKsh = myReward?.let {
+                                it.optDouble("amount_kes", it.optDouble("reward_kes", it.optDouble("prize_kes", 0.0))).toLong().takeIf { amount -> amount > 0L }
+                            } ?: firstLong("my_reward_kes", "my_prize_kes"),
+                            myRewardStatus = myReward?.optString("payout_status", myReward.optString("status"))
                                 ?.takeUnless { it.isBlank() || it == "null" }
+                                ?: root?.optString("my_reward_status")?.takeUnless { it.isBlank() || it == "null" }
                                 ?: root?.optString("my_prize_status")?.takeUnless { it.isBlank() || it == "null" }
                         )
                     }.getOrNull()

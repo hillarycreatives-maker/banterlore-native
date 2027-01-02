@@ -8,7 +8,8 @@ import org.junit.Test
 
 /**
  * Dashboard Verification Badge + Invite & Win copy/state rules: review
- * states, the "5 invites to join the draw" wording, per-tier benefits,
+ * states, the monthly Top 5 referral-rewards wording (minimum 5
+ * counted invites), per-tier benefits,
  * and display-currency formatting that always charges KES.
  */
 class BadgeInviteUiStateTest {
@@ -65,13 +66,13 @@ class BadgeInviteUiStateTest {
     }
 
     @Test
-    fun inviteWording_isInvitesToJoinTheDraw() {
-        assertEquals("0/5 invites to join the draw", BadgeInviteUiState.inviteProgressText(0, 5))
-        assertEquals("3/5 invites to join the draw", BadgeInviteUiState.inviteProgressText(3, 5))
-        assertEquals("5/5 invites — you have joined the draw", BadgeInviteUiState.inviteProgressText(5, 5))
-        assertEquals("7/5 invites — you have joined the draw", BadgeInviteUiState.inviteProgressText(7, 5))
+    fun inviteWording_isMonthlyTop5ReferralRewards() {
+        assertEquals("0/5 counted invites to qualify", BadgeInviteUiState.inviteProgressText(0, 5))
+        assertEquals("3/5 counted invites to qualify", BadgeInviteUiState.inviteProgressText(3, 5))
+        assertEquals("5/5 counted invites — qualified", BadgeInviteUiState.inviteProgressText(5, 5))
+        assertEquals("7/5 counted invites — qualified", BadgeInviteUiState.inviteProgressText(7, 5))
         // Server target wins; missing/invalid target falls back to 5.
-        assertEquals("2/10 invites to join the draw", BadgeInviteUiState.inviteProgressText(2, 10))
+        assertEquals("2/10 counted invites to qualify", BadgeInviteUiState.inviteProgressText(2, 10))
         assertEquals(5, BadgeInviteUiState.inviteTarget(null))
         assertEquals(5, BadgeInviteUiState.inviteTarget(0))
         assertFalse(BadgeInviteUiState.inviteQualified(4, 5))
@@ -81,9 +82,16 @@ class BadgeInviteUiStateTest {
     }
 
     @Test
-    fun readInfo_coversRulesAndDrawWording() {
+    fun readInfo_coversMonthlyLeaderboardRules() {
         val inviteInfo = BadgeInviteUiState.inviteReadInfo(5).joinToString(" ")
-        assertTrue(inviteInfo.contains("5 invites to join the draw"))
+        assertTrue(inviteInfo.contains("monthly referral-rewards leaderboard"))
+        assertTrue(inviteInfo.contains("at least 5 counted invites"))
+        assertTrue(inviteInfo.contains("KSh 18,000"))
+        assertTrue(inviteInfo.contains("KSh 13,000"))
+        assertTrue(inviteInfo.contains("KSh 9,000"))
+        assertTrue(inviteInfo.contains("whoever reached that total first ranks higher"))
+        assertFalse(inviteInfo.contains("draw", ignoreCase = true))
+        assertFalse(inviteInfo.contains("prize", ignoreCase = true))
         assertTrue(inviteInfo.contains("Top 100"))
         assertTrue(inviteInfo.contains("monetization balance"))
         assertTrue(inviteInfo.contains("no separate Invite & Win withdrawal"))

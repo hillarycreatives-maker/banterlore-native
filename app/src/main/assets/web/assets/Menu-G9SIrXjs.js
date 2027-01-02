@@ -63,7 +63,7 @@ const MenuInviteProgressCard = ({ userId, userEmail, isVerified, isFromMenu = fa
   const target = 5;
   const inviteUrl = "https://banterlore.app/join?ref=" + encodeURIComponent(userId || "");
   const leaderboard = Array.isArray(dashboard?.leaderboard) ? dashboard.leaderboard : [];
-  const winners = Array.isArray(dashboard?.winners) ? dashboard.winners : [];
+  const rewardRecipients = Array.isArray(dashboard?.reward_recipients) ? dashboard.reward_recipients : (Array.isArray(dashboard?.winners) ? dashboard.winners : []);
   const copyLink = async () => { try { if (window.AndroidBridge?.copyToClipboard) window.AndroidBridge.copyToClipboard(inviteUrl); else if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(inviteUrl); else { const x=document.createElement("textarea");x.value=inviteUrl;document.body.appendChild(x);x.select();document.execCommand("copy");x.remove(); } setCopied(true);setTimeout(()=>setCopied(false),1800); } catch { setMessage("Could not copy the invite link."); } };
   const checkout = async (plan,renewal) => { if(busy)return;if(renewal==="mpesa_manual"&&!phoneNumber.trim()){setMessage("Enter the Kenyan M-Pesa phone number for the STK prompt.");return;}setBusy(true);setMessage("");try{const {data,error}=await V.functions.invoke("badge-checkout",{body:{plan,renewal_channel:renewal,phone:phoneNumber.trim()}});if(error)throw error;if(!data?.success)throw new Error(data?.error||"Could not start checkout");if(data.requires_action){setMessage(data.display_text||"Check your phone and approve the M-Pesa STK prompt. Your badge updates after Paystack confirms payment.");setTimeout(refresh,15000);}else if(data.authorization_url){if(window.AndroidBridge?.openExternalBrowser)window.AndroidBridge.openExternalBrowser(data.authorization_url);else window.location.assign(data.authorization_url);}else throw new Error("Paystack did not return a checkout instruction.");}catch(error){setMessage(error?.message||"Checkout could not be started.");}finally{setBusy(false);} };
   const cancelAutoRenew = async () => {if(busy)return;setBusy(true);setMessage("");try{const {data,error}=await V.functions.invoke("badge-subscription-manage",{body:{action:"cancel"}});if(error)throw error;if(!data?.success)throw new Error(data?.error||"Could not cancel automatic renewal");setMessage(data.message||"Automatic renewal cancelled.");await refresh();}catch(error){setMessage(error?.message||"Subscription cancellation failed.");}finally{setBusy(false);}};
@@ -96,34 +96,34 @@ const MenuInviteProgressCard = ({ userId, userEmail, isVerified, isFromMenu = fa
   if(!dashboard&&!profile.username)return null;
   const shell={background:"#15151B",border:"1px solid #30303A",borderRadius:16,padding:14,color:"#F4F4F5",margin:"10px 0",fontFamily:"Inter, sans-serif"};
   const button={background:"#292932",border:"1px solid #444451",borderRadius:10,color:"#F4F4F5",padding:"9px 12px",fontWeight:700,fontSize:12,cursor:"pointer"};
-  const prizeRows=[["1st","KSh 18,000"],["2nd","KSh 13,000"],["3rd","KSh 9,000"],["4th","KSh 5,000"],["5th","KSh 5,000"]];
+  const rewardRows=[["1st","KSh 18,000"],["2nd","KSh 13,000"],["3rd","KSh 9,000"],["4th","KSh 5,000"],["5th","KSh 5,000"]];
   const left=campaign?.ends_at?Math.max(0,new Date(campaign.ends_at).getTime()-Date.now()):0;
   const daysLeft=campaign?.ends_at?Math.ceil(left/86400000):null;
   const activeBadge=profile.active_badge||null;
   const badgeText=activeBadge?.entitlement_type==="permanent"?"Permanent verification active":activeBadge?.entitlement_type==="monthly"?"Monthly verification active":"No active paid badge";
-  const rankText=dashboard?.rank?("Your global position: #"+dashboard.rank):"You are not yet in the qualified leaderboard";
+  const rankText=dashboard?.rank?("Your monthly leaderboard position: #"+dashboard.rank):"Qualify with at least 5 counted invites this month";
   const inputStyle={width:"100%",boxSizing:"border-box",padding:"10px",borderRadius:9,border:"1px solid #41414C",background:"#0E0E13",color:"#FFFFFF",fontSize:13,marginTop:6};
   return h("div",{style:{...shell,width:"100%",maxWidth:isFromMenu?"100%":520,boxSizing:"border-box",display:isFromMenu?"none":undefined}},
     h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10}},
-      h("div",null,h("div",{style:{fontWeight:800,fontSize:15}},"🎁 Invite & Win"),h("div",{style:{fontSize:11,color:"#A1A1AA",marginTop:3}},"Global 60-day competition")),
-      h("button",{style:button,onClick:()=>setExpanded(v=>!v)},expanded?"Hide details":"Open competition")
+      h("div",null,h("div",{style:{fontWeight:800,fontSize:15}},"🎁 Invite & Win"),h("div",{style:{fontSize:11,color:"#A1A1AA",marginTop:3}},"Monthly Top 5 referral-rewards leaderboard")),
+      h("button",{style:button,onClick:()=>setExpanded(v=>!v)},expanded?"Hide details":"Open leaderboard")
     ),
     h("div",{style:{marginTop:12,display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}},
-      h("div",{style:{background:"#20202A",borderRadius:11,padding:10}},h("div",{style:{fontSize:10,color:"#A1A1AA"}},"TOTAL PRIZES"),h("div",{style:{fontSize:18,fontWeight:800,color:"#F4AE53"}},"KSh 50,000")),
-      h("div",{style:{background:"#20202A",borderRadius:11,padding:10}},h("div",{style:{fontSize:10,color:"#A1A1AA"}},"YOUR REFERRALS"),h("div",{style:{fontSize:18,fontWeight:800}} ,referrals+" / 5"))
+      h("div",{style:{background:"#20202A",borderRadius:11,padding:10}},h("div",{style:{fontSize:10,color:"#A1A1AA"}},"TOTAL MONTHLY REWARDS"),h("div",{style:{fontSize:18,fontWeight:800,color:"#F4AE53"}},"KSh 50,000")),
+      h("div",{style:{background:"#20202A",borderRadius:11,padding:10}},h("div",{style:{fontSize:10,color:"#A1A1AA"}},"YOUR COUNTED INVITES"),h("div",{style:{fontSize:18,fontWeight:800}} ,referrals+" / 5"))
     ),
     h("div",{style:{height:7,background:"#30303A",borderRadius:20,overflow:"hidden",marginTop:9}},h("div",{style:{width:Math.min(100,referrals/5*100)+"%",height:"100%",background:"#E8A84C"}})),
-    h("div",{style:{fontSize:11,color:"#A1A1AA",marginTop:7}},campaign?(campaign.status==="paused"?"Competition paused by BanterLore":(campaign.status==="completed"||daysLeft===0?"Competition ended":daysLeft+" days remaining")): "The competition will open when BanterLore publishes it."),
+    h("div",{style:{fontSize:11,color:"#A1A1AA",marginTop:7}},campaign?(campaign.status==="paused"?"Monthly leaderboard paused by BanterLore":(campaign.status==="completed"||daysLeft===0?"This month has ended":daysLeft+" days remaining this month")): "This month's leaderboard will open when BanterLore publishes it."),
     h("div",{style:{fontSize:12,fontWeight:700,marginTop:6}},rankText),
     h("div",{style:{display:"flex",gap:7,marginTop:10}},h("div",{style:{flex:1,minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",fontSize:10,fontFamily:"monospace",padding:"9px",background:"#0E0E13",borderRadius:8}},inviteUrl),h("button",{style:button,disabled:campaign?.status!=="published",onClick:copyLink},copied?"Copied":"Copy link")),
     expanded?h("div",{style:{marginTop:12}},
-      h("div",{style:{fontSize:12,fontWeight:800,marginBottom:7}},"Prize distribution"),
-      h("div",{style:{display:"grid",gridTemplateColumns:"repeat(5,minmax(0,1fr))",gap:4}},prizeRows.map((p,i)=>h("div",{key:i,style:{background:"#22222C",borderRadius:8,padding:"7px 3px",textAlign:"center"}},h("div",{style:{fontSize:10,color:"#A1A1AA"}},p[0]),h("div",{style:{fontSize:10,fontWeight:800,marginTop:4}},p[1])))),
-      h("p",{style:{fontSize:11,color:"#D4D4D8",lineHeight:1.5,margin:"9px 0"}},"Invite a new person through your unique link. A referral is credited only after a first-time Play Store install passes Play Integrity and that new user creates an account on the same eligible device. Existing accounts, reinstallers, duplicate devices and self-referrals do not count. No first post is required."),
-      h("p",{style:{fontSize:10,color:"#A1A1AA"}},"Tied places share the combined prize money for the positions they occupy."),
-      h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginTop:10}},h("strong",{style:{fontSize:12}},"Global leaderboard"),h("button",{style:button,onClick:()=>setShowTop100(v=>!v)},showTop100?"Show top 10":"View top 100")),
+      h("div",{style:{fontSize:12,fontWeight:800,marginBottom:7}},"Monthly Top 5 referral rewards"),
+      h("div",{style:{display:"grid",gridTemplateColumns:"repeat(5,minmax(0,1fr))",gap:4}},rewardRows.map((p,i)=>h("div",{key:i,style:{background:"#22222C",borderRadius:8,padding:"7px 3px",textAlign:"center"}},h("div",{style:{fontSize:10,color:"#A1A1AA"}},p[0]),h("div",{style:{fontSize:10,fontWeight:800,marginTop:4}},p[1])))),
+      h("p",{style:{fontSize:11,color:"#D4D4D8",lineHeight:1.5,margin:"9px 0"}},"Invite a new person through your unique link. An invite counts only after a first-time Play Store install passes Play Integrity and that new user creates an account on the same eligible device. Existing accounts, reinstallers, duplicate devices and self-invites do not count. No first post is required. Creators qualify with at least 5 counted invites and are ranked only by counted invites; the Top 5 earn the rewards above, credited to their monetization balance."),
+      h("p",{style:{fontSize:10,color:"#A1A1AA"}},"If creators tie on counted invites, whoever reached that total first ranks higher, so exactly the Top 5 earn rewards."),
+      h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginTop:10}},h("strong",{style:{fontSize:12}},"Monthly leaderboard"),h("button",{style:button,onClick:()=>setShowTop100(v=>!v)},showTop100?"Show top 10":"View top 100")),
       h("div",{style:{marginTop:7}},(showTop100?leaderboard:leaderboard.slice(0,10)).map((row,i)=>h("div",{key:row.user_id||i,style:{display:"flex",alignItems:"center",justifyContent:"space-between",gap:8,padding:"7px 2px",borderBottom:"1px solid #2B2B34",fontSize:11}},h("span",{style:{minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}},(row.rank||i+1)+". "+(row.display_name||row.username||"Creator")),h("strong",null,String(row.referrals||0)+" referrals")))),
-      winners.length?h("div",{style:{marginTop:10}},h("strong",{style:{fontSize:12}},"Confirmed winners"),winners.map((w,i)=>h("div",{key:i,style:{fontSize:11,padding:"5px 0",color:"#D4D4D8"}}, "#"+w.rank+" · "+(w.prize_kes||0)+" KSh · "+(w.payout_status||"pending")))):null
+      rewardRecipients.length?h("div",{style:{marginTop:10}},h("strong",{style:{fontSize:12}},"Top 5 referral rewards credited"),rewardRecipients.map((w,i)=>h("div",{key:i,style:{fontSize:11,padding:"5px 0",color:"#D4D4D8"}}, "#"+w.rank+" · "+(w.reward_kes??w.prize_kes??0)+" KSh · "+(w.payout_status||"pending")))):null
     ):null,
     h("div",{style:{height:1,background:"#30303A",margin:"15px 0"}}),
     h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}},h("div",null,h("div",{style:{fontSize:14,fontWeight:800}},"✓ Verification badge"),h("div",{style:{fontSize:10,color:"#A1A1AA",marginTop:3}},"One identical badge for permanent and monthly members")),h("span",{style:{fontSize:10,fontWeight:800,color:activeBadge?"#63D7A7":"#A1A1AA"}},activeBadge?"VERIFIED":"NOT VERIFIED")),

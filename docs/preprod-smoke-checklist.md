@@ -32,7 +32,7 @@ only → Hillary manually upgrades to production. No tags.
 - [ ] Replay/refresh of the same payment does NOT credit twice
 - [ ] Badge purchase page opens hosted checkout; cancel returns cleanly
 - [ ] Wallet/transactions show the purchase with correct amount/currency
-- [ ] Invite & Win campaign is **published** before production promotion (popup announces KSh 50,000 draw)
+- [ ] Invite & Win monthly leaderboard is **published** before production promotion (popup announces KSh 50,000 in monthly Top 5 referral rewards; minimum 5 counted invites to qualify)
 
 ## D. Permissions & privacy
 - [ ] Camera/mic prompts appear only when using camera/live; denying doesn't crash

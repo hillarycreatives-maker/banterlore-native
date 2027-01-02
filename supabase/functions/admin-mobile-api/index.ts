@@ -56,9 +56,9 @@ async function snapshot(admin: Client) {
     streamsResult, verificationsResult, payoutsResult,
     usersCount, newUsersCount, postsCount, songsCount, livesCount,
     verificationsCount, payoutsCount, burnedCount, flaggedCount,
-    inviteCampaignsCount, draftInviteCampaignsCount, inviteAttributionsCount, creditedInvitesCount, pendingInviteWinnersCount,
+    inviteCampaignsCount, draftInviteCampaignsCount, inviteAttributionsCount, creditedInvitesCount, pendingInviteRewardsCount,
     paidPermanentBadgeOrdersCount, pendingBadgeOrdersCount, activeBadgeSubscriptionsCount, pendingBadgeIdentityReviewsCount,
-    permanentBadgeRevenueResult, subscriptionBadgeRevenueResult, invitePrizesPaidResult,
+    permanentBadgeRevenueResult, subscriptionBadgeRevenueResult, inviteRewardsCreditedResult,
   ] = await Promise.all([
     admin.from("profiles")
       .select("id,user_id,username,display_name,avatar_url,is_verified,created_at")
@@ -115,7 +115,7 @@ async function snapshot(admin: Client) {
   const failures = [
     profilesResult.error, rolesResult.error, burnedResult.error, postsResult.error, flaggedPostsResult.error,
     songsResult.error, streamsResult.error, verificationsResult.error, payoutsResult.error,
-    permanentBadgeRevenueResult.error, subscriptionBadgeRevenueResult.error, invitePrizesPaidResult.error,
+    permanentBadgeRevenueResult.error, subscriptionBadgeRevenueResult.error, inviteRewardsCreditedResult.error,
   ].filter(Boolean);
   if (failures.length) {
     throw new Error("Admin data could not be loaded completely: " +
@@ -230,20 +230,25 @@ async function snapshot(admin: Client) {
       draftInviteCampaigns: draftInviteCampaignsCount.count || 0,
       inviteAttributions: inviteAttributionsCount.count || 0,
       creditedInvites: creditedInvitesCount.count || 0,
-      pendingInviteWinners: pendingInviteWinnersCount.count || 0,
+      // Monthly Top 5 referral rewards. Legacy keys alias the same
+      // values for older clients; the underlying invite_win_winners
+      // table / prize_amount_kes column names are unchanged.
+      pendingInviteRewards: pendingInviteRewardsCount.count || 0,
+      pendingInviteWinners: pendingInviteRewardsCount.count || 0,
       paidPermanentBadges: paidPermanentBadgeOrdersCount.count || 0,
       pendingBadgeOrders: pendingBadgeOrdersCount.count || 0,
       activeBadgeSubscriptions: activeBadgeSubscriptionsCount.count || 0,
       pendingBadgeIdentityReviews: pendingBadgeIdentityReviewsCount.count || 0,
       permanentBadgeRevenueKes: (permanentBadgeRevenueResult.data || []).reduce((sum: number, row: any) => sum + Number(row.amount_kes || 0), 0),
       subscriptionBadgeRevenueKes: (subscriptionBadgeRevenueResult.data || []).reduce((sum: number, row: any) => sum + Number(row.amount_kes || 0), 0),
-      invitePrizesPaidKes: (invitePrizesPaidResult.data || []).reduce((sum: number, row: any) => sum + Number(row.prize_amount_kes || 0), 0),
+      inviteRewardsCreditedKes: (inviteRewardsCreditedResult.data || []).reduce((sum: number, row: any) => sum + Number(row.prize_amount_kes || 0), 0),
+      invitePrizesPaidKes: (inviteRewardsCreditedResult.data || []).reduce((sum: number, row: any) => sum + Number(row.prize_amount_kes || 0), 0),
     },
   };
 }
 
 async function financeSnapshot(admin: Client) {
-  const [withdrawalsResult, permanentResult, subscriptionsResult, prizesResult] = await Promise.all([
+  const [withdrawalsResult, permanentResult, subscriptionsResult, rewardsResult] = await Promise.all([
     admin.from("withdrawal_requests")
       .select("id,user_id,amount_local,currency_code,payout_account_id,status,created_at")
       .order("created_at", { ascending: false }).limit(100),
@@ -254,7 +259,7 @@ async function financeSnapshot(admin: Client) {
     admin.from("invite_win_winners").select("prize_amount_kes")
       .eq("payout_status", "paid").limit(1000),
   ]);
-  const failures = [withdrawalsResult.error, permanentResult.error, subscriptionsResult.error, prizesResult.error].filter(Boolean);
+  const failures = [withdrawalsResult.error, permanentResult.error, subscriptionsResult.error, rewardsResult.error].filter(Boolean);
   if (failures.length) throw new Error("Finance data could not be loaded completely: " +
     failures.map((e: any) => e.message).join("; "));
 
@@ -287,7 +292,8 @@ async function financeSnapshot(admin: Client) {
       pendingPayouts: withdrawals.filter((w: any) => ["pending", "processing"].includes(w.status)).length,
       permanentBadgeRevenueKes: (permanentResult.data || []).reduce((sum: number, row: any) => sum + Number(row.amount_kes || 0), 0),
       subscriptionBadgeRevenueKes: (subscriptionsResult.data || []).reduce((sum: number, row: any) => sum + Number(row.amount_kes || 0), 0),
-      invitePrizesPaidKes: (prizesResult.data || []).reduce((sum: number, row: any) => sum + Number(row.prize_amount_kes || 0), 0),
+      inviteRewardsCreditedKes: (rewardsResult.data || []).reduce((sum: number, row: any) => sum + Number(row.prize_amount_kes || 0), 0),
+      invitePrizesPaidKes: (rewardsResult.data || []).reduce((sum: number, row: any) => sum + Number(row.prize_amount_kes || 0), 0),
     },
   };
 }

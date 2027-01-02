@@ -722,12 +722,12 @@ fun NativeDashboardScreen(
 
                     item {
                         // Invite & Win: same red/white brand card. Rules
-                        // live behind Read; the card shows progress
-                        // ("5 invites to join the draw"), the top-5 paid
-                        // prizes, the top-5 qualifiers and a Top 100
-                        // button. Prizes credit the monetization balance
-                        // (display only) — there is no Invite & Win
-                        // withdrawal.
+                        // live behind Read; the card shows counted-invite
+                        // progress (minimum 5 to qualify), the monthly
+                        // Top 5 referral rewards, the Top 5 leaderboard
+                        // and a Top 100 button. Rewards credit the
+                        // monetization balance (display only) — there is
+                        // no Invite & Win withdrawal.
                         Surface(
                             color = BanterSurface,
                             shape = RoundedCornerShape(20.dp),
@@ -746,8 +746,8 @@ fun NativeDashboardScreen(
                                     Column(Modifier.weight(1f)) {
                                         Text("Invite & Win", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                                         Text(
-                                            b.inviteWin?.totalPrizeKsh?.let { "Top 5 share ${BadgeInviteUiState.formatKes(it.toDouble())}" }
-                                                ?: "Invite friends, join the draw",
+                                            b.inviteWin?.totalRewardKsh?.let { "Monthly Top 5 referral rewards: ${BadgeInviteUiState.formatKes(it.toDouble())}" }
+                                                ?: "Monthly Top 5 referral rewards",
                                             color = BanterRed, fontWeight = FontWeight.SemiBold, fontSize = 12.sp
                                         )
                                     }
@@ -794,67 +794,67 @@ fun NativeDashboardScreen(
                                         )
                                         Text(
                                             when {
-                                                qualified -> "You have qualified for this campaign. More invites can move you up the ranking."
-                                                campaignStatus == "published" -> "Share your invite link — ${target - invite.referralCount} more invite${if (target - invite.referralCount == 1) "" else "s"} to join the draw."
-                                                campaignStatus == "paused" -> "The campaign is paused. Your invites are saved."
-                                                campaignStatus == "completed" -> "This campaign has ended. Winners are credited to their monetization balance."
-                                                else -> "The campaign has not started yet. Your invite link becomes active when it is published."
+                                                qualified -> "You have qualified for this month's leaderboard. More counted invites can move you up the ranking."
+                                                campaignStatus == "published" -> "Share your invite link — ${target - invite.referralCount} more counted invite${if (target - invite.referralCount == 1) "" else "s"} to reach the $target-invite minimum."
+                                                campaignStatus == "paused" -> "This month's leaderboard is paused. Your counted invites are saved."
+                                                campaignStatus == "completed" -> "This month has ended. Top 5 referral rewards are credited to monetization balances."
+                                                else -> "This month's leaderboard has not started yet. Your invite link becomes active when it is published."
                                             },
                                             color = BanterMuted, fontSize = 12.sp, lineHeight = 17.sp
                                         )
                                         invite.campaignEndsAt?.takeIf { it.isNotBlank() }?.let {
-                                            Text("Campaign ends ${it.take(10)}", color = BanterMuted, fontSize = 11.sp)
+                                            Text("Month ends ${it.take(10)}", color = BanterMuted, fontSize = 11.sp)
                                         }
-                                        invite.myPrizeKsh?.let { prize ->
+                                        invite.myRewardKsh?.let { reward ->
                                             Surface(color = LocalBanterPalette.current.primarySoft, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                                                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                    Text("You won ${BadgeInviteUiState.formatKes(prize.toDouble())}", color = BanterRed, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                                    Text("You earned ${BadgeInviteUiState.formatKes(reward.toDouble())} in referral rewards", color = BanterRed, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                                                     Text(
-                                                        "Your prize is credited to your monetization balance" +
-                                                            (invite.myPrizeStatus?.let { " (status: ${it.replace('_', ' ')})" } ?: "") +
+                                                        "Your referral reward is credited to your monetization balance" +
+                                                            (invite.myRewardStatus?.let { " (status: ${it.replace('_', ' ')})" } ?: "") +
                                                             ". It is shown in Monetization — there is no separate Invite & Win withdrawal.",
                                                         color = BanterText, fontSize = 12.sp, lineHeight = 17.sp
                                                     )
                                                 }
                                             }
                                         }
-                                        val prizeRows = invite.prizes.ifEmpty {
-                                            listOf(InvitePrize(1, 18_000), InvitePrize(2, 13_000), InvitePrize(3, 9_000), InvitePrize(4, 5_000), InvitePrize(5, 5_000))
+                                        val rewardRows = invite.rewards.ifEmpty {
+                                            listOf(InviteReward(1, 18_000), InviteReward(2, 13_000), InviteReward(3, 9_000), InviteReward(4, 5_000), InviteReward(5, 5_000))
                                         }.sortedBy { it.rank }.take(5)
-                                        Text("Top 5 prizes — paid at the end of the campaign", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                        prizeRows.forEach { prize ->
+                                        Text("Monthly Top 5 referral rewards", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                        rewardRows.forEach { reward ->
                                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                                 Surface(color = LocalBanterPalette.current.primarySoft, shape = CircleShape) {
                                                     Text(
-                                                        "#${prize.rank}", color = BanterRed, fontWeight = FontWeight.Bold, fontSize = 11.sp,
+                                                        "#${reward.rank}", color = BanterRed, fontWeight = FontWeight.Bold, fontSize = 11.sp,
                                                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                                                     )
                                                 }
                                                 Spacer(Modifier.width(10.dp))
-                                                Text("Rank ${prize.rank}", color = BanterMuted, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                                                Text(BadgeInviteUiState.formatKes(prize.amountKsh.toDouble()), color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                                Text("Rank ${reward.rank}", color = BanterMuted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                                Text(BadgeInviteUiState.formatKes(reward.amountKsh.toDouble()), color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                             }
                                         }
                                         Text(
-                                            "Prizes are credited to each winner's monetization balance and shown there. There is no separate Invite & Win withdrawal.",
+                                            "Referral rewards are credited to each Top 5 creator's monetization balance and shown there. There is no separate Invite & Win withdrawal.",
                                             color = BanterMuted, fontSize = 11.sp, lineHeight = 16.sp
                                         )
                                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                            Text("Top 5 qualifiers", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                            Text("Monthly Top 5 leaderboard", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.weight(1f))
                                             invite.qualifiedCount?.let {
                                                 Text("$it qualified", color = BanterMuted, fontSize = 11.sp)
                                             }
                                         }
-                                        val top5Qualifiers = invite.top5Qualifiers.ifEmpty {
+                                        val top5Leaderboard = invite.top5Leaderboard.ifEmpty {
                                             invite.leaderboard.filter { it.rank <= 5 }
                                         }
-                                        if (top5Qualifiers.isEmpty()) {
+                                        if (top5Leaderboard.isEmpty()) {
                                             Text(
-                                                "No qualifiers yet. The first creators to reach $target invites will appear here.",
+                                                "No qualified creators yet. Creators with at least $target counted invites this month will appear here, ranked by counted invites.",
                                                 color = BanterMuted, fontSize = 12.sp, lineHeight = 17.sp
                                             )
                                         } else {
-                                            top5Qualifiers.forEach { entry ->
+                                            top5Leaderboard.forEach { entry ->
                                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                                     Text("#${entry.rank}", color = BanterRed, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.width(40.dp))
                                                     Column(Modifier.weight(1f)) {
@@ -871,17 +871,17 @@ fun NativeDashboardScreen(
                                                 }
                                             }
                                         }
-                                        if (invite.winners.isNotEmpty()) {
-                                            Text("Winners", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                            invite.winners.take(5).forEach { winner ->
+                                        if (invite.rewardRecipients.isNotEmpty()) {
+                                            Text("Top 5 referral rewards credited", color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                            invite.rewardRecipients.take(5).forEach { recipient ->
                                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                                    Text("#${winner.rank}", color = BanterRed, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.width(40.dp))
+                                                    Text("#${recipient.rank}", color = BanterRed, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.width(40.dp))
                                                     Text(
-                                                        winner.displayName.ifBlank { winner.username.ifBlank { "Winner" } },
+                                                        recipient.displayName.ifBlank { recipient.username.ifBlank { "Creator" } },
                                                         color = BanterText, fontSize = 13.sp, modifier = Modifier.weight(1f),
                                                         maxLines = 1, overflow = TextOverflow.Ellipsis
                                                     )
-                                                    Text(BadgeInviteUiState.formatKes(winner.amountKsh.toDouble()), color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                                    Text(BadgeInviteUiState.formatKes(recipient.amountKsh.toDouble()), color = BanterText, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                                                 }
                                             }
                                         }
@@ -889,7 +889,7 @@ fun NativeDashboardScreen(
                                             onClick = { showInviteLeaderboard = true },
                                             shape = RoundedCornerShape(12.dp),
                                             modifier = Modifier.fillMaxWidth().height(48.dp).testTag("dashboard_invite_top100")
-                                        ) { Text("Top 100 qualifiers", color = BanterRed, fontWeight = FontWeight.SemiBold) }
+                                        ) { Text("Top 100 leaderboard", color = BanterRed, fontWeight = FontWeight.SemiBold) }
                                         Surface(color = BanterSurfaceVariant, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                                             Text(
                                                 referralUrl, color = BanterMuted, fontSize = 11.sp, maxLines = 1,
@@ -1145,8 +1145,8 @@ fun NativeDashboardScreen(
 @Composable
 private fun InviteLeaderboardPage(summary: InviteWinSummary?, onBack: () -> Unit) {
     val entries = summary?.leaderboard.orEmpty().take(100)
-    val prizes = summary?.prizes?.ifEmpty {
-        listOf(InvitePrize(1, 18_000), InvitePrize(2, 13_000), InvitePrize(3, 9_000), InvitePrize(4, 5_000), InvitePrize(5, 5_000))
+    val rewards = summary?.rewards?.ifEmpty {
+        listOf(InviteReward(1, 18_000), InviteReward(2, 13_000), InviteReward(3, 9_000), InviteReward(4, 5_000), InviteReward(5, 5_000))
     }.orEmpty()
     Scaffold(
         containerColor = BanterBg,
@@ -1158,7 +1158,7 @@ private fun InviteLeaderboardPage(summary: InviteWinSummary?, onBack: () -> Unit
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = BanterText)
                     }
                 },
-                title = { Text("Top 100 qualifiers", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 17.sp) }
+                title = { Text("Top 100 leaderboard", color = BanterText, fontWeight = FontWeight.Medium, fontSize = 17.sp) }
             )
         }
     ) { padding ->
@@ -1171,19 +1171,19 @@ private fun InviteLeaderboardPage(summary: InviteWinSummary?, onBack: () -> Unit
                 Surface(color = BanterSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Ranks 1–100", color = BanterText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        Text("Qualifiers are creators with at least ${BadgeInviteUiState.inviteTarget(summary?.targetInvites)} invites in this campaign — that is what joins the draw. Tied places share the combined prizes for the ranks they occupy. The top 5 are paid into their monetization balance; there is no separate Invite & Win withdrawal.", color = BanterMuted, fontSize = 12.sp, lineHeight = 17.sp)
+                        Text("This is a monthly referral-rewards leaderboard. Creators qualify with at least ${BadgeInviteUiState.inviteTarget(summary?.targetInvites)} counted invites in the month and are ranked only by counted invites. If creators tie on counted invites, whoever reached that total first ranks higher, so exactly the Top 5 earn rewards. The Top 5 earn KSh 18,000, 13,000, 9,000, 5,000 and 5,000 by rank, credited to their monetization balance; there is no separate Invite & Win withdrawal.", color = BanterMuted, fontSize = 12.sp, lineHeight = 17.sp)
                         summary?.campaignEndsAt?.takeIf { it.isNotBlank() }?.let {
-                            Text("Campaign ends: ${it.take(10)}", color = BanterMuted, fontSize = 11.sp)
+                            Text("Month ends: ${it.take(10)}", color = BanterMuted, fontSize = 11.sp)
                         }
-                        prizes.sortedBy { it.rank }.forEach { prize ->
-                            Text("#${prize.rank} prize: ${BadgeInviteUiState.formatKes(prize.amountKsh.toDouble())}", color = BanterText, fontSize = 12.sp)
+                        rewards.sortedBy { it.rank }.forEach { reward ->
+                            Text("#${reward.rank} referral reward: ${BadgeInviteUiState.formatKes(reward.amountKsh.toDouble())}", color = BanterText, fontSize = 12.sp)
                         }
                     }
                 }
             }
             if (entries.isEmpty()) {
                 item {
-                    Text("No qualifiers are listed yet. Creators appear here as they reach ${BadgeInviteUiState.inviteTarget(summary?.targetInvites)} invites to join the draw.", color = BanterMuted, fontSize = 13.sp)
+                    Text("No qualified creators are listed yet. Creators appear here once they reach at least ${BadgeInviteUiState.inviteTarget(summary?.targetInvites)} counted invites this month.", color = BanterMuted, fontSize = 13.sp)
                 }
             } else {
                 items(entries, key = { entry -> entry.userId.ifBlank { "invite-rank-${entry.rank}-${entry.username}" } }) { entry ->

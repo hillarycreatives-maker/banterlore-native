@@ -72,27 +72,28 @@ data class InviteWinSummary(
     val campaignStatus: String,
     val referralCount: Int,
     val rank: Int?,
-    val prizes: List<InvitePrize> = emptyList(),
+    val rewards: List<InviteReward> = emptyList(),
     val leaderboard: List<InviteLeaderboardEntry> = emptyList(),
     val campaignEndsAt: String? = null,
-    // Server campaign config (invite_win_get_dashboard). Defaults keep
-    // older payloads working: 5 invites to join the draw, prize pool
-    // derived from the prize rows. Winner fields are display-only: a
-    // prize is credited to the monetization balance, never withdrawn
-    // from Invite & Win itself.
+    // Server monthly-leaderboard config (invite_win_get_dashboard).
+    // Defaults keep older payloads working: minimum 5 counted invites
+    // to qualify, total rewards derived from the Top 5 reward rows
+    // (KSh 18,000 / 13,000 / 9,000 / 5,000 / 5,000). Reward-recipient
+    // fields are display-only: a referral reward is credited to the
+    // monetization balance, never withdrawn from Invite & Win itself.
     val targetInvites: Int = 5,
-    val totalPrizeKsh: Long? = null,
+    val totalRewardKsh: Long? = null,
     val qualifiedCount: Int? = null,
     val campaignName: String = "",
     val campaignStartsAt: String? = null,
-    val top5Qualifiers: List<InviteLeaderboardEntry> = emptyList(),
-    val drawState: String? = null,
-    val winners: List<InviteWinner> = emptyList(),
-    val myPrizeKsh: Long? = null,
-    val myPrizeStatus: String? = null
+    val top5Leaderboard: List<InviteLeaderboardEntry> = emptyList(),
+    val leaderboardState: String? = null,
+    val rewardRecipients: List<InviteRewardRecipient> = emptyList(),
+    val myRewardKsh: Long? = null,
+    val myRewardStatus: String? = null
 )
 
-data class InviteWinner(
+data class InviteRewardRecipient(
     val rank: Int,
     val displayName: String,
     val username: String,
@@ -100,7 +101,7 @@ data class InviteWinner(
     val status: String = ""
 )
 
-data class InvitePrize(val rank: Int, val amountKsh: Long)
+data class InviteReward(val rank: Int, val amountKsh: Long)
 
 data class InviteLeaderboardEntry(
     val userId: String,
