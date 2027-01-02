@@ -451,7 +451,6 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
             val uploadClient = OkHttpClient.Builder().callTimeout(90, TimeUnit.SECONDS).build()
             val uploadRequest = Request.Builder().url(uploadUrl)
                 .header("Content-Type", mime)
-                .header("x-amz-meta-owner", uid)
                 .put(bytes.toRequestBody(mime.toMediaType()))
                 .build()
             val uploadResponse = withContext(Dispatchers.IO) {

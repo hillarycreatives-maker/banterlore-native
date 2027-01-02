@@ -1,15 +1,18 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand, DeleteObjectCommand } from "npm:@aws-sdk/client-s3@3.362.0";
-import { getSignedUrl } from "npm:@aws-sdk/s3-request-presigner@3.362.0";
 
+// Identity documents live in the private Supabase Storage bucket below
+// (created by migration 20270102124000_private_identity_storage_bucket).
+// This function previously required Cloudflare R2 secrets that were never
+// configured, so uploads failed with "Private identity storage is not
+// configured". No R2/external storage config is needed anymore: the
+// service-role client issues signed upload/download URLs only after the
+// auth, ownership and super-admin checks in this handler, and bucket RLS
+// additionally restricts direct access to the owner's folder (super admin
+// read/delete). The bucket is never public.
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY") || Deno.env.get("SUPABASE_PUBLISHABLE_KEY") || "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
-const R2_ACCOUNT_ID = Deno.env.get("R2_ACCOUNT_ID") || "";
-const R2_ENDPOINT = Deno.env.get("R2_IDENTITY_ENDPOINT") || (R2_ACCOUNT_ID ? `https://${R2_ACCOUNT_ID}.eu.r2.cloudflarestorage.com` : "");
-const R2_ACCESS_KEY_ID = Deno.env.get("R2_ACCESS_KEY_ID") || "";
-const R2_SECRET_ACCESS_KEY = Deno.env.get("R2_SECRET_ACCESS_KEY") || "";
-const PRIVATE_BUCKET = Deno.env.get("R2_IDENTITY_BUCKET") || "banterlore-private-identity";
+const PRIVATE_BUCKET = Deno.env.get("IDENTITY_STORAGE_BUCKET") || "banterlore-private-identity";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -18,17 +21,10 @@ const corsHeaders = {
 };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
-const s3 = new S3Client({
-  endpoint: R2_ENDPOINT,
-  region: "auto",
-  credentials: { accessKeyId: R2_ACCESS_KEY_ID, secretAccessKey: R2_SECRET_ACCESS_KEY },
-  forcePathStyle: true,
-});
-
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
-  if (!R2_ENDPOINT || !R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY || !SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
     return json({ error: "Private identity storage is not configured" }, 503);
   }
 
@@ -66,11 +62,14 @@ Deno.serve(async (req: Request) => {
       if (!allowed.has(contentType)) return json({ error: "Upload a JPG, PNG or PDF identity document" }, 400);
       if (!Number.isSafeInteger(size) || size < 1 || size > 10 * 1024 * 1024) return json({ error: "Identity document must be 10 MB or smaller" }, 400);
       const key = `identity-documents/${user.id}/${crypto.randomUUID()}.${allowed.get(contentType)}`;
-      const uploadUrl = await getSignedUrl(s3, new PutObjectCommand({
-        Bucket: PRIVATE_BUCKET, Key: key, ContentType: contentType, ContentLength: size,
-        Metadata: { owner: user.id },
-      }), { expiresIn: 300, signableHeaders: new Set(["host", "content-type", "content-length", "x-amz-meta-owner"]) });
-      return json({ success: true, upload_url: uploadUrl, object_key: key, expires_in: 300 });
+      const { data: signed, error: signError } = await admin.storage
+        .from(PRIVATE_BUCKET)
+        .createSignedUploadUrl(key);
+      if (signError || !signed?.signedUrl) throw signError || new Error("Could not prepare private identity upload");
+      const uploadUrl = signed.signedUrl.startsWith("http")
+        ? signed.signedUrl
+        : `${SUPABASE_URL}/storage/v1${signed.signedUrl.startsWith("/") ? "" : "/"}${signed.signedUrl}`;
+      return json({ success: true, upload_url: uploadUrl, object_key: key, expires_in: 7200 });
     }
 
     const key = String(body.object_key || "");
@@ -80,8 +79,15 @@ Deno.serve(async (req: Request) => {
     if (!owner && !adminAccess) return json({ error: "Access denied" }, 403);
 
     if (action === "sign-download") {
-      const head = await s3.send(new HeadObjectCommand({ Bucket: PRIVATE_BUCKET, Key: key }));
-      if (Number(head.ContentLength || 0) > 10 * 1024 * 1024) return json({ error: "Stored document exceeds permitted size" }, 400);
+      const folder = key.split("/").slice(0, -1).join("/");
+      const fileName = key.split("/").pop() || "";
+      const { data: listed, error: listError } = await admin.storage
+        .from(PRIVATE_BUCKET)
+        .list(folder, { search: fileName, limit: 1 });
+      if (listError) throw listError;
+      const stored = (listed || []).find((entry) => entry.name === fileName);
+      if (!stored) return json({ error: "Identity document not found" }, 404);
+      if (Number(stored.metadata?.size || 0) > 10 * 1024 * 1024) return json({ error: "Stored document exceeds permitted size" }, 400);
       if (adminAccess) {
         const { data: application, error: applicationError } = await admin
           .from("badge_identity_applications")
@@ -100,23 +106,29 @@ Deno.serve(async (req: Request) => {
         });
         if (auditError) throw auditError;
       }
-      const downloadUrl = await getSignedUrl(s3, new GetObjectCommand({ Bucket: PRIVATE_BUCKET, Key: key }), { expiresIn: 120 });
-      return json({ success: true, download_url: downloadUrl, expires_in: 120 });
+      const { data: signedDownload, error: downloadSignError } = await admin.storage
+        .from(PRIVATE_BUCKET)
+        .createSignedUrl(key, 120);
+      if (downloadSignError || !signedDownload?.signedUrl) throw downloadSignError || new Error("Could not open private identity document");
+      return json({ success: true, download_url: signedDownload.signedUrl, expires_in: 120 });
     }
 
     if (action === "submit-application") {
       if (!owner) return json({ error: "Access denied" }, 403);
-      const object = await s3.send(new GetObjectCommand({ Bucket: PRIVATE_BUCKET, Key: key }));
-      const bytes = await object.Body?.transformToByteArray();
-      if (!bytes || bytes.byteLength < 1 || bytes.byteLength > 10 * 1024 * 1024) return json({ error: "Identity document is missing or too large" }, 400);
-      const contentType = String(object.ContentType || "").toLowerCase();
+      const { data: blob, error: downloadError } = await admin.storage
+        .from(PRIVATE_BUCKET)
+        .download(key);
+      if (downloadError || !blob) return json({ error: "Identity document is missing or too large" }, 400);
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      if (bytes.byteLength < 1 || bytes.byteLength > 10 * 1024 * 1024) return json({ error: "Identity document is missing or too large" }, 400);
+      const contentType = String(blob.type || "").toLowerCase();
       const isPdf = contentType === "application/pdf" && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46;
       const isPng = contentType === "image/png" && bytes.length >= 8 &&
         bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
       const isJpeg = contentType === "image/jpeg" && bytes.length >= 3 &&
         bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
       if (!isPdf && !isPng && !isJpeg) {
-        await s3.send(new DeleteObjectCommand({ Bucket: PRIVATE_BUCKET, Key: key }));
+        await admin.storage.from(PRIVATE_BUCKET).remove([key]);
         return json({ error: "The uploaded document does not match its declared JPG, PNG or PDF format" }, 400);
       }
       const digestInput = new Uint8Array(bytes.byteLength);
@@ -136,7 +148,7 @@ Deno.serve(async (req: Request) => {
         p_date_of_birth: body.date_of_birth ? String(body.date_of_birth) : null,
       });
       if (error) {
-        await s3.send(new DeleteObjectCommand({ Bucket: PRIVATE_BUCKET, Key: key }));
+        await admin.storage.from(PRIVATE_BUCKET).remove([key]);
         throw error;
       }
       if (data && data.success === false) return json(data, 409);
@@ -145,7 +157,7 @@ Deno.serve(async (req: Request) => {
 
     if (action === "delete") {
       if (!owner && !adminAccess) return json({ error: "Access denied" }, 403);
-      await s3.send(new DeleteObjectCommand({ Bucket: PRIVATE_BUCKET, Key: key }));
+      await admin.storage.from(PRIVATE_BUCKET).remove([key]);
       return json({ success: true });
     }
 
