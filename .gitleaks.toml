@@ -1,0 +1,41 @@
+title = "Banterlore secret scanning configuration"
+
+[extend]
+useDefault = true
+
+# Paystack public keys are intended for frontend use. Keep the exception
+# narrow: only the exact public-key prefixes and lengths, and only the
+# generated bundled web asset where the current false positive was found.
+[[rules]]
+id = "generic-api-key"
+
+  [[rules.allowlists]]
+  description = "Paystack public keys in the generated web bundle are public credentials, not secret API keys"
+  condition = "AND"
+  regexTarget = "secret"
+  regexes = ['''^pk_(test|live)_[A-Za-z0-9]{40}$''']
+  paths = ['''^app/src/main/assets/web/assets/index-[A-Za-z0-9_-]+\.js$''']
+
+  [[rules.allowlists]]
+  description = "Supabase publishable keys are intentionally shipped in the native and bundled public clients"
+  condition = "AND"
+  regexTarget = "secret"
+  regexes = ['''^sb_publishable_[A-Za-z0-9_-]{20,}$''']
+  paths = [
+    '''^app/src/main/java/com/banterlore/app/feed/SupabaseFeedRepository\.kt$''',
+    '''^app/src/main/java/com/banterlore/app/upload/SupabaseClient\.kt$''',
+    '''^app/src/main/assets/web/assets/.*\.js$'''
+  ]
+
+[[allowlists]]
+description = "Firebase client API keys in known Firebase configuration and client bootstrap files are public identifiers"
+condition = "AND"
+regexTarget = "secret"
+regexes = ['''^AIza[0-9A-Za-z_-]{35}$''']
+paths = [
+  '''^app/build\.gradle\.kts$''',
+  '''^app/google-services\.json$''',
+  '''^app/src/main/assets/web/firebase-messaging-sw\.js$''',
+  '''^app/src/main/assets/web/assets/index-[A-Za-z0-9_-]+\.js$''',
+  '''^app/src/main/assets/web/assets/ClaimArtist-[A-Za-z0-9_-]+\.js$'''
+]
