@@ -247,4 +247,17 @@ class FeedSessionPolicyTest {
         assertFalse(FeedSessionPolicy.isForeignAuthBlob("user-a", ""))
         assertFalse(FeedSessionPolicy.isForeignAuthBlob(null, null))
     }
+
+    @Test
+    fun lastFirstExcludedEvenWhenPinnedOrUnseen() {
+        // Force-stop reopen: previous first post must not lead again even
+        // if pinned or its seen entry is missing (web fallback cleared).
+        val now = 10_000_000_000L
+        val items = listOf(Item("top", pinned = true), Item("b"), Item("c"))
+        val ordered = FeedSessionPolicy.demoteRecentlySeen(
+            items = items, nowMs = now, seed = 1L, lastFirstId = "top",
+            getId = { it.id }, seenAtMs = { 0L }, isPinned = { it.pinned }
+        )
+        assertTrue(ordered.first().id != "top")
+    }
 }

@@ -3576,26 +3576,63 @@ public class MainActivity extends Activity {
     private void dispatchFreshFeedReloadToWeb() {
         if (webView == null) return;
         long seed;
+        String lastFirstPostId = "";
         try {
             seed = com.banterlore.app.feed.FeedRotationManager.rotateSessionSeed();
+            lastFirstPostId = com.banterlore.app.feed.FeedRotationManager.getLastFirstPostId(this);
         } catch (Exception ignored) {
             seed = System.currentTimeMillis();
         }
         final String seedText = String.valueOf(seed);
+        final String lastFirstJson = org.json.JSONObject.quote(
+                lastFirstPostId == null ? "" : lastFirstPostId.trim());
+        // Fresh session (cold start / force-stop / long background):
+        // - Keep seen-history and the previous first-post id: clearing them
+        //   (the old code did) removed every demotion, so the deterministic
+        //   top post won again on every reopen -- the sticky first post.
+        // - Drop cached post lists + last-active stamp so the web layer
+        //   cannot repaint/restore the cached pager or decide "preserve"
+        //   for a brand-new process.
+        // - The "Refreshing Explore" pill loads in the background only:
+        //   hide it on sight, and if a refresh is still showing after 9s
+        //   hide it and re-dispatch the reload once instead of leaving a
+        //   stuck indicator over an unchanged feed.
         webView.evaluateJavascript(
                 "(function(){try{" +
                         "if(window.__blFreshSessionSeedApplied===" + seedText + ")return;" +
                         "window.__blFreshSessionSeedApplied=" + seedText + ";" +
                         "sessionStorage.removeItem('banterlore_feed_post_id');" +
                         "sessionStorage.removeItem('banterlore_feed_index');" +
-                        "localStorage.removeItem('bl_seen_web_fallback_v1');" +
-                        "localStorage.removeItem('bl_last_first_post_id_v1');" +
+                        "localStorage.removeItem('banterlore_feed_last_active_at');" +
+                        "try{var ks=[];for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);" +
+                        "if(k&&(k.indexOf('feed_posts_cache')>=0||k.indexOf('offline_backup_posts')>=0))ks.push(k);}" +
+                        "ks.forEach(function(k){localStorage.removeItem(k);});}catch(e){}" +
+                        "var lf=" + lastFirstJson + ";" +
+                        "if(lf){localStorage.setItem('bl_last_first_post_id_v1',lf);}" +
+                        "if(!window.__blHideRefreshingPill){" +
+                        "window.__blHideRefreshingPill=function(){" +
+                        "var found=false;" +
+                        "try{document.querySelectorAll('div,span,p').forEach(function(el){" +
+                        "var t=(el.textContent||'').trim();" +
+                        "if(t.length<40&&/^Refreshing\\b/.test(t)){found=true;el.style.display='none';}" +
+                        "});}catch(e){}return found;};" +
+                        "try{var mo=new MutationObserver(function(){window.__blHideRefreshingPill();});" +
+                        "mo.observe(document.documentElement,{childList:true,subtree:true});" +
+                        "setTimeout(function(){try{mo.disconnect();}catch(e){}},20000);}catch(e){}" +
+                        "}" +
+                        "window.__blHideRefreshingPill();" +
                         "if(window.__BL_UNIFIED_ROTATION&&typeof window.__BL_UNIFIED_ROTATION.rotateSeed==='function'){window.__BL_UNIFIED_ROTATION.rotateSeed();}" +
                         "var path=window.location.pathname||'';" +
-                        "if(path==='/'||path===''){" +
+                        "var fire=function(){" +
                         "var tab=window.__banterLoreActiveFeedTab||'home';" +
                         "window.dispatchEvent(new CustomEvent('banterlore:reload-active-feed',{detail:{tab:tab,seed:'" + seedText + "'}}));" +
-                        "}" +
+                        "window.dispatchEvent(new CustomEvent('banterlore-resume-all'));" +
+                        "};" +
+                        "if(path==='/'||path===''||path.indexOf('/explore')===0||path.indexOf('/feed')===0){fire();}" +
+                        "setTimeout(function(){try{" +
+                        "var stuck=window.__blHideRefreshingPill&&window.__blHideRefreshingPill();" +
+                        "if(stuck&&(path==='/'||path===''||path.indexOf('/explore')===0||path.indexOf('/feed')===0)){fire();}" +
+                        "}catch(e){}},9000);" +
                         "}catch(e){}})()",
                 null
         );

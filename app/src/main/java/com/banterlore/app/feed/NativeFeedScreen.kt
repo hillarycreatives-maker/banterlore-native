@@ -66,6 +66,7 @@ import com.banterlore.app.utils.openWebRouteFallback
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -321,7 +322,15 @@ fun NativeFeedScreen(
                 isLoading = false
             }
 
-            val res = feedDeferred.await()
+            // Bounded wait: a hung ranked/fallback fetch must never leave
+            // a blank feed or a stuck loading state; surface the existing
+            // error/refresh UI instead.
+            val res = withTimeoutOrNull(15_000L) { feedDeferred.await() }
+                ?: FeedLoadResult(
+                    posts = emptyList(),
+                    hasMore = false,
+                    errorMessage = "Feed took too long to load. Tap refresh to try again."
+                )
 
             val pinnedTarget = when {
                 targetPost != null -> targetPost
