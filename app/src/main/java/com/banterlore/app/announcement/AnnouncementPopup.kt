@@ -203,8 +203,55 @@ object AnnouncementPopup {
                     scheduleCheck(CHECK_INTERVAL_MS)
                     return@post
                 }
-                show(current, userId, state)
+                showUnlessWebModalOpen(current, userId, state)
             }
+        }
+    }
+
+    /**
+     * The path check above cannot see a checkout opened as a dialog over
+     * an allowed route (Buy Coins over /menu, Subscribe over a profile):
+     * the announcement must never land on top of an open web dialog or a
+     * visible Paystack checkout iframe, where it would swallow the taps
+     * meant for the payment page until dismissed. Ask the page, and
+     * retry later instead of showing.
+     */
+    private fun showUnlessWebModalOpen(activity: Activity, userId: String, state: JSONObject) {
+        val webView = try {
+            activity.findViewById<WebView>(R.id.webView)
+        } catch (_: Exception) {
+            null
+        }
+        if (webView == null) {
+            show(activity, userId, state)
+            return
+        }
+        val js = "(function(){try{" +
+            "if(document.querySelector('[role=\"dialog\"][data-state=\"open\"]," +
+            "[data-radix-portal] [data-state=\"open\"]'))return true;" +
+            "var frames=document.querySelectorAll('iframe');" +
+            "for(var i=0;i<frames.length;i++){var f=frames[i];" +
+            "var name=(f.getAttribute('name')||'').toLowerCase();" +
+            "var src=(f.getAttribute('src')||'').toLowerCase();" +
+            "if(name.indexOf('paystack-checkout-')===0" +
+            "||src.indexOf('://checkout.paystack.com/')>=0" +
+            "||src.indexOf('://checkout.paystack.co/')>=0){" +
+            "var cs=window.getComputedStyle(f);" +
+            "if(cs.display!=='none'&&cs.visibility!=='hidden')return true;}}" +
+            "return false;}catch(e){return false;}})()"
+        try {
+            webView.evaluateJavascript(js) { result ->
+                val current = resumedActivity
+                if (current == null || current.isFinishing || current.isDestroyed) {
+                    scheduleCheck(CHECK_INTERVAL_MS)
+                } else if (result == "true") {
+                    scheduleCheck(CHECK_INTERVAL_MS)
+                } else {
+                    show(current, userId, state)
+                }
+            }
+        } catch (_: Exception) {
+            show(activity, userId, state)
         }
     }
 

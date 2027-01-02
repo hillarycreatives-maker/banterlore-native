@@ -1,5 +1,6 @@
 package com.banterlore.app.profile
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -36,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.banterlore.app.PaystackCheckout
 import com.banterlore.app.network.NativeSupabaseApi
 import com.banterlore.app.utils.*
 import kotlinx.coroutines.Dispatchers
@@ -361,7 +363,18 @@ private fun VerificationPurchaseScreen(api: NativeSupabaseApi, onBack: () -> Uni
                 if (channel == "card") {
                     val url = result.optString("authorization_url")
                     if (url.isNotBlank()) {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        // Hosted checkout in a same-task Custom Tab (like
+                        // every other Paystack route): taps work
+                        // immediately and Back returns to this payment
+                        // screen, whose on-resume refresh then shows the
+                        // Under-review state. Plain ACTION_VIEW stranded
+                        // the user in the full browser's history instead.
+                        val activity = context as? Activity
+                        val opened = activity != null &&
+                            PaystackCheckout.open(activity, Uri.parse(url))
+                        if (!opened) {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        }
                         message = "Complete payment in the secure Paystack page. When you return, your dashboard card will show Under review until an administrator approves your badge."
                     } else message = "Paystack did not return a checkout link."
                 } else {

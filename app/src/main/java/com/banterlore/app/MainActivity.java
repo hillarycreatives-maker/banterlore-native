@@ -3242,11 +3242,12 @@ public class MainActivity extends Activity {
     /**
      * Opens a Paystack hosted checkout in a Chrome Custom Tab.
      *
-     * Why not the WebView: Paystack payment-method taps are unresponsive in
-     * the in-app WebView (inline iframe, popup dialog and main-frame loads
-     * all reproduce it), the background feed post keeps playing/advancing
-     * behind a popup, a main-frame load replaces the SPA and loses feed
-     * state, and Back then runs SPA back logic on the Paystack origin.
+     * Why not the WebView: a main-frame load replaces the SPA and loses
+     * feed state, Back then runs SPA back logic on the Paystack origin,
+     * and the background feed post keeps playing/advancing behind a popup
+     * dialog. (The inline PaystackPop iframe is different: it stays in
+     * the WebView, with PaystackCheckout's touch unlock undoing the
+     * opening dialog's pointer-events lock on its frames.)
      * A Custom Tab is the pattern WebRouteActivity already uses for
      * openExternalBrowser (the working Subscribe path): real Chrome taps,
      * same task so Back returns to the untouched feed, and onPause pauses
@@ -4200,23 +4201,29 @@ public class MainActivity extends Activity {
                     return handleExternalOrAppUri(view.getContext(), uri, false);
                 }
 
-                // Paystack never loads in this WebView: not as the main frame
-                // (would replace the SPA and lose feed state), and not as an
-                // inline iframe inside the SPA (payment-method taps are
-                // unresponsive there). Both go to a Custom Tab; the feed
-                // WebView stays exactly where it was. Subframe loads are
-                // only intercepted while the main frame is our own app, so
-                // Paystack's own internal frames are never hijacked if a
-                // checkout page is somehow already showing.
+                // Hosted Paystack checkout never loads as the main frame
+                // (would replace the SPA and lose feed state): it goes to a
+                // Custom Tab and the feed WebView stays exactly where it
+                // was. The inline PaystackPop iframe is the opposite: its
+                // /popup URL carries no transaction (that arrives by
+                // postMessage and the crediting callback lives in this
+                // page), so it must stay in the WebView. Its dead
+                // payment-method taps were the opening Radix dialog's
+                // body pointer-events lock, inherited by the iframe
+                // appended outside the dialog; PaystackCheckout's touch
+                // unlock re-enables pointer-events on the Paystack frames
+                // only. Note Android does not call this method for iframe
+                // loads at all, so the unlock is installed on page finish
+                // and from shouldInterceptRequest below; this subframe
+                // branch is only a safety net if a WebView ever does
+                // report one, and it must never hijack the iframe into a
+                // Custom Tab.
                 if ("https".equals(scheme) && isPaystackHost(host)) {
                     if (request.isForMainFrame()) {
                         return handleExternalOrAppUri(view.getContext(), uri, true);
                     }
-                    String mainUrl = null;
-                    try { mainUrl = view.getUrl(); } catch (Exception ignored) {}
-                    String mainHost = mainUrl != null ? Uri.parse(mainUrl).getHost() : null;
-                    if (isLocalAppAssetHost(mainHost) || isBanterLoreHost(mainHost)) {
-                        return handleExternalOrAppUri(view.getContext(), uri, true);
+                    if (PaystackCheckout.isInlineCheckoutSubframe(request)) {
+                        PaystackCheckout.installTouchUnlock(view);
                     }
                     return false;
                 }
@@ -4236,6 +4243,14 @@ public class MainActivity extends Activity {
 
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+            // Inline PaystackPop iframe document: this callback (unlike
+            // shouldOverrideUrlLoading) fires for subframe loads, so use it
+            // to (re)install the pointer-events touch unlock the moment
+            // checkout starts. The request itself loads normally (null).
+            if (PaystackCheckout.isInlineCheckoutSubframe(request)) {
+                view.post(() -> PaystackCheckout.installTouchUnlock(view));
+                return null;
+            }
             Uri url = request.getUrl();
             String path = url != null ? url.getPath() : "";
 
@@ -4536,6 +4551,10 @@ public class MainActivity extends Activity {
             }
             // Do not mutate modal display styles directly from native; React state & Radix DismissableLayer
             // handle Escape/back and backdrop clicks cleanly without leaving body pointer-events locked.
+            // The one exception is Paystack's own checkout iframes, which
+            // Radix's body lock leaves tap-dead when checkout is opened
+            // from a dialog (Buy Coins): unlock those frames only.
+            PaystackCheckout.installTouchUnlock(view);
         }
 
     }

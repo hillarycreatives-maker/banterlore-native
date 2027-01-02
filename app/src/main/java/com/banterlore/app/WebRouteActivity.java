@@ -283,6 +283,11 @@ public class WebRouteActivity extends AppCompatActivity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 injectRouteBootstrap(view);
+                // Inline PaystackPop checkout opened from a dialog in this
+                // route inherits the dialog's body pointer-events lock and
+                // its payment-method taps fall through; unlock Paystack's
+                // own frames only (see PaystackCheckout).
+                PaystackCheckout.installTouchUnlock(view);
                 pollUntilRouteMounted(0);
             }
         });
@@ -353,6 +358,12 @@ public class WebRouteActivity extends AppCompatActivity {
         curtainDismissed = true;
         mainHandler.removeCallbacks(curtainTimeoutRunnable);
         if (loadingCurtain == null) return;
+        // Stop consuming touches immediately: if the fade is interrupted
+        // (e.g. a Custom Tab opens over this screen mid-animation) the
+        // curtain must never remain as an invisible clickable/focusable
+        // layer over the page.
+        loadingCurtain.setClickable(false);
+        loadingCurtain.setFocusable(false);
         loadingCurtain.animate()
                 .alpha(0f)
                 .setDuration(140L)
