@@ -112,14 +112,12 @@ android {
         }
     }
     // Approved reference screenshots/recordings must never ship in the AAB,
-    // even while tracked copies remain in repository history/source.
-    sourceSets {
-        getByName("main") {
-            assets {
-                exclude("web/assets/aistudio/**")
-                exclude("web/media/**/*.tmp.webp")
-            }
-        }
+    // even while tracked copies remain in repository history/source. Android's
+    // asset source-set DSL does not support CopySpec.exclude; use the AAPT
+    // asset ignore patterns supported by the Android Gradle Plugin instead.
+    androidResources {
+        ignoreAssetsPatterns += "<dir>*aistudio"
+        ignoreAssetsPatterns += "*tmp.webp"
     }
 }
 
