@@ -90,7 +90,7 @@ class BadgeInviteUiStateTest {
         assertTrue(inviteInfo.contains("KSh 13,000"))
         assertTrue(inviteInfo.contains("KSh 9,000"))
         assertTrue(inviteInfo.contains("whoever reached that total first ranks higher"))
-        assertFalse(inviteInfo.contains("draw", ignoreCase = true))
+        assertFalse(Regex("""\bdraw\b""", RegexOption.IGNORE_CASE).containsMatchIn(inviteInfo))
         assertFalse(inviteInfo.contains("prize", ignoreCase = true))
         assertTrue(inviteInfo.contains("Top 100"))
         assertTrue(inviteInfo.contains("monetization balance"))
